@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-engine"
-description = "GQL as a Wasm component that an OleaphDB app carries, for apps in languages that link no engine"
+description = "GQL as a Wasm component that an Oleaph app carries, for apps in languages that link no engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

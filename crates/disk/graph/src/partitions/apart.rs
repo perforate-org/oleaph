@@ -26,7 +26,7 @@ use crate::change::intents::EdgeIntents;
 use crate::change::own::What;
 use crate::found::{Finding, Found, TooMany};
 use crate::id::{Ends, GlobalVertexId, Vgp};
-use crate::intent::{EdgeIntent, Pick};
+use crate::intent::{Carried, EdgeIntent, Pick};
 use crate::partitions::answer::Answer;
 use crate::partitions::contents::kept_as;
 use crate::partitions::gathered::Gathered;
@@ -321,8 +321,7 @@ impl Apart {
         if let Err(refusal) = self.vertex(gathered, ends.to())? {
             return Ok(Err(refusal));
         }
-        let picked = pick.among(&values).and_then(|at| values.get(at));
-        let Some(&picked) = picked else {
+        let Ok(picked) = values.into_iter().collect::<Carried>().take(pick) else {
             return Ok(Ok(Applied::Unlinked(Removed::Absent)));
         };
         let edge = (ends, picked);

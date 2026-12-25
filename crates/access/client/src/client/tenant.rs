@@ -286,7 +286,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Grounded(..)
-        | Call::Listed(_)
+        | Call::Listed(..)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Search(_)

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-lua"
-description = "Lua scripts for OleaphDB's Redis entry point: EVAL and FUNCTION, run as a shard applies them, alike on every replica"
+description = "Lua scripts for Oleaph DB's Redis entry point: EVAL and FUNCTION, run as a shard applies them, alike on every replica"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

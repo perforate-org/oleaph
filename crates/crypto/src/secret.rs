@@ -2,7 +2,7 @@
 //! derived from it.
 //!
 //! ICP gives a node separate keys for separate purposes, so that a key
-//! leaked or misused in one protocol proves nothing in another. OleaphDB
+//! leaked or misused in one protocol proves nothing in another. Oleaph DB
 //! does the same, but derives every key from one 32-byte [`NodeSecret`]
 //! with BLAKE3's key derivation, so an operator keeps one file. Each
 //! [`KeyPurpose`] has its own derivation context for each algorithm, and

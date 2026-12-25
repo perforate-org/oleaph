@@ -106,7 +106,7 @@ impl Town {
             Call::Certified(call) => claim(call).map_or(Reply::Uncertified, |claim| {
                 Reply::Certified(encoded(&certified(ledger, &claim, ATTESTED)))
             }),
-            Call::Listed(windows) => {
+            Call::Listed(windows, _) => {
                 // Another shard acts on them: it takes a quorum's word.
                 let proof = |window: &Window| {
                     certified_by(3, ledger, &Claim::Keys(window.clone()), ATTESTED)
@@ -477,7 +477,8 @@ fn carried(
 ) -> bool {
     let vouchers = vouchers();
     let members = vouchers.committee().members();
-    let listed = ready(carrier.listed(from, members, vec![window], |_| true)).unwrap();
+    let listed =
+        ready(carrier.listed(from, members, (vec![window], Deadline::ZERO), |_| true)).unwrap();
     let grounds = listed.into_grounds().unwrap();
     let reply = ready(carrier.submit(shard, command, Some(&grounds))).unwrap();
     super::committed(&reply).is_some()

@@ -1,6 +1,6 @@
 # oleaph
 
-OleaphDB's client for Python. It talks to the nodes themselves, over the same
+Oleaph DB's client for Python. It talks to the nodes themselves, over the same
 Rust client the `oleaph` commands use, so a read takes one round trip to the
 leader that holds the key, and what a Byzantine fault tolerant shard answers
 is checked against its committee before it is handed over.

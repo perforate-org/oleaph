@@ -18,6 +18,6 @@ pub use resident::run;
     clippy::unused_async,
     reason = "called as the one that runs the program is"
 )]
-pub async fn run(_working: &crate::args::Working) -> Result<(), crate::NodeError> {
+pub async fn run(_resident: &crate::args::Resident) -> Result<(), crate::NodeError> {
     Err(crate::NodeError::Unresident)
 }

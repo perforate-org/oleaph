@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-seal"
-description = "Seals the files OleaphDB keeps where others may look, with keys that only the cluster's operator holds"
+description = "Seals the files Oleaph DB keeps where others may look, with keys that only the cluster's operator holds"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

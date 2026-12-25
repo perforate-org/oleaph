@@ -1,4 +1,4 @@
-//! How a client joins an OleaphDB cluster.
+//! How a client joins an Oleaph DB cluster.
 //!
 //! A client is known by its [secret], which it keeps in a directory of
 //! its own. It asks the nodes it was told of first where the shards are,

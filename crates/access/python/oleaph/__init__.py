@@ -1,4 +1,4 @@
-"""OleaphDB's client for Python: typed maps, a graph, and queries over it.
+"""Oleaph DB's client for Python: typed maps, a graph, and queries over it.
 
 It reads and writes in as few round trips as each operation allows. See
 :func:`connect`.

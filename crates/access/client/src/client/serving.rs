@@ -8,7 +8,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
 use oleaph_shard::{NamespaceId, ShardId, ShardMap};
-use oleaph_storage::{Version, Window};
+use oleaph_storage::{Deadline, Version, Window};
 
 use super::agree::Asks;
 use super::carry::{Carries, Lands};
@@ -83,7 +83,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
             entries.is_ok_and(|entries| !entries.is_empty())
         };
         let members = anchor.committee();
-        let listed = self.listed(shard, members, windows.to_vec(), shows);
+        let listed = self.listed(shard, members, (windows.to_vec(), Deadline::ZERO), shows);
         listed.await?.into_grounds()
     }
 

@@ -4,18 +4,20 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 
-/// Units used in a second, the last in which any were.
+/// Units used in a stretch of the shard's clock, a second or a minute: the
+/// last in which any were.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Spent {
-    second: u64,
+    /// How many such stretches came before it.
+    stretch: u64,
     units: u64,
 }
 
 impl Spent {
-    /// As of `second`: nothing yet, if that is a later one.
-    pub(super) const fn at(self, second: u64) -> Self {
-        if self.second < second {
-            Self { second, units: 0 }
+    /// As of `stretch`: nothing yet, if that is a later one.
+    pub(super) const fn at(self, stretch: u64) -> Self {
+        if self.stretch < stretch {
+            Self { stretch, units: 0 }
         } else {
             self
         }
@@ -29,21 +31,26 @@ impl Spent {
         }
     }
 
+    /// The units.
+    pub(super) const fn units(self) -> u64 {
+        self.units
+    }
+
     /// What is left of `most`.
     pub(super) const fn left(self, most: u64) -> u64 {
         most.saturating_sub(self.units)
     }
 
-    /// Writes the second, then the units, `u64` each.
+    /// Writes the stretch, then the units, `u64` each.
     pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.second.to_le_bytes())?;
+        out.write_all(&self.stretch.to_le_bytes())?;
         out.write_all(&self.units.to_le_bytes())
     }
 
     /// Reads what [`Spent::encode`] wrote.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            second: reader.read()?,
+            stretch: reader.read()?,
             units: reader.read()?,
         })
     }
@@ -52,8 +59,10 @@ impl Spent {
 /// What a namespace used of the shard it shares.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
-    /// Of its share.
+    /// Of its share, in a second.
     spent: Spent,
+    /// Past its share, in a minute.
+    past: Spent,
     total: u64,
     stored: Stored,
 }
@@ -76,12 +85,22 @@ impl Usage {
         self.spent.at(second)
     }
 
-    /// The same, once a command used `units`, of which its share paid for
-    /// `own` in `second`.
-    pub(super) const fn spending(self, second: u64, (units, own): (u64, u64)) -> Self {
+    /// The units it used past its share in `minute`.
+    pub(super) const fn past(self, minute: u64) -> Spent {
+        self.past.at(minute)
+    }
+
+    /// The same, once a command used `own` units of its share in `second`,
+    /// and `past` more in `minute`.
+    pub(super) const fn spending(
+        self,
+        (second, own): (u64, u64),
+        (minute, past): (u64, u64),
+    ) -> Self {
         Self {
             spent: self.spent.at(second).plus(own),
-            total: self.total.saturating_add(units),
+            past: self.past.at(minute).plus(past),
+            total: self.total.saturating_add(own).saturating_add(past),
             ..self
         }
     }
@@ -94,10 +113,11 @@ impl Usage {
         }
     }
 
-    /// Writes what it spent of its share, then the total, `u64`, then what
-    /// it holds.
+    /// Writes what it spent of its share, then past it, then the total,
+    /// `u64`, then what it holds.
     pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
         self.spent.encode(out)?;
+        self.past.encode(out)?;
         out.write_all(&self.total.to_le_bytes())?;
         self.stored.encode(out)
     }
@@ -106,6 +126,7 @@ impl Usage {
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             spent: Spent::decode(reader)?,
+            past: Spent::decode(reader)?,
             total: reader.read()?,
             stored: Stored::decode(reader)?,
         })

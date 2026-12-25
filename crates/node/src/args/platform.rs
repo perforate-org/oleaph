@@ -1,4 +1,4 @@
-//! The service whose events a worker's program handles, as the command line
+//! The service whose events a daemon's program handles, as the command line
 //! says it.
 
 use std::path::{Path, PathBuf};

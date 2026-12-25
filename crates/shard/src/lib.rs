@@ -1,4 +1,4 @@
-//! Shards for OleaphDB: the keys split into spans, each held by its own
+//! Shards for Oleaph DB: the keys split into spans, each held by its own
 //! Raft group, in the manner of `TiKV`'s regions.
 //!
 //! A [`Shard`] is the [`NamespaceId`] of the key space it belongs to, an

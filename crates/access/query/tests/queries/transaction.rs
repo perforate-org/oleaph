@@ -83,6 +83,10 @@ fn a_new_vertex_is_known_by_its_id_from_the_start() {
                        AND a.name = 'Bob' RETURN b.name AS name";
         let led = rows(&mut transaction, towards, &wanted).await.unwrap();
         assert_eq!(led, [vec![Value::Text("Ann".to_owned())]]);
+        let between = "MATCH (a)-[:KNOWS]->(b) WHERE ELEMENT_ID(a) = $from \
+                       AND ELEMENT_ID(b) = $id RETURN b.name AS name";
+        let ends = [("from", bob[0][0].clone()), ("id", id.clone())];
+        assert_eq!(rows(&mut transaction, between, &ends).await.unwrap(), led);
         transaction.commit().await.unwrap();
 
         let parameters = BTreeMap::from([("id".to_owned(), id)]);

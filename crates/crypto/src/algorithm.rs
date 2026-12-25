@@ -1,4 +1,4 @@
-//! The signature algorithms OleaphDB knows, and their fixed parameters.
+//! The signature algorithms Oleaph DB knows, and their fixed parameters.
 
 use std::fmt;
 

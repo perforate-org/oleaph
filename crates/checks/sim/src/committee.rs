@@ -742,7 +742,7 @@ mod tests {
     use oleaph_raft::rt::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
-    use oleaph_storage::Span;
+    use oleaph_storage::{Deadline, Span};
 
     use super::{Committee, FORGED, Lie, NAMESPACE, SHARD, forge, tamper};
     use crate::{Cluster, Faults, Rng, SimClock};
@@ -794,9 +794,12 @@ mod tests {
             assert_eq!(written, spoken, "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
             let listed = client
-                .listed(SHARD, committee.members(), vec![Span::FULL.into()], |_| {
-                    true
-                })
+                .listed(
+                    SHARD,
+                    committee.members(),
+                    (vec![Span::FULL.into()], Deadline::ZERO),
+                    |_| true,
+                )
                 .await;
             assert!(listed.is_some(), "a member proves its keys for a follower");
         });

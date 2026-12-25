@@ -1,4 +1,4 @@
-# OleaphDB: rules for contributors and agents
+# Oleaph: rules for contributors and agents
 
 日本語でやりとりする。コードとドキュメントのコメントは英語。
 

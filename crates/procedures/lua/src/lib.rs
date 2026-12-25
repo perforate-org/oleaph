@@ -1,4 +1,4 @@
-//! Lua scripts for OleaphDB's Redis entry point, as `EVAL` runs them.
+//! Lua scripts for Oleaph DB's Redis entry point, as `EVAL` runs them.
 //!
 //! A shard runs a script as it applies the call that names it, on every
 //! replica, in the order of its log ([`oleaph_storage::Command::Call`]).

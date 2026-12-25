@@ -28,9 +28,9 @@ exclude_re = [
     "access/(napi|python)/src/",
     "access/driver/src/(cluster|link|namespace).rs",
     # Built for Windows alone, where packages.yml runs the crate's tests, and
-    # what a worker is refused by there.
+    # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
-    "node/src/client/worker.rs",
+    "node/src/client/daemon.rs",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its
@@ -282,7 +282,7 @@ exclude_re = [
     # A vouched object's store refuses to list or delete, and nothing a
     # voucher lets asks it to: the refusals guard code yet to come.
     "replace <impl Store for Acting<'_, S>>::(scan|delete) -> ",
-    # A worker's keys all lie in one shard, so a pipeline of its program runs
+    # A daemon's keys all lie in one shard, so a pipeline of its program runs
     # as one script whether it is that shard's group or everything at once.
     "replace <impl Keyspace for Space<S>>::shard -> ",
     # A client that waits without waiting tries again forever, and starves
@@ -307,7 +307,7 @@ exclude_re = [
     # A page that ends at the height a replay starts from holds none after
     # it, and the replay passes over those it has.
     "replace > with >= in Chronicle::play",
-    # The thread that answers a worker's program ends as the sender in its
+    # The thread that answers a daemon's program ends as the sender in its
     # handle drops; joining it only waits for that.
     "replace <impl Drop for Serving>::drop with ",
     # A client that does not know which keys a shard holds asks it to run a

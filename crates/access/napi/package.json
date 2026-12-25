@@ -1,7 +1,7 @@
 {
   "name": "@oleaph/client",
   "version": "0.0.0",
-  "description": "OleaphDB's client for Node: typed maps read and written in as few round trips as each operation allows",
+  "description": "Oleaph DB's client for Node: typed maps read and written in as few round trips as each operation allows",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

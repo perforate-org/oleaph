@@ -1,4 +1,4 @@
-//! Memory-first storage engine for OleaphDB.
+//! Memory-first storage engine for Oleaph DB.
 //!
 //! The whole state lives in memory; durability comes from the write-ahead
 //! log in [`oleaph_wal`] and from snapshots. A [`Db`] is one directory:

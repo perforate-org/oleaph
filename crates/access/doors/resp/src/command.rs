@@ -212,7 +212,7 @@ pub enum Hash {
         /// The fields.
         fields: Vec<Vec<u8>>,
     },
-    /// `HINCRBY key field by [MIN n] [MAX n]`, the bounds OleaphDB's own
+    /// `HINCRBY key field by [MIN n] [MAX n]`, the bounds Oleaph DB's own
     /// as for [`Command::IncrBy`].
     IncrBy {
         /// The key.
@@ -373,7 +373,7 @@ pub enum Command {
     MSet(Vec<(Vec<u8>, Vec<u8>)>),
     /// `INCR`, `DECR`, `INCRBY` and `DECRBY`: add `by`, if the sum stays
     /// `within`. The bounds, `MIN n` and `MAX n` after the arguments, are
-    /// OleaphDB's own: a sum outside them writes nothing and answers nil,
+    /// Oleaph DB's own: a sum outside them writes nothing and answers nil,
     /// so `DECRBY stamina 10 MIN 0` spends only what is there.
     IncrBy {
         /// The key.

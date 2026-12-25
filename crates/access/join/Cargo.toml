@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-join"
-description = "How a client joins an OleaphDB cluster: its secret, the nodes it asks first, and the charters that say whom it believes"
+description = "How a client joins an Oleaph DB cluster: its secret, the nodes it asks first, and the charters that say whom it believes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
