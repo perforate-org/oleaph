@@ -77,6 +77,7 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cow::{Id, Lasting, Lasts};
 use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
@@ -1172,15 +1173,34 @@ const OUTLINED: u8 = 1;
 pub struct Decisions {
     /// Those on transactions with a deadline before this are forgotten.
     forgotten: Deadline,
-    decided: BTreeMap<TxnId, Record>,
+    /// A copy of the shard shares them.
+    decided: Lasting<TxnId, Record>,
+}
+
+impl Id for TxnId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.get().to_be_bytes()
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self::new(u128::from_be_bytes(key.try_into().ok()?)))
+    }
+}
+
+impl Lasts for Record {
+    fn until(&self) -> u64 {
+        self.deadline.nanos()
+    }
 }
 
 impl Decisions {
     /// None at all.
-    pub(crate) const NONE: Self = Self {
-        forgotten: Deadline::ZERO,
-        decided: BTreeMap::new(),
-    };
+    pub(crate) fn none() -> Self {
+        Self {
+            forgotten: Deadline::ZERO,
+            decided: Lasting::default(),
+        }
+    }
 
     /// Up to where decisions are forgotten.
     pub(crate) const fn forgotten(&self) -> Deadline {
@@ -1199,7 +1219,7 @@ impl Decisions {
 
     /// The record of every decision, in id order.
     pub(crate) fn records(&self) -> impl Iterator<Item = (TxnId, &Record)> {
-        self.decided.iter().map(|(id, record)| (*id, record))
+        self.decided.iter()
     }
 
     /// How every transaction was decided, in id order.
@@ -1209,7 +1229,7 @@ impl Decisions {
 
     /// Keeps `record` of `id`.
     pub(crate) fn record(&mut self, id: TxnId, record: Record) {
-        drop(self.decided.insert(id, record));
+        self.decided.insert(&id, record);
     }
 
     /// Those on the transactions whose primary key is in `span`, as they
@@ -1228,13 +1248,12 @@ impl Decisions {
     /// Drops those on the transactions whose primary key is in `span`,
     /// telling `went` of each.
     pub(crate) fn drop_in(&mut self, span: &Span, mut went: impl FnMut(TxnId)) {
-        self.decided.retain(|id, record| {
-            let gone = span.contains(record.primary.key());
-            if gone {
-                went(*id);
-            }
-            !gone
-        });
+        let gone = self
+            .decided
+            .part(|record| span.contains(record.primary.key()));
+        for (id, _) in gone.iter() {
+            went(id);
+        }
     }
 
     /// Adds those of `others` that `keep` says, made here at `version`. What
@@ -1242,33 +1261,24 @@ impl Decisions {
     /// for it.
     pub(crate) fn join(
         &mut self,
-        others: Self,
+        others: &Self,
         version: Version,
         fence: Deadline,
         mut keep: impl FnMut(TxnId) -> bool,
     ) {
         self.forgotten = self.forgotten.max(others.forgotten.min(fence));
-        for (id, record) in others.decided {
-            if keep(id) {
-                let _kept: &mut Record = self
-                    .decided
-                    .entry(id)
-                    .or_insert_with(|| record.made_at(version));
+        for (id, record) in others.decided.iter() {
+            if keep(id) && self.get(id).is_none() {
+                self.record(id, record.clone().made_at(version));
             }
         }
     }
 
     /// Forgets those on transactions whose deadline is before `horizon`,
     /// telling `forgot` of each.
-    pub(crate) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
+    pub(crate) fn forget(&mut self, horizon: Deadline, forgot: impl FnMut(TxnId)) {
         self.forgotten = self.forgotten.max(horizon);
-        self.decided.retain(|id, record| {
-            let kept = record.deadline >= horizon;
-            if !kept {
-                forgot(*id);
-            }
-            kept
-        });
+        self.decided.forget(|until| until < horizon.nanos(), forgot);
     }
 
     /// Moves those on transactions whose primary key is at or after `at`
@@ -1276,7 +1286,7 @@ impl Decisions {
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
         Self {
             forgotten: self.forgotten,
-            decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
+            decided: self.decided.part(|record| record.primary.is_from(at)),
         }
     }
 
@@ -1292,7 +1302,7 @@ impl Decisions {
         out.write_all(&self.forgotten.nanos().to_le_bytes())?;
         let count = u32::try_from(self.decided.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
-        for (id, record) in &self.decided {
+        for (id, record) in self.decided.iter() {
             let mut encoded = Vec::new();
             id.encode(&mut encoded);
             record.primary.encode(&mut encoded)?;
@@ -1330,16 +1340,17 @@ impl Decisions {
     /// a version past `newest`.
     pub(crate) fn read(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let forgotten = Deadline::decode(reader)?;
-        let mut decided: BTreeMap<TxnId, Record> = BTreeMap::new();
+        let mut decided = Lasting::default();
+        let mut before: Option<TxnId> = None;
         for _ in 0..reader.read::<u32>()? {
             let id = TxnId::decode(reader)?;
             let record = Record::decode(reader)?;
-            let ordered = decided.last_key_value().is_none_or(|(last, _)| *last < id);
+            let ordered = before.replace(id).is_none_or(|last| last < id);
             let past = !matches!(record.decided, Decided::Committed(at) if at.version() > newest);
             if !ordered || !past {
                 return Err(DecodeError::Invalid);
             }
-            drop(decided.insert(id, record));
+            decided.insert(&id, record);
         }
         Ok(Self { forgotten, decided })
     }
@@ -1509,9 +1520,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Prepare, Way,
+        Contents, Decided, Decisions, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
+        Prepare, Record, Way,
     };
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
     use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
@@ -1524,6 +1536,70 @@ mod tests {
 
     fn digest(byte: u8) -> PartDigest {
         PartDigest([byte; 32])
+    }
+
+    /// Decisions on transactions of these ids, primary keys and deadlines,
+    /// each committed at version 9.
+    fn made(those: &[(u128, &str, u64)]) -> Decisions {
+        let mut decisions = Decisions::none();
+        for (id, key, deadline) in those {
+            let primary = Primary::new(NamespaceId::DEFAULT, *key);
+            let at = Stamp::new(Version::new(9), Deadline::from_millis(1));
+            let committed = Decided::Committed(at);
+            let record = Record::new(primary, Deadline::from_millis(*deadline), None, committed);
+            decisions.record(TxnId::new(*id), record);
+        }
+        decisions
+    }
+
+    /// The ids of `decisions`, with the versions they were made at.
+    fn versions(decisions: &Decisions) -> Vec<(u128, u64)> {
+        let made_at = |decided| match decided {
+            Decided::Committed(at) => at.version().get(),
+            Decided::Aborted => 0,
+        };
+        let all = decisions.iter();
+        all.map(|(id, decided)| (id.get(), made_at(decided)))
+            .collect()
+    }
+
+    #[test]
+    fn a_decision_is_forgotten_once_the_horizon_passed_its_deadline() {
+        let mut decisions = made(&[(1, "a", 7), (2, "a", 5), (3, "a", 6)]);
+        let mut forgot = Vec::new();
+        decisions.forget(Deadline::from_millis(6), |id| forgot.push(id.get()));
+        assert_eq!(forgot, [2], "not the one at the horizon");
+        assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
+        assert_eq!(decisions.forgotten(), Deadline::from_millis(6));
+        decisions.forget(Deadline::from_millis(2), |id| forgot.push(id.get()));
+        assert_eq!(
+            decisions.forgotten(),
+            Deadline::from_millis(6),
+            "it moves on only"
+        );
+    }
+
+    #[test]
+    fn decisions_go_with_the_span_of_their_primary_keys() {
+        let mut decisions = made(&[(1, "a", 5), (2, "m", 5), (3, "p", 5)]);
+        let span = Span::new("m", End::Before("p".into())).unwrap();
+        let theirs = decisions.within(&span);
+        let mut went = Vec::new();
+        decisions.drop_in(&span, |id| went.push(id.get()));
+        assert_eq!(went, [2]);
+        assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
+        assert_eq!(versions(&theirs), [(2, 0)], "their versions say nothing");
+    }
+
+    #[test]
+    fn decisions_that_join_are_those_wanted_and_not_known() {
+        let mut decisions = made(&[(1, "a", 5)]);
+        let mut others = made(&[(1, "m", 5), (2, "m", 5), (3, "m", 5)]);
+        others.forget(Deadline::from_millis(4), drop);
+        let (fence, version) = (Deadline::from_millis(3), Version::new(12));
+        decisions.join(&others, version, fence, |id| id != TxnId::new(3));
+        assert_eq!(versions(&decisions), [(1, 9), (2, 12)]);
+        assert_eq!(decisions.forgotten(), fence, "no further than the fence");
     }
 
     fn decode(encoded: &[u8]) -> Result<Outline, DecodeError> {

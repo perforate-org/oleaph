@@ -253,14 +253,14 @@ impl<M: Keys> KvStateOn<M> {
     /// An empty state on `keys`, which keeps none, that keeps `retention`
     /// versions readable.
     #[must_use]
-    pub const fn on(keys: M, retention: Retention) -> Self {
+    pub fn on(keys: M, retention: Retention) -> Self {
         Self {
             keys,
             version: Version::ZERO,
             lookback: Lookback::new(retention),
             clock: Clock::new(),
-            locks: Locks::EMPTY,
-            procedures: Procedures::EMPTY,
+            locks: Locks::none(),
+            procedures: Procedures::default(),
             transit: Transit::EMPTY,
             held: None,
             due: Due::Unknown,

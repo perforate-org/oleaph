@@ -24,7 +24,7 @@ fn sent_by(app: &str, outcalls: Vec<Outcall>) -> Vec<(Vec<u8>, Sent)> {
 proptest! {
     #[test]
     fn procedures_round_trip(bodies in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..16), 0..4)) {
-        let mut procedures = Procedures::EMPTY;
+        let mut procedures = Procedures::default();
         for body in &bodies {
             procedures.keep(Digest::component(body), body);
         }
@@ -38,7 +38,7 @@ proptest! {
 
 #[test]
 fn a_body_is_kept_once_under_its_digest() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.keep(Digest::component(b"a"), b"a");
     procedures.keep(Digest::component(b"a"), b"other");
     assert_eq!(
@@ -50,7 +50,7 @@ fn a_body_is_kept_once_under_its_digest() {
 
 #[test]
 fn a_body_whose_digest_is_not_its_own_does_not_decode() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.keep(Digest::component(b"b"), b"a");
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();
@@ -80,7 +80,7 @@ fn bodies_out_of_order_do_not_decode() {
 #[test]
 fn a_shard_keeps_an_apps_digest_and_not_its_body() {
     let body = b"the body of an app kept by its digest".to_vec();
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.install(Install::App {
         app: "shop".parse().unwrap(),
         body: body.clone(),
@@ -96,7 +96,7 @@ fn a_shard_keeps_an_apps_digest_and_not_its_body() {
 
 #[test]
 fn apps_out_of_order_do_not_decode() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     for app in ["b", "a"] {
         procedures.install(Install::App {
             app: app.parse().unwrap(),
@@ -131,7 +131,7 @@ fn apps_out_of_order_do_not_decode() {
 
 #[test]
 fn a_shard_is_searchable_as_installed_last() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     assert_eq!(procedures.searchable(), Searchable::Not);
     procedures.install(Install::Searchable(Searchable::Text));
     assert_eq!(procedures.searchable(), Searchable::Text);
@@ -146,7 +146,7 @@ fn a_shard_is_searchable_as_installed_last() {
 
 #[test]
 fn a_shard_burns_the_fuel_installed_last() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     assert_eq!(procedures.fuel(), Fuel::DEFAULT);
     procedures.install(Install::Fuel(Fuel::new(7)));
     assert_eq!(procedures.fuel(), Fuel::new(7));
@@ -167,7 +167,7 @@ fn a_shard_burns_the_fuel_installed_last() {
 
 #[test]
 fn messages_taken_split_with_the_keys_of_their_calls() {
-    let mut low = Procedures::EMPTY;
+    let mut low = Procedures::default();
     let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(9));
     let reply = Interpreted::Replied(b"ok".to_vec());
     for (id, home) in [(1, b"a"), (2, b"z")] {
@@ -183,7 +183,7 @@ fn messages_taken_split_with_the_keys_of_their_calls() {
 
 #[test]
 fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     let asked = |prefix: &[u8]| {
         Outcall::to(
             Recipient::Web(Request::new(Method::Get, "https://x", 1)),
@@ -241,7 +241,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         Err(Abort::Unawaited),
         "once"
     );
-    let mut one = Procedures::EMPTY;
+    let mut one = Procedures::default();
     one.send(
         (Version::new(1), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a")]),
@@ -266,7 +266,7 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         app: "shop".parse().unwrap(),
         grants: grants.parse().unwrap(),
     };
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.install(granting("read:users/"));
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();
@@ -319,7 +319,7 @@ fn grants_decode_once_each_in_order_and_never_empty() {
 
 #[test]
 fn a_timer_stays_in_the_outbox_until_it_is_due() {
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.send(
         (Version::new(2), Deadline::ZERO),
         sent_by(
@@ -352,7 +352,7 @@ fn curbs_decode_once_each_in_order_and_never_free() {
         app: app.parse().unwrap(),
         curb,
     };
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.install(curbing("shop", Curb::Full));
     procedures.install(curbing("cart", Curb::Exhausted));
     procedures.install(curbing("cart", Curb::Free));
@@ -414,7 +414,7 @@ fn an_app_writes_no_entry_that_charges_another() {
     use crate::command::txn::WriteBatch;
     let shop: AppName = "shop".parse().unwrap();
     let body = b"an app that writes objects".to_vec();
-    let mut procedures = Procedures::EMPTY;
+    let mut procedures = Procedures::default();
     procedures.install(Install::App {
         app: shop.clone(),
         body: body.clone(),
