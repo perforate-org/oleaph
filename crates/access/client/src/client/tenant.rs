@@ -298,6 +298,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Rehearse(_)
         | Call::Hold(_)
         | Call::Chunk(_)
+        | Call::Affirm(_)
         | Call::Digests(_)
         | Call::Accept { .. }
         | Call::Witness { .. }
