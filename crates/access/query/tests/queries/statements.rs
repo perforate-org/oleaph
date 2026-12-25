@@ -222,11 +222,11 @@ fn edges_are_what_a_program_makes_of_them() {
         for _ in 0..2 {
             assert_eq!(count(&cluster, &again).await, 1);
         }
-        let edges = rows(&cluster, &Statement::neighbors(&[b], &any))
+        let beside = rows(&cluster, &Statement::neighbors(&[b], &any))
             .await
             .len();
         let thinned = count(&cluster, &Statement::thin(b)).await;
-        assert_eq!(usize::try_from(thinned).unwrap(), edges, "all it has");
+        assert_eq!(usize::try_from(thinned).unwrap(), beside, "all it has");
         assert_eq!(count(&cluster, &Statement::thin(b)).await, 0);
         assert_eq!(count(&cluster, &Statement::remove_node(c)).await, 1);
         let late = Statement::add_edge([a, c], &knows, &record([]));

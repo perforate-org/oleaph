@@ -10,25 +10,12 @@ use oleaph_graph::{
     Ends, Failure, Finding, GlobalVertexId, Incident, Labeled, MOST_EDGES, Neighbors, NodeLabels,
     PropertyOf, PropertyType, PropertyValue, Removed, Unkept, is_named,
 };
-use oleaph_storage::{Access, Call, Calling, Unread};
+use oleaph_storage::{Access, Call, Calling};
 
 use crate::host::Host;
-use crate::host::engine::edit;
+use crate::host::edit;
 use crate::host::oleaph::db::graph::{self, Kind, Refusal, Value};
-use crate::mailbox::Mailbox;
-
-/// What a host call answers, once the session could reach the graph.
-type Served<T> = Result<Result<T, Refusal>, Unread>;
-
-/// The most edges of a node one host call reads: as many as fit a small
-/// guest's memory, and a shard reads in well under a millisecond. Fewer in
-/// tests, which add them one by one.
-pub(crate) const MOST_READ: usize = if cfg!(test) { 16 } else { 65_536 };
-
-/// The vertex a procedure names `node`.
-pub(crate) fn vertex(node: u64) -> Result<GlobalVertexId, Refusal> {
-    GlobalVertexId::from_bits(node).ok_or(Refusal::Missing)
-}
+use crate::host::reach::{MOST_READ, Served, on, vertex};
 
 /// The edge of `label` between the vertices a procedure names.
 fn ends(a: u64, b: u64, label: u16) -> Result<Ends, Refusal> {
@@ -230,16 +217,6 @@ fn kept(value: PropertyValue) -> Value {
         kind: value.value_type().kind().into(),
         bytes: value.bytes().to_vec(),
     }
-}
-
-/// Asks the session that serves `mailbox` for what `serve` makes of a change
-/// or a read; one a procedure misnames asks nothing.
-pub(crate) async fn on<T, F>(mailbox: &Mailbox, serve: F) -> Result<T, Refusal>
-where
-    T: Send + 'static,
-    F: FnOnce(&mut Calling<'_, '_>, &Call) -> Served<T> + Send + 'static,
-{
-    mailbox.ask(serve).await
 }
 
 impl graph::Host for Host {

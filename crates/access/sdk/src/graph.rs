@@ -176,8 +176,8 @@ impl<'shards, S: Shards> Graph<'shards, S> {
 
     /// How many `statement` says that it changed.
     async fn count(self, queries: &Queries<'_, S>, statement: &Statement) -> Result<i64, Error> {
-        let (text, parameters) = statement.query();
-        let answer = queries.ask(self.namespace, text, parameters).await?;
+        let ask = |text, parameters| queries.ask(self.namespace, text, parameters);
+        let answer = statement.answered::<_, Unanswered>(ask).await?;
         match answer.rows() {
             [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => Ok(*count),
             _ => Err(unexpected(answer)),

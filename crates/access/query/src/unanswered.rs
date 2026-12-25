@@ -2,7 +2,7 @@
 
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::Unmade;
-use oleaph_gql::{Catalog, Fault, Undeclared, Unfit, Unindexed, Why};
+use oleaph_gql::{Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
 
 use crate::catalogs;
 
@@ -48,6 +48,12 @@ impl Unanswered {
         } else {
             self
         }
+    }
+}
+
+impl From<Missing> for Unanswered {
+    fn from(_missing: Missing) -> Self {
+        Self::Broken(Broken::Fault(Fault::Gone))
     }
 }
 

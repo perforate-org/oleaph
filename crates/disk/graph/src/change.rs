@@ -10,9 +10,8 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::change::place::Place;
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Vgp, is_named};
 use crate::intent::EdgeIntent;
-use crate::number::is_named;
 use crate::refusal::Refusal;
 use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
@@ -412,7 +411,7 @@ pub struct TooManyLabels;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::number::FIRST_NAMED;
+    use crate::id::FIRST_NAMED;
     use crate::value::tests::{carried, values};
     use lara_graph::NodeId;
     use proptest::prelude::*;

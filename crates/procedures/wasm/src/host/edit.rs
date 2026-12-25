@@ -16,10 +16,9 @@ use oleaph_gql::{
 use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, Incident};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group};
 
-use super::Served;
-use crate::host::graph::MOST_READ;
 use crate::host::oleaph::db::engine;
 use crate::host::oleaph::db::graph::Refusal;
+use crate::host::reach::{MOST_READ, Served};
 
 /// How often numbers are drawn for new edges until none of them is another's:
 /// there are so many that the second time is one for a caller who tries.
@@ -71,7 +70,7 @@ pub(super) fn learn(
 
 /// Makes the changes of `outline`, before which there were `edits` others in
 /// the call: the nodes they add.
-pub(in crate::host) fn change(
+pub(super) fn change(
     session: &mut Calling<'_, '_>,
     call: &Call,
     (outline, edits): (&Outline, u64),
