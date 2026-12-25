@@ -187,3 +187,41 @@ fn written(shown: &Message) -> io::Result<Vec<u8>> {
     shown.encode(&mut bytes)?;
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::ShardState;
+
+    use super::Archive;
+    use crate::checkpoint::ChunkHash;
+    use crate::dag::Message;
+    use crate::fixture::{Tick, vouchers};
+    use crate::replica::{Annals, Depot, Ledger};
+    use crate::view::Epoch;
+
+    #[test]
+    fn an_archive_hands_over_the_chunks_of_the_state_it_settled_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path().join("states")).unwrap();
+        let mut ledger = Ledger::new(ShardState::default());
+        ledger = ledger.housed(&depot.keys()).unwrap();
+        let _settled = ledger.apply(&Tick::untimed(Vec::new()), &vouchers());
+        let mut archive = Archive::new(depot, None);
+        let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+        archive.take(snapshot, None, &mut ledger).unwrap();
+        assert!(archive.offered().is_none(), "nothing shows it");
+
+        let height = ledger.height();
+        let word = (height, Message::Sits(Epoch::FIRST));
+        let settled = archive.learn(Some(word), &mut ledger).unwrap();
+        assert_eq!(settled, Some(height));
+        let whole = archive.offered().unwrap().whole();
+        let manifest = whole.manifest(height).unwrap();
+        for hash in manifest.chunks() {
+            let chunk = archive.held(hash).unwrap();
+            assert_eq!(ChunkHash::of(&chunk), *hash);
+        }
+        assert!(!manifest.chunks().is_empty());
+        assert_eq!(archive.held(&ChunkHash::of(b"another")), None);
+    }
+}

@@ -1664,16 +1664,13 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
     require_of_shards(console, file, (1, "1B"));
     // The node endorses it on its own too, and may do so first.
-    let endorsed = console.ask("divide 40", 1);
+    // Until it knows of the ceiling, there is none to split either.
     let asked = format!("ok: endorsed splitting s40 at {half}");
+    let mut told = [(); 2].map(|()| console.ask("divide 40", 1));
+    told.sort();
     assert!(
-        endorsed == asked || endorsed == "none to split",
-        "at the key that halves it: {endorsed}"
-    );
-    assert_eq!(
-        console.ask("divide 40", 1),
-        "none to split",
-        "endorsed already"
+        told[0] == "none to split" && (told[1] == asked || told[1] == told[0]),
+        "once at most, at the key that halves it: {told:?}"
     );
     // The node, a member of the registry's committee, records the split
     // on its own, and starts the new shard's replica once s40 follows.
