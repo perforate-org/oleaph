@@ -26,7 +26,7 @@ const MOST_KNOWN: usize = 1024;
 /// Where the keys of a database lie on the shard.
 ///
 /// The commands know the Redis key `k` by the keys of the group `k`. They lie
-/// under the group `<database>k`, whose hash tag keeps all in the worker's
+/// under the group `<database>k`, whose hash tag keeps all in the daemon's
 /// slot. The name is written the same way in both, so the keys of one group
 /// keep their order.
 #[derive(Debug, Clone)]
@@ -501,7 +501,7 @@ mod tests {
     use super::Placed;
 
     #[test]
-    fn keys_move_into_the_workers_slot_and_back() {
+    fn keys_move_into_the_daemons_slot_and_back() {
         let placed = Placed::new(b"{bot}:kv:".to_vec());
         for name in [&b"score"[..], b"{other}x", b"a\0b", b""] {
             let key = group::key(name, b"hfield");

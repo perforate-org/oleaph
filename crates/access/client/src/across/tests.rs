@@ -169,7 +169,7 @@ impl Shards for Two {
             | Call::Certified(_)
             | Call::Successions(_)
             | Call::Reshaped
-            | Call::Listed(_)
+            | Call::Listed(..)
             | Call::Parcel { .. }
             | Call::Digests(_)
             | Call::Accept { .. }
@@ -694,7 +694,7 @@ impl Shards for Spaces {
             | Call::Certified(_)
             | Call::Successions(_)
             | Call::Reshaped
-            | Call::Listed(_)
+            | Call::Listed(..)
             | Call::Parcel { .. }
             | Call::Digests(_)
             | Call::Accept { .. }

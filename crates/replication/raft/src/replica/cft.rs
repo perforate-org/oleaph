@@ -1,4 +1,4 @@
-//! Shard replication on `oleaph-cft`, OleaphDB's own Raft core: a shard's state as the
+//! Shard replication on `oleaph-cft`, Oleaph DB's own Raft core: a shard's state as the
 //! core's [`Machine`](oleaph_cft::Machine), the orders its log holds, the
 //! post that carries its mail, and the replica that runs them.
 //!

@@ -18,11 +18,11 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use oleaph_codec::Reader;
 use oleaph_storage::{Command, FieldedState, Noted, Notes, WriteBatch};
 
+use super::strain::Tally;
 use super::tenant::{SPARE_USED, Tenant};
-use super::usage::{Growth, Spent, Usage};
+use super::usage::{Growth, Usage};
 use super::{Disallowed, Residence};
 use crate::rejection::{Faulty as _, Undone};
 
@@ -107,7 +107,7 @@ impl Notes for Grown {
 pub struct Meter {
     quota: Quota,
     second: u64,
-    spare: Spent,
+    spare: Tally,
     used: BTreeMap<Tenant, Usage>,
 }
 
@@ -120,18 +120,14 @@ impl Meter {
     /// When `kv` cannot be read, or holds something else in the place of
     /// what was used.
     pub fn new(kv: &FieldedState, second: u64, quota: Quota) -> Result<Self, Undone<Disallowed>> {
-        let held = kv.get(SPARE_USED).faulty()?.map(|bytes| {
-            let mut reader = Reader::new(&bytes);
-            Spent::decode(&mut reader).and_then(|spent| reader.finish().map(|()| spent))
-        });
+        let held = kv.get(SPARE_USED).faulty()?;
         let spare = held
-            .transpose()
-            .map_err(|_| Disallowed::new("what was used of the spare is garbled"))?
-            .unwrap_or_default();
+            .map_or_else(|| Ok(Tally::default()), |bytes| Tally::from_bytes(&bytes))
+            .map_err(|_| Disallowed::new("what was used of the spare is garbled"))?;
         Ok(Self {
             quota,
             second,
-            spare: spare.at(second),
+            spare: spare.at(second, quota.past),
             used: BTreeMap::new(),
         })
     }
@@ -165,12 +161,13 @@ impl Meter {
         let units = units(bytes);
         let own = units.min(usage.spent(self.second).left(self.quota.each));
         let past = units.saturating_sub(own);
-        if past > self.spare.left(self.quota.past) {
+        if past > self.spare.second().left(self.quota.past) {
             let why = format_args!("{tenant} used its share of the shard for now");
             return Err(Disallowed::spent(why).into());
         }
-        self.spare = self.spare.plus(past);
-        let after = usage.spending(self.second, (units, own));
+        let minute = self.spare.minute();
+        let after = usage.spending((self.second, own), (minute, past));
+        self.spare = self.spare.plus(past, (tenant, after.past(minute).units()));
         let _before = self.used.insert(tenant, after);
         Ok(())
     }
@@ -213,9 +210,11 @@ mod tests {
     };
     use proptest::prelude::*;
 
+    use super::super::strain::Strain;
     use super::super::{Stored, Tenancy};
     use super::{Grown, Meter, Quota, Residence, SPARE_USED, Tenant, UNIT_BYTES, units};
     use crate::rejection::Undone;
+    use crate::view::Time;
 
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
@@ -281,6 +280,28 @@ mod tests {
         assert_eq!((total(&kv, SHOP), total(&kv, GAME)), (5, 2), "used");
         assert_eq!(height(&mut kv, 2, &[(SHOP, 0); 6]), busy, "the next second");
         assert_eq!(total(&kv, SHOP), 10, "in all");
+    }
+
+    #[test]
+    fn the_shard_tells_what_was_used_past_the_shares_in_the_last_minute() {
+        let mut kv = shard();
+        let last = |held: &FieldedState, second: u64| {
+            let held = held.get(Strain::KEY).unwrap();
+            let read = Strain::read(held.as_deref(), Time::new(second * 1_000_000_000));
+            read.map(|(minute, strain, allowed)| (minute, strain.units(), strain.most(), allowed))
+        };
+        assert_eq!(last(&kv, 59), None, "no whole minute yet");
+        assert_eq!(last(&kv, 60), Some((0, 0, None, 0)), "nothing used");
+        // Two of each second are of its share.
+        let writes = [(60, SHOP, 5), (61, SHOP, 5), (119, GAME, 3)];
+        for (second, tenant, count) in writes {
+            let taken = height(&mut kv, second, &vec![(tenant, 0); count]);
+            assert_eq!(taken, vec![true; count]);
+        }
+        assert_eq!(last(&kv, 119), Some((0, 0, None, 180)));
+        let busy = Some((1, 7, Some((SHOP, 6)), 180));
+        assert_eq!([120, 179].map(|at| last(&kv, at)), [busy, busy]);
+        assert_eq!(last(&kv, 180), Some((2, 0, None, 180)));
     }
 
     #[test]
