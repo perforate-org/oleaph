@@ -1,4 +1,4 @@
-//! How typed keys and values lie in OleaphDB.
+//! How typed keys and values lie in Oleaph DB.
 //!
 //! A [`Map`] names the keys under one prefix and the types of their keys
 //! and values. Keys are encoded so that their byte order is their order

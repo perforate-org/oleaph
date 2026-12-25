@@ -1,4 +1,4 @@
-//! Typed data structures over OleaphDB.
+//! Typed data structures over Oleaph DB.
 //!
 //! A [`Map`] names a part of a namespace and the types of its keys and
 //! values: `Map<UserId, Profile>` in place of bytes under a prefix. [`Db`]

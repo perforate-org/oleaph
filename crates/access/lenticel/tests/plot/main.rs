@@ -22,7 +22,7 @@ use lenticel_core::{
     TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp,
 };
 use oleaph_client::{Call, Reply, Shards};
-use oleaph_lenticel::{OleaphBoard, OleaphLease, OleaphPlot, WorkerName};
+use oleaph_lenticel::{DaemonName, OleaphBoard, OleaphLease, OleaphPlot};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -197,20 +197,20 @@ impl Cluster {
         let _before = self.shard.now.fetch_add(millis, Ordering::Relaxed);
     }
 
-    fn plot(&self, worker: &str) -> OleaphPlot<OneShard> {
+    fn plot(&self, daemon: &str) -> OleaphPlot<OneShard> {
         OleaphPlot::new(
             Arc::clone(&self.shard),
             NamespaceId::DEFAULT,
-            &worker.parse::<WorkerName>().unwrap(),
+            &daemon.parse::<DaemonName>().unwrap(),
             self.runtime.handle().clone(),
         )
     }
 
-    fn lease(&self, worker: &str) -> OleaphLease<OneShard> {
+    fn lease(&self, daemon: &str) -> OleaphLease<OneShard> {
         OleaphLease::new(
             Arc::clone(&self.shard),
             NamespaceId::DEFAULT,
-            &worker.parse::<WorkerName>().unwrap(),
+            &daemon.parse::<DaemonName>().unwrap(),
             self.runtime.handle().clone(),
         )
     }
@@ -395,7 +395,7 @@ fn what_the_program_stores_expires_as_it_asked() {
 }
 
 #[test]
-fn workers_do_not_see_each_other() {
+fn daemons_do_not_see_each_other() {
     let cluster = Cluster::new();
     let (mut one, mut other) = (cluster.plot("one"), cluster.plot("other"));
     let g = one.claim().unwrap().generation();
@@ -425,10 +425,10 @@ fn a_plot_of_another_version_is_not_claimed() {
 #[test]
 fn a_board_passes_events_to_the_owner() {
     let cluster = Cluster::new();
-    let worker = "bot".parse::<WorkerName>().unwrap();
+    let daemon = "bot".parse::<DaemonName>().unwrap();
     let runtime = cluster.runtime.handle().clone();
     let shard = Arc::clone(&cluster.shard);
-    let mut board = OleaphBoard::new(shard, NamespaceId::DEFAULT, &worker, runtime);
+    let mut board = OleaphBoard::new(shard, NamespaceId::DEFAULT, &daemon, runtime);
     passes_on_offers(&mut board, |_, arrival| {
         claim_and_keep(&mut cluster.plot("bot"), arrival);
     });
@@ -491,7 +491,7 @@ fn only_the_holder_of_the_lease_claims() {
 }
 
 #[test]
-fn a_lease_is_apart_from_the_plot_and_from_other_workers() {
+fn a_lease_is_apart_from_the_plot_and_from_other_daemons() {
     let cluster = Cluster::new();
     let holder = Holder::random();
     let held = cluster.lease("bot").hold(holder, TERM);

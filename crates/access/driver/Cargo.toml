@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-driver"
-description = "What OleaphDB's clients for other languages share: the Rust client, asked in bytes and answered in bytes"
+description = "What Oleaph DB's clients for other languages share: the Rust client, asked in bytes and answered in bytes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

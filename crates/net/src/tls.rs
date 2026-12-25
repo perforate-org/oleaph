@@ -14,7 +14,7 @@
 //! The key exchange is post-quantum: X25519MLKEM768, which combines X25519
 //! with ML-KEM-768 (FIPS 203) so that the traffic stays secret unless both
 //! are broken. A replica offers and accepts nothing else, since every peer
-//! is an OleaphDB replica: no one can push a handshake down to a classical
+//! is an Oleaph DB replica: no one can push a handshake down to a classical
 //! exchange, and traffic recorded today cannot be read once a quantum
 //! computer breaks X25519.
 
