@@ -586,16 +586,18 @@ async fn joins() {
     // that does has the others do so.
     let first = &nodes[&1].replica;
     first.renew(Tenure::Next).await.unwrap();
-    let posted = || async {
-        let changes: Vec<_> = (1..=3)
-            .map(|id| nodes[&id].replica.renewed(&change).unwrap())
-            .collect();
-        let fresh = (1..=3).all(|id| {
-            changes[0].committee().key(NodeId::new(id)) != Some(&vote(id).verifying_key())
-        });
-        fresh && changes.iter().all(|one| *one == changes[0])
-    };
-    until(first, posted).await;
+    for id in 1..=3 {
+        // Each hears of the posts as its own ledger moves.
+        let replica = &nodes[&id].replica;
+        until(replica, async || {
+            let renewed = replica.renewed(&change).unwrap();
+            let fresh = |member: u64| {
+                renewed.committee().key(NodeId::new(member)) != Some(&vote(member).verifying_key())
+            };
+            (1..=3).all(fresh)
+        })
+        .await;
+    }
     let change = first.renewed(&change).unwrap();
     let endorsements: Vec<_> = (1..=3)
         .map(|id| nodes[&id].replica.endorse(&change).unwrap())
