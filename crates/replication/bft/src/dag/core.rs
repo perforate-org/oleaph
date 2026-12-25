@@ -575,6 +575,15 @@ impl Step {
     }
 }
 
+/// What a member knows of a block it takes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// What it says of itself: that is to be checked.
+    Told,
+    /// That it is sound: the member checked it before it kept it.
+    Kept,
+}
+
 /// Whether a member need wait no more for a round's leaders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Led {
@@ -809,6 +818,11 @@ impl Core {
 
     /// Takes `block` in again, which it kept: as one that came, or its
     /// own last as it is, if that is of a round it keeps no blocks of.
+    ///
+    /// It keeps none but those it took in or made, and its journal knows a
+    /// record that is not as it was written: none is checked again. A
+    /// member checks some 5,000 signatures a second, and one that starts
+    /// again has as many blocks as the committee made in minutes.
     fn retake(&mut self, block: Block, step: &mut Step) {
         let header = block.rules();
         let own = header.author() == self.config.node && !self.dag.keeps(header.round());
@@ -817,7 +831,7 @@ impl Core {
             self.dag.hold(id, header.clone());
             self.keep(id, block, &header);
         } else {
-            let _unfit = self.take(block, step);
+            let _unfit = self.receive(block, step, Known::Kept);
         }
     }
 
@@ -1035,6 +1049,13 @@ impl Core {
         self.first.last().clone()
     }
 
+    /// The first round it keeps blocks of: it takes none of an earlier one
+    /// in.
+    #[must_use]
+    pub const fn first_kept(&self) -> Round {
+        self.dag.first_kept()
+    }
+
     /// The members that seem to have stopped: those whose last block it took
     /// in is 8 rounds (`SILENT`) or more before the last of all.
     #[must_use]
@@ -1128,9 +1149,15 @@ impl Core {
         Some(Certificate::of(applied, blocks))
     }
 
-    /// Takes `block` in, or keeps it until it holds what the block waits
-    /// for, and then the blocks that waited for it.
+    /// Takes `block`, which another member sent or this one made, in
+    /// ([`Core::receive`]).
     fn take(&mut self, block: Block, step: &mut Step) -> Result<(), Unfit> {
+        self.receive(block, step, Known::Told)
+    }
+
+    /// Takes `block`, `known` as it is, in, or keeps it until it holds what
+    /// the block waits for, and then the blocks that waited for it.
+    fn receive(&mut self, block: Block, step: &mut Step, known: Known) -> Result<(), Unfit> {
         let epoch = block.header().epoch();
         if epoch != self.config.epoch {
             return Err(Unfit::OtherEpoch(epoch));
@@ -1143,10 +1170,13 @@ impl Core {
         // One that waits was found sound when it first came: it is not
         // checked again, only asked what it still waits for.
         if !self.waiting.contains(id) {
-            let (sound, header) = block.verify(
-                self.config.vouchers.committee(),
-                self.config.vouchers.domain(),
-            )?;
+            let (sound, header) = match known {
+                Known::Kept => (id, block.rules()),
+                Known::Told => block.verify(
+                    self.config.vouchers.committee(),
+                    self.config.vouchers.domain(),
+                )?,
+            };
             self.waiting.insert(sound, block, header);
         }
         let fit = self.settle(id, step);

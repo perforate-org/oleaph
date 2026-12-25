@@ -38,7 +38,7 @@ fn block_of(core: &Core, seat: usize, round: Round) -> Option<&Block> {
 
 impl Reach {
     fn tells(&mut self, core: &Core, peer: NodeId, held: &Held) -> Option<Message> {
-        let reply = self.told(core, peer, held);
+        let reply = self.told(core, peer, (Round::FIRST, held));
         whole(core, reply)
     }
 
@@ -139,7 +139,7 @@ impl Table {
             Message::Want(_)
             | Message::Round(..)
             | Message::All(_)
-            | Message::Holds(_)
+            | Message::Holds(..)
             | Message::Need(_)
             | Message::State(..)
             | Message::Part(..)
@@ -436,7 +436,7 @@ fn a_message_reads_as_it_was_written() {
         Message::Round(node(2), Round::new(u64::MAX)),
         Message::holds(&table.cores[0]),
         Message::All(Round::new(7)),
-        Message::Holds(BTreeMap::new()),
+        Message::Holds(Round::new(u64::MAX), BTreeMap::new()),
         Message::Parcel(load(1)),
         Message::Parcel(Parcel::new(&vec![9; Parcel::LIMIT]).unwrap()),
         Message::Need(load(1).named()),
@@ -555,6 +555,7 @@ fn a_member_asks_the_author_for_the_parcel_a_block_names() {
 fn holding(authors: impl IntoIterator<Item = u64>) -> Vec<u8> {
     let authors: Vec<u64> = authors.into_iter().collect();
     let mut bytes = vec![3];
+    bytes.extend(7_u64.to_le_bytes());
     bytes.extend(u32::try_from(authors.len()).unwrap().to_le_bytes());
     for author in authors {
         bytes.extend(author.to_le_bytes());
@@ -566,9 +567,10 @@ fn holding(authors: impl IntoIterator<Item = u64>) -> Vec<u8> {
 #[test]
 fn how_far_blocks_are_held_names_each_author_once_in_order() {
     let most = u64::try_from(AUTHORS).unwrap();
-    let Ok(Message::Holds(full)) = Message::decode(&holding(1..=most)) else {
+    let Ok(Message::Holds(first, full)) = Message::decode(&holding(1..=most)) else {
         panic!("as many authors as may be");
     };
+    assert_eq!(first, Round::new(7), "the first round kept");
     assert_eq!(full.len(), AUTHORS);
     assert_eq!(full.get(&node(0)), Some(&Round::new(1)));
     assert!(Message::decode(&holding(1..=most + 1)).is_err());
@@ -588,7 +590,8 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
     assert_eq!(held.get(&node(0)), Some(&table.cores[0].round()));
     assert_eq!(held.get(&node(3)), None);
     assert_eq!(held.len(), 3);
-    assert_eq!(Message::holds(&table.cores[0]), Message::Holds(held));
+    let first = table.cores[0].first_kept();
+    assert_eq!(Message::holds(&table.cores[0]), Message::Holds(first, held));
     let after: Vec<u64> = table.cores[0]
         .since(Round::new(3))
         .map(|(_, block)| block.header().round().get())
@@ -626,7 +629,7 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
     table.take(0, 3, sent, &[3]);
     let now = table.cores[3].holds();
     assert_eq!(now.get(&node(0)), Some(&own));
-    let said = Message::Holds(now);
+    let said = Message::Holds(Round::FIRST, now);
     assert_eq!(reach.replies(&table.cores[0], node(3), &said), None);
     // What it asks for by round it is sent whatever it was shown.
     let asked = Message::Round(node(0), own);
@@ -648,6 +651,42 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
             .all(|block| block.header().author() == node(1))
     );
     assert_eq!(rounds(&rest).first(), Some(&3));
+}
+
+#[test]
+fn one_back_is_sent_what_it_lacks_though_another_stopped_long_ago() {
+    // The fourth stops after more rounds than a burst has blocks, and the
+    // others go on.
+    let mut table = Table::new();
+    let stopped = u64::try_from(BURST).unwrap() + 6;
+    table.run(&[0, 1, 2, 3], stopped);
+    table.run(&[0, 1, 2], stopped + 30);
+    let core = &table.cores[0];
+    // The third started again since. It keeps no block of the rounds in
+    // which the fourth made any, and lacks the others' last.
+    let first = core.round().before().and_then(Round::before).unwrap();
+    let mut held = core.holds();
+    let _stopped = held.remove(&node(3));
+    let _behind = held.insert(node(0), first);
+    let said = Message::Holds(first, held.clone());
+    let mut reach = Reach::default();
+    assert_eq!(reach.replies(core, node(2), &said), None);
+    let sent = reach.replies(core, node(2), &said).expect("what it lacks");
+    assert_eq!(authors(&sent), BTreeSet::from([node(0)]));
+    let after = first.get();
+    assert_eq!(rounds(&sent), [after + 1, after + 2]);
+    // Nor is it sent more of what it says it holds than before.
+    let stale = held.insert(node(3), Round::new(1));
+    assert_eq!(stale, None);
+    let again = reach.replies(core, node(2), &Message::Holds(first, held));
+    assert_eq!(again, Some(sent), "nor any the fourth made before that");
+    // With its next block the first shows it none of those either.
+    let mut fresh = Reach::default();
+    let none = Message::Holds(first, Held::new());
+    assert_eq!(fresh.replies(core, node(2), &none), None);
+    let last = block_of(core, 0, core.round()).unwrap().header().id();
+    let shown = fresh.shows(core, node(2), last).expect("its own");
+    assert_eq!(rounds(&shown), [after, after + 1, after + 2]);
 }
 
 #[test]
@@ -808,7 +847,7 @@ proptest! {
             Message::Want(names.into_iter().map(BlockId::new).collect()),
             Message::Round(NodeId::new(author), Round::new(round)),
             Message::All(Round::new(round)),
-            Message::Holds(held),
+            Message::Holds(Round::new(round), held),
             Message::Need(Carried::new(author.to_le_bytes()[0].into(), Digest::new([round.to_le_bytes()[0]; 32]))),
         ] {
             let mut bytes = Vec::new();
