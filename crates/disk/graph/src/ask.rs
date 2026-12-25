@@ -6,6 +6,7 @@ use lara_graph::NodeLabel;
 use crate::found::Found;
 use crate::id::{Ends, GlobalVertexId};
 use crate::read::{GraphRead, Neighbors};
+use crate::removal::MOST_EDGES;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// A read whose caller knows what it finds.
@@ -170,6 +171,12 @@ impl Incident {
     #[must_use]
     pub const fn new(vertex: GlobalVertexId, most: u32) -> Self {
         Self(vertex, most)
+    }
+
+    /// Those that go with `vertex` when it is removed, and one more than may.
+    #[must_use]
+    pub const fn removing(vertex: GlobalVertexId) -> Self {
+        Self::new(vertex, MOST_EDGES.saturating_add(1))
     }
 }
 

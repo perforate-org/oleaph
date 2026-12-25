@@ -8,7 +8,7 @@
 )]
 
 use oleaph_client::Direct;
-use oleaph_data::{Beside, PropertyId, Record, Value as _};
+use oleaph_data::{Beside, NodeId, PropertyId, Record, Value as _};
 use oleaph_query::{Catalogs, Error, Name, Named, Unnamed};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{Db, EdgeLabel, NodeLabel};
@@ -73,7 +73,11 @@ async fn by_name_and_by_number(cluster: &Cluster, catalogs: Catalogs<'_, Cluster
     let graph = Db::new(cluster).graph(HERE);
     let catalog = catalogs.read(HERE).await.unwrap();
     let person: NodeLabel = catalog.node_label(&name("Person")).unwrap();
-    let alice = graph.add_node_with_labels(&[person]).await.unwrap();
+    let direct = Direct::new(cluster);
+    let added = direct.add_vertex(HERE, &[person], &[]).await;
+    let added = added.unwrap().unwrap();
+    let index = u32::try_from(added.to_bits() & u64::from(u32::MAX)).unwrap();
+    let alice = NodeId::new(added.vgp().get(), index);
     let bob = graph.add_node().await.unwrap();
     graph.add_edge(alice, bob, FOLLOWS).await.unwrap();
     assert_eq!(graph.node_labels(alice).await.unwrap(), [person], "kept");
@@ -81,7 +85,6 @@ async fn by_name_and_by_number(cluster: &Cluster, catalogs: Catalogs<'_, Cluster
     let age = catalog.property(&name("age")).unwrap();
     let key = Beside::records().key(alice);
     let record = Record::of([(age, vec![31])]).unwrap();
-    let direct = Direct::new(cluster);
     let batch = WriteBatch::new().put(key.clone(), record.to_bytes());
     direct.store(HERE, batch).await.unwrap();
     let held = direct.get(HERE, &key).await.unwrap().unwrap();

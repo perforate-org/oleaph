@@ -214,7 +214,7 @@ fn a_state_is_named_alike_whether_each_height_before_it_was_or_none() {
     assert_eq!(last.attested(), each.attested());
     assert_eq!(last.attested(), last.afresh());
     // It proves reads of the height it named, and of none it passed.
-    let claim = Claim::Keys(Span::FULL);
+    let claim = Claim::Keys(Span::FULL.into());
     for height in 1..=4 {
         let height = Height::new(height);
         let proved = each.prove_back(height, &claim).unwrap();

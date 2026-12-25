@@ -129,6 +129,22 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.deepEqual(await graph.neighbors(carol), []);
   });
 
+  test(`${kind}: a node with too many edges to go at once goes too`, async () => {
+    const graph = here().graph;
+    const [hub] = (await people(graph, 1)) as [NodeId];
+    const many = Array.from({ length: 5500 }, (_, nth) => nth);
+    const crowd =
+      "MATCH (hub) WHERE ELEMENT_ID(hub) = $hub FOR nth IN $many INSERT (hub)<-[:LIKES]-(:Fan)";
+    for (let more = 0; more < 3; more += 1) {
+      await here().gql(crowd, { hub, many });
+    }
+    assert.equal(await graph.degree(hub, { direction: "in" }), 16_500);
+    assert.equal(await graph.removeNode(hub), true);
+    assert.equal(await graph.removeNode(hub), false);
+    const left = "MATCH (:Fan)-[e]->() RETURN COUNT(*) AS likes";
+    assert.deepEqual((await here().gql(left)).rows, [{ likes: 0n }]);
+  });
+
   test(`${kind}: a snapshot sees one moment`, async () => {
     const graph = here().graph;
     const [a, b, c, d] = (await people(graph, 4)) as [NodeId, NodeId, NodeId, NodeId];

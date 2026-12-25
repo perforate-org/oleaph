@@ -67,6 +67,15 @@ fn it_counts_the_vertices_and_edges_it_says_something_of() {
 }
 
 #[test]
+fn a_vertex_removed_alone_is_as_a_query_removes_it() {
+    let changes = wrote(&mut linked(), "MATCH (n:Admin) DETACH DELETE n");
+    let [vertex] = changes.removed[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(Outline::removing(vertex), Outline::of(&changes));
+}
+
+#[test]
 fn only_all_of_its_bytes_decode() {
     for (text, _) in EDITS {
         let outline = Outline::of(&wrote(&mut linked(), text));

@@ -15,6 +15,7 @@ lara-graph.workspace = true
 oleaph-client.workspace = true
 oleaph-data.workspace = true
 oleaph-graph.workspace = true
+oleaph-query.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 thiserror.workspace = true

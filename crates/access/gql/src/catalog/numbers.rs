@@ -5,14 +5,14 @@ use std::ops::RangeInclusive;
 
 use lara_graph::EdgeLabel;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_graph::FIRST_NAMED;
 
 use super::Unnamed;
 use super::name::Name;
 
-/// The numbers names are given in turn. Those below are for the programs
-/// that number their labels and properties themselves, as the constants of
-/// a typed graph do; the last is the graph's own.
-const GIVEN: RangeInclusive<u16> = 1 << 15..=u16::MAX - 1;
+/// The numbers names are given in turn, after those that programs choose; the
+/// last is the graph's own.
+const GIVEN: RangeInclusive<u16> = FIRST_NAMED..=u16::MAX - 1;
 
 /// What names are of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::{NodeId, NodeLabel};
 
+use crate::ask::{Ask as _, Incident};
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
 use crate::change::own::What;
@@ -344,7 +345,7 @@ impl Apart {
             return Ok(Err(missing(vertex)));
         }
         // Those before the call: the shards look at no others.
-        let read = GraphRead::removing(vertex);
+        let read = Incident::removing(vertex).read();
         let before = match self.before(gathered, &read)? {
             Ok(Found::Incident(edges)) => edges,
             Ok(_) => return Ok(Err(missing(vertex))),

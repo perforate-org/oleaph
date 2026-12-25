@@ -185,7 +185,7 @@ swift!(ml_dsa::MlDsa87, Key87, ml_dsa_87, MLDSA87SigningKey);
 /// An ML-DSA secret key of parameter set `P`, ML-DSA-65 unless named,
 /// alone or as a composite's half. It does not hold its public key:
 /// whoever holds the secret keeps that, so that a composite does not hold
-/// the 30 KiB expanded key twice.
+/// the 36 KiB expanded key twice.
 ///
 /// It signs with either of two implementations, the one that checks
 /// signatures ([`LatticePublic`]), which is faster, or the other, each with
@@ -263,7 +263,7 @@ impl<P: Swift> Eq for LatticeSecret<P> {}
 
 /// An ML-DSA public key of parameter set `P`, ML-DSA-65 unless named, as
 /// FIPS 204 encodes it. Checking a signature takes its expanded matrix,
-/// about 30 KiB for ML-DSA-65, which takes longer to make than a signature
+/// about 36 KiB for ML-DSA-65, which takes longer to make than a signature
 /// to check: [`Recent`] keeps those lately used, so that a key that is only
 /// passed on, or whose signature was checked before, does without.
 #[derive(Clone)]

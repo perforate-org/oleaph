@@ -70,7 +70,7 @@ struct Node {
     replicas: Replicas,
     /// Where it hears of the shards its replica's splits make.
     born: mpsc::UnboundedReceiver<Birth>,
-    _server: Server,
+    server: Server,
     _store: Store,
 }
 
@@ -209,7 +209,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         replica,
         replicas,
         born,
-        _server: server,
+        server,
         _store: store,
     }
 }
@@ -393,6 +393,37 @@ async fn signed() {
 
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
     assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
+}
+
+/// A client inside a node asks it to run an app beside whatever else the
+/// client does, such as asking another node the same, and for the rest at
+/// once. On one thread nothing else runs until the asking waits.
+#[tokio::test]
+async fn a_call_of_an_app_keeps_no_one_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
+    let id = NodeId::new(1);
+    let near = nodes[&1].server.near(id);
+    let peer = Peer::new(
+        LOOPBACK.parse().unwrap(),
+        secret(1).public_key(KeyPurpose::Transport),
+    );
+    let query = Call::Query(Box::new(signed_query("bank")));
+    for (call, waits) in [(query, true), (Call::Procedures, false)] {
+        let request = Request::Shard(SHARD, call);
+        let mut asking = std::pin::pin!(near.reach(id, &peer, &request));
+        let at_once = tokio::select! {
+            biased;
+            reply = &mut asking => Some(reply.unwrap()),
+            () = std::future::ready(()) => None,
+        };
+        assert_eq!(at_once.is_none(), waits, "{at_once:?}");
+        if waits {
+            let told = asking.await.unwrap();
+            let unproven = matches!(&told, Reply::Failed(why) if why.contains("another call"));
+            assert!(unproven, "{told:?}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -586,16 +617,18 @@ async fn joins() {
     // that does has the others do so.
     let first = &nodes[&1].replica;
     first.renew(Tenure::Next).await.unwrap();
-    let posted = || async {
-        let changes: Vec<_> = (1..=3)
-            .map(|id| nodes[&id].replica.renewed(&change).unwrap())
-            .collect();
-        let fresh = (1..=3).all(|id| {
-            changes[0].committee().key(NodeId::new(id)) != Some(&vote(id).verifying_key())
-        });
-        fresh && changes.iter().all(|one| *one == changes[0])
-    };
-    until(first, posted).await;
+    for id in 1..=3 {
+        // Each hears of the posts as its own ledger moves.
+        let replica = &nodes[&id].replica;
+        until(replica, async || {
+            let renewed = replica.renewed(&change).unwrap();
+            let fresh = |member: u64| {
+                renewed.committee().key(NodeId::new(member)) != Some(&vote(member).verifying_key())
+            };
+            (1..=3).all(fresh)
+        })
+        .await;
+    }
     let change = first.renewed(&change).unwrap();
     let endorsements: Vec<_> = (1..=3)
         .map(|id| nodes[&id].replica.endorse(&change).unwrap())
@@ -629,8 +662,8 @@ async fn splits() {
     put(&client, &nodes, 1, "z").await;
     everywhere(&nodes, "z").await;
     let first = &nodes[&1].replica;
-    until(first, async || first.listed(&[Span::FULL]).is_some()).await;
-    let listed = first.listed(&[Span::FULL]).unwrap();
+    until(first, async || first.listed(&[Span::FULL.into()]).is_some()).await;
+    let listed = first.listed(&[Span::FULL.into()]).unwrap();
     let version = nodes[&1].replica.list(&listed).await.unwrap();
     assert_eq!(version, 1, "one key");
     for (id, node) in &mut nodes {

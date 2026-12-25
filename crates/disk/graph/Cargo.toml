@@ -20,9 +20,14 @@ thiserror.workspace = true
 vstd = { workspace = true, optional = true }
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "neighbors"
+harness = false
 
 [features]
 default = ["replica"]

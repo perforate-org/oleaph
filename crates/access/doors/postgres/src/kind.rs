@@ -131,15 +131,18 @@ fn wider(one: Scalar, other: Scalar) -> Scalar {
     if one == other {
         one
     } else if is_number(one) && is_number(other) {
-        // An object has a number that no shorter integer has room for.
-        let widths = [Scalar::Int2, Scalar::Int4, Scalar::Object, Scalar::Int8];
-        let width = |scalar| widths.iter().position(|width| *width == scalar);
-        match (width(one), width(other)) {
-            (Some(_), Some(_)) if [one, other].contains(&Scalar::Object) => Scalar::Int8,
-            (Some(first), Some(second)) if first > second => one,
-            (Some(_), Some(_)) => other,
-            _ if one == Scalar::Numeric || other == Scalar::Numeric => Scalar::Numeric,
-            _ => Scalar::Float8,
+        let both = [one, other];
+        let whole = [Scalar::Int8, Scalar::Int4, Scalar::Int2, Scalar::Object];
+        if both.contains(&Scalar::Numeric) {
+            Scalar::Numeric
+        } else if !both.iter().all(|one| whole.contains(one)) {
+            Scalar::Float8
+        } else if both.contains(&Scalar::Object) {
+            // It has a number that no shorter integer has room for.
+            Scalar::Int8
+        } else {
+            let widest = whole.into_iter().find(|scalar| both.contains(scalar));
+            widest.unwrap_or(one)
         }
     } else {
         Scalar::Text

@@ -134,7 +134,9 @@ interface graph {
     mistyped,
     /// The value is of a width that no property, or no edge, keeps.
     unkept,
-    /// The label or the property is kept for the database.
+    /// The label or the property is kept for the database: a program numbers
+    /// its own below 32768, and those from there on go by names, which GQL
+    /// changes.
     reserved,
     /// The nodes have more edges than one operation reads, 65536, or removes,
     /// 16384.
@@ -149,7 +151,8 @@ interface graph {
   /// `neighbors`, the nodes its edges will lead to or from: the node. It
   /// adds no edge.
   add-node: func(labels: list<u16>, neighbors: list<node>) -> result<node, refusal>;
-  /// Removes `node` with its labels, its properties and every edge at it.
+  /// Removes `node` with its labels, its properties and every edge at it, and
+  /// what GQL keeps of them.
   remove-node: func(node: node) -> result<_, refusal>;
   /// Adds an edge from `a` to `b`, which carries `value` if any, alongside
   /// any there is already.

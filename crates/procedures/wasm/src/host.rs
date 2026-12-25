@@ -1,9 +1,11 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
+mod edit;
 mod engine;
 mod graph;
 mod objects;
+mod reach;
 mod serve;
 
 use oleaph_storage::{Caller, Deadline, Order};

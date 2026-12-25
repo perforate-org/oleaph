@@ -46,7 +46,7 @@ impl Link {
     pub(crate) fn new(endpoint: Endpoint, client: Client<Quic, Wall>) -> Self {
         let joined = Joined {
             client: Arc::new(client),
-            known: Arc::default(),
+            known: Arc::new(Known::nothing()),
             _endpoint: endpoint,
         };
         Self {

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{
-    Claim, Epoch, IngressId, Ledger, Listed as Proofs, Onward, Order, Presence, Setting, Shared,
-    SignedIngress, Tenant, Terms, Time as Moment,
+    Claim, Epoch, IngressId, Ledger, Listed as Proofs, Onward, Order, Presence, Residence, Setting,
+    Shared, SignedIngress, Tenant, Terms, Time as Moment,
 };
 use oleaph_codec::Order as Way;
 use oleaph_consensus::{NodeId, Peer};
@@ -21,10 +21,10 @@ use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Ask, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Deadline, KvState, Limit, Span, Version, Window, WriteBatch};
+use oleaph_storage::{Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch};
 use parking_lot::Mutex;
 
-use super::{Home, Lodges, Lodging, MOST_STEPS, Unopened};
+use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
@@ -34,12 +34,18 @@ use crate::{Client, Coordinator, Direct, Error, Shards as _, Time, Transacted, U
 const DIRECTORY: ShardId = ShardId::new(90);
 const EAST: ShardId = ShardId::new(91);
 
-/// A directory and a shard it places namespaces on, whose members are nodes
-/// 1 to 4 each.
+/// Another that shares.
+const WEST: ShardId = ShardId::new(92);
+
+/// The key of the directory's steward.
+const STEWARD: u8 = 98;
+
+/// A directory and the shards it places namespaces on, whose members are
+/// nodes 1 to 4 each.
 #[derive(Debug)]
 struct Town {
     ledgers: Mutex<BTreeMap<ShardId, Ledger>>,
-    /// How many calls on the shard are lost before one reaches it.
+    /// How many calls on the eastern shard are lost before one reaches it.
     lost: AtomicU32,
 }
 
@@ -49,22 +55,25 @@ struct Roads(Arc<Town>);
 
 impl Town {
     fn new() -> Arc<Self> {
-        let rules = Tenants::new([principal(&key(98))]);
-        let directory = ledger(DIRECTORY, EAST).ruled(Arc::new(rules));
-        let east = ledger(EAST, DIRECTORY).ruled(Arc::new(Shared::new(DIRECTORY)));
+        let rules = Tenants::new([principal(&key(STEWARD))]);
+        let directory = ledger(DIRECTORY, [EAST, WEST]).ruled(Arc::new(rules));
+        let sharing = || Arc::new(Shared::new(DIRECTORY));
+        let east = ledger(EAST, [DIRECTORY, WEST]).ruled(sharing());
+        let west = ledger(WEST, [DIRECTORY, EAST]).ruled(sharing());
+        let ledgers = [(DIRECTORY, directory), (EAST, east), (WEST, west)];
         let town = Self {
-            ledgers: Mutex::new(BTreeMap::from([(DIRECTORY, directory), (EAST, east)])),
+            ledgers: Mutex::new(BTreeMap::from(ledgers)),
             lost: AtomicU32::new(0),
         };
         let share = Ask::Share(EAST).to_bytes().unwrap();
         let ingress = oleaph_bft::Ingress::new(
             ATTESTED.after(Duration::from_secs(60)),
             oleaph_bft::Nonce::new([7; 16]),
-            principal(&key(98)),
+            principal(&key(STEWARD)),
             share,
         );
         let at = Shard::whole(NamespaceId::DEFAULT, DIRECTORY);
-        let signed = SignedIngress::sign(&key(98), &at, ingress);
+        let signed = SignedIngress::sign(&key(STEWARD), &at, ingress);
         let shared = town.settle(DIRECTORY, &Order::Command(signed).encode());
         assert!(
             matches!(&shared[..], [crate::Status::Applied(_)]),
@@ -97,12 +106,13 @@ impl Town {
             Call::Certified(call) => claim(call).map_or(Reply::Uncertified, |claim| {
                 Reply::Certified(encoded(&certified(ledger, &claim, ATTESTED)))
             }),
-            Call::Listed(spans) => {
+            Call::Listed(windows) => {
                 // Another shard acts on them: it takes a quorum's word.
-                let proof =
-                    |span: &Span| certified_by(3, ledger, &Claim::Keys(span.clone()), ATTESTED);
+                let proof = |window: &Window| {
+                    certified_by(3, ledger, &Claim::Keys(window.clone()), ATTESTED)
+                };
                 let mut bytes = Vec::new();
-                let proofs = Proofs::new(spans.iter().map(proof).collect()).unwrap();
+                let proofs = Proofs::new(windows.iter().map(proof).collect()).unwrap();
                 proofs.encode(&mut bytes).unwrap();
                 Reply::Listed(bytes)
             }
@@ -229,18 +239,17 @@ fn principal(key: &SigningKey) -> Principal {
     Principal::of(&key.verifying_key())
 }
 
-/// The ledger of `shard`, which believes the committee of `peer`.
-fn ledger(shard: ShardId, peer: ShardId) -> Ledger {
-    let terms = Terms::first().with(Setting::Prove).with(Setting::Peer(
-        peer,
-        NamespaceId::DEFAULT,
-        vouchers(),
-    ));
+/// The ledger of `shard`, which believes the committees of `peers`.
+fn ledger(shard: ShardId, peers: [ShardId; 2]) -> Ledger {
+    let first = Terms::first().with(Setting::Prove);
+    let terms = peers.into_iter().fold(first, |terms, peer| {
+        terms.with(Setting::Peer(peer, NamespaceId::DEFAULT, vouchers()))
+    });
     let whole = Shard::whole(NamespaceId::DEFAULT, shard);
     Ledger::new(ShardState::new(whole, KvState::default())).on(terms)
 }
 
-/// Where either shard stands.
+/// Where any of the shards stands.
 fn standing() -> Standing {
     let peers = (1..=4_u8).map(|id| {
         let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000);
@@ -250,7 +259,7 @@ fn standing() -> Standing {
     Standing::new(Epoch::FIRST, vouchers(), peers.collect())
 }
 
-/// A client of `town` that signs as `seed`'s key, given both charters.
+/// A client of `town` that signs as `seed`'s key, given each charter.
 fn client(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
     Client::new(
         Roads(Arc::clone(town)),
@@ -260,6 +269,7 @@ fn client(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
     )
     .listing(DIRECTORY, standing())
     .sharing(EAST, standing())
+    .sharing(WEST, standing())
     .signing(Signer::key(key(seed)))
 }
 
@@ -456,6 +466,250 @@ fn a_namespace_its_shard_did_not_open_yet_is_told_pending() {
         "gave up after {asked}"
     );
     assert!(ready(ann.open(&name("shop"))).is_ok(), "asked again");
+}
+
+/// Has `shard` take `command` on what proves that `from` holds `window`,
+/// as whoever carries it does: whether it changed anything.
+fn carried(
+    carrier: &Client<Roads, Noon>,
+    (from, window): (ShardId, Window),
+    (shard, command): (ShardId, Vec<u8>),
+) -> bool {
+    let vouchers = vouchers();
+    let members = vouchers.committee().members();
+    let listed = ready(carrier.listed(from, members, vec![window], |_| true)).unwrap();
+    let grounds = listed.into_grounds().unwrap();
+    let reply = ready(carrier.submit(shard, command, Some(&grounds))).unwrap();
+    super::committed(&reply).is_some()
+}
+
+/// Asks `ask` of the directory of `town`, as its steward.
+fn asked(town: &Arc<Town>, ask: &Ask) {
+    let bytes = ask.to_bytes().unwrap();
+    let reply = ready(client(town, STEWARD).submit(DIRECTORY, bytes, None)).unwrap();
+    assert!(super::committed(&reply).is_some(), "{ask:?}: {reply:?}");
+}
+
+/// Has each of the shards that share run the errands the directory asks.
+fn run_errands(town: &Arc<Town>) {
+    let carrier = client(town, STEWARD);
+    let lodging = Lodging::new(&carrier);
+    for shard in [EAST, WEST] {
+        while let Some(place) = ready(lodging.ran(shard, None)).unwrap()
+            && ready(lodging.bring(DIRECTORY, (shard, place))).is_some()
+        {}
+    }
+}
+
+/// Brings `to` all of `tenant` that `from` gave.
+fn land(town: &Arc<Town>, tenant: Tenant, [from, to]: [ShardId; 2]) {
+    let carrier = client(town, STEWARD);
+    let chunk = || {
+        let ledgers = town.ledgers.lock();
+        let kept = Residence::of(ledgers.get(&to).unwrap().kv(), tenant).unwrap();
+        drop(ledgers);
+        match kept {
+            Some(Residence::Awaited(awaited)) => awaited.chunk(tenant),
+            _ => None,
+        }
+    };
+    while let Some(chunk) = chunk() {
+        assert!(
+            carried(&carrier, (from, chunk), (to, tenant.landing())),
+            "it lands"
+        );
+    }
+}
+
+/// Has the directory learn what it waits for of `tenant`.
+fn learn(town: &Arc<Town>, tenant: Tenant) {
+    let ledgers = town.ledgers.lock();
+    let listed = Tenants::listed(ledgers.get(&DIRECTORY).unwrap().kv(), tenant);
+    drop(ledgers);
+    let (shard, awaited) = listed.unwrap().unwrap().awaits(tenant).unwrap();
+    let after = End::Before([&awaited[..], &[0]].concat());
+    let key = Span::new(awaited, after).unwrap().into();
+    let command = Ask::Learn(tenant).to_bytes().unwrap();
+    let carrier = client(town, STEWARD);
+    assert!(carried(&carrier, (shard, key), (DIRECTORY, command)));
+}
+
+const SHOP: Tenant = Tenant::new(1);
+
+#[test]
+fn a_client_follows_a_namespace_that_moves() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    assert_eq!(ready(bob.resolve(&name("shop"))), Ok(shop));
+
+    asked(&town, &Ask::Move(SHOP, WEST));
+    run_errands(&town);
+    let apple = Some(b"apple".to_vec());
+    assert_eq!(get(&ann, shop, b"a"), apple, "the giver answers");
+    assert!(put(&ann, shop, "a", "pear").is_err(), "neither is written");
+    assert_eq!(ready(ann.open(&name("shop"))), Ok(shop), "still open");
+    let later = client(&town, 1);
+    let found = ready(later.resolve(&name("shop"))).unwrap();
+    assert_eq!(get(&later, found, b"a"), apple, "found as it moves");
+
+    land(&town, SHOP, [EAST, WEST]);
+    assert_eq!(get(&ann, shop, b"a"), apple, "until the directory knows");
+    learn(&town, SHOP);
+    put(&ann, shop, "a", "pear").unwrap();
+    let pear = Some(b"pear".to_vec());
+    assert_eq!(get(&ann, shop, b"a"), pear, "where it is now");
+    assert_eq!(get(&bob, shop, b"a"), pear, "who wrote nothing learns too");
+    let all = ready(Direct::new(&later).range(found, &Span::FULL)).unwrap();
+    assert_eq!(all, [(b"a".to_vec(), b"pear".to_vec())], "nor of a span");
+
+    // And once the giver holds nothing of it.
+    let late = client(&town, 2);
+    let _found = ready(late.resolve(&name("shop"))).unwrap();
+    run_errands(&town);
+    learn(&town, SHOP);
+    assert_eq!(get(&late, shop, b"a"), pear);
+    let stolen = put(&bob, shop, "a", "stolen");
+    assert!(matches!(stolen, Err(Error::Refused(_))), "{stolen:?}");
+}
+
+/// A client of `town` that signs as its directory's steward.
+fn steward(town: &Arc<Town>) -> Client<Roads, Noon> {
+    client(town, STEWARD)
+}
+
+#[test]
+fn a_steward_moves_a_namespace_at_once() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let [shop, stall] = ["shop", "stall"].map(|called| ready(ann.open(&name(called))).unwrap());
+    put(&ann, shop, "a", "apple").unwrap();
+    put(&ann, stall, "a", "axe").unwrap();
+
+    let steward = steward(&town);
+    assert_eq!(ready(steward.rehouse(&name("shop"), WEST)), Ok(()));
+    put(&ann, shop, "b", "pear").unwrap();
+    let west = town.ledgers.lock();
+    let held = Residence::tenancy(west[&WEST].kv(), SHOP).unwrap();
+    assert!(held.is_some(), "it is there");
+    drop(west);
+    assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()), "all of it");
+    assert_eq!(get(&ann, stall, b"a"), Some(b"axe".to_vec()), "another's");
+    assert_eq!(
+        ready(steward.rehouse(&name("shop"), WEST)),
+        Ok(()),
+        "there already"
+    );
+}
+
+#[test]
+fn a_namespace_that_goes_elsewhere_is_not_said_to_be_moved_here() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let moved = ready(steward(&town).rehouse(&name("shop"), EAST));
+    assert_eq!(moved, Err(Unopened::Refused));
+}
+
+#[test]
+fn a_namespace_found_where_it_was_is_routed_as_before() {
+    let mut homes = Homes::default();
+    let home = Home::new(SHOP, EAST);
+    let first = homes.house(&BTreeMap::new(), None, home).unwrap();
+    let known = first.namespace();
+    let maps = BTreeMap::from([(known, first.clone())]);
+    let again = homes.house(&maps, Some(known), home).unwrap();
+    assert!(again.iter().eq(first.iter()), "{again:?}");
+}
+
+#[test]
+fn whoever_moves_a_namespace_waits_until_the_directory_knows_from_anyone() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let ledgers = town.ledgers.lock();
+    let moving = Tenants::listed(ledgers[&DIRECTORY].kv(), SHOP).unwrap();
+    drop(ledgers);
+    let moving = moving.unwrap();
+    let steward = steward(&town);
+    let lodging = Lodging::new(&steward);
+    let learnt = || ready(lodging.learnt(DIRECTORY, (SHOP, &moving)));
+    assert_eq!(learnt(), Err(Unopened::Pending), "it is not there");
+    run_errands(&town);
+    land(&town, SHOP, [EAST, WEST]);
+    learn(&town, SHOP);
+    assert_eq!(learnt(), Ok(()), "another told it");
+}
+
+#[test]
+fn a_move_goes_on_where_it_stopped() {
+    for errands in [false, true] {
+        let town = Town::new();
+        asked(&town, &Ask::Share(WEST));
+        let ann = client(&town, 1);
+        let shop = ready(ann.open(&name("shop"))).unwrap();
+        put(&ann, shop, "a", "apple").unwrap();
+        asked(&town, &Ask::Move(SHOP, WEST));
+        if errands {
+            run_errands(&town);
+        }
+        let steward = steward(&town);
+        assert_eq!(ready(steward.rehouse(&name("shop"), WEST)), Ok(()));
+        put(&ann, shop, "a", "pear").unwrap();
+    }
+}
+
+#[test]
+fn only_a_steward_moves_a_namespace_and_only_where_some_share() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    let moved = |by: &Client<_, _>, called, to| ready(by.rehouse(&name(called), to));
+    assert_eq!(moved(&ann, "shop", WEST), Err(Unopened::Refused), "hers");
+    let steward = steward(&town);
+    assert_eq!(moved(&steward, "shop", WEST), Err(Unopened::Refused));
+    assert_eq!(moved(&steward, "game", EAST), Err(Unopened::Unnamed));
+    put(&ann, shop, "a", "apple").unwrap();
+}
+
+#[test]
+fn what_began_before_a_namespace_moved_does_not_commit_after() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "1").unwrap();
+    let mut begun = Coordinator::new(&ann).begin(shop);
+    assert_eq!(ready(begun.get(b"a")).unwrap(), Some(b"1".to_vec()));
+    ready(begun.put(b"a", "2")).unwrap();
+
+    asked(&town, &Ask::Move(SHOP, WEST));
+    run_errands(&town);
+    land(&town, SHOP, [EAST, WEST]);
+    learn(&town, SHOP);
+    put(&ann, shop, "a", "3").unwrap();
+    let ended = ready(begun.commit());
+    assert!(!matches!(ended, Transacted::Committed(_)), "{ended:?}");
+    assert_eq!(get(&ann, shop, b"a"), Some(b"3".to_vec()), "not undone");
+}
+
+#[test]
+fn a_client_does_not_take_an_erased_namespace_for_an_empty_one() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    ready(client(&town, 1).erase(&name("shop"))).unwrap();
+    run_errands(&town);
+    let read = ready(Direct::new(&ann).get(shop, b"a"));
+    assert!(matches!(read, Err(Error::Failed(_))), "{read:?}");
 }
 
 #[test]

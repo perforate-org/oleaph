@@ -13,7 +13,7 @@ use crate::Access;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::run_apart;
-use crate::command::install::Sizes;
+use crate::command::install::{AppName, Sizes};
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, Recipient};
 use crate::command::script::asked::{Asked, Published, Said};
@@ -729,6 +729,44 @@ fn a_procedure_declares_the_keys_under_its_prefixes() {
     let high = call(&[&[0xFF, 0xFF]]);
     assert!(high.declares(&[0xFF, 0xFF, 0]) && !high.declares(&[0xFF, 0xFE]));
     assert_eq!(call(&[]).home(), Vec::<u8>::new(), "the first shard's");
+}
+
+/// Up to three short names or prefixes, of few bytes: some begin others.
+fn near() -> impl Strategy<Value = Vec<Vec<u8>>> {
+    let byte = prop::sample::select(vec![0, b'/', b'a', 0xFF]);
+    prop::collection::vec(prop::collection::vec(byte, 0..3), 0..3)
+}
+
+proptest! {
+    /// A call may touch just the keys its spans hold, whatever it runs.
+    #[test]
+    fn a_call_declares_the_keys_of_its_spans(
+        (declared, shared, tails) in (near(), near(), near()),
+    ) {
+        let app: AppName = "a".parse().unwrap();
+        let other: AppName = "aa".parse().unwrap();
+        let calls = [
+            Call::new(component(), declared.clone(), Vec::new()),
+            Call::procedure(component(), b"p".to_vec(), declared.clone(), Vec::new()),
+            Call::app(app.clone(), b"p".to_vec(), declared.clone(), Vec::new())
+                .with_shared(shared.clone()),
+        ];
+        let named = declared.iter().map(|name| group::prefix(name));
+        let heads: Vec<_> = named
+            .chain([app.space(), other.space(), Vec::new()])
+            .chain(shared)
+            .collect();
+        let bodies = declared.iter().chain(&tails).chain([const { &Vec::new() }]);
+        for (head, body) in heads.iter().flat_map(|head| bodies.clone().map(move |body| (head, body))) {
+            let key = [head.as_slice(), body].concat();
+            for call in &calls {
+                let spanned = call
+                    .spans()
+                    .any(|span| span.holds(Included(&key), Included(&key)));
+                prop_assert_eq!(call.declares(&key), spanned, "{:?} of {:?}", key, call);
+            }
+        }
+    }
 }
 
 #[test]

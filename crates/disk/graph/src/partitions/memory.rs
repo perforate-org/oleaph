@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE};
+use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE, Prefetch, prefetch_in};
 
 /// The bytes of a page.
 pub const PAGE: usize = 4096;
@@ -232,6 +232,17 @@ impl Memory for SharedMemory {
         let (page, bounds) = Self::within(offset, len)?;
         self.pages.get(page)?.get(bounds)
     }
+
+    /// Waits for no more than where the page lies, which the pages' list
+    /// tells: that is small enough to stay near.
+    #[inline]
+    fn prefetch(&self, offset: u64) -> Prefetch {
+        // Past the end there is nothing to hint, but the memory still takes
+        // hints: lara-graph asks at 0, of an empty one too.
+        let page = usize::try_from(offset.div_euclid(PAGE_LEN)).ok();
+        let page = page.and_then(|page| self.pages.get(page));
+        prefetch_in(&**page.unwrap_or(&self.zeros), offset.rem_euclid(PAGE_LEN))
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +336,20 @@ mod tests {
             !memory.shares(&SharedMemory::default(), 0),
             "one holds page 0"
         );
+    }
+
+    #[test]
+    fn it_takes_hints_wherever_the_processor_does() {
+        let hints = prefetch_in(&[], 0);
+        let mut memory = SharedMemory::default();
+        assert_eq!(memory.prefetch(0), hints, "an empty one");
+        assert_eq!(memory.grow(1), Ok(0));
+        for offset in [0, PAGE_LEN + 5, PAGE_SIZE, u64::MAX] {
+            assert_eq!(memory.prefetch(offset), hints, "at {offset}");
+        }
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            assert_eq!(hints, Prefetch::Hinted);
+        }
     }
 
     #[test]

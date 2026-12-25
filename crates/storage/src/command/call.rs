@@ -82,8 +82,14 @@ struct Beyond {
     /// Who made it.
     caller: Caller,
     /// The request that proves who made it, for a shard that does not take
-    /// the word of the node that made the call of it.
-    proof: Option<Box<SignedRequest>>,
+    /// the word of the node that made the call of it. Shared, as copies of
+    /// a call are many and the keys and signatures in it are long.
+    proof: Option<Arc<SignedRequest>>,
+}
+
+/// Whether `key` starts with one of `prefixes`.
+fn begins(prefixes: &[Vec<u8>], key: &[u8]) -> bool {
+    prefixes.iter().any(|prefix| key.starts_with(prefix))
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -261,7 +267,7 @@ impl Call {
     #[must_use]
     pub fn proven(mut self, request: SignedRequest) -> Self {
         if matches!(self.target, Target::App(_)) {
-            self.beyond.get_or_insert_default().proof = Some(Box::new(request));
+            self.beyond.get_or_insert_default().proof = Some(Arc::new(request));
         }
         self
     }
@@ -584,11 +590,22 @@ impl Call {
         groups.filter_map(|(start, end)| Span::new(start, end))
     }
 
-    /// Whether `key` is one it may touch.
+    /// Whether `key` is one it may touch: whether one of [`Call::spans`]
+    /// holds it, which it tells without making them, as a call asks for
+    /// each key it touches.
     #[must_use]
     pub fn declares(&self, key: &[u8]) -> bool {
-        self.groups()
-            .any(|(start, end)| key >= start.as_slice() && end.is_after(key))
+        let own = match self.app_name() {
+            Some(app) => app
+                .within(key)
+                .is_some_and(|rest| self.keys.is_empty() || begins(&self.keys, rest)),
+            None if self.is_beside() => begins(&self.keys, key),
+            None => {
+                let mut names = self.keys.iter();
+                names.any(|name| key.starts_with(&group::prefix(name)))
+            }
+        };
+        own || begins(self.shared(), key)
     }
 
     /// Whether the keys from `start` to `end` lie within the keys of one
@@ -874,7 +891,7 @@ impl Call {
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
-                proof: SignedRequest::read(reader)?.map(Box::new),
+                proof: SignedRequest::read(reader)?.map(Arc::new),
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {

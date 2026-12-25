@@ -43,7 +43,7 @@ pub(super) fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static
         cluster.settle().await.unwrap();
         test(Box::leak(Box::new(Server {
             cluster,
-            known: Arc::default(),
+            known: Arc::new(Known::nothing()),
             running: Arc::default(),
         })))
         .await;

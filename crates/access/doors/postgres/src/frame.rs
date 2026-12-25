@@ -380,12 +380,13 @@ mod tests {
         assert_eq!(read(&told(b'D', &[b"Sk\0"])), Ok(statement));
         let portal = Message::Close(Kept::Portal(portal));
         assert_eq!(read(&told(b'C', &[b"Pk\0"])), Ok(portal));
-        for (tag, bare) in [
-            (b'H', Message::Flush),
-            (b'S', Message::Sync),
-            (b'X', Message::Terminate),
-            (b'd', Message::Other(b'd')),
+        for (tag, bare, is_end) in [
+            (b'H', Message::Flush, false),
+            (b'S', Message::Sync, true),
+            (b'X', Message::Terminate, true),
+            (b'd', Message::Other(b'd'), false),
         ] {
+            assert_eq!(bare.is_end(), is_end, "{bare:?}");
             assert_eq!(read(&told(tag, &[])), Ok(bare));
         }
     }

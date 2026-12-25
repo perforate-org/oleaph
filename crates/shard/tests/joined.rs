@@ -211,6 +211,7 @@ fn shards_that_are_not_parts_of_one_are_not_joined() {
     assert!(matches!(low.clone().join(&high), Err(Unjoined::Locked)));
     assert!(matches!(high.clone().join(&low), Err(Unjoined::Locked)));
     high.abandon().sure();
+    assert!(!low.shard().is_whole(), "half of its namespace");
     low.join(&high).unwrap();
     assert!(low.shard().is_whole());
 }

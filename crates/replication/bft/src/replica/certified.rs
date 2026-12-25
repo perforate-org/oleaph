@@ -52,6 +52,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::iter;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
@@ -59,9 +60,9 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, KeyLeaf, Limit, MessageId, OutcallId,
-    Outcalled, PagedError, Past, Retention, Sent, Span, Standing, Stored, TxnId, Unreadable,
-    Unshown, Version, Window,
+    Call, Command, Deadline, End, Fielded, FieldedState, KeyLeaf, Lifetime, Limit, MessageId,
+    OutcallId, Outcalled, PagedError, Past, Retention, Sent, Span, Standing, Stored, TxnId,
+    Unreadable, Unshown, Version, Window,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -325,6 +326,13 @@ impl Summary {
         })
     }
 
+    /// What a read of `keys` finds when not all of them are the shard's.
+    fn lacks(&self, keys: &BTreeSet<Vec<u8>>) -> Option<Keys> {
+        let range = self.shard.keys();
+        let all = keys.iter().all(|key| range.contains(key));
+        (!all).then(|| Keys::Misrouted(self.shard.clone()))
+    }
+
     /// What a read of `span` at version `at` finds instead of keys, if
     /// the shard does not answer it: the span is not all the shard's, or
     /// the version is not readable.
@@ -340,6 +348,25 @@ impl Summary {
             .readable(self.version, at)
             .err()
             .map(Keys::Unreadable)
+    }
+
+    /// What the leaf labelled `label`, a key's, whose content is `content`,
+    /// says the shard kept of the key at version `at`, if it held it then:
+    /// the next of `pasts` shows what the leaf looks back for.
+    fn kept_in<'p>(
+        &self,
+        (label, content): (&[u8], &'p [u8]),
+        at: Version,
+        pasts: &mut impl Iterator<Item = &'p Past>,
+    ) -> Result<Option<Kept>, Unproved> {
+        let key = label.get(1..).ok_or(Unproved::Content)?.to_vec();
+        let leaf = KeyLeaf::read(content, self.version).map_err(|_| Unproved::Content)?;
+        let past = leaf.looks_back(at).then(|| pasts.next()).flatten();
+        let Some(bytes) = leaf.at(at, past)? else {
+            return Ok(None);
+        };
+        let stored = Stored::read(bytes).ok_or(Unproved::Content)?;
+        Ok(Some((key, stored.value().to_vec(), stored.lifetime())))
     }
 
     /// The attested root of a state with this summary, `roots` naming
@@ -476,15 +503,25 @@ struct Reading {
     pasts: Vec<Past>,
 }
 
+/// Writes the version the moments of `clock` start from, `u64`, and their
+/// witness and contents.
+fn put_clock(out: &mut (impl Write + ?Sized), (from, moments): &Clock) -> io::Result<()> {
+    out.write_all(&from.get().to_le_bytes())?;
+    moments.encode(out)
+}
+
+/// Reads what [`put_clock`] wrote.
+fn read_clock(reader: &mut Reader<'_>) -> Result<Clock, DecodeError> {
+    Ok((Version::new(reader.read()?), Shown::decode(reader)?))
+}
+
 impl Reading {
     /// Writes the version the moments start from, `u64`, and their witness
     /// and contents, then the count of versions read before the newest of
     /// their key, `u32`, and each, then `0`, or `1` and the cut, length
     /// prefixed.
     fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        let (from, moments) = &self.clock;
-        out.write_all(&from.get().to_le_bytes())?;
-        moments.encode(out)?;
+        put_clock(out, &self.clock)?;
         let count = u32::try_from(self.pasts.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         self.pasts.iter().try_for_each(|past| past.encode(out))?;
@@ -499,7 +536,7 @@ impl Reading {
 
     /// Reads what [`Reading::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let clock = (Version::new(reader.read()?), Shown::decode(reader)?);
+        let clock = read_clock(reader)?;
         let pasts = 0..read_count(reader)?;
         let pasts = pasts.map(|_| Past::decode(reader));
         let pasts = pasts.collect::<Result<_, _>>()?;
@@ -549,6 +586,9 @@ enum Shows {
     },
     /// Leaves of that tree by label, each with a witness of its own.
     Each(BTreeMap<Vec<u8>, Shown>),
+    /// The leaves of keys, by label, each with a witness of its own, and the
+    /// moment of the version read, the newest.
+    Newest(BTreeMap<Vec<u8>, Shown>, Clock),
     /// Pages of the graph a read reads.
     Graph(Paged),
 }
@@ -559,7 +599,7 @@ impl Shows {
     const fn leaves(&self) -> Result<(&Shown, Option<&Reading>), Unproved> {
         match self {
             Self::Leaves { shown, reading } => Ok((shown, reading.as_ref())),
-            Self::Each(_) | Self::Graph(_) => Err(Unproved::Content),
+            Self::Each(_) | Self::Newest(..) | Self::Graph(_) => Err(Unproved::Content),
         }
     }
 }
@@ -626,6 +666,9 @@ impl Shown {
 /// A leaf a proof shows: its label and its content.
 type Leaf<'proof> = (Vec<u8>, &'proof [u8]);
 
+/// A key as a shard keeps it: with its value, and how long that lives.
+pub(crate) type Kept = (Vec<u8>, Vec<u8>, Lifetime);
+
 /// What a proof of a span shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -675,6 +718,14 @@ impl Proof {
         self.shows.leaves()?.1.ok_or(Unproved::Content)
     }
 
+    /// The moment of the version it shows a read of keys at.
+    fn clock(&self) -> Result<&Clock, Unproved> {
+        if let Shows::Newest(_, clock) = &self.shows {
+            return Ok(clock);
+        }
+        Ok(&self.reading()?.clock)
+    }
+
     /// The moment a read at `at` judges deadlines at, after checking it
     /// against `root`: that of the last version at or before `at` whose
     /// moment the state keeps, the one version the range shows, or the
@@ -683,7 +734,7 @@ impl Proof {
     /// newest version holds until the next command.
     fn moment(&self, root: Digest, at: Version) -> Result<Deadline, Unproved> {
         let summary = self.state(root)?;
-        let (from, shown) = &self.reading()?.clock;
+        let (from, shown) = self.clock()?;
         let (first, last) = (moment_label(*from), moment_label(at));
         let range = (
             Bound::Included(first.as_slice()),
@@ -717,10 +768,46 @@ impl Proof {
     /// every key of the window: up to the one it is full with, or all of
     /// its span.
     pub fn keys(&self, root: Digest, at: Version, window: &Window) -> Result<Keys, Unproved> {
-        let summary = self.state(root)?;
-        if let Some(refused) = summary.refuses(window.span(), at) {
+        if let Some(refused) = self.state(root)?.refuses(window.span(), at) {
             return Ok(refused);
         }
+        let now = self.moment(root, at)?;
+        let kept = self.kept(root, (at, now), window)?.into_iter();
+        let live = kept.filter(|(_, _, lifetime)| lifetime.lives_at(now));
+        let entries = live.map(|(key, value, _)| (key, value));
+        Ok(Keys::Read(entries.collect()))
+    }
+
+    /// The same, with how long each value lives, and with those among them
+    /// whose time is over but which the shard still keeps: `None` when the
+    /// version cannot be read, or the span is not all the shard's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::keys`].
+    fn stored(
+        &self,
+        root: Digest,
+        at: Version,
+        window: &Window,
+    ) -> Result<Option<Vec<Kept>>, Unproved> {
+        if self.state(root)?.refuses(window.span(), at).is_some() {
+            return Ok(None);
+        }
+        let now = self.moment(root, at)?;
+        self.kept(root, (at, now), window).map(Some)
+    }
+
+    /// What the shard kept at version `at`, whose moment is `now`, of what
+    /// `window` asks for, in its order. It counts only what lives by then,
+    /// and what does not is left where it lies among that.
+    fn kept(
+        &self,
+        root: Digest,
+        (at, now): (Version, Deadline),
+        window: &Window,
+    ) -> Result<Vec<Kept>, Unproved> {
+        let summary = self.state(root)?;
         let cut = self.reading()?.cut.as_deref();
         let (start, end) = window_labels(window, cut);
         let range = (
@@ -728,35 +815,66 @@ impl Proof {
             end.as_ref().map(Vec::as_slice),
         );
         let leaves = self.leaves(root, range)?;
-        let now = self.moment(root, at)?;
         let mut pasts = self.reading()?.pasts.iter();
-        let mut entries = Vec::new();
+        let mut kept: Vec<Kept> = Vec::new();
         for (label, content) in leaves {
-            let key = label.get(1..).ok_or(Unproved::Content)?.to_vec();
-            let leaf = KeyLeaf::read(content, summary.version);
-            let leaf = leaf.map_err(|_| Unproved::Content)?;
-            let past = leaf.looks_back(at).then(|| pasts.next()).flatten();
-            let stored = leaf
-                .at(at, past)?
-                .map(|bytes| Stored::read(bytes).ok_or(Unproved::Content))
-                .transpose()?;
-            if let Some(value) = stored.and_then(|stored| stored.at(now)) {
-                entries.push((key, value.to_vec()));
-            }
+            kept.extend(summary.kept_in((&label, content), at, &mut pasts)?);
+        }
+        if pasts.next().is_some() {
+            return Err(Unproved::Content);
         }
         if pasts.next().is_some() {
             return Err(Unproved::Content);
         }
         if window.order() == Order::Descending {
-            entries.reverse();
+            kept.reverse();
         }
-        match (window.full(&entries), cut) {
-            (Some(all), _) => entries.truncate(all),
+        let places = kept.iter().enumerate();
+        let (places, live): (Vec<_>, Vec<_>) = places
+            .filter(|(_, (_, _, lifetime))| lifetime.lives_at(now))
+            .map(|(place, (key, value, _))| (place, (key.as_slice(), value.as_slice())))
+            .unzip();
+        match (window.full(&live), cut) {
+            (Some(all), _) => {
+                let last = all.checked_sub(1).and_then(|last| places.get(last));
+                kept.truncate(last.map_or(0, |last| last.saturating_add(1)));
+            }
             // It was cut, and there may be more.
             (None, Some(_)) => return Err(Unproved::Content),
             (None, None) => {}
         }
-        Ok(Keys::Read(entries))
+        Ok(kept)
+    }
+
+    /// The value each of `keys` has at the newest version of the state whose
+    /// attested root is `root`, with that key, in order: those that have
+    /// none are left out.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// each of `keys` or its absence.
+    pub fn newest(&self, root: Digest, keys: &BTreeSet<Vec<u8>>) -> Result<Keys, Unproved> {
+        let summary = self.state(root)?;
+        if let Some(astray) = summary.lacks(keys) {
+            return Ok(astray);
+        }
+        let Shows::Newest(each, _) = &self.shows else {
+            return Err(Unproved::Content);
+        };
+        let now = self.moment(root, summary.version)?;
+        let mut read = Vec::new();
+        for wanted in keys.iter().map(|key| key_label(key)) {
+            let shown = each.get(&wanted).ok_or(Unproved::Content)?;
+            let range = (Bound::Included(&*wanted), Bound::Included(&*wanted));
+            for (label, content) in shown.leaves(self.roots.tree, range)? {
+                let kept =
+                    summary.kept_in((&label, content), summary.version, &mut iter::empty())?;
+                let live = kept.filter(|(_, _, lifetime)| lifetime.lives_at(now));
+                read.extend(live.map(|(key, value, _)| (key, value)));
+            }
+        }
+        Ok(Keys::Read(read))
     }
 
     /// What `read` found, as the state whose attested
@@ -878,7 +996,9 @@ impl Proof {
     /// it ends with, length prefixed; or `1` for pages of the graph, as
     /// their own encoding writes them; or `2` for leaves shown each on its
     /// own: their count, `u32`, and the label of each, length prefixed, in
-    /// order, with its witness and content as before.
+    /// order, with its witness and content as before; or `3` for the newest
+    /// values of keys: their leaves written so, then the version the moments
+    /// start from with their witness and contents.
     ///
     /// # Errors
     ///
@@ -904,12 +1024,12 @@ impl Proof {
             }
             Shows::Each(each) => {
                 out.write_all(&[2])?;
-                let count = u32::try_from(each.len()).map_err(io::Error::other)?;
-                out.write_all(&count.to_le_bytes())?;
-                each.iter().try_for_each(|(label, shown)| {
-                    put_bytes(out, label)?;
-                    shown.encode(out)
-                })
+                put_each(out, each)
+            }
+            Shows::Newest(each, clock) => {
+                out.write_all(&[3])?;
+                put_each(out, each)?;
+                put_clock(out, clock)
             }
         }
     }
@@ -934,6 +1054,7 @@ impl Proof {
             }
             1 => Shows::Graph(Paged::decode(reader)?),
             2 => Shows::Each(read_each(reader)?),
+            3 => Shows::Newest(read_each(reader)?, read_clock(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self {
@@ -942,6 +1063,17 @@ impl Proof {
             shows,
         })
     }
+}
+
+/// Writes the count of `each`, `u32`, and each label, length prefixed, with
+/// what is shown of it.
+fn put_each(out: &mut (impl Write + ?Sized), each: &BTreeMap<Vec<u8>, Shown>) -> io::Result<()> {
+    let count = u32::try_from(each.len()).map_err(io::Error::other)?;
+    out.write_all(&count.to_le_bytes())?;
+    each.iter().try_for_each(|(label, shown)| {
+        put_bytes(out, label)?;
+        shown.encode(out)
+    })
 }
 
 /// Reads a count, `u32`, and as many labels with what is shown of each, every
@@ -965,7 +1097,7 @@ impl Proof {
     fn paged(&self) -> &Paged {
         match &self.shows {
             Shows::Graph(paged) => paged,
-            Shows::Leaves { .. } | Shows::Each(_) => panic!("no pages"),
+            Shows::Leaves { .. } | Shows::Each(_) | Shows::Newest(..) => panic!("no pages"),
         }
     }
 
@@ -973,7 +1105,7 @@ impl Proof {
     fn leaves_mut(&mut self) -> (&mut Shown, &mut Option<Reading>) {
         match &mut self.shows {
             Shows::Leaves { shown, reading } => (shown, reading),
-            Shows::Graph(_) | Shows::Each(_) => panic!("no leaves"),
+            Shows::Graph(_) | Shows::Each(_) | Shows::Newest(..) => panic!("no leaves"),
         }
     }
 
@@ -992,10 +1124,12 @@ impl Proof {
 pub enum Claim {
     /// The shard and its newest version: where a transaction starts.
     State,
-    /// What the shard holds in a span at its newest version.
-    Keys(Span),
+    /// What the shard holds of a window at its newest version.
+    Keys(Window),
     /// What the shard held of a window at a version.
     KeysAt(Window, Version),
+    /// What each of these keys holds at the shard's newest version.
+    Newest(BTreeSet<Vec<u8>>),
     /// What became of an ingress, which expires at the time given.
     Receipt(IngressId, Time),
     /// Where a transaction across shards stands.
@@ -1127,6 +1261,30 @@ impl Vouched<'_> {
         self.proof.keys(self.root, at, window)
     }
 
+    /// What each of `keys` holds at the newest version, as
+    /// [`Proof::newest`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::newest`].
+    pub fn newest(&self, keys: &BTreeSet<Vec<u8>>) -> Result<Keys, Unproved> {
+        self.proof.newest(self.root, keys)
+    }
+
+    /// What the shard held at `at` of what `window` asks for, with what it
+    /// still kept, as [`Proof::stored`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::keys`].
+    pub(crate) fn stored(
+        &self,
+        at: Version,
+        window: &Window,
+    ) -> Result<Option<Vec<Kept>>, Unproved> {
+        self.proof.stored(self.root, at, window)
+    }
+
     /// What became of ingress `id`, as [`Proof::status`].
     ///
     /// # Errors
@@ -1175,748 +1333,4 @@ impl Vouched<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    mod older;
-
-    use std::num::NonZeroU64;
-
-    use oleaph_codec::{Order, Reader};
-    use oleaph_shard::{Epoch, ShardId, ShardState, Split};
-    use oleaph_storage::{
-        Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime,
-        Limit, NamespaceId, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId,
-        Unreadable, Version, Window, WriteBatch,
-    };
-
-    use std::ops::Bound;
-
-    use super::tree::{Known, RECENT};
-    use super::{Claim, Keys, Proof, StateTree, Unproved, moment_label};
-    use crate::checkpoint::Height;
-    use crate::fixture::Tick;
-    use crate::fixture::{ingress, order, shard, vouchers};
-    use crate::order::IngressId;
-    use crate::replica::imports::Imports;
-    use crate::replica::{Ledger, Lookup, Receipt, Receipts};
-    use crate::view::Time;
-
-    /// `batch` as a block's command, from the tests' client, with nonce
-    /// `nonce`.
-    fn command(batch: WriteBatch, nonce: u8) -> Vec<u8> {
-        let encoded = Command::Kv(batch).encode().unwrap();
-        order(&ingress(100, nonce, encoded.payload().to_vec()))
-    }
-
-    fn block(view: u64, commands: Vec<Vec<u8>>) -> Tick {
-        Tick::at(Time::new(view), commands)
-    }
-
-    /// The key `key` alone.
-    fn one(key: &[u8]) -> Span {
-        Span::new(key, End::Before([key, &[0]].concat())).unwrap()
-    }
-
-    /// Every entry.
-    fn every() -> Window {
-        Window::from(Span::FULL)
-    }
-
-    /// The entry of `key` alone.
-    fn only(key: &[u8]) -> Window {
-        Window::from(one(key))
-    }
-
-    fn round_trip(proof: &Proof) -> Proof {
-        let mut out = Vec::new();
-        proof.encode(&mut out).unwrap();
-        let mut reader = Reader::new(&out);
-        let read = Proof::decode(&mut reader).unwrap();
-        reader.finish().unwrap();
-        read
-    }
-
-    /// A ledger that applied puts of `a`, `b`, `c` at versions 1 to 3,
-    /// then removed `b` at version 4.
-    fn ledger() -> Ledger {
-        let mut ledger = Ledger::new(ShardState::default());
-        let puts = ["a", "b", "c"]
-            .into_iter()
-            .zip(1..)
-            .map(|(key, nonce)| command(WriteBatch::new().put(key, key), nonce))
-            .collect();
-        let _put = ledger.apply(&block(1, puts), &vouchers());
-        let _removed = ledger.apply(
-            &block(2, vec![command(WriteBatch::new().delete("b"), 9)]),
-            &vouchers(),
-        );
-        ledger
-    }
-
-    fn entries(pairs: &[&str]) -> Keys {
-        Keys::Read(
-            pairs
-                .iter()
-                .map(|key| (key.as_bytes().to_vec(), key.as_bytes().to_vec()))
-                .collect(),
-        )
-    }
-
-    #[test]
-    fn a_leaf_is_hashed_as_it_changes_while_its_key_holds_few_versions() {
-        let mut state = KvState::default();
-        for version in 1..=5 {
-            let batch = Command::Kv(WriteBatch::new().put("a", "1"));
-            let _applied = state.apply(Version::new(version), batch).unwrap();
-            let versions = state.versions(b"a").unwrap().unwrap();
-            let known = if version < 5 {
-                Known::Digest(versions.digest())
-            } else {
-                Known::Unread
-            };
-            assert_eq!(
-                Known::of(Some(&versions.clone().into_versions())),
-                known,
-                "{version} versions"
-            );
-        }
-        assert_eq!(Known::of(None), Known::Gone);
-    }
-
-    #[test]
-    fn trees_of_other_states_differ() {
-        let ledger = ledger();
-        let receipts = Receipts::new();
-        let tree = StateTree::of(ledger.state(), (&receipts, &Imports::default()), []).unwrap();
-        assert_eq!(
-            tree,
-            StateTree::of(ledger.state(), (&receipts, &Imports::default()), []).unwrap(),
-            "the same state"
-        );
-        assert_ne!(
-            tree,
-            StateTree::of(&ShardState::default(), (&receipts, &Imports::default()), []).unwrap(),
-            "an empty state"
-        );
-    }
-
-    /// A block at `seconds` seconds after the epoch, of `batches`, each
-    /// a command that expires a second later.
-    fn at_second(view: u64, seconds: u64, batches: Vec<WriteBatch>) -> Tick {
-        let nanos = |whole: u64| whole.saturating_mul(1_000_000_000);
-        let commands = batches
-            .into_iter()
-            .zip(0_u8..)
-            .map(|(batch, nonce)| {
-                let encoded = Command::Kv(batch).encode().unwrap();
-                let nonce = nonce.saturating_add(u8::try_from(view).unwrap().saturating_mul(16));
-                let expiry = nanos(seconds.saturating_add(1));
-                order(&ingress(expiry, nonce, encoded.payload().to_vec()))
-            })
-            .collect();
-        Tick::at(Time::new(nanos(seconds)), commands)
-    }
-
-    #[test]
-    fn a_proof_shows_the_moment_its_version_reads_at() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let lifetime = Lifetime::Until(Deadline::from_millis(2_500));
-        let expiring = WriteBatch::new().put("a", "a").put_for("e", "e", lifetime);
-        // Versions 1 and 2 at one second, so the state keeps the moment
-        // of 1 alone; version 3 at two seconds; and a block at three that
-        // makes no version.
-        let first = vec![expiring, WriteBatch::new().put("c", "c")];
-        let _first = ledger.apply(&at_second(1, 1, first), &vouchers());
-        let later = vec![WriteBatch::new().put("b", "b")];
-        let _later = ledger.apply(&at_second(2, 2, later), &vouchers());
-        let _empty = ledger.apply(&at_second(3, 3, Vec::new()), &vouchers());
-        let root = ledger.attested();
-        let (second, newest) = (Version::new(2), Version::new(3));
-        assert_eq!(
-            ledger
-                .prove_keys(&Span::FULL)
-                .unwrap()
-                .keys(root, newest, &every()),
-            Ok(entries(&["a", "b", "c"])),
-            "the newest version reads at the clock, past the deadline"
-        );
-        let older = ledger.prove_keys_at(&every(), second).unwrap();
-        assert_eq!(
-            older.keys(root, second, &every()),
-            Ok(entries(&["a", "c", "e"])),
-            "an older one at the moment of the version before it"
-        );
-        assert_eq!(
-            round_trip(&older).keys(root, second, &every()),
-            Ok(entries(&["a", "c", "e"])),
-            "the moment travels with the proof"
-        );
-        // A proof whose range starts at version 2, which has no moment of
-        // its own, shows none, as if no version before it had one.
-        let kv = ledger.kv();
-        let tree =
-            StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []).unwrap();
-        let mut forged = tree
-            .prove_keys(older.summary().clone(), kv, &every(), second)
-            .unwrap();
-        let label = moment_label(second);
-        let range = (
-            Bound::Included(label.as_slice()),
-            Bound::Included(label.as_slice()),
-        );
-        let shown = tree.show(kv, range, |_| Ok(None));
-        forged.leaves_mut().1.as_mut().unwrap().clock = (second, shown.unwrap());
-        let rebuilt = tree.attested(older.summary());
-        assert_eq!(
-            forged.keys(rebuilt, second, &every()),
-            Err(Unproved::Content),
-            "a range that skips the version's moment"
-        );
-    }
-
-    #[test]
-    fn a_tree_keeps_the_last_heights_it_sealed() {
-        let ledger = ledger();
-        let summary = ledger.prove_keys(&Span::FULL).unwrap().summary().clone();
-        let kv = ledger.kv();
-        let mut tree =
-            StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []).unwrap();
-        let newest = u64::try_from(RECENT).unwrap() + 1;
-        for height in 1..=newest {
-            tree.seal(Height::new(height), summary.clone(), kv);
-        }
-        let proved = |height| {
-            tree.prove_keys_back(Height::new(height), kv, &every(), None)
-                .unwrap()
-        };
-        assert!(proved(newest).is_some(), "the newest height");
-        assert!(proved(2).is_some(), "the oldest of the last {RECENT}");
-        assert!(proved(1).is_none(), "one older than those");
-        let then = summary.version();
-        let at = |version| {
-            tree.prove_keys_back(Height::new(newest), kv, &every(), Some(version))
-                .unwrap()
-        };
-        assert!(
-            at(Version::new(1)).is_some(),
-            "a version before the height's"
-        );
-        assert!(at(then).is_some(), "the height's own version");
-        assert!(
-            at(Version::new(then.get() + 1)).is_none(),
-            "a version past the height's"
-        );
-    }
-
-    #[test]
-    fn a_proof_shows_what_the_ledger_holds_at_each_version() {
-        let ledger = ledger();
-        let root = ledger.attested();
-        let all = ledger.prove_keys(&Span::FULL).unwrap();
-        let all = round_trip(&all);
-        assert_eq!(
-            all.summary().version(),
-            Version::new(4),
-            "the newest version"
-        );
-        assert_eq!(all.summary().shard(), &shard(), "the shard");
-        assert_eq!(
-            all.keys(root, Version::new(4), &every()),
-            Ok(entries(&["a", "c"])),
-            "now"
-        );
-        let earlier = ledger.prove_keys_at(&every(), Version::new(2)).unwrap();
-        assert_eq!(
-            round_trip(&earlier).keys(root, Version::new(2), &every()),
-            Ok(entries(&["a", "b"])),
-            "before c"
-        );
-        assert!(
-            all.keys(root, Version::new(2), &every()).is_err(),
-            "the moment of another version is not shown"
-        );
-        let b_then = ledger.prove_keys_at(&only(b"b"), Version::new(3)).unwrap();
-        assert_eq!(
-            b_then.keys(root, Version::new(3), &only(b"b")),
-            Ok(entries(&["b"])),
-            "b then"
-        );
-        let b = ledger.prove_keys(&one(b"b")).unwrap();
-        assert_eq!(
-            b.keys(root, Version::new(4), &only(b"b")),
-            Ok(entries(&[])),
-            "b gone"
-        );
-        assert_eq!(
-            b.keys(root, Version::new(5), &only(b"b")),
-            Ok(Keys::Unreadable(Unreadable::Ahead {
-                at: Version::new(5),
-                newest: Version::new(4)
-            })),
-            "not yet"
-        );
-        let none = ledger.prove_keys(&one(b"bb")).unwrap();
-        assert_eq!(
-            none.keys(root, Version::new(4), &only(b"bb")),
-            Ok(entries(&[])),
-            "never held"
-        );
-        assert!(
-            b.keys(root, Version::new(4), &only(b"a")).is_err(),
-            "a proof of b, which shows a only as its neighbour, proves nothing of a"
-        );
-        assert!(
-            b.keys(root, Version::new(4), &only(b"x")).is_err(),
-            "nor of x"
-        );
-    }
-
-    #[test]
-    fn a_proof_of_a_window_shows_no_more_than_it_asks_for() {
-        let ledger = ledger();
-        let (root, at) = (ledger.attested(), Version::new(3));
-        let window = |order, most| Window::new(Span::FULL, order, Limit::entries(most));
-        let proved = |asked: &Window| round_trip(&ledger.prove_keys_at(asked, at).unwrap());
-        for (order, most, expected) in [
-            (Order::Ascending, 0, &[][..]),
-            (Order::Ascending, 2, &["a", "b"]),
-            (Order::Ascending, 4, &["a", "b", "c"]),
-            (Order::Descending, 1, &["c"]),
-            (Order::Descending, 2, &["c", "b"]),
-            (Order::Descending, 9, &["c", "b", "a"]),
-        ] {
-            let asked = window(order, most);
-            assert_eq!(proved(&asked).keys(root, at, &asked), Ok(entries(expected)));
-        }
-        let few = proved(&window(Order::Descending, 1));
-        assert!(
-            few.keys(root, at, &window(Order::Descending, 2)).is_err(),
-            "one that shows fewer than asked"
-        );
-        assert!(few.keys(root, at, &every()).is_err(), "or not all");
-        assert_eq!(
-            proved(&every()).keys(root, at, &window(Order::Descending, 2)),
-            Ok(entries(&["c", "b"])),
-            "one that shows more shows those asked for"
-        );
-        // A member that says the window is full where it is not.
-        let mut short = proved(&window(Order::Ascending, 1));
-        assert_eq!(
-            short.keys(root, at, &window(Order::Ascending, 2)),
-            Err(Unproved::Content),
-            "and hides what comes after"
-        );
-        short.leaves_mut().1.as_mut().unwrap().cut = None;
-        assert!(short.keys(root, at, &window(Order::Ascending, 1)).is_err());
-    }
-
-    #[test]
-    fn a_window_is_full_with_what_is_alive_at_the_clock_it_is_read_by() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let lifetime = Lifetime::Until(Deadline::from_millis(2_500));
-        let batch = WriteBatch::new()
-            .put_for("a", "a", lifetime)
-            .put("b", "b")
-            .put("c", "c");
-        let _put = ledger.apply(&at_second(1, 1, vec![batch]), &vouchers());
-        let first = Window::new(Span::FULL, Order::Ascending, Limit::entries(1));
-        let at = Version::new(1);
-        let read = |held: &Ledger| {
-            let proof = held.prove_keys_at(&first, at).unwrap();
-            proof.keys(held.attested(), at, &first)
-        };
-        assert_eq!(read(&ledger), Ok(entries(&["a"])));
-        // The clock moves on, and no version comes.
-        let _empty = ledger.apply(&at_second(2, 3, Vec::new()), &vouchers());
-        assert_eq!(read(&ledger), Ok(entries(&["b"])), "a is gone");
-    }
-
-    #[test]
-    fn a_proof_of_another_state_or_of_forged_contents_fails() {
-        let ledger = ledger();
-        let proof = ledger.prove_keys(&Span::FULL).unwrap();
-        let other = Ledger::new(ShardState::default()).attested();
-        assert_eq!(
-            proof.keys(other, Version::new(4), &every()),
-            Err(Unproved::Witness(oleaph_crypto::merkle::Invalid::Root)),
-            "another root"
-        );
-        let mut forged = proof.clone();
-        forged.leaves_mut().0.contents[0] = b"forged".to_vec();
-        assert_eq!(
-            forged.keys(ledger.attested(), Version::new(4), &every()),
-            Err(Unproved::Content),
-            "forged content"
-        );
-        let mut short = proof.clone();
-        let _dropped = short.leaves_mut().0.contents.pop();
-        assert_eq!(
-            short.keys(ledger.attested(), Version::new(4), &every()),
-            Err(Unproved::Content),
-            "a content missing"
-        );
-        let mut later = proof;
-        later.summary.version = Version::new(5);
-        assert_eq!(
-            later.keys(ledger.attested(), Version::new(4), &every()),
-            Err(Unproved::Witness(oleaph_crypto::merkle::Invalid::Root)),
-            "a forged summary"
-        );
-        assert_eq!(
-            Unproved::Content.to_string(),
-            "a leaf's content does not match the witness",
-            "display"
-        );
-    }
-
-    #[test]
-    fn pages_of_two_slots_are_two_leaves() {
-        let kv = ShardState::default();
-        let id = |first: u8| IngressId::new([first; 32]);
-        let later = Time::new(u64::try_from(crate::SLOT.as_nanos()).unwrap());
-        let mut both = Receipts::new();
-        let _first = both.keep(id(4), Time::new(5), &Receipt::Unapplied);
-        let _second = both.keep(id(4), later, &Receipt::Forbidden);
-        let mut one = Receipts::new();
-        let _only = one.keep(id(4), later, &Receipt::Forbidden);
-        let root = |receipts: &Receipts| {
-            StateTree::of(&kv, (receipts, &Imports::default()), [])
-                .unwrap()
-                .roots()
-        };
-        assert_ne!(root(&both), root(&one), "the earlier slot's page counts");
-    }
-
-    /// `change` as a block's command, from the tests' client.
-    fn graphed(change: oleaph_graph::Change, nonce: u8) -> Vec<u8> {
-        let encoded = Command::Graph(change).encode().unwrap();
-        order(&ingress(100, nonce, encoded.payload().to_vec()))
-    }
-
-    /// A ledger whose partition 1 holds a vertex with edges of label 2
-    /// to `edges` others, one in three of them in partition 4, and that
-    /// vertex.
-    fn graph_ledger(edges: u8) -> (Ledger, oleaph_graph::GlobalVertexId) {
-        let mut ledger = Ledger::new(ShardState::default());
-        let mut added = Vec::new();
-        for nonce in 0..=edges {
-            let vgp = if nonce % 3 == 2 { 4 } else { 1 };
-            let change = oleaph_graph::Change::AddNode {
-                vgp: oleaph_graph::Vgp::new(vgp),
-                labels: Vec::new(),
-            };
-            let settled = ledger.apply(&block(1, vec![graphed(change, nonce)]), &vouchers());
-            let [
-                crate::replica::Settled::Applied(oleaph_shard::Applied::Data(
-                    oleaph_storage::Outcome::Graphed {
-                        answer: oleaph_graph::Answer::Applied(oleaph_graph::Applied::Added(vertex)),
-                        ..
-                    },
-                )),
-            ] = settled.as_slice()
-            else {
-                panic!("not added: {settled:?}");
-            };
-            added.push(*vertex);
-        }
-        let (&hub, rest) = added.split_first().unwrap();
-        for (&to, nonce) in rest.iter().zip(100..) {
-            let edge = oleaph_graph::Change::AddEdge(oleaph_graph::Ends::new(
-                hub,
-                lara_graph::EdgeLabel::new(2),
-                to,
-            ));
-            let _linked = ledger.apply(&block(2, vec![graphed(edge, nonce)]), &vouchers());
-        }
-        (ledger, hub)
-    }
-
-    fn out_of(vertex: oleaph_graph::GlobalVertexId) -> oleaph_graph::GraphRead {
-        oleaph_graph::GraphRead::Neighbors(oleaph_graph::Neighbors::new(
-            vertex,
-            lara_graph::EdgeLabel::new(2),
-            lara_graph::Direction::Outgoing,
-        ))
-    }
-
-    #[test]
-    fn a_proof_of_a_neighbor_read_shows_its_pages_and_no_more() {
-        let (ledger, hub) = graph_ledger(30);
-        let root = ledger.attested();
-        let read = out_of(hub);
-        let proof = round_trip(&ledger.prove(&Claim::Graph(read)).unwrap());
-        let found = proof.graph(root, &read).unwrap();
-        let Ok(oleaph_graph::Found::Neighbors(found)) = found else {
-            panic!("neighbors: {found:?}");
-        };
-        assert_eq!(found.len(), 30, "every edge: {found:?}");
-        let far = found
-            .iter()
-            .filter(|vertex| vertex.vgp() == oleaph_graph::Vgp::new(4));
-        assert_eq!(far.count(), 10, "through the ghosts of partition 4");
-        let paged = proof.paged();
-        assert!(paged.shown() > 0, "the pages read");
-        // A page taken away, or changed, no longer reads.
-        for at in 0..paged.shown() {
-            let fewer = proof.showing(paged.without(at));
-            assert!(fewer.graph(root, &read).is_err(), "without {at}");
-            let changed = proof.showing(paged.changed(at));
-            assert!(changed.graph(root, &read).is_err(), "changed {at}");
-        }
-        // Another state's root.
-        let mut other = Ledger::new(ShardState::default());
-        let _put = other.apply(
-            &block(1, vec![command(WriteBatch::new().put("a", "1"), 1)]),
-            &vouchers(),
-        );
-        assert!(
-            proof.graph(other.attested(), &read).is_err(),
-            "another root"
-        );
-    }
-
-    #[test]
-    fn a_partition_a_shard_does_not_hold_is_proved_absent() {
-        let (ledger, hub) = graph_ledger(3);
-        let root = ledger.attested();
-        let elsewhere = oleaph_graph::GlobalVertexId::new(
-            oleaph_graph::Vgp::new(9),
-            lara_graph::NodeId::new(0),
-        );
-        let absent = round_trip(&ledger.prove(&Claim::Graph(out_of(elsewhere))).unwrap());
-        assert_eq!(
-            absent.graph(root, &out_of(elsewhere)),
-            Ok(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
-                9
-            )))),
-            "not held"
-        );
-        assert_eq!(absent.paged().shown(), 0, "no page to show");
-        // Nor does that proof say a held partition is absent.
-        assert!(
-            absent.graph(root, &out_of(hub)).is_err(),
-            "the hub's partition is held"
-        );
-        // A proof of absence that shows pages too proves nothing.
-        let held = ledger.prove(&Claim::Graph(out_of(hub))).unwrap();
-        let padded = absent.showing(absent.paged().with_pages_of(held.paged()));
-        assert!(padded.paged().shown() > 0, "pages to pad it with");
-        assert_eq!(
-            padded.graph(root, &out_of(elsewhere)),
-            Err(Unproved::Content),
-            "pages of a partition it says is absent"
-        );
-    }
-
-    #[test]
-    fn a_proof_tells_a_receipt_from_its_absence() {
-        let ledger = ledger();
-        let root = ledger.attested();
-        let applied = ingress(
-            100,
-            9,
-            Command::Kv(WriteBatch::new().delete("b"))
-                .encode()
-                .unwrap()
-                .payload()
-                .to_vec(),
-        );
-        let proof = round_trip(
-            &ledger
-                .prove_receipt(applied.id(), applied.expiry())
-                .unwrap(),
-        );
-        let Ok(Lookup::Settled(Receipt::Data(_))) =
-            proof.status(root, applied.id(), applied.expiry())
-        else {
-            panic!("settled");
-        };
-        let unknown = ingress(100, 77, Vec::new());
-        let absent = ledger
-            .prove_receipt(unknown.id(), unknown.expiry())
-            .unwrap();
-        assert_eq!(
-            absent.status(root, unknown.id(), Time::new(100)),
-            Ok(Lookup::Pending),
-            "may yet"
-        );
-        assert_eq!(
-            absent.status(root, unknown.id(), Time::new(1)),
-            Ok(Lookup::Expired),
-            "too late"
-        );
-        assert!(
-            absent.status(root, applied.id(), applied.expiry()).is_err(),
-            "a proof of one ingress says nothing of another"
-        );
-        assert_eq!(absent.summary().clock(), Time::new(2), "the ledger's clock");
-    }
-
-    /// `command` as a block's command, from the tests' client, with nonce
-    /// `nonce`.
-    fn ordered(command: Command, nonce: u8) -> Vec<u8> {
-        order(&ingress(
-            100,
-            nonce,
-            command.encode().unwrap().payload().to_vec(),
-        ))
-    }
-
-    /// Transaction `id`, alone on the shard, which writes `d` past version
-    /// 4, prepared.
-    fn alone(id: TxnId) -> Prepare {
-        let mut draft = Draft::new(Version::new(4));
-        draft.put("d", "d");
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let part = draft.into_part(NamespaceId::DEFAULT);
-        Prepare::alone(id, primary, Deadline::from_millis(1_000), part).unwrap()
-    }
-
-    #[test]
-    fn a_transaction_is_proved_at_an_earlier_height_until_it_comes_further() {
-        let mut ledger = ledger();
-        let (id, unknown) = (TxnId::new(7), TxnId::new(8));
-        let prepare = Command::Prepare(alone(id));
-        let _prepared = ledger.apply(&block(3, vec![ordered(prepare, 20)]), &vouchers());
-        let (locked, root) = (ledger.height(), ledger.attested());
-        let _applied = ledger.apply(&block(4, Vec::new()), &vouchers());
-        assert_ne!(ledger.height(), locked, "it moved on");
-        let [known, absent] = [id, unknown].map(|txn| {
-            ledger
-                .prove_back(locked, &Claim::Txn(txn))
-                .unwrap()
-                .unwrap()
-        });
-        assert_eq!(
-            known.txn(root, id),
-            Ok(ledger.state().kv().standing(id)),
-            "prepared, then as now"
-        );
-        assert_eq!(absent.txn(root, unknown), Ok(None), "unknown then");
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let decide = Decide::new(id, primary, Deadline::from_millis(1_000), Decision::Abort);
-        let decide = ordered(Command::Decide(decide), 21);
-        let _aborted = ledger.apply(&block(5, vec![decide]), &vouchers());
-        let came_further = ledger.prove_back(locked, &Claim::Txn(id)).unwrap();
-        assert_eq!(came_further, None, "decided since");
-    }
-
-    #[test]
-    fn a_proof_shows_how_far_a_transaction_came() {
-        let mut ledger = ledger();
-        let id = TxnId::new(7);
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let deadline = Deadline::from_millis(1_000);
-        let prepare = alone(id);
-        let outline = prepare.outline().digest();
-        let digest = prepare.part().digest().unwrap();
-        let _prepared = ledger.apply(
-            &block(3, vec![ordered(Command::Prepare(prepare), 20)]),
-            &vouchers(),
-        );
-        let proof = round_trip(&ledger.prove_txn(id).unwrap());
-        let prepared = Standing::new(
-            primary.clone(),
-            deadline,
-            Stage::Prepared {
-                outline,
-                part: digest,
-                at: Deadline::from_nanos(3),
-            },
-        );
-        assert_eq!(
-            ledger.afresh(),
-            ledger.attested(),
-            "the tree follows the prepare"
-        );
-        assert_eq!(
-            proof.txn(ledger.attested(), id),
-            Ok(Some(prepared)),
-            "prepared"
-        );
-        assert!(
-            proof
-                .keys(ledger.attested(), Version::new(4), &every())
-                .is_err(),
-            "a proof of a transaction shows no keys"
-        );
-        assert!(
-            proof.txn(ledger.attested(), TxnId::new(8)).is_err(),
-            "nor another transaction"
-        );
-        let before = ledger.prove_keys_at(&every(), Version::new(4)).unwrap();
-        assert_eq!(
-            before.keys(ledger.attested(), Version::new(4), &every()),
-            Ok(entries(&["a", "c"])),
-            "the transaction is not a key"
-        );
-        let decide = Decide::new(
-            id,
-            primary.clone(),
-            deadline,
-            Decision::Commit(Deadline::ZERO),
-        );
-        let _decided = ledger.apply(
-            &block(4, vec![ordered(Command::Decide(decide), 21)]),
-            &vouchers(),
-        );
-        let committed = Standing::new(
-            primary,
-            deadline,
-            Stage::Decided {
-                outline: Some(outline),
-                decided: Decided::Committed(Stamp::new(Version::new(6), Deadline::from_nanos(4))),
-            },
-        );
-        let root = ledger.attested();
-        assert_eq!(
-            ledger.prove_txn(id).unwrap().txn(root, id),
-            Ok(Some(committed)),
-            "committed"
-        );
-        assert_eq!(ledger.afresh(), root, "the tree follows the decision");
-        let fence = Command::Collect(Collect::Fence(Deadline::from_millis(2_000)));
-        let forget = Command::Collect(Collect::Forget(Deadline::from_millis(2_000)));
-        // Long past the deadline: a shard forgets no decision sooner.
-        let late = 400_000_000_000_000;
-        let steps = [(fence, 22), (forget, 23)].map(|(step, nonce)| {
-            order(&ingress(
-                late,
-                nonce,
-                step.encode().unwrap().payload().to_vec(),
-            ))
-        });
-        let _collected = ledger.apply(&block(late, steps.to_vec()), &vouchers());
-        let collected = ledger.attested();
-        assert_eq!(
-            ledger.prove_txn(id).unwrap().txn(collected, id),
-            Ok(None),
-            "forgotten"
-        );
-        assert_eq!(ledger.afresh(), collected, "the tree follows forgetting");
-        let other = TxnId::new(9);
-        assert_eq!(
-            ledger.prove_txn(other).unwrap().txn(collected, other),
-            Ok(None),
-            "never known"
-        );
-    }
-
-    #[test]
-    fn a_proof_names_the_shard_a_span_strays_from() {
-        let mut state = ShardState::new(shard(), KvState::new(Retention::new(NonZeroU64::MIN)));
-        let (halves, _right) = state
-            .split(
-                &Split::new("m", ShardId::new(2), Epoch::ZERO),
-                oleaph_storage::Memory::default(),
-            )
-            .unwrap()
-            .unwrap();
-        let ledger = Ledger::new(state);
-        let proof = ledger.prove_keys(&one(b"x")).unwrap();
-        assert_eq!(
-            proof.keys(ledger.attested(), Version::ZERO, &only(b"x")),
-            Ok(Keys::Misrouted(halves.left().clone())),
-            "outside the left half"
-        );
-    }
-}
+mod tests;

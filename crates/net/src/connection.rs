@@ -90,8 +90,7 @@ impl Channel {
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a client's request waits for a connection to a node before the
-/// client asks another. QUIC itself takes about three seconds to give up on
-/// a machine that drops every packet, and that is all the time a call has.
+/// client asks another, however slowly a machine that answers shakes hands.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The server name sent in the handshake. Peers are known by key, not
@@ -99,13 +98,33 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(1);
 const SERVER_NAME: &str = "oleaph";
 
 /// How long a link that failed to post waits before it shakes hands with
-/// its peer again.
+/// its peer again, unless it heard nothing from the peer: that took its
+/// time already.
 const REDIAL: Duration = Duration::from_secs(1);
 
 /// Whether a link whose post failed `since` ago still waits before it
 /// dials again.
 fn resting(since: Option<Duration>) -> bool {
     since.is_some_and(|since| since < REDIAL)
+}
+
+/// `error` of a connection, as what a link failed with: of the kind
+/// [`io::ErrorKind::TimedOut`] if nothing came from the peer for as long as
+/// a connection waits, as from one that is down.
+fn lost(error: quinn::ConnectionError) -> io::Error {
+    if error == quinn::ConnectionError::TimedOut {
+        return io::Error::from(error);
+    }
+    io::Error::other(error)
+}
+
+/// `error` of a stream a link posts on, as what the link failed with
+/// ([`lost`]).
+fn cut(error: quinn::WriteError) -> io::Error {
+    if let quinn::WriteError::ConnectionLost(error) = error {
+        return lost(error);
+    }
+    io::Error::other(error)
 }
 
 /// Opens [`QuicLink`]s from one endpoint.
@@ -247,8 +266,8 @@ pub struct QuicLink {
     connection: Option<quinn::Connection>,
     /// The stream it posts on, in order, over `connection`.
     posting: Option<Posting>,
-    /// When a post last failed on it other than by running out of time:
-    /// the peer went away, or turned the stream down.
+    /// When a post last failed on it other than by running out of time, or
+    /// as nothing came from the peer: that turned the stream down.
     broke: Option<Instant>,
 }
 
@@ -300,7 +319,7 @@ impl QuicLink {
             .endpoint
             .connect_with(config, self.peer.addr(), SERVER_NAME)
             .map_err(io::Error::other)?;
-        let connection = connecting.await.map_err(io::Error::other)?;
+        let connection = connecting.await.map_err(lost)?;
         self.connection = Some(connection.clone());
         Ok(connection)
     }
@@ -324,11 +343,11 @@ impl QuicLink {
     async fn write_posted(&mut self, post: Post<'_>) -> io::Result<()> {
         if self.posting.is_none() {
             let connection = self.connection().await?;
-            let mut opened = connection.open_uni().await.map_err(io::Error::other)?;
+            let mut opened = connection.open_uni().await.map_err(lost)?;
             opened
                 .write_all(&[post.channel().tag()])
                 .await
-                .map_err(io::Error::other)?;
+                .map_err(cut)?;
             self.posting = Some(Posting {
                 stream: opened,
                 said: Said::default(),
@@ -339,19 +358,16 @@ impl QuicLink {
             .as_mut()
             .ok_or_else(|| io::Error::other("no stream to post on"))?;
         let frame = post.framed(&mut posting.said)?;
-        posting
-            .stream
-            .write_chunk(frame.into())
-            .await
-            .map_err(io::Error::other)
+        posting.stream.write_chunk(frame.into()).await.map_err(cut)
     }
 
     /// Writes `post` after those posted before it, within `deadline`. One
     /// it could not write in time breaks the stream, and the connection
     /// with it: the next opens new ones, as a peer may have gone away or
     /// come back. One that failed otherwise does too, but those posted
-    /// within [`REDIAL`] after it are lost, as the network may lose them. A
-    /// link posts on one channel only.
+    /// within [`REDIAL`] after it are lost, as the network may lose them:
+    /// not after one that failed as nothing came from the peer, which may
+    /// be back any moment. A link posts on one channel only.
     async fn posted(&mut self, post: Post<'_>, deadline: Duration) -> io::Result<()> {
         // A peer that turned the last stream down, as one that does not
         // know this node yet does, would turn the next down too: the link
@@ -365,7 +381,8 @@ impl QuicLink {
             Ok(Err(error)) => {
                 self.posting = None;
                 self.connection = None;
-                self.broke = Some(Instant::now());
+                let silent = error.kind() == io::ErrorKind::TimedOut;
+                self.broke = (!silent).then(Instant::now);
                 Err(error)
             }
             Err(_) => {

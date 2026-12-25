@@ -2,7 +2,7 @@ use std::slice;
 
 use leaph_gql::ast::Keyword;
 
-use super::{Kind, Scalar, Type, Value, ValueType, declared};
+use super::{Kind, Scalar, Type, Value, ValueType, declared, written};
 
 #[test]
 fn each_type_goes_by_its_number() {
@@ -53,6 +53,12 @@ fn each_type_goes_by_its_number() {
         assert_eq!(Kind::of_type(&stored), Some(told));
     }
     assert_eq!(Kind::of_oid(0), None);
+    let varchar = ValueType::Varchar {
+        keyword: Keyword::new(""),
+        max_length: Some(3),
+    };
+    let varchar = Kind::of_type(&Type::Scalar(varchar));
+    assert_eq!(varchar, Some(Kind::One(Scalar::Text)));
 }
 
 #[test]
@@ -89,9 +95,39 @@ fn lists_of_one_type_are_arrays() {
         Some(Kind::Many(Scalar::Int8))
     );
     assert_eq!(list(Type::Unknown), Some(Kind::One(Scalar::Json)));
+    let record = Type::Record(Vec::new());
+    assert_eq!(list(record), Some(Kind::One(Scalar::Json)));
     assert_eq!(
         list(Type::TypedList(Box::new(int()))),
         Some(Kind::One(Scalar::Json))
     );
     assert_eq!(Kind::of_type(&Type::Unknown), None);
+}
+
+#[test]
+fn each_value_is_written_as_the_type_nearest_to_it() {
+    for (value, scalar) in [
+        (Value::Bool(true), Scalar::Bool),
+        (Value::Bytes(Vec::new()), Scalar::Bytes),
+        (Value::Int8(1), Scalar::Int2),
+        (Value::Uint8(1), Scalar::Int2),
+        (Value::Uint16(1), Scalar::Int4),
+        (Value::Uint32(1), Scalar::Object),
+        (Value::Uint64(1), Scalar::Numeric),
+        (Value::Float32(1.0), Scalar::Float4),
+        (Value::Text(String::new()), Scalar::Text),
+        (Value::Date(1), Scalar::Date),
+        (Value::Time(1), Scalar::Time),
+        (Value::LocalTime(1), Scalar::Time),
+        (Value::ZonedTime(1, 0), Scalar::TimeTz),
+        (Value::LocalDateTime(1, 0), Scalar::Timestamp),
+        (Value::DateTime(1, 0), Scalar::TimestampTz),
+        (Value::Duration(1, 0), Scalar::Interval),
+        (Value::Record(Vec::new()), Scalar::Json),
+    ] {
+        assert_eq!(written(&value), scalar, "{value:?}");
+    }
+    let of = |values: &[Value]| Kind::of_values(values.iter());
+    let numbers = [Value::Uint64(1), Value::Float64(0.5)];
+    assert_eq!(of(&numbers), Kind::One(Scalar::Numeric));
 }

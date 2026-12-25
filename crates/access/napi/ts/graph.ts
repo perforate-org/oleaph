@@ -105,6 +105,10 @@ export class Graph extends GraphReads {
    * Removes the node `id` and every edge at it, returning whether there was
    * one. Its id is never used again. What a map keeps under it is not the
    * graph's, and stays.
+   *
+   * All of it goes at once, but for a node of more than 16,384 edges, which
+   * loses some first: others may find it with the rest, and if the call fails
+   * part way the rest stays, for another call to remove.
    */
   removeNode(id: NodeId): Promise<boolean> {
     return this.ask(asks.removeNode(id));

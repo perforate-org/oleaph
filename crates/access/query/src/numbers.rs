@@ -23,7 +23,7 @@ use oleaph_storage::{Answer, Script, group};
 use crate::unanswered::Unanswered;
 
 /// The numbers that were taken and nothing has yet.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Numbers {
     held: Mutex<BTreeMap<(NamespaceId, Sequence), Taken>>,
 }
@@ -58,6 +58,13 @@ impl Taken {
 }
 
 impl Numbers {
+    /// None were taken yet.
+    pub(crate) const fn none() -> Self {
+        Self {
+            held: Mutex::new(BTreeMap::new()),
+        }
+    }
+
     /// The next `count` numbers of `sequence`, of `namespace` on `shards`, the least first.
     async fn take<S: Shards>(
         &self,

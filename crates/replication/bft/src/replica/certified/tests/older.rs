@@ -1,11 +1,12 @@
 //! Reads of a key at versions before its newest, at the ledger's height and
 //! at the ones before.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_shard::ShardState;
-use oleaph_storage::{KvState, Past, Retention, Span, Version, WriteBatch};
+use oleaph_storage::{KvState, Past, Retention, Version, WriteBatch};
 
 use super::{block, command, every, one, only, shard, vouchers};
 use crate::replica::Ledger;
@@ -38,13 +39,20 @@ fn a_key_written_at_every_height_is_proved_at_the_ones_before() {
     for heights in 2..=30 {
         let (ledger, stood) = written(12, heights, |at| WriteBatch::new().put("a", [at]));
         for (written, (then, root, version)) in (1..).zip(&stood) {
-            let claim = Claim::Keys(one(b"a"));
+            let claim = Claim::Keys(only(b"a"));
             let proof = ledger.prove_back(*then, &claim).unwrap();
             let is_held = written + 12 >= heights;
             assert!(proof.is_some() || !is_held, "{written} at {heights}");
             let read = proof.map(|proof| proof.keys(*root, *version, &only(b"a")));
             let held = Keys::Read(vec![(b"a".to_vec(), vec![written])]);
-            assert!(read.is_none_or(|read| read == Ok(held)));
+            assert!(read.is_none_or(|read| read.as_ref() == Ok(&held)));
+            // The same as one of several keys, each on its own.
+            let wanted = BTreeSet::from([b"a".to_vec(), b"b".to_vec()]);
+            let several = Claim::Newest(wanted.clone());
+            let newest = ledger.prove_back(*then, &several).unwrap();
+            assert!(newest.is_some() || !is_held, "{written} at {heights}");
+            let found = newest.map(|shown| shown.newest(*root, &wanted));
+            assert!(found.is_none_or(|found| found == Ok(held)));
         }
     }
 }
@@ -58,7 +66,7 @@ fn a_read_of_one_key_among_others_that_go_is_proved_at_the_height_before() {
     for heights in 2..=30 {
         let (ledger, stood) = written(3, heights, step);
         let (then, root, version) = stood[usize::from(heights) - 2];
-        let proof = ledger.prove_back(then, &Claim::Keys(Span::FULL)).unwrap();
+        let proof = ledger.prove_back(then, &Claim::Keys(every())).unwrap();
         let proof = proof.unwrap_or_else(|| panic!("at {heights}"));
         let held = Keys::Read(vec![(vec![heights - 1], vec![heights - 1])]);
         assert_eq!(proof.keys(root, version, &every()), Ok(held));

@@ -61,15 +61,14 @@ pub(crate) fn answer(
         Call::Latest(keys) => {
             // The newest the client may read: as fresh as a transaction
             // begins at, and after its own writes.
-            let [key] = keys.as_slice() else {
-                return None;
-            };
             let at = vouched.state().ok()?.version();
             if !fresh || at < floor {
                 return None;
             }
-            read(vouched.keys(at, &one(key)?.into()).ok()?, |entries| {
-                Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
+            let asked = keys.iter().cloned().collect();
+            read(vouched.newest(&asked).ok()?, |entries| {
+                let held: BTreeMap<_, _> = entries.into_iter().collect();
+                Reply::Values(at, keys.iter().map(|key| held.get(key).cloned()).collect())
             })
         }
         Call::LatestGraph(read) => {
@@ -514,7 +513,14 @@ mod tests {
         assert_eq!(proved(&latest("a"), after(fresh + 1), 0), None, "stale");
         assert_eq!(proved(&latest("a"), after(0), 4), None, "behind its writes");
         let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
-        assert_eq!(claim(&two), None, "two keys take no one proof");
+        assert_eq!(
+            proved(&two, after(0), 0),
+            Some(Reply::Values(
+                Version::new(3),
+                vec![Some(b"3".to_vec()), Some(b"2".to_vec())]
+            )),
+            "both of one state"
+        );
     }
 
     #[test]

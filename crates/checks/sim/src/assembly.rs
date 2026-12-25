@@ -675,7 +675,7 @@ impl Assembly {
             }
             // One that says so from the epoch before takes the state
             // too, and goes on to this one.
-            if matches!(message, Message::Holds(_)) {
+            if matches!(message, Message::Holds(..)) {
                 self.cross(from, seat)?;
             }
             let found = self.seats.get_mut(seat);
@@ -730,9 +730,20 @@ impl Assembly {
         let Message::Blocks(blocks) = message else {
             return Ok(());
         };
+        if let Some(found) = self.seats.get_mut(seat) {
+            found.burst(from, blocks);
+        }
         blocks
             .iter()
-            .try_for_each(|block| self.hand(seat, from, block))
+            .try_for_each(|block| self.hand(seat, from, block))?;
+        let Some(found) = self.seats.get_mut(seat) else {
+            return Ok(());
+        };
+        let own = found.node();
+        for (peer, more) in found.onward() {
+            self.send(own, &[peer], &more);
+        }
+        Ok(())
     }
 
     /// Tells the member in `seat` of `event`, which `from` brought it.

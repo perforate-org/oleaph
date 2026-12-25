@@ -1148,8 +1148,12 @@ impl Ledger {
     /// When a key cannot be read.
     pub fn prove(&self, claim: &Claim) -> Result<Proof, Fault> {
         Ok(match claim {
-            Claim::Keys(span) => self.prove_keys(span)?,
+            Claim::Keys(window) => self.prove_keys_at(window, self.state.kv().version())?,
             Claim::KeysAt(window, at) => self.prove_keys_at(window, *at)?,
+            Claim::Newest(keys) => {
+                let kv = self.state.kv();
+                self.tree.prove_newest(self.summary(), kv, keys)?
+            }
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry)?,
             Claim::Txn(id) => self.prove_txn(*id)?,
             Claim::Sent(ids) => self.tree.prove_sent(self.summary(), self.state.kv(), ids)?,
@@ -1195,13 +1199,11 @@ impl Ledger {
         }
         let kv = self.state.kv();
         Ok(match claim {
-            Claim::Keys(span) => {
-                let window = span.clone().into();
-                self.tree.prove_keys_back(height, kv, &window, None)?
-            }
+            Claim::Keys(window) => self.tree.prove_keys_back(height, kv, window, None)?,
             Claim::KeysAt(window, at) => {
                 self.tree.prove_keys_back(height, kv, window, Some(*at))?
             }
+            Claim::Newest(keys) => self.tree.prove_newest_back(height, kv, keys)?,
             Claim::State => {
                 let first = self.first_key().into();
                 self.tree.prove_keys_back(height, kv, &first, None)?
@@ -1537,12 +1539,18 @@ impl Ledger {
         asked: &Asked,
         grounds: &Grounds,
     ) -> Result<Settled, Fault> {
+        let is_shown = !grounds.proofs().is_empty();
+        if is_shown {
+            // An errand may erase a namespace, and the next open it anew:
+            // what the one before used is not the new one's. Or it gives one
+            // away, with all that it used.
+            self.record_used()?;
+        }
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let credence = self.credence(asked);
         let credence = credence.owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
         let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
-        let is_shown = !proofs.is_empty();
         let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1577,11 +1585,6 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
-        if is_shown {
-            // An errand may erase a namespace, and the next open it anew:
-            // what the one before used is not the new one's.
-            self.record_used()?;
-        }
         let held_back = self
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
@@ -1593,7 +1596,8 @@ impl Ledger {
             return Ok(Settled::Exhausted);
         };
         if is_shown {
-            // What it erased, no namespace holds any more.
+            // What it erased, no namespace holds any more, and what it
+            // brought counts already where it came from.
             self.grown = Grown::default();
         }
         if installs {
