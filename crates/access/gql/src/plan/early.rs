@@ -97,8 +97,13 @@ impl Lifted {
             if step.is_by_row() && !is_sorted {
                 out.extend(self.apart(&mut step, &vertices));
             }
-            if let Step::Each { steps, fills, .. } = &mut step {
-                self.within(steps, fills, &vertices);
+            if let Step::Each {
+                steps: inner,
+                fills,
+                ..
+            } = &mut step
+            {
+                self.within(inner, fills, &vertices);
             } else if let Step::Combine { with, columns, .. } = &mut step {
                 let there: Vec<_> = columns.iter().map(|(_, there)| *there).collect();
                 self.within(with, &there, began);

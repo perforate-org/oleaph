@@ -239,8 +239,7 @@ const WITHIN: [(&str, &[i128]); 3] = [
 fn a_query_within_reads_a_few_edges_of_a_node_and_no_others() {
     for (text, wanted) in WITHIN {
         let text = format!("MATCH (a) WHERE ELEMENT_ID(a) = $id {text}");
-        let held = star(40);
-        assert_eq!(numbers(&held, &text), wanted, "{text}");
+        assert_eq!(numbers(&star(40), &text), wanted, "{text}");
         for ask in ASKS {
             // As many of a node that has more.
             let looks = [40, 160].map(|many| {
