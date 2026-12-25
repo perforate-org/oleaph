@@ -58,7 +58,7 @@ fn each_type_goes_by_its_number() {
         max_length: Some(3),
     };
     let varchar = Kind::of_type(&Type::Scalar(varchar));
-    assert_eq!(varchar, Some(Kind::One(Scalar::Text)));
+    assert_eq!(varchar, Some(Kind::One(Scalar::Varchar)));
 }
 
 #[test]
