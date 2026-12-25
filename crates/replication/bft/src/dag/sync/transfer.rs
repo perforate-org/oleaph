@@ -2,18 +2,21 @@
 //! the state the shard kept at a checkpoint, and starts again there.
 //!
 //! A member remembers what each ledger it applied says of the shard
-//! ([`Outline`]) until the committee's word for that ledger comes
+//! ([`Outline`]) until a quorum's word for that ledger comes
 //! ([`Certificate`]). The two together ([`Stated`]) show which state
 //! the shard kept last before it, to one that trusts the committee
 //! alone: the member shows them to one that is behind, once it holds
-//! that state whole.
+//! that state whole. The word of fewer would not do: the one behind may
+//! not know that the committee's epoch ended, and up to twice as many as
+//! may lie can have lost their keys of that since (`specs/tenure`). The
+//! state an epoch ended with is named by how that ended ([`Succession`]).
 //!
 //! The one behind checks them, then takes the state in its parts
 //! ([`Catchup`]), each checked against the one before: the manifest
 //! against the root the outline names, the chunks against the manifest,
 //! and the keys against the root of the tree over them, which it names.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
@@ -24,12 +27,13 @@ use self::catchup::Catchup;
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
-use crate::dag::Certificate;
+use crate::dag::{Certificate, Weight};
 use crate::replica::{Haul, Outline, Summary};
+use crate::view::Epoch;
 
 mod catchup;
 
-/// The committee's word for a ledger, with what that ledger says of the
+/// A quorum's word for a ledger, with what that ledger says of the
 /// shard: together they show which state the shard kept last before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stated {
@@ -49,14 +53,12 @@ impl Stated {
 
     /// The state it says the shard kept last, if that is after
     /// `after`, the outline is of the ledger the certificate names, and
-    /// the certificate is the word of the committee of `vouchers`
+    /// the certificate is the word of a quorum of `vouchers`
     /// ([`Certificate::verify`]): the signatures are checked last.
     #[must_use]
     pub fn kept(&self, vouchers: &Vouchers, after: Height) -> Option<Milestone> {
         let kept = self.claimed().filter(|kept| kept.height() > after)?;
-        let vouched = self
-            .certificate
-            .verify(vouchers.committee(), vouchers.domain());
+        let vouched = self.certificate.verify(vouchers, Weight::Quorum);
         vouched.is_ok().then_some(kept)
     }
 
@@ -96,53 +98,97 @@ impl Stated {
 /// waits for the committee's word for one: the oldest go first.
 const SAID: usize = 1024;
 
-/// A committee on whose word a member takes a state: its own, or the
-/// one a change seats after it.
+/// A committee on whose word a member takes a state: its own, or that of
+/// a later epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::dag) struct Namer {
-    /// The change that seats the committee, if it is not the member's
-    /// own.
-    change: Option<Succession>,
+    /// The epoch it decides.
+    epoch: Epoch,
     vouchers: Vouchers,
-    /// Its members, the one that takes the state apart: they hold it.
+    /// Who may hold the state, but the one that takes it: its members, and
+    /// those that closed the epoch before.
     others: Vec<NodeId>,
 }
 
 impl Namer {
-    /// The committee of `vouchers`, which `change` seats if it is not
-    /// the member's own, and whose members beside that one are
-    /// `others`.
-    pub(in crate::dag) const fn new(
-        change: Option<Succession>,
-        vouchers: Vouchers,
-        others: Vec<NodeId>,
-    ) -> Self {
+    /// The committee of `vouchers`, which decides `epoch`, for the member
+    /// `node`.
+    pub(in crate::dag) fn new(epoch: Epoch, vouchers: Vouchers, node: NodeId) -> Self {
+        let others = vouchers.committee().members();
+        let others = others.filter(|other| other.ne(&node)).collect();
         Self {
-            change,
+            epoch,
             vouchers,
             others,
         }
     }
+
+    /// The committee of `vouchers`, which decides the epoch `succession`
+    /// starts, for the member `node`. Those that closed the epoch before
+    /// hold the state it ended with, also where that committee leaves them
+    /// out; its own members may all lack it yet.
+    pub(in crate::dag) fn after(succession: &Succession, vouchers: Vouchers, node: NodeId) -> Self {
+        let next = Self::new(succession.epoch(), vouchers, node);
+        let closers = succession.closers().filter(|closer| *closer != node);
+        let others: BTreeSet<NodeId> = closers.chain(next.others).collect();
+        Self {
+            others: others.into_iter().collect(),
+            epoch: next.epoch,
+            vouchers: next.vouchers,
+        }
+    }
 }
 
-/// A state a member took: where it was kept, the state, and
-/// the change that seats the committee that named it, if that is not
-/// the member's own.
-pub(in crate::dag) type Taken = (Milestone, Haul, Option<Succession>);
+/// On whose word a member takes a state, and what showed it.
+#[derive(Debug)]
+struct Named {
+    by: Namer,
+    shown: Message,
+}
+
+/// A state a member took.
+#[derive(Debug)]
+pub(in crate::dag) struct Taken {
+    state: Milestone,
+    haul: Haul,
+    named: Named,
+}
+
+impl Taken {
+    /// When the shard kept it.
+    pub(in crate::dag) const fn state(&self) -> Milestone {
+        self.state
+    }
+
+    /// What it is made of.
+    pub(in crate::dag) const fn haul(&self) -> &Haul {
+        &self.haul
+    }
+
+    /// The epoch whose committee holds it.
+    pub(in crate::dag) const fn epoch(&self) -> Epoch {
+        self.named.by.epoch
+    }
+
+    /// What shows it to one that is behind.
+    pub(in crate::dag) const fn shown(&self) -> &Message {
+        &self.named.shown
+    }
+}
 
 /// What a member shows one that is behind, and what it takes of a state
 /// when it is behind itself.
 #[derive(Debug, Default)]
 pub(in crate::dag) struct Transfer {
     /// What each ledger it applied says of the shard, by height, until
-    /// the committee's word for that one or a later one comes.
+    /// a quorum's word for that one or a later one comes.
     said: BTreeMap<Height, Outline>,
-    /// The committee's word for a ledger and what that ledger says of
+    /// A quorum's word for a ledger and what that ledger says of
     /// the shard, by the height of the state it says was kept last.
     shown: BTreeMap<Height, Stated>,
     /// The state it takes from the others, with the committee that
     /// named it.
-    taking: Option<Catchup<Namer>>,
+    taking: Option<Catchup<Named>>,
 }
 
 impl Transfer {
@@ -155,7 +201,7 @@ impl Transfer {
         }
     }
 
-    /// Notes the committee's word for a ledger: with what that ledger
+    /// Notes a quorum's word for a ledger: with what that ledger
     /// says of the shard, if the member applied it, it shows the state
     /// kept last before it.
     pub(in crate::dag) fn certified(&mut self, certificate: &Certificate) {
@@ -173,13 +219,42 @@ impl Transfer {
             .or_insert_with(|| Stated::new(certificate.clone(), outline));
     }
 
-    /// What shows one that is behind the state kept at `written`, the
-    /// last the member holds whole: nothing shows an earlier one from
-    /// now on.
+    /// What shows one that is behind the state kept at `written`, if a
+    /// quorum's word for that came: nothing shows an earlier one from now
+    /// on.
     pub(in crate::dag) fn shows(&mut self, written: Height) -> Option<Message> {
         self.shown = self.shown.split_off(&written);
         let stated = self.shown.get(&written)?;
         Some(Message::State(Box::new(stated.clone())))
+    }
+
+    /// Starts taking the state that the epoch before that of `next` ended
+    /// with, as `succession`, which the member checked, has it: unless that
+    /// is no further than its ledger, at `own`, or than one it takes
+    /// already. Returns what to ask for first.
+    pub(in crate::dag) fn follow(
+        &mut self,
+        next: Namer,
+        succession: &Succession,
+        own: Height,
+    ) -> Vec<(NodeId, Message)> {
+        if succession.state().height() <= self.reaches(own) {
+            return Vec::new();
+        }
+        let shown = Message::Succeeded(Box::new(succession.clone()));
+        self.begin(Named { by: next, shown }, succession.state());
+        self.asks()
+    }
+
+    /// How far the state it takes brings a member whose ledger is at `own`.
+    fn reaches(&self, own: Height) -> Height {
+        self.taking().map_or(own, |taking| taking.max(own))
+    }
+
+    /// Takes `state` from now on, which `named` names, and no other.
+    fn begin(&mut self, named: Named, state: Milestone) {
+        let spare = self.taking.take().map(Catchup::into_spare);
+        self.taking = Some(Catchup::new(named, state, spare.unwrap_or_default()));
     }
 
     /// Starts taking the state `stated` says the shard kept last, if
@@ -187,15 +262,16 @@ impl Transfer {
     /// after the height the member applied, `own`, and after the one it
     /// takes already. Says whether it did.
     fn shown(&mut self, namers: &[Namer], stated: &Stated, own: Height) -> bool {
-        let taken = self.taking.as_ref().map_or(own, Catchup::height).max(own);
+        let taken = self.reaches(own);
         let words = namers.iter().map(|namer| (namer, &namer.vouchers));
         let mut kept =
             words.filter_map(|(namer, vouchers)| Some((namer, stated.kept(vouchers, taken)?)));
         let Some((by, state)) = kept.next() else {
             return false;
         };
-        let spare = self.taking.take().map(Catchup::into_spare);
-        self.taking = Some(Catchup::new(by.clone(), state, spare.unwrap_or_default()));
+        let shown = Message::State(Box::new(stated.clone()));
+        let by = by.clone();
+        self.begin(Named { by, shown }, state);
         true
     }
 
@@ -224,7 +300,7 @@ impl Transfer {
             return Vec::new();
         };
         let height = taking.height();
-        let others = taking.certificate().others.clone();
+        let others = taking.certificate().by.others.clone();
         let asks = taking.asks(&others).into_iter();
         asks.map(|(other, part)| (other, Message::Part(height, part)))
             .collect()
@@ -319,16 +395,14 @@ impl Transfer {
         self.asks()
     }
 
-    /// The state it took, once it has every part: where it was kept,
-    /// the state, and the change that seats the committee that
-    /// named it, if that is not the member's own. The keys it was to take
+    /// The state it took, once it has every part. The keys it was to take
     /// from its own ledger that ledger still holds, as `own_keys` says, or
     /// it lacks them.
     pub(in crate::dag) fn taken(&mut self, own_keys: impl Fn(&Twig) -> bool) -> Option<Taken> {
         let taking = self.taking.take()?;
         let state = taking.state();
         match taking.finish(own_keys) {
-            Ok((namer, haul)) => Some((state, haul, namer.change)),
+            Ok((named, haul)) => Some(Taken { state, haul, named }),
             Err(taking) => {
                 self.taking = Some(*taking);
                 None
@@ -347,13 +421,14 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::catchup::Spare;
-    use super::{Catchup, Namer, SAID, Transfer};
+    use super::{Catchup, Named, Namer, SAID, Transfer};
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::dag::{Applied, Certificate, Message, Stated};
     use crate::fixture::Tick;
     use crate::fixture::vouchers;
     use crate::replica::Annals;
     use crate::replica::{Ledger, Outline};
+    use crate::view::Epoch;
 
     /// What a ledger that keeps its state every other height says of
     /// the shard at each of its first `heights`, with its root there.
@@ -438,8 +513,13 @@ mod tests {
         let state = Milestone::new(height, manifest.root());
         let others = [NodeId::new(2)];
         let take = |held: &[Vec<u8>]| {
-            let namer = Namer::new(None, vouchers(), others.to_vec());
-            let taking = Some(Catchup::new(namer, state, Spare::new()));
+            let by = Namer {
+                epoch: Epoch::FIRST,
+                vouchers: vouchers(),
+                others: others.to_vec(),
+            };
+            let shown = Message::Awaits;
+            let taking = Some(Catchup::new(Named { by, shown }, state, Spare::new()));
             let mut transfer = Transfer {
                 taking,
                 ..Transfer::default()

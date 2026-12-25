@@ -42,7 +42,7 @@ fn visit(
     let outcome = state
         .apply_noting(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Call(call),
             |_| {},
         )
@@ -84,7 +84,7 @@ fn a_handler_reads_who_called() {
     let outcome = state
         .apply_noting(
             Version::new(3),
-            Deadline::new(1_000),
+            Deadline::from_millis(1_000),
             Command::Call(call),
             |_| {},
         )
@@ -231,7 +231,7 @@ fn a_handler_sets_a_timer_whose_firing_its_procedure_takes() {
     let outcome = state
         .apply_at(
             Version::new(3),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -254,7 +254,7 @@ fn a_handlers_job_runs_every_period_until_it_stops() {
         let outcome = shard
             .apply_at(
                 Version::new(version),
-                Deadline::new(at),
+                Deadline::from_millis(at),
                 Command::Outcalled(Outcalled::fired(OutcallId::new(Version::new(set), index))),
             )
             .unwrap_or_else(|never| match never {});
@@ -320,7 +320,11 @@ fn a_handlers_procedure_that_waits_on_the_clock_fails() {
     let mut state = installed();
     let wait = Call::app(web(), b"wait".to_vec(), Vec::new(), Vec::new());
     let outcome = state
-        .apply_at(Version::new(2), Deadline::new(1_000), Command::Call(wait))
+        .apply_at(
+            Version::new(2),
+            Deadline::from_millis(1_000),
+            Command::Call(wait),
+        )
         .unwrap_or_else(|never| match never {});
     let Outcome::Called { reply, .. } = outcome else {
         panic!("not called: {outcome:?}");

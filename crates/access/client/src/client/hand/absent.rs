@@ -94,8 +94,7 @@ impl Unanswered {
 
 /// Whether `length` passed from `from` to `now`.
 fn passed(from: Deadline, length: Duration, now: Deadline) -> bool {
-    let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
-    now.millis().saturating_sub(from.millis()) >= length
+    now.since(from) >= length
 }
 
 #[cfg(test)]
@@ -105,7 +104,7 @@ mod tests {
     use oleaph_storage::Deadline;
 
     fn at(millis: u128) -> Deadline {
-        Deadline::new(u64::try_from(millis).unwrap())
+        Deadline::from_millis(u64::try_from(millis).unwrap())
     }
 
     #[test]

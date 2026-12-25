@@ -34,9 +34,10 @@ on.
 
 `QueryResult` holds the rows a query answers, each an object of its columns.
 `as` checks and types them, by the same `t` and a few types that only a query's
-values have: `t.number`, `t.bigint`, `t.decimal`, `t.temporal`, `t.date`,
-`t.node`, `t.edge`, `t.path`, `t.list(...)`, `t.record(...)`, `t.nullable(...)`
-and `t.any`. A value of another type fails as a `DecodeError`.
+values have: `t.number`, `t.bigint`, `t.decimal`, `t.plainDate`,
+`t.plainTime`, `t.plainDateTime`, `t.instant`, `t.zonedDateTime`,
+`t.zonedTime`, `t.duration`, `t.date`, `t.node`, `t.edge`, `t.path`,
+`t.list(...)`, `t.record(...)`, `t.nullable(...)` and `t.any`. A value of another type fails as a `DecodeError`.
 
 `@oleaph/data/wire` holds how queries and results lie as bytes, for the two
 packages alone.

@@ -6,13 +6,13 @@ use oleaph_wal::{Lsn, Options};
 use proptest::prelude::*;
 
 use super::{Journal, Kept};
-use crate::checkpoint::Height;
+use crate::checkpoint::{Height, Milestone};
 use crate::dag::Base;
 use crate::dag::{
     Batch, Block, BlockId, Closing, Command, Config, Core, Depth, Event, Handover, Parcel, Round,
     Step, Subdag,
 };
-use crate::fixture::{change_to, closed_to, key, vouchers};
+use crate::fixture::{change_to, closed_to, key, key_in, vouchers};
 use crate::view::Epoch;
 
 fn config(node: u64) -> Config {
@@ -286,16 +286,17 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     assert_eq!(cores[0].base(last), None, "saved, and asked for no more");
     let ended = cores[1].base(last).unwrap();
     let change = closed_to(1, &[1, 2, 3, 4]);
-    let handover = Handover::after(&shedding(1), &change, ended.scores().clone()).unwrap();
+    let handover = Handover::after(&shedding(1), &[], &change, ended.scores().clone()).unwrap();
     assert_eq!(handover.epoch(), Epoch::new(1));
     let opening = ended.opening(handover.epoch());
-    let next = |node| handover.seat(shedding(node));
+    let next = |node| handover.seat(shedding(node), Some(key_in(1, node)));
     let seated = (1..=4).map(|node| Core::resume(next(node), opening.clone(), [], []));
     let mut seated: Vec<Core> = seated.collect();
     // It closed the epoch first, and starts again there until it goes on.
     let closing = Closing::new(
         &shedding(1),
         change_to(1, &[1, 2, 3, 4]).change().clone(),
+        Milestone::NONE,
         &ended,
     );
     journal.close(&closing).unwrap();
@@ -321,7 +322,12 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let (_journal, again) = open(&dir);
     assert_eq!(again.handover(), Some(&handover));
     assert_eq!(again.base().map(Base::height), Some(top));
-    let back = again.recover(shedding(1));
+    // Of where it would start and where its shard kept a state, the later.
+    let newer = again.base().unwrap().clone();
+    assert_eq!(kept.reaching(newer.clone()).base(), Some(&newer));
+    let again = again.reaching(opening);
+    assert_eq!(again.base(), Some(&newer));
+    let back = again.recover(next(1));
     assert_eq!(back.round(), seated[0].round());
     let own = back
         .held()

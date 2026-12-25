@@ -420,7 +420,7 @@ mod tests {
             ShardId::new(1),
             Due::Answer(OutcallId::new(Version::new(2), 0)),
         );
-        let now = Deadline::new(10);
+        let now = Deadline::from_millis(10);
         let mut starts = |turn| begins((&mut late, &flying), asked, turn, now);
         assert!(starts(Turn::Later).is_none(), "others go first");
         let flight = starts(Turn::Now);

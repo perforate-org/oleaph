@@ -188,7 +188,7 @@ impl Line {
     /// Adds what `replica` applied since the last time, and the state it
     /// kept last, when the record needs one.
     fn record(&mut self, replica: &BftReplica, now: SystemTime) -> Result<(), Broken> {
-        for succession in replica.successions(self.epoch) {
+        for succession in replica.successions(self.epoch, usize::MAX)? {
             self.chronicle.succeed(&succession)?;
             self.epoch = succession.epoch();
         }

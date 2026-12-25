@@ -25,7 +25,7 @@ use oleaph_storage::{Deadline, KvState, Limit, Span, Version, Window, WriteBatch
 use parking_lot::Mutex;
 
 use super::{Home, Lodges, Lodging, MOST_STEPS, Unopened};
-use crate::proved::fixture::{self, ATTESTED, certified, encoded, vouchers};
+use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
 use crate::terms::{claim, status, told};
@@ -98,7 +98,9 @@ impl Town {
                 Reply::Certified(encoded(&certified(ledger, &claim, ATTESTED)))
             }),
             Call::Listed(spans) => {
-                let proof = |span: &Span| certified(ledger, &Claim::Keys(span.clone()), ATTESTED);
+                // Another shard acts on them: it takes a quorum's word.
+                let proof =
+                    |span: &Span| certified_by(3, ledger, &Claim::Keys(span.clone()), ATTESTED);
                 let mut bytes = Vec::new();
                 let proofs = Proofs::new(spans.iter().map(proof).collect()).unwrap();
                 proofs.encode(&mut bytes).unwrap();
@@ -205,7 +207,7 @@ struct Noon;
 
 impl Time for Noon {
     fn now(&self) -> Deadline {
-        Deadline::new(ATTESTED.get().checked_div(1_000_000).unwrap())
+        ATTESTED.moment()
     }
 
     async fn pause(&self, _length: Duration) {}

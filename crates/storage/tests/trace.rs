@@ -169,7 +169,7 @@ impl Instance {
     /// How long `t`'s writes live (`Lasts`).
     fn lifetime(&self, t: &str) -> Lifetime {
         self.lasts.get(t).map_or(Lifetime::Lasting, |&until| {
-            Lifetime::Until(Deadline::new(until * MOMENT))
+            Lifetime::Until(Deadline::from_millis(until * MOMENT))
         })
     }
 
@@ -239,11 +239,11 @@ const FOREVER: i64 = 1000;
 const MOMENT: u64 = 1_000;
 
 /// The start of the clock.
-const START: Deadline = Deadline::new(0);
+const START: Deadline = Deadline::ZERO;
 
 /// When every coordinator means to decide: the model has no clock, and no
 /// shard is fenced.
-const DEADLINE: Deadline = Deadline::new(1_000);
+const DEADLINE: Deadline = Deadline::from_millis(1_000);
 
 /// The outline a lying coordinator gives that names no part at all: one
 /// that names some other part.
@@ -595,7 +595,10 @@ struct Shard {
 impl Shard {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
-        let (version, now) = (Version::new(self.applied), Deadline::new(self.now * MOMENT));
+        let (version, now) = (
+            Version::new(self.applied),
+            Deadline::from_millis(self.now * MOMENT),
+        );
         self.state.apply_at(version, now, command).sure()
     }
 
@@ -618,7 +621,9 @@ fn lifetime_until(until: i64) -> Lifetime {
     if until == FOREVER {
         Lifetime::Lasting
     } else {
-        Lifetime::Until(Deadline::new(u64::try_from(until).unwrap() * MOMENT))
+        Lifetime::Until(Deadline::from_millis(
+            u64::try_from(until).unwrap() * MOMENT,
+        ))
     }
 }
 

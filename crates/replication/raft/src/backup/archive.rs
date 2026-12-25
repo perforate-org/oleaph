@@ -18,7 +18,7 @@
 //! ```
 //!
 //! Numbers in names are 16 hexadecimal digits, so that names sort as they
-//! do. A moment is all the microseconds of it: a base named by less would
+//! do. A moment is all the nanoseconds of it: a base named by less would
 //! seem to serve moments before it. Each file is an `oleaph_codec::Format`, checksum last, but for
 //! chunks, which are named by the BLAKE3 hash of their bytes.
 //!
@@ -530,7 +530,7 @@ impl<C: Config, Clock: Fn() -> Deadline> Round<'_, C, Clock> {
         })?;
         let name = format!(
             "{}-{}",
-            named(picture.clock().micros()),
+            named(picture.clock().nanos()),
             named(picture.applied().get())
         );
         let folder = bases(shard);
@@ -548,7 +548,7 @@ impl<C: Config, Clock: Fn() -> Deadline> Round<'_, C, Clock> {
         }
         let name = format!(
             "{}-{}-{}",
-            named((self.clock)().micros()),
+            named((self.clock)().nanos()),
             named(self.node.get()),
             named(self.part)
         );
@@ -654,8 +654,7 @@ fn same<C: Config>(replica: &Replica<C>, mark: &Mark) -> Result<()> {
 /// The earliest moment a page may be sent at, on another node's clock, that
 /// holds an entry applied at `clock` or later.
 fn apart_from(clock: Deadline) -> Deadline {
-    let apart = u64::try_from(APART.as_micros()).unwrap_or(u64::MAX);
-    Deadline::from_micros(clock.micros().saturating_sub(apart))
+    clock.ago(APART)
 }
 
 /// The folder of the bases of `shard`.
@@ -676,7 +675,7 @@ fn number(name: &str) -> Option<u64> {
 /// The moment the name of a page or a base starts with.
 fn moment(name: &str) -> Option<Deadline> {
     let (moment, _) = name.split_once('-')?;
-    number(moment).map(Deadline::from_micros)
+    number(moment).map(Deadline::from_nanos)
 }
 
 /// `digest` in the name of a chunk.

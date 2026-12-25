@@ -175,6 +175,7 @@ impl Foresight {
             | Order::Reshape(..)
             | Order::Answer(..)
             | Order::Carry(_)
+            | Order::Next(_)
             | Order::Tick => false,
         }
     }
@@ -252,11 +253,11 @@ mod tests {
     /// The first phase of [`asking`]'s call, which runs across shards.
     fn ahead(by: &SigningKey, what: u8) -> Ingress {
         let made = (NamespaceId::DEFAULT, called(by, what));
-        let ran = (Digest::component(b"asks"), Deadline::new(1));
+        let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
         let shards = vec![(Span::FULL.into(), Version::new(1))];
         let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
         let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
-        let txn = (TxnId::new(7), primary, Deadline::new(1_000));
+        let txn = (TxnId::new(7), primary, Deadline::from_millis(1_000));
         let ahead = Ahead::new(txn, claim, 0).unwrap();
         let command = Command::Ahead(Box::new(ahead)).encode().unwrap();
         ingress(1, what, command.payload().to_vec())
@@ -265,9 +266,13 @@ mod tests {
     /// The call of a request `by` signed, to buy `what`.
     fn called(by: &SigningKey, what: u8) -> Call {
         let target = format!("/games/shop/buy?arg={what}");
-        let request = RequestHead::new(("POST", "node", &target), Vec::new(), Deadline::new(9))
-            .sign(b"", Chain::direct(key(1).verifying_key()), by)
-            .unwrap();
+        let request = RequestHead::new(
+            ("POST", "node", &target),
+            Vec::new(),
+            Deadline::from_millis(9),
+        )
+        .sign(b"", Chain::direct(key(1).verifying_key()), by)
+        .unwrap();
         let app = "shop".parse().unwrap();
         oleaph_web::proven(request, b"", ("games", &app), Face::Procedures).unwrap()
     }

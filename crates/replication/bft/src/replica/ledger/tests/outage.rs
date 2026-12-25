@@ -33,8 +33,8 @@ impl Kept {
     fn open(dir: &Path) -> Self {
         let mut depot = Depot::open(dir.to_path_buf()).unwrap();
         let ledger = unwritten().keeping_in(FILES);
-        let ledger = match depot.newest().unwrap() {
-            Some(stored) => ledger.resume(stored).unwrap(),
+        let ledger = match depot.find(|_, _| true).unwrap() {
+            Some(found) => ledger.resume(found.newest()).unwrap(),
             None => ledger.housed(&depot.keys()).unwrap(),
         };
         Self { ledger, depot }
@@ -54,8 +54,8 @@ impl Kept {
         }
         if self.ledger.falls() {
             if let Some(written) = self.depot.finish().unwrap() {
-                self.ledger.shelved(written.shelved());
-                self.ledger.clear(written.shelved().shelf()).unwrap();
+                self.ledger.shelved(&written);
+                self.ledger.clear(&self.depot.shelves()).unwrap();
             }
             let annals = Annals::default();
             let snapshot = self.ledger.checkpoint_from(&annals, b"").unwrap();

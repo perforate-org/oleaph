@@ -232,7 +232,7 @@ mod tests {
 
     impl Time for Still {
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         async fn pause(&self, _length: Duration) {}
@@ -250,7 +250,7 @@ mod tests {
     fn charter(id: u8, lines: &str) -> String {
         let secret = NodeSecret::from_seed([id; 32]);
         let transport = secret.public_key(KeyPurpose::Transport);
-        let consensus = secret.public_key(KeyPurpose::Consensus);
+        let consensus = secret.public_key(KeyPurpose::Enrolment);
         format!("shard 40\n{lines}\nmember {id} 127.0.0.1:7001 {transport} {consensus} alice\n")
     }
 

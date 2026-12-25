@@ -33,6 +33,14 @@ specs/check.sh                           # Quint specs (quint, Java 17+)
 verus/check.sh                           # Verus proofs (verus/README.md)
 ```
 
+- Before every push, commit and run `.github/before-push.sh` in the
+  background: formatting, `ael`, `deslop-please`, clippy, and the changed
+  packages' tests and mutants. Fix what it finds, then push; a mutant it
+  leaves may go only where another package's test catches it. It takes
+  some twenty minutes the first time on a machine and less after, as it
+  tests only the mutants that are new or were left: run it from the first
+  commit on, not once at the end. CI still decides. It needs `cargo install
+  --locked cargo-mutants cargo-nextest deslop-please`, and `ael` as below.
 - Errors flagged by `deslop-please` must be fixed from first principles, not by
   mechanical moves that hide them. `module-cycle` and `tangle`: which module
   belongs at which layer? `field-leak` and `shallow-module`: why do these fields

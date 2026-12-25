@@ -4,7 +4,7 @@
 //! and the moment it is to have changed hands by, and each has its node
 //! consent to it through the blocks of the shard it is a member of
 //! ([`consent`]). Once a quorum of either did, a member of the registry's
-//! committee registers it ([`record::reshape`](super::record::reshape)),
+//! committee registers it ([`attend`](super::attend)),
 //! and both shards learn of it as they follow the registry. Then anyone who
 //! may write to them carries the keys ([`carry`]), while both go on
 //! serving.
@@ -60,7 +60,7 @@ impl By {
         let [when, millis] = words;
         let millis = millis.parse().ok()?;
         match when {
-            "until" => Some(Self::Until(Deadline::new(millis))),
+            "until" => Some(Self::Until(Deadline::from_millis(millis))),
             "within" => Some(Self::Within(Duration::from_millis(millis))),
             _ => None,
         }
@@ -71,9 +71,9 @@ impl By {
         match self {
             Self::Until(moment) => moment,
             Self::Within(length) => {
-                let now = Deadline::of(SystemTime::now()).millis();
-                let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
-                Deadline::new(now.saturating_add(length))
+                // Whole milliseconds, as the console tells the other members.
+                let until = Deadline::of(SystemTime::now()).after(length);
+                Deadline::from_millis(until.millis())
             }
         }
     }
@@ -262,7 +262,11 @@ mod tests {
         let wanted = |start: &[u8], end| {
             let span = Span::new(start.to_vec(), end).unwrap();
             let shards = (ShardId::new(40), ShardId::new(91));
-            Some(Wanted::new(shards, span, By::Until(Deadline::new(7))))
+            Some(Wanted::new(
+                shards,
+                span,
+                By::Until(Deadline::from_millis(7)),
+            ))
         };
         let slot = |at| Slot::new(at).unwrap().start().to_vec();
         for (line, expected) in [
