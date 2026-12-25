@@ -28,9 +28,11 @@ mod tests;
 const FAR: usize = 8;
 
 /// How much fuel the calls of a height burn, at the least, for the heights
-/// after it to run ahead: a millisecond's or so. What a height without
-/// calls takes is less than copies cost.
-const HEAVY: u64 = 1_000_000;
+/// after it to run ahead: some milliseconds' worth. What a lighter height
+/// takes is little beside the trips of a commit, and a copy for each costs a
+/// shard that takes many light calls more than it saves: what they write is
+/// copied before it changes.
+const HEAVY: u64 = 10_000_000;
 
 /// How many heights after such a one do.
 const WARM: u32 = 256;

@@ -233,7 +233,7 @@ fn signed_query(namespace: &str) -> Query {
 fn query_at(at: Version, namespace: &str) -> Query {
     let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
     let now = Wall::default().now();
-    let expiry = Deadline::new(now.millis().checked_add(60_000).unwrap());
+    let expiry = Deadline::from_millis(now.millis().checked_add(60_000).unwrap());
     let target = format!("/{namespace}/shop/caller");
     let request = RequestHead::new(("GET", "node", &target), Vec::new(), expiry)
         .sign(b"", Chain::direct(key.verifying_key()), &key)
@@ -428,7 +428,7 @@ async fn proves() {
     draft.put("a", "1");
     let part = draft.into_part(NamespaceId::DEFAULT);
     let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let deadline = Deadline::new(u64::MAX);
+    let deadline = Deadline::MAX;
     let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
     let prepare = Call::Propose(Command::Prepare(prepare));
     // Asked before it is prepared, a member answers once it is; so does

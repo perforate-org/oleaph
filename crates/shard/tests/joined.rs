@@ -34,7 +34,7 @@ fn key(slot: u16, rest: u8) -> Vec<u8> {
 
 fn apply(state: &mut ShardState, now: u64, command: Command) -> Outcome {
     let next = Version::new(state.kv().version().get() + 1);
-    let applied = state.apply_noting(next, Deadline::new(now), command, |_| {});
+    let applied = state.apply_noting(next, Deadline::from_millis(now), command, |_| {});
     match applied.sure() {
         Applied::Data(outcome) => outcome,
         other @ (Applied::Split(_) | Applied::Misrouted(_) | Applied::Locked | _) => {
@@ -106,7 +106,7 @@ impl Step {
                 Command::Kv(WriteBatch::new().put(key(slot, rest), vec![value]))
             }
             Self::Lasting(slot, rest, until) => {
-                let until = Lifetime::Until(Deadline::new(until));
+                let until = Lifetime::Until(Deadline::from_millis(until));
                 Command::Kv(WriteBatch::new().put_for(key(slot, rest), b"brief", until))
             }
             Self::Delete(slot, rest) => Command::Kv(WriteBatch::new().delete(key(slot, rest))),
@@ -221,7 +221,8 @@ fn prepare(state: &mut ShardState, id: u128, at: Vec<u8>) -> Outcome {
     draft.put(at, "t");
     let part = draft.into_part(SPACE);
     let primary = Primary::new(SPACE, key(0, 0));
-    let prepare = Prepare::alone(TxnId::new(id), primary, Deadline::new(100), part).unwrap();
+    let prepare =
+        Prepare::alone(TxnId::new(id), primary, Deadline::from_millis(100), part).unwrap();
     apply(state, 1, Command::Prepare(prepare))
 }
 
@@ -229,7 +230,7 @@ fn prepare(state: &mut ShardState, id: u128, at: Vec<u8>) -> Outcome {
 fn a_transaction_ends_on_each_shard_as_on_any() {
     let mut low = whole();
     let mut high = split(&mut low, 3, 2);
-    let far = Deadline::new(5_000);
+    let far = Deadline::from_millis(5_000);
     for id in 1..=3 {
         for (state, slot) in [(&mut low, 1), (&mut high, 4)] {
             let _prepared = prepare(state, id, key(slot, u8::try_from(id).unwrap()));
@@ -240,7 +241,7 @@ fn a_transaction_ends_on_each_shard_as_on_any() {
         Command::Decide(Decide::new(
             TxnId::new(id),
             primary,
-            Deadline::new(100),
+            Deadline::from_millis(100),
             decision,
         ))
     };
@@ -277,7 +278,7 @@ fn a_shard_in_the_middle_of_a_handover_is_joined() {
     let passage = Passage::new(
         TxnId::new(7),
         Primary::new(SPACE, key(0, 0)),
-        Deadline::new(100),
+        Deadline::from_millis(100),
         span,
     );
     let _still = apply(&mut low, 1, Command::Hand(Hand::Still(passage.clone())));

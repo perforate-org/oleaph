@@ -296,12 +296,12 @@ mod tests {
             self.told.lock().push((shard, decide.decision()));
             Some(Reply::Applied(Outcome::Decided(Stamp::new(
                 Version::new(5),
-                Deadline::new(7),
+                Deadline::from_millis(7),
             ))))
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(100)
+            Deadline::from_millis(100)
         }
 
         fn next_txn(&self) -> TxnId {
@@ -320,7 +320,7 @@ mod tests {
             key: b"z".to_vec(),
             by: TxnId::new(3),
             primary,
-            deadline: Deadline::new(deadline),
+            deadline: Deadline::from_millis(deadline),
         }
     }
 
@@ -330,8 +330,8 @@ mod tests {
 
     #[test]
     fn only_a_lock_past_its_deadline_is_expired() {
-        let now = Deadline::new(100);
-        let lock = Lock::new(TxnId::new(3), primary(), Deadline::new(99));
+        let now = Deadline::from_millis(100);
+        let lock = Lock::new(TxnId::new(3), primary(), Deadline::from_millis(99));
         assert_eq!(expired(&locked(99), now), Some(lock), "past");
         assert_eq!(expired(&locked(100), now), None, "not yet");
         let other = Abort::RolledBack(TxnId::new(3));
@@ -347,7 +347,10 @@ mod tests {
         let told = shards.told.lock().clone();
         let expected = [
             (ShardId::FIRST, Decision::Abort),
-            (ShardId::new(2), Decision::Committed(Deadline::new(7))),
+            (
+                ShardId::new(2),
+                Decision::Committed(Deadline::from_millis(7)),
+            ),
         ];
         assert_eq!(
             told, expected,
@@ -373,7 +376,10 @@ mod tests {
         let told = shards.told.lock().clone();
         let expected = [
             (ShardId::FIRST, Decision::Abort),
-            (ShardId::new(9), Decision::Committed(Deadline::new(7))),
+            (
+                ShardId::new(9),
+                Decision::Committed(Deadline::from_millis(7)),
+            ),
         ];
         assert_eq!(told, expected, "asked in the default namespace");
     }
@@ -456,7 +462,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(100)
+            Deadline::from_millis(100)
         }
 
         async fn pause(&self, _length: Duration) {

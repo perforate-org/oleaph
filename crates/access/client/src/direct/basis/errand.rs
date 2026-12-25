@@ -136,7 +136,7 @@ impl Errand {
         out.extend_from_slice(&self.id.get().to_le_bytes());
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
         out.extend_from_slice(&self.home.get().to_le_bytes());
-        out.extend_from_slice(&self.deadline.micros().to_le_bytes());
+        out.extend_from_slice(&self.deadline.nanos().to_le_bytes());
         out.push(match self.settling {
             Settling::Beside => BESIDE,
             Settling::Around => AROUND,
@@ -153,7 +153,7 @@ impl Errand {
             id: TxnId::new(reader.read()?),
             namespace: NamespaceId::new(reader.read()?),
             home: Slot::new(reader.read()?).ok_or(DecodeError::Invalid)?,
-            deadline: Deadline::from_micros(reader.read()?),
+            deadline: Deadline::from_nanos(reader.read()?),
             settling: match reader.read::<u8>()? {
                 BESIDE => Settling::Beside,
                 AROUND => Settling::Around,
@@ -182,7 +182,7 @@ mod tests {
                 id: TxnId::new(id),
                 namespace: NamespaceId::new(namespace),
                 home,
-                deadline: Deadline::from_micros(deadline),
+                deadline: Deadline::from_nanos(deadline),
                 settling,
             },
         )
@@ -207,7 +207,7 @@ mod tests {
             id: TxnId::new(7),
             namespace,
             home: Slot::FIRST,
-            deadline: Deadline::new(9),
+            deadline: Deadline::from_millis(9),
             settling: Settling::Around,
         };
         let mut bytes = Vec::new();

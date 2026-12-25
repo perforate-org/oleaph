@@ -433,7 +433,7 @@ mod tests {
         let part = any::<[u8; 32]>().prop_map(PartDigest::new);
         let decided = prop_oneof![
             (any::<u64>(), any::<u64>()).prop_map(|(version, at)| {
-                Decided::Committed(Stamp::new(Version::new(version), Deadline::new(at)))
+                Decided::Committed(Stamp::new(Version::new(version), Deadline::from_millis(at)))
             }),
             Just(Decided::Aborted),
         ];
@@ -441,7 +441,7 @@ mod tests {
             (outline(), part, any::<u64>()).prop_map(|(outline, part, at)| Stage::Prepared {
                 outline,
                 part,
-                at: Deadline::new(at),
+                at: Deadline::from_millis(at),
             }),
             (proptest::option::of(outline()), decided)
                 .prop_map(|(outline, decided)| Stage::Decided { outline, decided }),
@@ -450,7 +450,7 @@ mod tests {
 
     fn lock(id: u128) -> Lock {
         let primary = Primary::new(NamespaceId::new(2), "p");
-        Lock::new(TxnId::new(id), primary, Deadline::new(7))
+        Lock::new(TxnId::new(id), primary, Deadline::from_millis(7))
     }
 
     #[test]
@@ -495,7 +495,7 @@ mod tests {
         let mut reader = Reader::new(&encoded);
         assert_eq!(Lock::decode(&mut reader), Ok(lock(3)));
         assert_eq!(reader.finish(), Ok(()), "all of it");
-        let at = Stamp::new(Version::new(3), Deadline::from_micros(9));
+        let at = Stamp::new(Version::new(3), Deadline::from_nanos(9));
         let committed = [&[2, 3, 0, 0, 0, 0, 0, 0, 0, 9][..], &[0; 7]].concat();
         for (fate, expected) in [
             (Fate::Open, vec![1]),
@@ -519,7 +519,7 @@ mod tests {
         Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "p"),
-            Deadline::new(7),
+            Deadline::from_millis(7),
             part,
         )
         .unwrap()
@@ -597,11 +597,11 @@ mod tests {
         let stage = Stage::Prepared {
             outline: OutlineDigest::new([1; 32]),
             part: PartDigest::new([2; 32]),
-            at: Deadline::new(5),
+            at: Deadline::from_millis(5),
         };
-        let standing = Standing::new(primary.clone(), Deadline::new(7), stage);
+        let standing = Standing::new(primary.clone(), Deadline::from_millis(7), stage);
         assert_eq!(standing.primary(), &primary);
-        assert_eq!(standing.deadline(), Deadline::new(7));
+        assert_eq!(standing.deadline(), Deadline::from_millis(7));
         assert_eq!(standing.stage(), stage);
     }
 
@@ -609,20 +609,20 @@ mod tests {
     fn a_standing_at_the_primary_decides_a_part() {
         let primary = Primary::new(NamespaceId::DEFAULT, "p");
         let (ours, theirs) = (OutlineDigest::new([1; 32]), OutlineDigest::new([2; 32]));
-        let at = |stage| Standing::new(primary.clone(), Deadline::new(1), stage);
+        let at = |stage| Standing::new(primary.clone(), Deadline::from_millis(1), stage);
         let decided = |outline, decided| at(Stage::Decided { outline, decided });
-        let committed = Decided::Committed(Stamp::new(Version::new(3), Deadline::new(9)));
+        let committed = Decided::Committed(Stamp::new(Version::new(3), Deadline::from_millis(9)));
         let prepared = |outline| {
             at(Stage::Prepared {
                 outline,
                 part: PartDigest::new([3; 32]),
-                at: Deadline::new(5),
+                at: Deadline::from_millis(5),
             })
         };
         for (standing, decision, what) in [
             (
                 decided(Some(ours), committed),
-                Some(Decision::Committed(Deadline::new(9))),
+                Some(Decision::Committed(Deadline::from_millis(9))),
                 "committed",
             ),
             (
@@ -660,16 +660,16 @@ mod tests {
         let part = PartDigest::new([2; 32]);
         let standing = Standing::new(
             primary.clone(),
-            Deadline::new(1),
+            Deadline::from_millis(1),
             Stage::Prepared {
                 outline,
                 part,
-                at: Deadline::new(5),
+                at: Deadline::from_millis(5),
             },
         );
         assert_eq!(
             standing.prepared_at(&primary, outline, part),
-            Some(Deadline::new(5)),
+            Some(Deadline::from_millis(5)),
             "that part"
         );
         let other = PartDigest::new([3; 32]);
@@ -694,7 +694,7 @@ mod tests {
         let mut encoded = Vec::new();
         let standing = Standing::new(
             Primary::new(NamespaceId::DEFAULT, "p"),
-            Deadline::new(1),
+            Deadline::from_millis(1),
             Stage::Decided {
                 outline: None,
                 decided: Decided::Aborted,
@@ -720,7 +720,7 @@ mod tests {
             stage in stage(),
         ) {
             let primary = Primary::new(NamespaceId::new(namespace), key);
-            let standing = Standing::new(primary, Deadline::new(deadline), stage);
+            let standing = Standing::new(primary, Deadline::from_millis(deadline), stage);
             let mut encoded = Vec::new();
             standing.encode(&mut encoded).unwrap();
             prop_assert_eq!(decode(&encoded), Ok(standing));

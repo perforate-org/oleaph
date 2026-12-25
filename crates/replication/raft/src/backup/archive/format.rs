@@ -184,7 +184,7 @@ impl Verdict {
     /// Encodes it as that on the entries since the base at `from`.
     pub(super) fn encode(&self, from: Deadline) -> io::Result<Vec<u8>> {
         CHECK.write(Vec::new(), |out| {
-            out.write_all(&from.micros().to_le_bytes())?;
+            out.write_all(&from.nanos().to_le_bytes())?;
             match self {
                 Self::Sound => out.write_all(&[SOUND]),
                 Self::Unsound(reason) => {
@@ -199,7 +199,7 @@ impl Verdict {
     /// Reads what [`Verdict::encode`] wrote.
     pub(super) fn decode(framed: &[u8]) -> Result<(Deadline, Self), DecodeError> {
         let mut reader = CHECK.read(framed)?;
-        let from = Deadline::from_micros(reader.read()?);
+        let from = Deadline::from_nanos(reader.read()?);
         let verdict = match reader.read::<u8>()? {
             SOUND => Self::Sound,
             UNSOUND => Self::Unsound(String::from_utf8_lossy(reader.bytes()?).into_owned()),
@@ -250,7 +250,7 @@ impl Mark {
         Self {
             last: Index::ZERO,
             term: Term::ZERO,
-            closed: Deadline::new(0),
+            closed: Deadline::ZERO,
             base: None,
         }
     }
@@ -303,10 +303,8 @@ impl Mark {
     /// playing the entries since takes longer than reading one, or it is a
     /// day old.
     pub(super) fn is_afloat(&self, now: Deadline) -> bool {
-        self.base.is_none_or(|base| {
-            let old = now.millis().saturating_sub(base.taken.millis());
-            base.since > base.bytes.max(LEAST) || u128::from(old) >= DAY.as_millis()
-        })
+        self.base
+            .is_none_or(|base| base.since > base.bytes.max(LEAST) || now.since(base.taken) >= DAY)
     }
 
     /// Which of two marks of a shard says more: the one that holds more
@@ -318,12 +316,12 @@ impl Mark {
     fn encode(&self, out: &mut dyn io::Write) -> io::Result<()> {
         out.write_all(&self.last.get().to_le_bytes())?;
         out.write_all(&self.term.get().to_le_bytes())?;
-        out.write_all(&self.closed.micros().to_le_bytes())?;
+        out.write_all(&self.closed.nanos().to_le_bytes())?;
         let Some(base) = self.base else {
             return out.write_all(&[AFLOAT]);
         };
         out.write_all(&[GROUNDED])?;
-        [base.taken.micros(), base.bytes, base.since]
+        [base.taken.nanos(), base.bytes, base.since]
             .iter()
             .try_for_each(|value| out.write_all(&value.to_le_bytes()))
     }
@@ -331,11 +329,11 @@ impl Mark {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let last = Index::new(reader.read()?);
         let term = Term::new(reader.read()?);
-        let closed = Deadline::from_micros(reader.read()?);
+        let closed = Deadline::from_nanos(reader.read()?);
         let base = match reader.read::<u8>()? {
             AFLOAT => None,
             GROUNDED => Some(Footing {
-                taken: Deadline::from_micros(reader.read()?),
+                taken: Deadline::from_nanos(reader.read()?),
                 bytes: reader.read()?,
                 since: reader.read()?,
             }),
@@ -413,7 +411,7 @@ mod tests {
 
     /// A tick at `millis`, in term 3.
     fn tick(millis: u64) -> Entry {
-        let proposal = Proposal::new(Command::Tick, Deadline::new(millis)).unwrap();
+        let proposal = Proposal::new(Command::Tick, Deadline::from_millis(millis)).unwrap();
         let order = Order::Command(proposal).encode().unwrap();
         Entry::new(Term::new(3), Payload::Command(order.into()))
     }
@@ -437,7 +435,11 @@ mod tests {
         assert_eq!(sections(&framed).unwrap(), held);
         assert!(sections(&page(1, &encoded).unwrap()).is_err(), "too few");
         let [first, _] = &held;
-        assert_eq!(first.closes(), Some(Deadline::new(50)), "the latest");
+        assert_eq!(
+            first.closes(),
+            Some(Deadline::from_millis(50)),
+            "the latest"
+        );
         assert_eq!(first.last(), Index::new(10));
         let indices: Vec<u64> = first.entries().map(|(index, _)| index.get()).collect();
         assert_eq!(indices, [8, 9, 10]);
@@ -446,8 +448,8 @@ mod tests {
             Verdict::Unsound("gone".to_owned()),
             Verdict::Large,
         ] {
-            let read = Verdict::decode(&verdict.encode(Deadline::new(7)).unwrap());
-            assert_eq!(read, Ok((Deadline::new(7), verdict)));
+            let read = Verdict::decode(&verdict.encode(Deadline::from_millis(7)).unwrap());
+            assert_eq!(read, Ok((Deadline::from_millis(7), verdict)));
         }
         let manifest = Manifest::new(vec![1, 2], vec![[3; 32], [4; 32]]);
         let decoded = Manifest::decode(&manifest.encode().unwrap());
@@ -465,29 +467,41 @@ mod tests {
             read.of(ShardId::new(5))
         };
         assert_eq!(read(&mark), mark, "without a base");
-        assert!(mark.is_afloat(Deadline::new(0)), "nothing to play from");
+        assert!(mark.is_afloat(Deadline::ZERO), "nothing to play from");
         mark.reach(&section(7, vec![tick(50)]), 9);
-        assert!(mark.is_afloat(Deadline::new(0)), "still");
-        mark.ground(Deadline::new(60), 2 * LEAST, 0);
+        assert!(mark.is_afloat(Deadline::ZERO), "still");
+        mark.ground(Deadline::from_millis(60), 2 * LEAST, 0);
         assert_eq!((mark.last(), mark.term()), (Index::new(8), Term::new(3)));
-        assert_eq!(mark.closed(), Deadline::new(50));
-        assert!(!mark.is_afloat(Deadline::new(60)));
+        assert_eq!(mark.closed(), Deadline::from_millis(50));
+        assert!(!mark.is_afloat(Deadline::from_millis(60)));
         // The clock of a later leader may be behind.
         mark.reach(&section(8, vec![tick(40)]), 2 * LEAST);
-        assert_eq!(mark.closed(), Deadline::new(50), "never back");
-        assert!(!mark.is_afloat(Deadline::new(60)), "as long as the base");
+        assert_eq!(mark.closed(), Deadline::from_millis(50), "never back");
+        assert!(
+            !mark.is_afloat(Deadline::from_millis(60)),
+            "as long as the base"
+        );
         assert_eq!(read(&mark), mark, "with a base");
         let day = u64::try_from(DAY.as_millis()).unwrap();
-        assert!(!mark.is_afloat(Deadline::new(59 + day)));
-        assert!(mark.is_afloat(Deadline::new(60 + day)), "a day old");
+        assert!(!mark.is_afloat(Deadline::from_millis(59 + day)));
+        assert!(mark.is_afloat(Deadline::from_millis(60 + day)), "a day old");
         mark.reach(&section(9, Vec::new()), 1);
-        assert!(mark.is_afloat(Deadline::new(60)), "longer than the base");
-        mark.ground(Deadline::new(60), 3, 0);
+        assert!(
+            mark.is_afloat(Deadline::from_millis(60)),
+            "longer than the base"
+        );
+        mark.ground(Deadline::from_millis(60), 3, 0);
         mark.reach(&section(9, Vec::new()), LEAST);
-        assert!(!mark.is_afloat(Deadline::new(60)), "little enough to play");
+        assert!(
+            !mark.is_afloat(Deadline::from_millis(60)),
+            "little enough to play"
+        );
         mark.skip(Index::new(20));
         assert_eq!((mark.last(), mark.term()), (Index::new(20), Term::ZERO));
-        assert!(mark.is_afloat(Deadline::new(60)), "entries are missing");
+        assert!(
+            mark.is_afloat(Deadline::from_millis(60)),
+            "entries are missing"
+        );
     }
 
     #[test]
@@ -500,11 +514,11 @@ mod tests {
         };
         let mut near = Mark::none();
         near.reach(&section(7, vec![tick(50)]), 9);
-        near.ground(Deadline::new(60), 1, 0);
+        near.ground(Deadline::from_millis(60), 1, 0);
         let mut far = near;
         far.reach(&section(8, vec![tick(51)]), 9);
         let mut based = far;
-        based.ground(Deadline::new(70), 1, 0);
+        based.ground(Deadline::from_millis(70), 1, 0);
         for (known, heard, left) in [
             (near, far, far),
             (far, near, far),

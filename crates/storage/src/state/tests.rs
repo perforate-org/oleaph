@@ -407,7 +407,7 @@ fn what_is_owed_is_forgotten_once_for_several_commands() {
             _ => WriteBatch::new().put("other", "x"),
         };
         let command = Command::Kv(writes);
-        let stamp = (Version::new(version), Deadline::new(0));
+        let stamp = (Version::new(version), Deadline::ZERO);
         let expected = each.apply(stamp.0, command.clone()).sure();
         let outcome = owing.apply_owing(stamp, command, |_| {}).sure();
         assert_eq!(outcome, expected, "version {version}");
@@ -439,8 +439,8 @@ fn a_key_written_over_and_over_stays_due_a_bounded_number_of_times() {
         panic!("the list is known once the horizon passed a key");
     };
     let entries = due
-        .values()
-        .flatten()
+        .iter()
+        .flat_map(|(_, keys)| keys)
         .filter(|key| key.as_slice() == b"hot")
         .count();
     assert!(entries <= 8, "{entries} entries for one key");
@@ -473,8 +473,8 @@ fn sweeping_the_keys_due_matches_sweeping_every_key() {
             };
             every.due = super::medium::Due::Unknown;
             let (mut by_due, mut by_every) = (Vec::new(), Vec::new());
-            let expected = every.apply_noting(Version::new(version), Deadline::new(0), command.clone(), |noted| by_every.push(format!("{noted:?}"))).sure();
-            let outcome = due.apply_noting(Version::new(version), Deadline::new(0), command, |noted| by_due.push(format!("{noted:?}"))).sure();
+            let expected = every.apply_noting(Version::new(version), Deadline::ZERO, command.clone(), |noted| by_every.push(format!("{noted:?}"))).sure();
+            let outcome = due.apply_noting(Version::new(version), Deadline::ZERO, command, |noted| by_due.push(format!("{noted:?}"))).sure();
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             by_due.sort();
             by_due.dedup();
@@ -708,7 +708,7 @@ proptest! {
             };
             let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(History::into_owned)).collect();
             let mut noted = BTreeMap::new();
-            let outcome = state.apply_noting(Version::new(version), Deadline::new(0), command, |change| {
+            let outcome = state.apply_noting(Version::new(version), Deadline::ZERO, command, |change| {
                 if let Noted::Key(key, versions) = change {
                     let _before = noted.insert(key.to_vec(), versions.cloned());
                 }
@@ -898,7 +898,7 @@ fn a_script_runs_on_the_newest_values_and_answers() {
     let outcome = state
         .apply_noting(
             Version::new(3),
-            Deadline::new(0),
+            Deadline::ZERO,
             Command::Script(script),
             |noted| {
                 if let Noted::Key(key, _) = noted {
@@ -951,7 +951,7 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
         })
     });
     let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
-    let Ok(ran) = adds.run(Deadline::new(0), &mut map);
+    let Ok(ran) = adds.run(Deadline::ZERO, &mut map);
     let (batch, _) = ran.unwrap();
     for op in batch.into_ops() {
         if let crate::command::txn::KvOp::Put {
@@ -971,7 +971,7 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
             seed,
             count: 3,
         });
-        let Ok(ran) = pick.run(Deadline::new(0), &mut map.clone());
+        let Ok(ran) = pick.run(Deadline::ZERO, &mut map.clone());
         let (_, expected) = ran.unwrap();
         assert_eq!(
             state.apply(Version::new(4), Command::Script(pick)).sure(),
@@ -1022,7 +1022,7 @@ fn a_list_pushes_and_pops_on_a_state_as_on_a_map() {
     let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
     for (at, ops) in (3_u64..).zip(scripts) {
         let script = ops.into_iter().fold(Script::new(), Script::then);
-        let Ok(ran) = script.run(Deadline::new(0), &mut map.clone());
+        let Ok(ran) = script.run(Deadline::ZERO, &mut map.clone());
         let (batch, expected) = ran.unwrap();
         for op in batch.into_ops() {
             match op {
@@ -1198,13 +1198,13 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
     );
     let part = Part::new(NamespaceId::DEFAULT, writes_c);
     let primary = Primary::new(NamespaceId::DEFAULT, "c");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(100), part).unwrap();
     assert!(state.is_new(&prepare), "not seen yet");
     assert_eq!(
         state
             .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0))),
+        Outcome::Prepared(Stamp::new(Version::new(3), Deadline::ZERO)),
         "prepared"
     );
     assert!(!state.is_new(&prepare), "held");
@@ -1299,8 +1299,8 @@ proptest! {
                 }
             };
             let (mut in_memory, mut on_pages) = (Vec::new(), Vec::new());
-            let expected = memory.apply_noting(Version::new(version), Deadline::new(0), command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
-            let outcome = pages.apply_noting(Version::new(version), Deadline::new(0), command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
+            let expected = memory.apply_noting(Version::new(version), Deadline::ZERO, command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
+            let outcome = pages.apply_noting(Version::new(version), Deadline::ZERO, command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
             prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);
@@ -1391,7 +1391,7 @@ fn a_state_fits_a_span_only_with_every_key_in_it() {
 fn a_batch_lasts_unless_a_value_it_sets_expires() {
     let lasting = WriteBatch::new().put("a", "1").delete("b");
     assert!(lasting.lasts(), "sets and removes");
-    let expiring = lasting.put_for("c", "1", crate::Lifetime::Until(Deadline::new(9)));
+    let expiring = lasting.put_for("c", "1", crate::Lifetime::Until(Deadline::from_millis(9)));
     assert!(!expiring.lasts(), "a value that expires");
 }
 
@@ -1744,10 +1744,10 @@ fn a_vertex_waits_for_a_prepared_part_that_read_a_list_it_joins() {
     let part =
         Part::new(NamespaceId::DEFAULT, nothing).changing(EdgeIntents::default().having_seen(seen));
     let primary = Primary::new(NamespaceId::DEFAULT, "p");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(9), part).unwrap();
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(9), part).unwrap();
     let listed = prepare.listed().unwrap();
     // As the shard's graph, which this state lacks, would let it.
-    state.locks.lock(prepare, listed, Deadline::new(1));
+    state.locks.lock(prepare, listed, Deadline::from_millis(1));
     assert!(state.blocks_addition(&adding(2)).is_some());
     assert_eq!(state.blocks_addition(&adding(4)), None, "not in the list");
 }
@@ -1766,7 +1766,7 @@ fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
     );
     let part = Part::new(NamespaceId::DEFAULT, writes);
     let primary = Primary::new(NamespaceId::DEFAULT, "h\0new");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(100), part).unwrap();
     let _prepared = state
         .apply(Version::new(1), Command::Prepare(prepare))
         .sure();

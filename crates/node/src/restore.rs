@@ -238,24 +238,28 @@ mod tests {
 
     #[test]
     fn an_archive_covers_nothing_before_it_reaches_its_first_base() {
-        let between =
-            |until: Option<u64>| super::between(Deadline::new(60_000), until.map(Deadline::new));
+        let between = |until: Option<u64>| {
+            super::between(
+                Deadline::from_millis(60_000),
+                until.map(Deadline::from_millis),
+            )
+        };
         assert_eq!(between(None), "nothing yet");
         assert_eq!(between(Some(59_999)), "nothing yet");
-        let one = "1970-01-01T00:01:00.000000Z to 1970-01-01T00:01:00.000000Z";
+        let one = "1970-01-01T00:01:00.000000000Z to 1970-01-01T00:01:00.000000000Z";
         assert_eq!(between(Some(60_000)), one);
     }
 
     #[test]
     fn a_check_that_found_nothing_wrong_says_nothing() {
         let said = |verdict| {
-            let (from, to) = (Deadline::new(0), Deadline::new(60_000));
+            let (from, to) = (Deadline::ZERO, Deadline::from_millis(60_000));
             super::unsound(&Check::new(ShardId::FIRST, from, to, verdict))
         };
         assert_eq!(said(Verdict::Sound), None);
         let told = said(Verdict::Unsound("a gap".to_owned())).unwrap();
-        let wanted = "s1 does not restore between 1970-01-01T00:00:00.000000Z \
-                      and 1970-01-01T00:01:00.000000Z: a gap";
+        let wanted = "s1 does not restore between 1970-01-01T00:00:00.000000000Z \
+                      and 1970-01-01T00:01:00.000000000Z: a gap";
         assert_eq!(told, wanted);
     }
 

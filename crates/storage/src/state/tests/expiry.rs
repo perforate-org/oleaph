@@ -16,13 +16,17 @@ use crate::state::{Cut, Export};
 use crate::version::Version;
 
 fn until(millis: u64) -> Lifetime {
-    Lifetime::Until(Deadline::new(millis))
+    Lifetime::Until(Deadline::from_millis(millis))
 }
 
 /// Applies `command` at `version` and `moment`.
 fn at(state: &mut KvState, version: u64, moment: u64, command: Command) -> Outcome {
     state
-        .apply_at(Version::new(version), Deadline::new(moment), command)
+        .apply_at(
+            Version::new(version),
+            Deadline::from_millis(moment),
+            command,
+        )
         .sure()
 }
 
@@ -44,20 +48,20 @@ fn reads_hide_values_from_their_deadline_on() {
     assert_eq!(get(&state, "b"), Some(b"2".to_vec()), "before");
     assert_eq!(
         state
-            .latest_by(Deadline::new(19))
+            .latest_by(Deadline::from_millis(19))
             .get(b"b")
             .sure()
             .as_deref(),
         Some(b"2".as_slice())
     );
     assert_eq!(
-        state.latest_by(Deadline::new(20)).get(b"b").sure(),
+        state.latest_by(Deadline::from_millis(20)).get(b"b").sure(),
         None,
         "at the deadline, by the reader's clock"
     );
     assert_eq!(
-        state.latest_by(Deadline::new(5)).moment(),
-        Deadline::new(10),
+        state.latest_by(Deadline::from_millis(5)).moment(),
+        Deadline::from_millis(10),
         "never before the last command"
     );
     let _later = at(
@@ -70,7 +74,11 @@ fn reads_hide_values_from_their_deadline_on() {
     assert_eq!(state.iter().map(Sure::sure).count(), 2, "a and c");
     assert_eq!(state.len().sure(), 2);
     let old = state.view(Version::new(1)).unwrap();
-    assert_eq!(old.moment(), Deadline::new(10), "the moment it was made at");
+    assert_eq!(
+        old.moment(),
+        Deadline::from_millis(10),
+        "the moment it was made at"
+    );
     assert_eq!(
         old.get(b"b").sure().as_deref(),
         Some(b"2".as_slice()),
@@ -91,7 +99,7 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
     assert_eq!(behind, Outcome::Committed(Version::new(2)));
     assert_eq!(
         state.now(),
-        Deadline::new(10),
+        Deadline::from_millis(10),
         "an earlier stamp is the last"
     );
     assert_eq!(get(&state, "c"), Some(b"3".to_vec()));
@@ -100,7 +108,7 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
     let ran = state
         .apply_noting(
             Version::new(3),
-            Deadline::new(15),
+            Deadline::from_millis(15),
             Command::Script(empty),
             |change| {
                 noted.push(format!("{change:?}"));
@@ -121,7 +129,10 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
         "made though it wrote nothing"
     );
     assert_eq!(noted, [format!("{:?}", Noted::Moment(Version::new(3)))]);
-    assert_eq!(state.moment_of(Version::new(3)), Some(Deadline::new(15)));
+    assert_eq!(
+        state.moment_of(Version::new(3)),
+        Some(Deadline::from_millis(15))
+    );
     assert_eq!(
         state.moment_of(Version::new(2)),
         None,
@@ -131,8 +142,8 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
     assert_eq!(
         moments,
         [
-            (Version::new(1), Deadline::new(10)),
-            (Version::new(3), Deadline::new(15))
+            (Version::new(1), Deadline::from_millis(10)),
+            (Version::new(3), Deadline::from_millis(15))
         ]
     );
     let behind = transaction(
@@ -236,7 +247,7 @@ fn a_split_keeps_the_clock_on_both_sides() {
     assert_eq!(right.now(), state.now());
     assert_eq!(
         right.view(Version::new(1)).unwrap().moment(),
-        Deadline::new(10)
+        Deadline::from_millis(10)
     );
 }
 
@@ -257,12 +268,12 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
         Command::Kv(WriteBatch::new().delete("e")),
     );
     assert_eq!(
-        state.expired(b"", 9, Deadline::new(0)).sure(),
+        state.expired(b"", 9, Deadline::ZERO).sure(),
         (Vec::new(), None),
         "none yet"
     );
     assert_eq!(
-        state.expired(b"", 9, Deadline::new(25)).sure(),
+        state.expired(b"", 9, Deadline::from_millis(25)).sure(),
         (b"ad".iter().map(|&key| vec![key]).collect(), None),
         "by a later moment"
     );
@@ -271,17 +282,17 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
         names.iter().map(|name| name.as_bytes().to_vec()).collect()
     };
     assert_eq!(
-        state.expired(b"", 2, Deadline::new(0)).sure(),
+        state.expired(b"", 2, Deadline::ZERO).sure(),
         (keys(&["a"]), Some(b"c".to_vec())),
         "the first two"
     );
     assert_eq!(
-        state.expired(b"c", 2, Deadline::new(0)).sure(),
+        state.expired(b"c", 2, Deadline::ZERO).sure(),
         (keys(&["d"]), None),
         "from c, removed e not counted"
     );
     assert_eq!(
-        state.expired(b"b", 1, Deadline::new(0)).sure(),
+        state.expired(b"b", 1, Deadline::ZERO).sure(),
         (Vec::new(), Some(b"c".to_vec())),
         "one"
     );
@@ -297,7 +308,7 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
     );
     assert!(matches!(reaped, Outcome::Ran { .. }), "{reaped:?}");
     assert_eq!(
-        state.expired(b"", 9, Deadline::new(0)).sure(),
+        state.expired(b"", 9, Deadline::ZERO).sure(),
         (keys(&["d"]), None),
         "a reaped"
     );
@@ -326,7 +337,8 @@ fn a_part_across_shards_does_not_hold_a_value_that_expires() {
             Transaction::new(read_at, reads, writes),
         );
         let primary = Primary::new(NamespaceId::DEFAULT, "w");
-        let prepare = Prepare::alone(TxnId::new(id), primary, Deadline::new(1000), part).unwrap();
+        let prepare =
+            Prepare::alone(TxnId::new(id), primary, Deadline::from_millis(1000), part).unwrap();
         at(state, version, moment, Command::Prepare(prepare))
     };
     let expiring = Outcome::Aborted(Abort::Expiring(b"b".to_vec()));
@@ -343,7 +355,7 @@ fn a_part_across_shards_does_not_hold_a_value_that_expires() {
     );
     assert_eq!(
         prepare(&mut state, 4, 10, reading(&[b"a", b"z"], Vec::new())),
-        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::new(10))),
+        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::from_millis(10))),
         "a lasts, z holds nothing"
     );
 }

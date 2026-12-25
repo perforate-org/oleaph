@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(provers.floor(shard), Version::new(5), "committed");
         provers.saw(shard, &committed(3));
         assert_eq!(provers.floor(shard), Version::new(5), "never lower");
-        let stamp = |at| Stamp::new(Version::new(at), Deadline::new(0));
+        let stamp = |at| Stamp::new(Version::new(at), Deadline::ZERO);
         provers.saw(shard, &Reply::Applied(Outcome::Prepared(stamp(6))));
         assert_eq!(provers.floor(shard), Version::new(6), "prepared");
         provers.saw(shard, &Reply::Applied(Outcome::Decided(stamp(7))));

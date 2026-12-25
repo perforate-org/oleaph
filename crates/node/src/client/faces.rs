@@ -7,17 +7,17 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Deadline, Face};
 
-/// How long what the shards told stands, if they do not answer again,
-/// in milliseconds.
-const STANDS: u64 = 5_000;
+/// How long what the shards told stands, if they do not answer again.
+const STANDS: Duration = Duration::from_secs(5);
 
 /// How long after the last request for an app its shards are asked about
-/// it, in milliseconds.
-const KEPT: u64 = 60_000;
+/// it.
+const KEPT: Duration = Duration::from_secs(60);
 
 /// An app of a namespace.
 pub(super) type Named = (NamespaceId, AppName);
@@ -36,11 +36,6 @@ struct Told {
     wanted: Deadline,
 }
 
-/// How long before `now` the moment `then` was, in milliseconds.
-const fn since(then: Deadline, now: Deadline) -> u64 {
-    now.millis().saturating_sub(then.millis())
-}
-
 impl Faces {
     /// The face of `app`, for a request at `now`, if its shards told of it
     /// lately.
@@ -52,7 +47,7 @@ impl Faces {
                 *told
             })
         }?;
-        (since(told.at, now) < STANDS).then_some(told.face)
+        (now.since(told.at) < STANDS).then_some(told.face)
     }
 
     /// Notes that the shards of `app`, asked at `now`, told of `face`.
@@ -71,7 +66,7 @@ impl Faces {
     /// are forgotten.
     pub(super) fn wanted(&self, now: Deadline) -> Vec<Named> {
         let mut faces = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        faces.retain(|_, told| since(told.wanted, now) < KEPT);
+        faces.retain(|_, told| now.since(told.wanted) < KEPT);
         faces.keys().cloned().collect()
     }
 }
@@ -83,12 +78,8 @@ mod tests {
 
     use super::{Faces, KEPT, Named, STANDS};
 
-    /// When each test starts, in milliseconds.
-    const START: u64 = 1_000;
-
-    const fn after(millis: u64) -> Deadline {
-        Deadline::new(START.saturating_add(millis))
-    }
+    /// When each test starts.
+    const START: Deadline = Deadline::from_millis(1_000);
 
     fn app(name: &str) -> Named {
         (NamespaceId::new(3), name.parse().expect("a name"))
@@ -97,30 +88,34 @@ mod tests {
     #[test]
     fn a_face_stands_a_while_after_the_shards_told_of_it() {
         let faces = Faces::default();
-        let start = after(0);
+        let start = START;
         assert_eq!(faces.get(&app("bank"), start), None, "untold");
         faces.tell(app("bank"), Face::Handler, start);
-        let last = after(STANDS - 1);
+        let last = START.after(STANDS).before();
         assert_eq!(faces.get(&app("bank"), last), Some(Face::Handler));
         assert_eq!(faces.get(&app("shop"), start), None, "another app's");
-        assert_eq!(faces.get(&app("bank"), after(STANDS)), None, "too old");
-        faces.tell(app("bank"), Face::Procedures, after(STANDS));
-        let again = faces.get(&app("bank"), after(2 * STANDS - 1));
+        assert_eq!(
+            faces.get(&app("bank"), START.after(STANDS)),
+            None,
+            "too old"
+        );
+        faces.tell(app("bank"), Face::Procedures, START.after(STANDS));
+        let again = faces.get(&app("bank"), START.after(STANDS).after(STANDS).before());
         assert_eq!(again, Some(Face::Procedures), "told again");
     }
 
     #[test]
     fn an_app_is_asked_about_while_requests_for_it_come() {
         let faces = Faces::default();
-        let start = after(0);
+        let start = START;
         faces.tell(app("bank"), Face::Handler, start);
         faces.tell(app("shop"), Face::Handler, start);
-        let later = after(KEPT - 1);
+        let later = START.after(KEPT).before();
         assert_eq!(faces.wanted(later), [app("bank"), app("shop")]);
         let _face = faces.get(&app("shop"), later);
         // To be told of again is not to be wanted.
         faces.tell(app("bank"), Face::Handler, later);
-        assert_eq!(faces.wanted(after(KEPT)), [app("shop")]);
+        assert_eq!(faces.wanted(START.after(KEPT)), [app("shop")]);
         assert_eq!(faces.get(&app("bank"), later), None, "forgotten");
     }
 }

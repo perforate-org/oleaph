@@ -1,152 +1,212 @@
-/** Dates, times and durations, as a query tells them apart. */
+/**
+ * Dates, times and durations: JavaScript's own `Temporal`, or a polyfill
+ * where the engine has none yet, as Node before 26.
+ */
 
-/** How many nanoseconds a millisecond has, and milliseconds a second. */
-const PER_MILLI = 1_000_000;
-const MILLIS = 1000;
+import { Temporal } from "temporal-polyfill";
 
-/** How many nanoseconds a second has, and seconds a day. */
-const NANOS = 1_000_000_000n;
-const DAY = 86_400n;
+import { DecodeError } from "../decode-error.ts";
+import type { Reader, Writer } from "../frame.ts";
+import { isNamed, nameOf, type TemporalValue } from "./named.ts";
+import { Tag } from "./tag.ts";
+import { secondsAhead, writtenOffset, ZonedTime } from "./zoned-time.ts";
+
+const MICRO = 1000n;
+const MILLI = 1000n * MICRO;
+const SECOND = 1000n * MILLI;
+const MINUTE = 60n * SECOND;
+const HOUR = 60n * MINUTE;
+const DAY = 24n * HOUR;
+
+const EPOCH = /* @__PURE__ */ Temporal.PlainDate.from("1970-01-01");
+
+/** Lays out `value`, a date, a time or a duration, after its tag. */
+export function putTemporal(out: Writer, value: object): Writer {
+  if (isNamed(value, "Temporal.PlainDate")) {
+    return out.byte(Tag.date).unsigned(Number(daysTo(value)));
+  }
+  if (isNamed(value, "Temporal.PlainTime")) {
+    return out.byte(Tag.localTime).signed(ofDay(value));
+  }
+  if (isNamed(value, "ZonedTime")) {
+    return putZonedTime(out, value);
+  }
+  if (isNamed(value, "Temporal.Instant")) {
+    return putMoment(out, value.epochNanoseconds, Tag.datetime, Tag.farDatetime);
+  }
+  if (isNamed(value, "Temporal.PlainDateTime")) {
+    const shown = daysTo(value) * DAY + ofDay(value);
+    return putMoment(out, shown, Tag.localDatetime, Tag.farLocalDatetime);
+  }
+  if (isNamed(value, "Temporal.ZonedDateTime")) {
+    const { epochNanoseconds } = value;
+    return putMoment(out, epochNanoseconds, Tag.zonedDatetime, Tag.farZonedDatetime).unsigned(
+      offsetOf(value),
+    );
+  }
+  if (isNamed(value, "Temporal.Duration")) {
+    return putDuration(out, value);
+  }
+  throw new TypeError(`a query takes no ${nameOf(value)}`);
+}
+
+/** Lays out a time at an offset after its tag. */
+function putZonedTime(out: Writer, { time, offset }: ZonedTime): Writer {
+  return offset === "Z"
+    ? out.byte(Tag.time).signed(ofDay(time))
+    : out.byte(Tag.zonedTime).signed(ofDay(time)).unsigned(secondsAhead(offset));
+}
+
+/** Lays out the moment that `date` is. */
+export function putDate(out: Writer, date: Date): Writer {
+  return putMoment(out, BigInt(date.getTime()) * MILLI, Tag.datetime, Tag.farDatetime);
+}
 
 /**
- * What a date, a time or a duration is made of. `"local"` ones say what a
- * clock shows, not where; `offset` is how many seconds a zone is ahead of
- * UTC; and `days` and `seconds` count from the start of 1970.
+ * Lays out `nanos` since 1970 began: in 8 bytes after the tag `near`, or,
+ * where they do not reach, as seconds and nanoseconds in 12 after the tag
+ * `far`. A shard takes no moment in 12 bytes that 8 hold.
  */
-export type TemporalParts =
-  | { readonly kind: "date"; readonly days: number }
-  | { readonly kind: "time" | "local-time"; readonly nanos: bigint }
-  | {
-      readonly kind: "datetime" | "local-datetime";
-      readonly seconds: bigint;
-      readonly nanos: number;
-    }
-  | {
-      readonly kind: "zoned-datetime";
-      readonly seconds: bigint;
-      readonly nanos: number;
-      readonly offset: number;
-    }
-  | { readonly kind: "zoned-time"; readonly nanos: bigint; readonly offset: number }
-  | { readonly kind: "duration"; readonly months: number; readonly nanos: bigint };
-
-/**
- * A date, a time or a duration in a query's parameters or its result, to the
- * nanosecond. A `Date` will do as a parameter that is a datetime.
- *
- * As text it is ISO 8601's, which `Temporal` reads:
- * `Temporal.PlainDate.from(String(value))`.
- */
-export class TemporalValue {
-  readonly parts: TemporalParts;
-
-  constructor(parts: TemporalParts) {
-    this.parts = parts;
+function putMoment(out: Writer, nanos: bigint, near: number, far: number): Writer {
+  if (BigInt.asIntN(64, nanos) === nanos) {
+    return out.byte(near).signed(nanos);
   }
+  const past = ((nanos % SECOND) + SECOND) % SECOND;
+  return out.byte(far).signed((nanos - past) / SECOND).unsigned(Number(past));
+}
 
-  /** The datetime that `date` is. */
-  static from(date: Date): TemporalValue {
-    const millis = date.getTime();
-    if (Number.isNaN(millis)) {
-      throw new RangeError("an invalid date");
-    }
-    const seconds = Math.floor(millis / MILLIS);
-    const nanos = (millis - seconds * MILLIS) * PER_MILLI;
-    return new TemporalValue({ kind: "datetime", seconds: BigInt(seconds), nanos });
-  }
+/** The days from 1970 on to the day of `date`, whatever its calendar and its polyfill. */
+function daysTo(date: Temporal.PlainDate | Temporal.PlainDateTime): bigint {
+  const day = Temporal.PlainDate.from(date.toString({ calendarName: "never" }));
+  return BigInt(EPOCH.until(day).days);
+}
 
-  /**
-   * The moment a datetime, or one of a zone, is, to the millisecond before
-   * it, or midnight UTC of a date; nothing for what is no moment.
-   */
-  toDate(): Date | undefined {
-    const { parts } = this;
-    switch (parts.kind) {
-      case "date":
-        return new Date(parts.days * Number(DAY) * MILLIS);
-      case "datetime":
-      case "zoned-datetime":
-        return new Date(Number(parts.seconds) * MILLIS + Math.floor(parts.nanos / PER_MILLI));
-      default:
-        return undefined;
-    }
+/** The nanoseconds from midnight to what a clock shows. */
+function ofDay(clock: Temporal.PlainTime | Temporal.PlainDateTime): bigint {
+  return (
+    BigInt(clock.hour) * HOUR +
+    BigInt(clock.minute) * MINUTE +
+    BigInt(clock.second) * SECOND +
+    BigInt(clock.millisecond) * MILLI +
+    BigInt(clock.microsecond) * MICRO +
+    BigInt(clock.nanosecond)
+  );
+}
+
+/** The seconds that the clocks of `zoned` are ahead of UTC then. */
+function offsetOf(zoned: Temporal.ZonedDateTime): number {
+  const nanos = zoned.offsetNanoseconds;
+  // As a zone on its own, an offset has minutes: with seconds, as some zones
+  // had before 1970, no `ZonedDateTime` could be read back.
+  if (nanos % Number(MINUTE) !== 0) {
+    throw new RangeError(`the offset ${zoned.offset} is not of whole minutes: send an Instant`);
   }
-  /** It as ISO 8601 writes it: `2026-12-24T09:30:00.5+09:00`, `P1MT60S`. */
-  toString(): string {
-    const { parts } = this;
-    switch (parts.kind) {
-      case "date":
-        return day(BigInt(parts.days));
-      case "time":
-        return `${clock(parts.nanos)}Z`;
-      case "local-time":
-        return clock(parts.nanos);
-      case "zoned-time":
-        return clock(parts.nanos) + zone(parts.offset);
-      case "datetime":
-        return `${shown(parts.seconds, parts.nanos)}Z`;
-      case "local-datetime":
-        return shown(parts.seconds, parts.nanos);
-      case "zoned-datetime":
-        return shown(parts.seconds + BigInt(parts.offset), parts.nanos) + zone(parts.offset);
-      case "duration":
-        return duration(parts.months, parts.nanos);
+  return nanos / Number(SECOND);
+}
+
+/** Lays out `duration` as GQL counts it: a day is 24 hours, and a year 12 months. */
+function putDuration(out: Writer, duration: Temporal.Duration): Writer {
+  const months = BigInt(duration.years) * 12n + BigInt(duration.months);
+  const nanos =
+    (BigInt(duration.weeks) * 7n + BigInt(duration.days)) * DAY +
+    BigInt(duration.hours) * HOUR +
+    BigInt(duration.minutes) * MINUTE +
+    BigInt(duration.seconds) * SECOND +
+    BigInt(duration.milliseconds) * MILLI +
+    BigInt(duration.microseconds) * MICRO +
+    BigInt(duration.nanoseconds);
+  if (BigInt.asIntN(32, months) !== months || BigInt.asIntN(64, nanos) !== nanos) {
+    throw new RangeError(`${duration} is longer than a duration of GQL may be`);
+  }
+  return out.byte(Tag.duration).unsigned(Number(months)).signed(nanos);
+}
+
+/** The value after `tag`, which is that of a date, a time or a duration. */
+export function readTemporal(read: Reader, tag: number): TemporalValue {
+  switch (tag) {
+    case Tag.date:
+      return held("a date", dayAfter(BigInt(read.small(4))));
+    case Tag.localTime:
+      return shownBy(read.long());
+    case Tag.time:
+      return new ZonedTime(shownBy(read.long()), "Z");
+    case Tag.zonedTime: {
+      const [time, offset] = [shownBy(read.long()), writtenOffset(read.small(4))];
+      return held("a zoned time", () => new ZonedTime(time, offset));
     }
+    case Tag.datetime:
+      return Temporal.Instant.fromEpochNanoseconds(read.signed());
+    case Tag.farDatetime: {
+      const nanos = farMoment(read);
+      return held("a datetime", () => Temporal.Instant.fromEpochNanoseconds(nanos));
+    }
+    case Tag.localDatetime:
+      return localDatetime(read.signed());
+    case Tag.farLocalDatetime:
+      return localDatetime(farMoment(read));
+    case Tag.zonedDatetime:
+      return zonedDatetime(read.signed(), read.small(4));
+    case Tag.farZonedDatetime:
+      return zonedDatetime(farMoment(read), read.small(4));
+    case Tag.duration:
+      return readDuration(read.small(4), read.signed());
+    default:
+      throw new DecodeError(`a value of a type unknown here, ${tag}`);
   }
 }
 
-const two = (value: number | bigint): string => String(value).padStart(2, "0");
-
-/** The fraction of a second that `nanos` are, after its point. */
-function fraction(nanos: bigint): string {
-  return nanos === 0n ? "" : `.${String(nanos).padStart(9, "0").replace(/0+$/, "")}`;
+/** What `make` makes, or why `Temporal` does not hold `what`. */
+function held<T>(what: string, make: () => T): T {
+  try {
+    return make();
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    const why = `${what} is past what Temporal holds: CAST(... AS STRING) has the query answer its text`;
+    throw new DecodeError(why, { cause: error });
+  }
 }
+
+/** The nanoseconds since 1970 began of a moment in 12 bytes. */
+const farMoment = (read: Reader): bigint => read.signed() * SECOND + BigInt(read.unsigned());
+
+const dayAfter = (days: bigint) => (): Temporal.PlainDate => EPOCH.add({ days: Number(days) });
 
 /** What a clock shows `nanos` after midnight. */
-function clock(nanos: bigint): string {
-  const seconds = nanos / NANOS;
-  const minutes = seconds / 60n;
-  const shown = [minutes / 60n, minutes % 60n, seconds % 60n].map(two).join(":");
-  return shown + fraction(nanos % NANOS);
+function shownBy(nanos: bigint): Temporal.PlainTime {
+  return new Temporal.PlainTime(
+    Number(nanos / HOUR),
+    Number((nanos / MINUTE) % 60n),
+    Number((nanos / SECOND) % 60n),
+    Number((nanos / MILLI) % 1000n),
+    Number((nanos / MICRO) % 1000n),
+    Number(nanos % 1000n),
+  );
 }
 
-/** What a calendar and a clock show `seconds` and `nanos` after 1970 began. */
-function shown(seconds: bigint, nanos: number): string {
-  const ofDay = ((seconds % DAY) + DAY) % DAY;
-  return `${day((seconds - ofDay) / DAY)}T${clock(ofDay * NANOS + BigInt(nanos))}`;
+function localDatetime(nanos: bigint): Temporal.PlainDateTime {
+  const clock = ((nanos % DAY) + DAY) % DAY;
+  return held("a local datetime", () =>
+    dayAfter((nanos - clock) / DAY)().toPlainDateTime(shownBy(clock)),
+  );
 }
 
-/** How many days 400 years have, after which the calendar repeats. */
-const ERA = 146_097n;
-
-/** The day `days` after the first of 1970: a `Date` knows the near ones only. */
-function day(days: bigint): string {
-  const near = ((days % ERA) + ERA) % ERA;
-  const date = new Date(Number(near * DAY) * MILLIS);
-  const year = Number((days - near) / ERA) * 400 + date.getUTCFullYear();
-  const digits = String(Math.abs(year));
-  const written =
-    year >= 0 && year <= 9999
-      ? digits.padStart(4, "0")
-      : `${year < 0 ? "-" : "+"}${digits.padStart(6, "0")}`;
-  return `${written}-${two(date.getUTCMonth() + 1)}-${two(date.getUTCDate())}`;
+function zonedDatetime(nanos: bigint, offset: number): Temporal.ZonedDateTime {
+  return held("a zoned datetime", () =>
+    Temporal.Instant.fromEpochNanoseconds(nanos).toZonedDateTimeISO(writtenOffset(offset)),
+  );
 }
 
-/** How far ahead of UTC a zone is, `offset` being seconds. */
-function zone(offset: number): string {
-  const ahead = Math.abs(offset);
-  const minutes = Math.floor(ahead / 60);
-  const whole = `${offset < 0 ? "-" : "+"}${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
-  return ahead % 60 === 0 ? whole : `${whole}:${two(ahead % 60)}`;
-}
-
-/** A duration, whose sign comes first when its parts share it. */
-function duration(months: number, nanos: bigint): string {
-  if (months <= 0 && nanos <= 0n && (months < 0 || nanos < 0n)) {
-    return `-${duration(-months, -nanos)}`;
-  }
-  const time = nanos < 0n ? -nanos : nanos;
-  const seconds = `${nanos < 0n ? "-" : ""}${time / NANOS}${fraction(time % NANOS)}`;
-  const date = months === 0 ? "" : `${months}M`;
-  return nanos === 0n && date !== "" ? `P${date}` : `P${date}T${seconds}S`;
+/** A duration in hours at most: a day of `Temporal` may have 23 of them or 25. */
+function readDuration(months: number, nanos: bigint): Temporal.Duration {
+  return held("a duration with parts of both signs", () =>
+    Temporal.Duration.from({
+      months,
+      hours: Number(nanos / HOUR),
+      minutes: Number((nanos / MINUTE) % 60n),
+      seconds: Number((nanos / SECOND) % 60n),
+      milliseconds: Number((nanos / MILLI) % 1000n),
+      microseconds: Number((nanos / MICRO) % 1000n),
+      nanoseconds: Number(nanos % 1000n),
+    }),
+  );
 }

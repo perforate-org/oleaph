@@ -1,5 +1,8 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A slot of a sharing map is never packed, so none is unpacked, and an
+    # empty one is the default.
+    "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
     # A client that does not say how a namespace is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.

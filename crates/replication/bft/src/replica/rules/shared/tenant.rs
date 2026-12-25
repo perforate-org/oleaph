@@ -267,7 +267,7 @@ mod tests {
             }
             let part = draft.into_part(NamespaceId::DEFAULT);
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
-            let whole = Whole::new(TxnId::new(1), primary, Deadline::new(9), part);
+            let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
             // As one that shares a shard would send it, its keys as they are.
             Prefix::new("").command(Command::Whole(whole.unwrap().unwrap()))
         };

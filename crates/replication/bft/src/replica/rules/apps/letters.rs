@@ -26,10 +26,12 @@
 //! there, and takes none for it while it does: the shard it goes to would
 //! run one again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::{Lasting, Lasts};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, Call, Deadline, Delivery, FieldedState, MessageId, OutcallId, Outcalled, Outcome,
@@ -46,8 +48,8 @@ use crate::replica::terms::{Taking, Terms};
 use crate::wire::{put_count, read_count};
 
 /// How long after a message may be delivered no longer the shard keeps what
-/// it came to, in milliseconds: an hour.
-const KEEPS: u64 = 3_600_000;
+/// it came to: an hour.
+const KEEPS: Duration = Duration::from_secs(3_600);
 
 /// How many messages, or replies, one proof brings at most.
 pub(crate) const MOST: usize = 64;
@@ -365,29 +367,35 @@ impl Came {
     }
 }
 
-/// What the messages from other shards came to on this one.
+impl Lasts for Came {
+    fn until(&self) -> u64 {
+        self.until.nanos()
+    }
+}
+
+/// What the messages from other shards came to on this one: a copy of the
+/// ledger shares it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Letters(BTreeMap<MessageId, Came>);
+pub(super) struct Letters(Lasting<MessageId, Came>);
 
 impl Letters {
     /// None.
-    pub(super) const fn new() -> Self {
-        Self(BTreeMap::new())
+    pub(super) fn new() -> Self {
+        Self::default()
     }
 
     /// Keeps what the messages of `other` came to too.
     pub(super) fn join(&mut self, other: &Self) {
         let theirs = other.0.iter();
-        self.0.extend(theirs.map(|(id, came)| (*id, came.clone())));
+        self.0.extend(theirs.map(|(id, came)| (id, came.clone())));
     }
 
     /// Forgets what the messages came to that is kept no longer at `now`,
     /// and tells which.
     pub(super) fn advance(&mut self, now: Deadline) -> Vec<MessageId> {
-        let passed = |came: &Came| came.until.has_passed(now);
-        let forgotten = self.0.iter().filter(|(_, came)| passed(came));
-        let forgotten: Vec<MessageId> = forgotten.map(|(id, _)| *id).collect();
-        self.0.retain(|_, came| !passed(came));
+        let mut forgotten = Vec::new();
+        let passed = |until| Deadline::from_nanos(until).has_passed(now);
+        self.0.forget(passed, |id| forgotten.push(id));
         forgotten
     }
 
@@ -403,7 +411,7 @@ impl Letters {
     ) -> Result<Brought, Unbrought> {
         match shown {
             Shown::Message(incoming, call) => {
-                if self.0.contains_key(&incoming.message()) {
+                if self.0.get(&incoming.message()).is_some() {
                     Ok(Brought::Known)
                 } else if !here.keys().contains(&incoming.home) {
                     Err(Unbrought::Astray)
@@ -427,7 +435,7 @@ impl Letters {
     /// Whether it keeps what a message for a key of `span` came to, which
     /// nothing carries to another shard: that one would run it again.
     pub(super) fn is_for(&self, span: &Span) -> bool {
-        self.0.values().any(|came| span.contains(&came.home))
+        self.0.iter().any(|(_, came)| span.contains(&came.home))
     }
 
     /// Keeps what `incoming` came to at `now`, as `applied` says. Whether it
@@ -438,14 +446,14 @@ impl Letters {
             return false;
         };
         let message = incoming.message();
-        let from = incoming.delivery.until().max(now).millis();
+        let from = incoming.delivery.until().max(now);
         let came = Came {
-            until: Deadline::new(from.saturating_add(KEEPS)),
+            until: from.after(KEEPS),
             home: incoming.home,
             to: Outcalled::replied(incoming.sent, reply),
             handed: Handed::default(),
         };
-        let _none = self.0.insert(message, came);
+        self.0.insert(&message, came);
         true
     }
 
@@ -456,7 +464,7 @@ impl Letters {
 
     /// The content of each leaf, with its message.
     pub(super) fn contents(&self) -> impl Iterator<Item = (MessageId, Vec<u8>)> + '_ {
-        self.0.iter().map(|(id, came)| (*id, came.content()))
+        self.0.iter().map(|(id, came)| (id, came.content()))
     }
 
     /// Writes `count u32 | (id [20] | until u64 | home)*`, each home length
@@ -467,17 +475,19 @@ impl Letters {
     /// When there are more than a `u32` counts, or a home is that long.
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
-        for (id, came) in &self.0 {
+        for (id, came) in self.0.iter() {
             out.extend_from_slice(id.bytes());
-            out.extend_from_slice(&came.until.micros().to_le_bytes());
+            out.extend_from_slice(&came.until.nanos().to_le_bytes());
             put_bytes(out, &came.home)?;
         }
-        let pieces = self.0.values_mut().map(|came| {
+        let hand = |came: &mut Came| {
             let mut handed = came.handed;
             let piece = handed.cut(|| came.content());
             came.handed = handed;
             piece
-        });
+        };
+        let ids: Vec<MessageId> = self.0.iter().map(|(id, _)| id).collect();
+        let pieces = ids.iter().filter_map(|id| self.0.change(id, hand));
         Ok(pieces.collect())
     }
 
@@ -493,12 +503,12 @@ impl Letters {
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<Self, DecodeError> {
         let mut letters = Self::new();
+        let mut last: Option<MessageId> = None;
         for _ in 0..read_count(reader)? {
             let id = MessageId::new(reader.read()?);
-            let until = Deadline::from_micros(reader.read()?);
+            let until = Deadline::from_nanos(reader.read()?);
             let home = reader.bytes()?.to_vec();
-            let last = letters.0.last_key_value();
-            if last.is_some_and(|(last, _)| *last >= id) {
+            if last.replace(id).is_some_and(|last| last >= id) {
                 return Err(DecodeError::Invalid);
             }
             let mut chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
@@ -510,7 +520,7 @@ impl Letters {
                 to,
                 handed: Handed::default(),
             };
-            let _none = letters.0.insert(id, came);
+            letters.0.insert(&id, came);
         }
         Ok(letters)
     }

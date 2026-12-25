@@ -404,7 +404,7 @@ impl Parted {
     /// The new shard holding `state`, on `terms`, as a split hands it on,
     /// with no app installed.
     #[must_use]
-    pub const fn new(state: FieldedShard, terms: Terms) -> Self {
+    pub fn new(state: FieldedShard, terms: Terms) -> Self {
         Self {
             state,
             apps: Apps::new(),
@@ -832,7 +832,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "z"),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _outcome = kv

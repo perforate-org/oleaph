@@ -31,6 +31,11 @@ ael.Component("hands") {
     statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
 }
 
+ael.Component("cow") {
+    title = "Maps that share"
+    statement = "Maps in memory whose clones share what they hold: of a state's keys, and of what it remembers for a while."
+}
+
 # --- Disk -------------------------------------------------------------------
 
 ael.Component("disk") {
@@ -323,6 +328,7 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
+impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }

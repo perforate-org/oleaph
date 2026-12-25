@@ -31,7 +31,7 @@ const SPACE: NamespaceId = NamespaceId::new(3);
 const MEMBERS: [u64; 4] = [11, 12, 13, 14];
 const QUORUM: [u64; 3] = [11, 12, 13];
 /// The last moment a part of the handover is prepared at.
-const UNTIL: Deadline = Deadline::new(1_000);
+const UNTIL: Deadline = Deadline::from_millis(1_000);
 
 fn at(slot: u16) -> Vec<u8> {
     Slot::new(slot).unwrap().start().to_vec()
@@ -235,7 +235,7 @@ fn part(way: Way, contents: Contents) -> Part {
 
 /// Decides `conveyance` at the giver, on the taker's proof.
 fn commit(conveyance: &Conveyance, giver: &mut Party, taker: &Party) {
-    let decision = Decision::Commit(Deadline::new(1));
+    let decision = Decision::Commit(Deadline::from_millis(1));
     let decide = Decide::new(conveyance.id(), primary(), conveyance.until(), decision);
     let decided = giver.apply(Command::Decide(decide), Some(&taker.proof(conveyance)));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -341,7 +341,7 @@ fn the_registrys_spans_make_the_conveyance_between_two_shards() {
 fn an_open_conveyance_holds_both_shards_as_they_are() {
     let mut meta = two_shards();
     let first = conveyance(&meta, UNTIL);
-    let later = conveyance(&meta, Deadline::new(2_000));
+    let later = conveyance(&meta, Deadline::from_millis(2_000));
     record(&mut meta, &conveying(first, &QUORUM, &QUORUM));
     assert_eq!(
         meta.make(&conveying(later, &QUORUM, &QUORUM)),
@@ -435,8 +435,8 @@ fn a_conveyance_not_made_in_time_is_dropped_and_not_opened_again() {
     );
     // The moment the giver's last was held until binds the giver alone.
     let other = Span::new(at(9), End::Before(at(10))).unwrap();
-    let back = Conveyance::new(other, &before.1, &before.0, Deadline::new(1)).unwrap();
+    let back = Conveyance::new(other, &before.1, &before.0, Deadline::from_millis(1)).unwrap();
     assert_eq!(Registry::opens(meta.ledger.kv(), &back), Ok(()));
-    let again = conveyance(&meta, Deadline::new(1_001));
+    let again = conveyance(&meta, Deadline::from_millis(1_001));
     record(&mut meta, &conveying(again, &QUORUM, &QUORUM));
 }

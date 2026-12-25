@@ -11,12 +11,16 @@
 use crate::rejection::{Fault, Undone};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, FieldedState, Hand};
+use oleaph_storage::{
+    Abort, Barred, Call, Collect, Command, Deadline, Encoded, FieldedState, Hand, Outcome,
+};
 
 pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
+use self::shared::Quota;
 use super::terms::Terms;
 use crate::committee::Passing;
 use grounds::Grounds;
@@ -31,11 +35,10 @@ mod proofs;
 pub(crate) mod shared;
 pub(crate) mod writers;
 
-/// How long past the deadline of its transaction a decision is kept, in
-/// milliseconds, whoever asks to forget it: that long, whoever runs into a
-/// lock of the transaction can still ask how it was decided. An honest
+/// How long past the deadline of its transaction a decision is kept,
+/// whoever asks to forget it: that long, whoever runs into a lock of the transaction can still ask how it was decided. An honest
 /// collector waits longer, so that its clock may be ahead of the shard's.
-const DECISIONS_KEPT: u64 = 300_000;
+const DECISIONS_KEPT: Duration = Duration::from_secs(300);
 
 /// Why a shard does not hand keys over.
 const UNRECORDED: &str = "the registry the shard follows records no such handover";
@@ -88,6 +91,13 @@ pub trait Rules: fmt::Debug + Send + Sync {
         Err(Disallowed::new("the shard's rules take no proofs").into())
     }
 
+    /// How much the commands of each namespace may use of the shard in a
+    /// second, for rules that let several share it. A command of the keys
+    /// of one then counts against it, and past it changes nothing.
+    fn quota(&self) -> Option<Quota> {
+        None
+    }
+
     /// What they read a command that came with no proofs by. Commands they
     /// read [apart](Sight::Apart) from one another may apply in several
     /// threads at once.
@@ -98,14 +108,35 @@ pub trait Rules: fmt::Debug + Send + Sync {
 
 /// Why a shard's rules do not allow a command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct Disallowed(Arc<str>);
+#[error("{why}")]
+pub struct Disallowed {
+    why: Arc<str>,
+    barred: Barred,
+}
 
 impl Disallowed {
     /// Disallowed for `reason`.
     #[must_use]
     pub fn new(reason: impl fmt::Display) -> Self {
-        Self(reason.to_string().into())
+        Self {
+            why: reason.to_string().into(),
+            barred: Barred::Unallowed,
+        }
+    }
+
+    /// Disallowed for `reason`, as its namespace used its share of the
+    /// shard for the second.
+    pub(crate) fn spent(reason: impl fmt::Display) -> Self {
+        Self {
+            barred: Barred::Spent,
+            ..Self::new(reason)
+        }
+    }
+
+    /// What its sender is told became of the command.
+    #[must_use]
+    pub const fn outcome(&self) -> Outcome {
+        Outcome::Aborted(Abort::Barred(self.barred))
     }
 }
 
@@ -189,6 +220,15 @@ pub(crate) enum Wanted {
 }
 
 impl Wanted {
+    /// What it counts against, and its length, if the shard's rules count
+    /// what its commands use.
+    pub(crate) fn metered(&self) -> Option<(Quota, usize)> {
+        match self {
+            Self::Ruled(rules, command) => Some((rules.quota()?, command.len())),
+            Self::Own(_) | Self::Garbled => None,
+        }
+    }
+
     /// The same, which came with `grounds`: as a command of the key-value
     /// model, if it came with none and the shard's rules read it as one of
     /// keys alone out of `kv`, whatever the commands of keys do that came
@@ -271,7 +311,7 @@ fn ordinary(
         Command::Whole(whole) if whole.prepare().part().writer().is_none() => return Ok(command),
         Command::Prepare(_) | Command::Whole(_) => "a writer may not write as an app",
         Command::Collect(Collect::Fence(horizon) | Collect::Forget(horizon)) => {
-            if horizon.millis().saturating_add(DECISIONS_KEPT) <= now.millis() {
+            if horizon.after(DECISIONS_KEPT) <= now {
                 return Ok(command);
             }
             "decisions are not forgotten so soon"
@@ -321,15 +361,15 @@ mod tests {
 
     /// Why the shard refuses `command` at `now`; nothing when it takes it
     /// as it is.
-    fn refusal(command: &Command, now: u64) -> String {
+    fn refusal(command: &Command, now: Deadline) -> String {
         refused_on(&Terms::first(), command, now)
     }
 
     /// Why the shard refuses `command` at `now`, on `terms`; nothing when
     /// it takes it as it is.
-    fn refused_on(terms: &Terms, command: &Command, now: u64) -> String {
+    fn refused_on(terms: &Terms, command: &Command, now: Deadline) -> String {
         let bytes = command.clone().encode().unwrap().payload().to_vec();
-        let signed = (Asker::of(sender(), terms), Deadline::new(now));
+        let signed = (Asker::of(sender(), terms), now);
         let kv = FieldedState::default();
         let trust = Trust::keys_only();
         let seen = (&kv, None, Credence::new(&trust, None));
@@ -350,7 +390,7 @@ mod tests {
     fn a_writer_writes_but_neither_installs_nor_answers() {
         let batch = WriteBatch::new().put("a", "1");
         for command in [Command::Kv(batch), Command::Tick] {
-            assert_eq!(refusal(&command, 0), "");
+            assert_eq!(refusal(&command, Deadline::ZERO), "");
         }
         let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
         let cases = [
@@ -358,7 +398,7 @@ mod tests {
             (Command::Outcalled(fired), "outcall"),
         ];
         for (command, word) in cases {
-            let refused = refusal(&command, u64::MAX);
+            let refused = refusal(&command, Deadline::MAX);
             assert!(refused.contains(word), "{refused}");
         }
     }
@@ -371,24 +411,31 @@ mod tests {
         let prepare = |part: Part| {
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
             let outline = Outline::alone(&part).unwrap();
-            let (id, deadline) = (TxnId::new(1), Deadline::new(9));
+            let (id, deadline) = (TxnId::new(1), Deadline::from_millis(9));
             Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
         };
-        assert_eq!(refusal(&prepare(own.clone()), 0), "");
+        assert_eq!(refusal(&prepare(own.clone()), Deadline::ZERO), "");
         let app = own.by("shop".parse().unwrap(), Digest::component(b"shop"));
-        assert!(refusal(&prepare(app), 0).contains("as an app"));
+        assert!(refusal(&prepare(app), Deadline::ZERO).contains("as an app"));
     }
 
     #[test]
     fn a_controller_installs_but_answers_no_outcall() {
         let terms = Terms::first().with(Setting::Control(sender()));
         let install = Command::Install(Install::Writers(Writers::Apps));
-        assert_eq!(refused_on(&terms, &install, 0), "");
+        assert_eq!(refused_on(&terms, &install, Deadline::ZERO), "");
         let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
-        assert_ne!(refused_on(&terms, &Command::Outcalled(fired), 0), "");
+        assert_ne!(
+            refused_on(&terms, &Command::Outcalled(fired), Deadline::ZERO),
+            ""
+        );
         let other = Principal::from_bytes(b"other").unwrap();
         let theirs = Terms::first().with(Setting::Control(other));
-        assert_ne!(refused_on(&theirs, &install, 0), "", "another's");
+        assert_ne!(
+            refused_on(&theirs, &install, Deadline::ZERO),
+            "",
+            "another's"
+        );
     }
 
     #[test]
@@ -397,49 +444,62 @@ mod tests {
         let prepare = |part: Part| {
             let outline = Outline::of([part.digest().unwrap()]).unwrap();
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
-            let deadline = Deadline::new(9);
+            let deadline = Deadline::from_millis(9);
             let id = TxnId::new(1);
             Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
         };
         let contents = Contents::new([0; 32]);
         let span = Span::new("m", End::Unbounded).unwrap();
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let passage = Passage::new(TxnId::new(1), primary, Deadline::new(9), span.clone());
+        let passage = Passage::new(
+            TxnId::new(1),
+            primary,
+            Deadline::from_millis(9),
+            span.clone(),
+        );
         let handing = Handing::new(Way::Take, span, contents);
         for command in [
             Command::Hand(Hand::Still(passage)),
             prepare(nothing().handing(handing)),
         ] {
-            let refused = refusal(&command, 0);
+            let refused = refusal(&command, Deadline::ZERO);
             assert!(refused.contains("no such handover"), "{refused}");
         }
-        assert_eq!(refusal(&prepare(nothing()), 0), "", "it hands nothing");
-        assert_eq!(refusal(&Command::Hand(Hand::Sweep), 0), "", "sweeping");
+        assert_eq!(
+            refusal(&prepare(nothing()), Deadline::ZERO),
+            "",
+            "it hands nothing"
+        );
+        assert_eq!(
+            refusal(&Command::Hand(Hand::Sweep), Deadline::ZERO),
+            "",
+            "sweeping"
+        );
     }
 
     #[test]
     fn no_writer_writes_a_whole_transaction_as_an_app() {
         let whole = |part: Part| {
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
-            let whole = Whole::new(TxnId::new(1), primary, Deadline::new(9), part);
+            let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
             Command::Whole(whole.unwrap().unwrap())
         };
         let part = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
-        assert_eq!(refusal(&whole(part()), 0), "");
+        assert_eq!(refusal(&whole(part()), Deadline::ZERO), "");
         let theirs = part().by("shop".parse().unwrap(), Digest::component(b"shop"));
-        let refused = refusal(&whole(theirs), 0);
+        let refused = refusal(&whole(theirs), Deadline::ZERO);
         assert!(refused.contains("as an app"), "{refused}");
     }
 
     #[test]
     fn decisions_are_forgotten_only_once_they_were_kept() {
-        let horizon = 1_000;
-        let kept = horizon + DECISIONS_KEPT;
+        let horizon = Deadline::from_millis(1_000);
+        let kept = horizon.after(DECISIONS_KEPT);
         for step in [Collect::Fence, Collect::Forget] {
-            let command = Command::Collect(step(Deadline::new(horizon)));
+            let command = Command::Collect(step(horizon));
             assert_eq!(refusal(&command, kept), "", "kept");
-            assert_ne!(refusal(&command, kept - 1), "", "too soon");
-            let last = Command::Collect(step(Deadline::new(u64::MAX)));
+            assert_ne!(refusal(&command, kept.before()), "", "too soon");
+            let last = Command::Collect(step(Deadline::MAX));
             assert_ne!(refusal(&last, kept), "", "of all to come");
         }
     }

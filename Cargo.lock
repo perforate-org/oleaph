@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=d0975405f18c6ef49a0fccad200a14b5d6d96f28#d0975405f18c6ef49a0fccad200a14b5d6d96f28"
+source = "git+https://github.com/perforate-org/lara?rev=70dcd669474db2799c9dba1c7e242a5dc05c13dd#70dcd669474db2799c9dba1c7e242a5dc05c13dd"
 dependencies = [
  "vstd",
 ]
@@ -2657,6 +2657,7 @@ dependencies = [
  "lz4_flex",
  "oleaph-codec",
  "oleaph-consensus",
+ "oleaph-cow",
  "oleaph-crypto",
  "oleaph-field",
  "oleaph-graph",
@@ -2750,6 +2751,14 @@ dependencies = [
  "thiserror",
  "verus_builtin_macros",
  "vstd",
+]
+
+[[package]]
+name = "oleaph-cow"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "proptest",
 ]
 
 [[package]]
@@ -3369,6 +3378,7 @@ dependencies = [
  "lara-graph",
  "mimalloc",
  "oleaph-codec",
+ "oleaph-cow",
  "oleaph-crypto",
  "oleaph-field",
  "oleaph-graph",
