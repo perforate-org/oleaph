@@ -61,7 +61,7 @@ pub(super) fn add<M: Memory>(
     let (width, kind) = shape(value.map(EdgeValue::value_type))?;
     let mut graph = LowLevelMut::new(graph);
     graph.declare_kind(label, width, kind)?;
-    let bytes = value.map_or(&[][..], EdgeValue::bytes);
+    let bytes = bytes_of(value);
     graph.add_edge_with(from, to, label, bytes)
 }
 
@@ -87,7 +87,7 @@ pub(super) fn add_all<M: Memory>(
             refused.push(place);
             continue;
         }
-        let bytes = value.as_ref().map_or(&[][..], EdgeValue::bytes);
+        let bytes = bytes_of(value.as_ref());
         kept.push((
             place,
             Edge::with(joined.from, joined.to, joined.label, bytes),
@@ -105,17 +105,25 @@ pub(super) fn add_all<M: Memory>(
     refused
 }
 
-/// Removes one edge that carries `value`, or none; whether there was one.
+/// Removes an edge for each of `values`, that carries it, or none; whether
+/// there was one for each.
 pub(super) fn remove<M: Memory>(
     graph: &mut Graph<M>,
     joined: Joined,
-    value: Option<&EdgeValue>,
+    values: &[Option<EdgeValue>],
 ) -> bool {
     let Joined { from, label, to } = joined;
-    let bytes = value.map_or(&[][..], EdgeValue::bytes);
-    LowLevelMut::new(graph)
-        .remove_edge_carrying(from, to, label, bytes)
-        .unwrap_or_default()
+    let mut graph = LowLevelMut::new(graph);
+    if let [one] = values {
+        let removed = graph.remove_edge_carrying(from, to, label, bytes_of(one.as_ref()));
+        return removed.unwrap_or_default();
+    }
+    let bytes: Vec<&[u8]> = values
+        .iter()
+        .map(|value| bytes_of(value.as_ref()))
+        .collect();
+    let removed = graph.remove_edges_carrying(from, to, label, &bytes);
+    removed.is_ok_and(|removed| usize::try_from(removed) == Ok(bytes.len()))
 }
 
 /// What each edge that joins them carries, the least first.
@@ -177,6 +185,11 @@ pub(super) fn directed<M: Memory, T, E>(
         }
     });
     found
+}
+
+/// What an edge that carries `value`, or none, has in the graph.
+fn bytes_of(value: Option<&EdgeValue>) -> &[u8] {
+    value.map_or(&[][..], EdgeValue::bytes)
 }
 
 /// How wide values of type `of` are, and of what kind.
