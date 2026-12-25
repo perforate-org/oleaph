@@ -1,2 +1,4 @@
+engine.wasm
+gql-guest.wasm
 js-guest.wasm
 js-node.wasm

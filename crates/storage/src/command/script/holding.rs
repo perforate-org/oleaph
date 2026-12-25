@@ -40,6 +40,17 @@ pub trait Holding {
     /// When the keys cannot be read.
     fn held(&mut self, key: &[u8]) -> Result<Option<Held>, Self::Error>;
 
+    /// What each of `keys` holds, in their order: keys that a namespace
+    /// keeps beside its graph, which no call declares. Whoever reads them
+    /// from other shards reads all of them at once.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, Self::Error> {
+        keys.iter().map(|key| self.held(key)).collect()
+    }
+
     /// The keys between `start` and `end` that hold a value, in order.
     ///
     /// # Errors
@@ -158,6 +169,11 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
             Some(written) => Ok(written.clone()),
             None => self.holding.held(key),
         }
+    }
+
+    /// What each of `keys`, which lie beside the graph, holds.
+    pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, H::Error> {
+        self.holding.beside(keys)
     }
 
     /// Leaves `key` as `left` says.

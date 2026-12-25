@@ -1,0 +1,27 @@
+[package]
+name = "oleaph-asking-guest"
+description = "A small app that asks the engine it carries, and a small engine that tells what the host answers it: built to tests/asking.wasm and tests/asked.wasm by tests/asking-guest/build.sh"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Built for wasm32-unknown-unknown on its own, apart from the workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+app = ["dep:oleaph-procedure"]
+engine = []
+
+[dependencies]
+oleaph-procedure = { path = "../../../guest", optional = true }
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

@@ -1,7 +1,7 @@
 // node:fs for an Oleaph app. The app has no disk of its own: it reads the
 // files `oleaph-js build --files` bundled, the same on every replica, at
 // the paths they had under the directory the build ran in, as the working
-// directory is the root; what it writes lies in its space (node/space.cjs),
+// directory is the root; what it writes lies in its space (node/space.mjs),
 // over what was bundled, and is written by the call as its other writes
 // are. A call that only reads (a GET, a query) may not write: that fails
 // as on a read-only file system.
@@ -13,7 +13,7 @@ const { Readable, Writable } = require("stream");
 
 /** What `oleaph-js build` bundled: [path, modified (ms), base64] each. */
 const BUNDLED = require("./files.cjs");
-const space = require("./space.cjs");
+const space = require("./space.mjs");
 
 const constants = Object.freeze({
   F_OK: 0,

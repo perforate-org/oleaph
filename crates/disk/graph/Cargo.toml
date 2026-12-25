@@ -14,8 +14,8 @@ categories.workspace = true
 blake3.workspace = true
 lara-graph.workspace = true
 oleaph-codec.workspace = true
-oleaph-crypto.workspace = true
-oleaph-pages.workspace = true
+oleaph-crypto = { workspace = true, optional = true }
+oleaph-pages = { workspace = true, optional = true }
 thiserror.workspace = true
 vstd = { workspace = true, optional = true }
 
@@ -25,6 +25,11 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [features]
+default = ["replica"]
+# What a replica keeps beside the graph itself: its pages on disk, and the
+# trees that prove a read of it. A query that runs as Wasm has neither files
+# nor signatures, and leaves it out.
+replica = ["dep:oleaph-crypto", "dep:oleaph-pages"]
 # What other crates' tests use to change a proof of a read.
 testing = []
 # Verification builds only (verus/check.sh): lara-graph compiles under
