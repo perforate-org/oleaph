@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -12,21 +11,28 @@ import (
 
 // Fault breaks the cluster, and returns how to mend it.
 type Fault struct {
-	Name  string
+	Name string
+	// Stand are the clusters that promise to stand it.
+	Stand []Assurance
 	Break func(*Cluster, *rand.Rand) (what string, mend func() error)
 }
 
 // Faults are all that can be asked for, by name.
 var Faults = []Fault{
-	{"kill", killSome},
-	{"pause", pauseSome},
-	{"part", part},
-	{"power", losePower},
-	{"split", split},
+	{"kill", []Assurance{Crash, Byzantine}, killSome},
+	{"pause", []Assurance{Crash, Byzantine}, pauseSome},
+	{"part", []Assurance{Crash, Byzantine}, part},
+	{"power", []Assurance{Crash, Byzantine}, losePower},
+	{"split", []Assurance{Crash}, split},
+	{"rewind", []Assurance{Byzantine}, rewind},
+	{"twin", []Assurance{Byzantine}, haunting},
 }
 
+// lies says whether the fault makes a liar of a member.
+func (f Fault) lies() bool { return !slices.Contains(f.Stand, Crash) }
+
 func some(c *Cluster, r *rand.Rand) []*Node {
-	count := []int{1, 1, 2, 3}[r.Intn(4)]
+	count := []int{1, 1, 2, len(c.Nodes)}[r.Intn(4)]
 	nodes := make([]*Node, 0, count)
 	for _, i := range r.Perm(len(c.Nodes))[:count] {
 		nodes = append(nodes, c.Nodes[i])
@@ -107,38 +113,33 @@ func losePower(c *Cluster, r *rand.Rand) (string, func() error) {
 }
 
 // part cuts the network between nodes, and never between a node and its
-// clients: whole halves, or one direction only, or all but a ring's worth.
+// clients: whole halves, or one direction only, or a single link.
 func part(c *Cluster, r *rand.Rand) (string, func() error) {
-	order := r.Perm(len(c.Nodes))
-	a, b, d := c.Nodes[order[0]], c.Nodes[order[1]], c.Nodes[order[2]]
-	var what string
-	var cuts [][2]*Node
+	hosts := make([]string, len(c.Nodes))
+	shown := make([]string, len(c.Nodes))
+	for i, at := range r.Perm(len(c.Nodes)) {
+		hosts[i], shown[i] = c.Nodes[at].host, fmt.Sprintf("n%d", c.Nodes[at].ID)
+	}
+	alone := 1 + r.Intn(len(hosts)/2)
+	some, others := hosts[:alone], hosts[alone:]
+	what := strings.Join(shown[:alone], " ")
 	switch r.Intn(4) {
 	case 0:
-		what = fmt.Sprintf("n%d from the rest", a.ID)
-		cuts = [][2]*Node{{a, b}, {b, a}, {a, d}, {d, a}}
+		what += " from the rest"
+		c.Network.Cut(both(some, others)...)
 	case 1:
-		what = fmt.Sprintf("n%d from n%d", a.ID, b.ID)
-		cuts = [][2]*Node{{a, b}, {b, a}}
+		what = shown[0] + " from " + shown[1]
+		c.Network.Cut(both(hosts[:1], hosts[1:2])...)
 	case 2:
-		what = fmt.Sprintf("what n%d sends", a.ID)
-		cuts = [][2]*Node{{a, b}, {a, d}}
+		what = "what the rest gets from " + what
+		c.Network.Cut(from(some, others)...)
 	default:
-		what = fmt.Sprintf("what n%d is sent", a.ID)
-		cuts = [][2]*Node{{b, a}, {d, a}}
-	}
-	rule := func(verb string, cut [2]*Node) error {
-		return run("iptables", "-w", verb, "INPUT", "-p", "udp", "-s", cut[0].host, "-d", cut[1].host, "-j", "DROP")
-	}
-	var failed error
-	for _, cut := range cuts {
-		failed = errors.Join(failed, rule("-A", cut))
+		what = "what the rest sends " + what
+		c.Network.Cut(from(others, some)...)
 	}
 	return what, func() error {
-		for _, cut := range cuts {
-			failed = errors.Join(failed, rule("-D", cut))
-		}
-		return failed
+		c.Network.Mend()
+		return nil
 	}
 }
 
@@ -151,17 +152,6 @@ func split(c *Cluster, r *rand.Rand) (string, func() error) {
 	}
 	c.Tell(line)
 	return line, func() error { return nil }
-}
-
-// Needs names what a fault takes from the machine and does not find.
-func Needs(name string) error {
-	if name == "part" {
-		if _, err := exec.LookPath("iptables"); err != nil {
-			return err
-		}
-		return run("iptables", "-w", "-S", "INPUT")
-	}
-	return nil
 }
 
 // Storm breaks a cluster and says so.
