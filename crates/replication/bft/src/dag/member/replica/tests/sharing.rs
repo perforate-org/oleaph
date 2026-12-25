@@ -7,7 +7,7 @@ use oleaph_storage::Outcome;
 use super::*;
 use crate::fixture::client;
 use crate::order::{Ingress, Nonce};
-use crate::replica::{Quota, Shared, Tenancy, Tenant};
+use crate::replica::{Quota, Residence, Shared, Tenancy, Tenant};
 
 /// The tests' client writes to it.
 const SHOP: Tenant = Tenant::new(7);
@@ -17,15 +17,14 @@ const GAME: Tenant = Tenant::new(8);
 /// A ledger that `SHOP` and `GAME` share, with no limit either reaches.
 const SHARED: Shape = (
     |_plain| {
-        let record = |key: &SigningKey| {
-            let mut out = Vec::new();
-            let writer = Principal::of(&key.verifying_key());
-            Tenancy::new([writer]).encode(&mut out).unwrap();
-            out
-        };
-        let records = WriteBatch::new()
-            .put(SHOP.record(), record(&caller()))
-            .put(GAME.record(), record(&client(3)));
+        let owners = [(SHOP, caller()), (GAME, client(3))];
+        let records = owners
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, (tenant, key)| {
+                let writer = Principal::of(&key.verifying_key());
+                let opened = Residence::opened(Tenancy::new([writer]));
+                opened.put(tenant, batch).unwrap()
+            });
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), Write::Kv(records)).unwrap();
         let quota = Quota::new(1 << 40, 1 << 40);

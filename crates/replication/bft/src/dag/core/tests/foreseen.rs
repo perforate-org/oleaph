@@ -40,7 +40,7 @@ fn foresight(weather: Weather, absent: &[u64], rounds: u64) -> Vec<Option<usize>
             }
         }
         // Those it held to before stay with the event they came at.
-        let now = seat.core.foreseen();
+        let now = seat.core.foreseen(&seat.core.leaders());
         foreseen.retain(|(_, known)| now.contains(known));
         for subdag in now {
             if !foreseen.iter().any(|(_, known)| *known == subdag) {
@@ -71,7 +71,7 @@ fn what_a_member_foresees_follows_what_it_committed() {
     let mut network = Network::new(CALM, &[]);
     network.run(12);
     for seat in &network.seats {
-        let ahead = seat.core.foreseen();
+        let ahead = seat.core.foreseen(&seat.core.leaders());
         let last = seat.committed.last().unwrap();
         assert!(!ahead.is_empty(), "the last rounds are not decided");
         for (next, before) in ahead.iter().zip(std::iter::once(last).chain(&ahead)) {

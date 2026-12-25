@@ -19,8 +19,8 @@ use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Span, Unreadable, Unsettled,
-    Version,
+    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Unreadable, Unsettled,
+    Version, Window,
 };
 
 use crate::proved;
@@ -297,7 +297,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         ),
         Call::Certified(call) => certified(replica, &call).await,
         Call::Txn(..) | Call::Deliver(..) => certified(replica, &call).await,
-        Call::Listed(spans) => listed(replica, &spans),
+        Call::Listed(windows) => listed(replica, &windows),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
@@ -378,11 +378,11 @@ fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
     }
 }
 
-/// Proofs of the keys in each of `spans`, all of one state, as `replica`
-/// answers them for a shard that follows its shard, if it can.
-fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
+/// Proofs of the keys each of `windows` asks for, all of one state, as
+/// `replica` answers them for a shard that acts on them, if it can.
+fn listed<H: Host>(replica: &Replica<H>, windows: &[Window]) -> Reply {
     replica
-        .listed(spans)
+        .listed(windows)
         .and_then(|listed| {
             let mut bytes = Vec::new();
             listed.encode(&mut bytes).ok()?;

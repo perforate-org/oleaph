@@ -708,3 +708,20 @@ fn a_column_shows_the_digits_that_it_is_declared_with() {
         assert_eq!(scales(&answer), wanted, "{text}: {columns:?}");
     }
 }
+
+#[test]
+fn what_is_null_stays_so_when_a_table_gets_another_column() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE t (k INT PRIMARY KEY, a INT DEFAULT 5)");
+    asked.changes("INSERT INTO t VALUES (1, NULL)");
+    asked.changes("INSERT INTO t (k) VALUES (2)");
+    asked.does("ALTER TABLE t ADD COLUMN b INT DEFAULT 7");
+    let rows = asked.sql("SELECT a, b FROM t ORDER BY k");
+    assert_eq!(
+        rows,
+        [
+            [Value::Null, Value::Int32(7)],
+            [Value::Int32(5), Value::Int32(7)]
+        ]
+    );
+}

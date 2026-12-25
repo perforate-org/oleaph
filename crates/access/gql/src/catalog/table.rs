@@ -440,7 +440,7 @@ impl Table {
 
     /// Whether what it is at may still come to nothing, and leave what
     /// was there before as it was: all of it, or `property` alone.
-    pub(super) fn is_new(&self, property: PropertyId) -> bool {
+    pub(crate) fn is_new(&self, property: PropertyId) -> bool {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
     }
 

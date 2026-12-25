@@ -311,7 +311,8 @@ fn call() -> impl Strategy<Value = Call> {
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
         watching(),
-        (0..=super::super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
+        (0..=super::super::MAX_WINDOWS)
+            .prop_map(|count| Call::Listed(vec![Span::FULL.into(); count])),
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Reshaped),
         query(),
@@ -520,6 +521,18 @@ fn what_became_of_a_step_of_an_import_reads_back() {
 }
 
 #[test]
+fn a_query_and_a_run_ahead_run_an_app() {
+    let call = crate::fixture::call("get", &["k"]);
+    let when = (Version::ZERO, Deadline::from_millis(1));
+    let ahead = Rehearse::new(when, call.clone(), Scout::default()).unwrap();
+    let query = call.with_access(oleaph_storage::Access::Read);
+    let query = Query::new(when.0, when.1, query).unwrap();
+    assert!(Call::Rehearse(Box::new(ahead)).runs_an_app(), "ahead");
+    assert!(Call::Query(Box::new(query)).runs_an_app(), "a query");
+    assert!(!Call::Procedures.runs_an_app(), "a lookup");
+}
+
+#[test]
 fn a_reply_lists_at_most_so_many_digests() {
     let digest = ParcelDigest::new([7; 32]);
     let most = Reply::Digests(vec![digest; MAX_DIGESTS]);
@@ -659,8 +672,8 @@ fn a_call_awaits_at_most_so_many_keys() {
 }
 
 #[test]
-fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
-    let listed = |count| Call::Listed(vec![Span::FULL; count]);
+fn a_listed_call_names_as_many_windows_as_a_listing_holds_proofs() {
+    let listed = |count| Call::Listed(vec![Span::FULL.into(); count]);
     holds_at_most(|count| Request::Shard(ShardId::new(3), listed(count)), 16);
 }
 

@@ -102,7 +102,7 @@ leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "3ed
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
 leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "3ed906396ff80a1f6138a4d80d2a0dbd0b767a9e", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
-lara-graph = { git = "https://github.com/perforate-org/lara", rev = "f3423a6d1dad06d04e008defd966310cd1d46f9f", default-features = false, features = ["std"] }
+lara-graph = { git = "https://github.com/perforate-org/lara", rev = "26cec2e70597fffbb0344328dc54963cbc284788", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
 # Lenticel runs resident programs, such as a Discord bot, and keeps what they
 # need to go on after a crash in a store: `oleaph-lenticel` is that store.
@@ -114,6 +114,8 @@ crc32c = "0.6.9"
 blake3 = "1.8.7"
 # LZ4 in safe Rust: what a BFT member writes down is packed with it.
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+# Finds a caller's keys in an order that carries them.
+memchr = "2.8"
 ed25519-dalek = "3.0.0"
 # AWS-LC, which rustls uses: tests check ML-DSA against it.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }

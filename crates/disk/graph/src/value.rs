@@ -253,8 +253,10 @@ impl<P: Keeper> Typed<P> {
 }
 
 /// Copies `from` to `to`, which is as long.
-fn copy(from: &[u8], to: &mut [u8]) {
-    to.iter_mut().zip(from).for_each(|(to, from)| *to = *from);
+const fn copy(from: &[u8], to: &mut [u8]) {
+    if from.len() == to.len() {
+        to.copy_from_slice(from);
+    }
 }
 
 impl PropertyValue {

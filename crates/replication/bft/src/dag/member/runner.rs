@@ -52,6 +52,12 @@ impl Load {
         self.height
     }
 
+    /// How many bytes its commands take.
+    pub(super) fn size(&self) -> usize {
+        let sizes = self.commands.iter().map(|command| command.as_bytes().len());
+        sizes.fold(0, usize::saturating_add)
+    }
+
     /// Whether a command of the height names a change of the committee,
     /// which may end the epoch there.
     pub(super) fn changes(&self) -> bool {
