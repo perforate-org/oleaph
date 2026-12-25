@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use oleaph_infer::{Digest, LoadError, ModelFile};
+use tokio::time::timeout;
 
 use super::{Judge, Launch, Readiness, free_port};
 use crate::{Misjudged, Passage};
@@ -62,6 +64,12 @@ fn starts(program: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Waits for `coming`, but not for ever, as for a server never started.
+async fn soon(coming: impl Future<Output = ()>) {
+    let within = Duration::from_secs(30);
+    assert!(timeout(within, coming).await.is_ok(), "nothing came");
+}
+
 #[test]
 fn a_free_port_is_found() {
     // The first 1024 are the system's to give.
@@ -75,7 +83,7 @@ async fn a_judge_answers_once_its_server_has_loaded() {
     let judge = Judge::serve(Launch::new(&server, model)).unwrap();
     let texts = ["green tea", "black tea"];
     let passages: Vec<Passage<'_>> = texts.iter().map(|text| Passage::new(None, text)).collect();
-    judge.ready().await;
+    soon(judge.ready()).await;
     assert_eq!(judge.readiness(), Readiness::Ready);
     let judged = judge.judged("tea?", &passages).await.unwrap();
     assert_eq!(judged.len(), 2);
@@ -98,7 +106,7 @@ async fn a_judge_that_stops_is_started_again_and_not_ready_meanwhile() {
     let dir = tempfile::tempdir().unwrap();
     let (server, model) = program(dir.path(), STOPPING);
     let judge = Judge::serve(Launch::new(&server, model)).unwrap();
-    judge.started(2).await;
+    soon(judge.started(2)).await;
     assert!(judge.starts() >= 2, "started again once it stopped");
     assert_eq!(judge.readiness(), Readiness::Loading);
     assert!(matches!(
@@ -124,7 +132,7 @@ async fn a_dropped_judge_stops_its_server() {
     let dir = tempfile::tempdir().unwrap();
     let (server, model) = program(dir.path(), ANSWERING);
     let judge = Judge::serve(Launch::new(&server, model)).unwrap();
-    judge.ready().await;
+    soon(judge.ready()).await;
     assert_eq!(judge.starts(), 1);
     let endpoint = judge.state.borrow().ready.clone().unwrap();
     assert!(endpoint.healthy().await);
