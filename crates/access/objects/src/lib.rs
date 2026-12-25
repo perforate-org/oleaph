@@ -23,9 +23,8 @@
 //! ```
 
 mod catalog;
-mod depot;
+mod chunks;
 mod entry;
-mod marking;
 mod name;
 pub mod s3;
 mod store;
@@ -34,11 +33,13 @@ mod view;
 mod voucher;
 
 pub use catalog::{Catalog, Filling, Listed, Listing, MOST_LISTED, Refused, Resume};
-pub use depot::Depot;
+pub use chunks::depot::{Depot, Leaving};
+pub use chunks::following::Following;
+pub use chunks::marking::{GRACE, Marking, Marks};
+pub use chunks::mending::{Mended, Mending, Unmended};
 pub use entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, NotATag, Upload,
 };
-pub use marking::{GRACE, Marking, Marks};
 pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey, PlaceName};
 pub use store::keys::Keys;
 #[cfg(any(test, feature = "memory"))]

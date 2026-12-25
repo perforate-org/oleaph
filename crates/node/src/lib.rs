@@ -501,7 +501,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(metrics::answer(&store, archiving.as_ref(), stream).await);
+                    drop(metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
                 }
                 continue;
             }
@@ -651,9 +651,9 @@ struct Serving {
     redis: Option<client::Inside>,
     http: Option<client::Web>,
     s3: Option<client::Buckets>,
-    /// Sweeps the chunks it keeps that no catalog names.
-    #[expect(dead_code, reason = "held for its drop, which stops the sweeps")]
-    tidying: client::Tidying,
+    /// Keeps its chunks whole, and where their shards are.
+    #[expect(dead_code, reason = "held for its drop, which stops the mending")]
+    tidying: client::chunks::Tidying,
     /// Keeps what its shards' apps publish spreading to the other nodes.
     #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
     aiming: client::Aiming,
@@ -1003,7 +1003,7 @@ struct Opened {
     shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
-    chunks: Arc<client::Chunks>,
+    chunks: Arc<client::chunks::Chunks>,
     /// What to say of what it was restored from.
     said: Vec<String>,
 }
@@ -1068,9 +1068,14 @@ async fn open(
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::Chunks::open(&settings.dir().join(bodies::CHUNKS))?);
-    server.hold_with(Arc::<client::Chunks>::clone(&chunks));
-    let tidying = Arc::clone(&chunks).tidy(inside(settings, me.clone(), &server, &anchors)?);
+    let chunks = Arc::new(client::chunks::Chunks::open(
+        &settings.dir().join(bodies::CHUNKS),
+    )?);
+    server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
+    let tidying = Arc::clone(&chunks).tidy(
+        settings.id(),
+        inside(settings, me.clone(), &server, &anchors)?,
+    );
     let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, &anchors)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());

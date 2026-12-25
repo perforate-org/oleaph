@@ -8,10 +8,14 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
 use super::archive::{archived, archived_until, chartered, past, rewound};
-use super::{ANSWER_TIMEOUT, Console, SLOW_ROUNDS, ask_for};
+use super::{
+    ANSWER_TIMEOUT, Console, SLOW_ROUNDS, amend, ask_for, http_get, metrics_at, principal_of,
+};
 
 /// The access key the node takes, and its secret.
 pub(super) const KEY: &str = "NODETESTKEY";
+/// Another it may take, for another namespace, with the same secret.
+const LEDGER_KEY: &str = "LEDGERTESTKEY";
 pub(super) const SECRET: &str = "0123456789abcdef0123";
 
 /// `bytes` in lowercase hex.
@@ -64,7 +68,17 @@ fn stamp(addr: &str) -> (String, String) {
 
 /// Sends `method` of `path` to the S3 entry point at `addr` with `body`,
 /// signed by `secret` of [`KEY`]: the whole response.
-pub(super) fn s3(addr: &str, (method, path): (&str, &str), secret: &str, body: &str) -> String {
+pub(super) fn s3(addr: &str, request: (&str, &str), secret: &str, body: &str) -> String {
+    signed(addr, request, (KEY, secret), body)
+}
+
+/// The same, signed by `secret` of the access key `id`.
+fn signed(
+    addr: &str,
+    (method, path): (&str, &str),
+    (id, secret): (&str, &str),
+    body: &str,
+) -> String {
     let (at, day) = stamp(addr);
     let digest = hex(&Sha256::digest(body.as_bytes()));
     let scope = format!("{day}/auto/s3/aws4_request");
@@ -84,7 +98,7 @@ pub(super) fn s3(addr: &str, (method, path): (&str, &str), secret: &str, body: &
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\nhost: {addr}\r\nx-amz-content-sha256: {digest}\r\nx-amz-date: {at}\r\nauthorization: AWS4-HMAC-SHA256 Credential={KEY}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nhost: {addr}\r\nx-amz-content-sha256: {digest}\r\nx-amz-date: {at}\r\nauthorization: AWS4-HMAC-SHA256 Credential={id}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -182,6 +196,35 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
         "kept in the node's directory"
     );
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_tells_of_the_chunks_no_node_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = keeping(dir.path(), &[]);
+    let long = "typst ".repeat(4000);
+    let mut put = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            put = s3(&addr, ("PUT", "/notes/long.typ"), SECRET, &long);
+            put.starts_with("HTTP/1.1 200 ")
+        }),
+        "{put}"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+    // Its disk loses the one copy there is.
+    std::fs::remove_dir_all(dir.path().join("node").join("chunks")).unwrap();
+    let (mut again, _addr) = answering(dir.path(), &["--metrics", "127.0.0.1:0"]);
+    let metrics = metrics_at(&again);
+    let mut page = String::new();
+    assert!(
+        again.rounds_within("follow", SLOW_ROUNDS, |_| {
+            page = http_get(&metrics, "/metrics");
+            page.contains("oleaph_chunks_lacking 1\n")
+        }),
+        "{page}"
+    );
+    assert!(again.quit().is_empty(), "nothing more");
 }
 
 #[test]
@@ -394,4 +437,60 @@ fn a_bft_namespace_starts_again_with_its_large_objects() {
     );
     assert!(got.ends_with(&long), "{got:.200}");
     assert!(third.quit().is_empty(), "nothing missing, nothing more");
+}
+
+#[test]
+fn large_objects_move_into_a_bft_namespace_with_their_keys() {
+    let (dir, states) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ledger = states.path().join("ledger");
+    let ledger = chartered(dir.path(), &ledger, "shard 40\nnamespace 7 ledger\n");
+    let keys = states.path().join("s3.keys");
+    let both = format!("{KEY} default {SECRET}\n{LEDGER_KEY} ledger {SECRET}\n");
+    std::fs::write(&keys, both).unwrap();
+    let own = ["--id", "1", "--listen", &ledger.0, "--bft", &ledger.1];
+    let s3_at = ["--s3", "127.0.0.1:0", "--s3-keys", keys.to_str().unwrap()];
+    let args = [&own[..], &s3_at, &["--found"]].concat();
+    let mut console = Console::start(&args, dir.path());
+    let addr = console.read(1);
+    let addr = addr
+        .strip_prefix("answering S3 requests at http://")
+        .unwrap();
+    // Its body lies in chunks beside the shard, and not in its keys.
+    let long = "typst ".repeat(4000);
+    let mut put = String::new();
+    for (path, body) in [("/notes", ""), ("/notes/long.typ", long.as_str())] {
+        assert!(
+            console.rounds_until("keep", |_| {
+                put = s3(addr, ("PUT", path), SECRET, body);
+                put.starts_with("HTTP/1.1 200 ")
+            }),
+            "{path}: {put}"
+        );
+    }
+    let kept = |namespace: &str| dir.path().join("chunks").join(namespace).is_dir();
+    assert!(kept("0") && !kept("7"), "in the default namespace alone");
+    drop(ask_for(&mut console, "operator", 1, "ok: "));
+    let operator = principal_of(dir.path());
+    console.after("record");
+    let objects = "objects/..objects0";
+    let feed = format!("feed {operator} 0 {objects}");
+    amend(&mut console, dir.path(), 0, &feed);
+    let moved = console.ask(&format!("move default {objects} into ledger"), 1);
+    assert!(
+        moved.starts_with("ok: ") && moved.contains("; moved, "),
+        "{moved}"
+    );
+    let gone = s3(addr, ("GET", "/notes/long.typ"), SECRET, "");
+    assert!(gone.starts_with("HTTP/1.1 404 "), "{gone:.200}");
+    let mut got = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            got = signed(addr, ("GET", "/notes/long.typ"), (LEDGER_KEY, SECRET), "");
+            got.starts_with("HTTP/1.1 200 ")
+        }),
+        "{got:.200}"
+    );
+    assert!(got.ends_with(&long), "{got:.200}");
+    assert!(kept("7"), "beside the ledger's shard");
+    assert!(console.quit().is_empty(), "nothing more");
 }
