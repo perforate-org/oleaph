@@ -1,0 +1,138 @@
+//! Heights run before they are decided.
+//!
+//! A height runs on a copy of the ledger, and once it is decided as it was
+//! foretold, the ledger takes over what the copy came to: applying is a
+//! function of the state, the time and the commands, so it is what the
+//! ledger itself would have come to. The copy shares what does not change
+//! with the ledger, and has no tree: the ledger brings its own up to date
+//! with what the height touched.
+
+use std::mem;
+
+use oleaph_storage::Notes as _;
+
+use super::{Brink, Ledger, Settled, StateTree, Touched};
+use crate::checkpoint::Height;
+use crate::committee::Vouchers;
+use crate::rejection::Fault;
+use crate::view::Time;
+
+/// How many times something but a height changed what a ledger holds, or how
+/// it keeps it: its files were written, or it moved on to another state.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Upkeep(u64);
+
+impl Upkeep {
+    /// Counts one more.
+    pub(super) const fn count(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+
+    const fn is(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+/// Always alike: it is not of the state.
+impl PartialEq for Upkeep {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Upkeep {}
+
+/// A copy of a ledger to run its next height on.
+#[derive(Debug)]
+pub(crate) struct Rehearsing(Box<Ledger>);
+
+/// A copy of a ledger that ran a height the ledger did not.
+#[derive(Debug, Clone)]
+pub(crate) struct Rehearsed {
+    after: Box<Ledger>,
+    settled: Vec<Settled>,
+}
+
+impl Rehearsing {
+    /// A copy of `ledger`, unless it watches for a moment.
+    pub(crate) fn of(ledger: &Ledger) -> Option<Self> {
+        if ledger.brink != Brink::Unasked {
+            return None;
+        }
+        let mut copy = Ledger {
+            state: ledger.state.clone(),
+            receipts: ledger.receipts.clone(),
+            imports: ledger.imports.clone(),
+            apps: ledger.apps.clone(),
+            callers: ledger.callers.clone(),
+            tree: StateTree::default(),
+            height: ledger.height,
+            course: ledger.course,
+            writers: ledger.writers.clone(),
+            trust: ledger.trust.clone(),
+            name: ledger.name.clone(),
+            keeping_in: ledger.keeping_in,
+            terms: ledger.terms.clone(),
+            commands: ledger.commands.clone(),
+            directing: ledger.directing.clone(),
+            touched: Touched::default(),
+            group: ledger.group.clone(),
+            hands: ledger.hands,
+            taken: ledger.taken,
+            kept: ledger.kept,
+            keeping: ledger.keeping,
+            brink: Brink::Unasked,
+            upkeep: ledger.upkeep,
+        };
+        // Those the ledger hands out itself.
+        let _posted = copy.take_posted();
+        Some(Self(Box::new(copy)))
+    }
+
+    /// The height it is at.
+    pub(crate) const fn height(&self) -> Height {
+        self.0.height
+    }
+
+    /// Runs the next height, as [`Ledger::pass`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::pass`].
+    pub(crate) fn run<'a>(
+        self,
+        time: Time,
+        commands: impl IntoIterator<Item = &'a [u8]>,
+        vouchers: &Vouchers,
+    ) -> Result<Rehearsed, Fault> {
+        let mut after = self.0;
+        let settled = after.pass(time, commands, vouchers)?;
+        Ok(Rehearsed { after, settled })
+    }
+}
+
+impl Rehearsed {
+    /// A copy to run the height after on.
+    pub(crate) fn next(&self) -> Option<Rehearsing> {
+        Rehearsing::of(&self.after)
+    }
+
+    /// Has `ledger` go on to what the copy came to, in place of
+    /// [`Ledger::pass`], and returns what became of each command: `None`,
+    /// and nothing changes, if that is not of the next height, or something
+    /// else changed the ledger since it was copied.
+    ///
+    /// The copy is of `ledger`, and ran what the height holds.
+    pub(crate) fn adopted_by(self, ledger: &mut Ledger) -> Option<Vec<Settled>> {
+        let Self { mut after, settled } = self;
+        let is_next = ledger.height.next() == Some(after.height);
+        if !is_next || !ledger.upkeep.is(after.upkeep) || ledger.brink != Brink::Unasked {
+            return None;
+        }
+        mem::swap(ledger, &mut after);
+        ledger.tree = mem::take(&mut after.tree);
+        let touched = mem::replace(&mut ledger.touched, mem::take(&mut after.touched));
+        ledger.touched.join(touched);
+        Some(settled)
+    }
+}
