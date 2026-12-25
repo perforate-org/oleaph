@@ -21,6 +21,7 @@ use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
 
 use crate::catalogs::{Catalogs, Error};
+use crate::numbers::{Numbering, Numbers};
 use crate::unanswered::{Broken, Unanswered};
 
 /// How many partitions or vertices one transaction marks or adds.
@@ -296,7 +297,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     }
 
     /// Removes `keys`.
-    async fn remove(&self, keys: &[Vec<u8>]) -> Result<(), Unanswered> {
+    pub(crate) async fn remove(&self, keys: &[Vec<u8>]) -> Result<(), Unanswered> {
         let direct = Direct::new(self.shards);
         for some in keys.chunks(EACH) {
             let batch = some.iter().cloned();
@@ -368,10 +369,12 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     /// Does `work` in one transaction, by `catalog` or a newer one.
     async fn transact(&self, work: Work<'_>, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         let mut catalog = Arc::clone(catalog);
+        let numbers = Numbers::default();
         let mut tries = Tries::default();
         loop {
             let basis = Basis::now(self.shards, self.namespace);
-            let unmade = match changes(work, &basis, &catalog).await {
+            let graph = Numbering::new(self.shards, &basis, &numbers);
+            let unmade = match changes(work, &graph, &catalog).await {
                 Ok(changes) => match basis.commit(&changes, &tries).await {
                     Ok(_numbers) => return Ok(()),
                     Err(unmade) => unmade,
@@ -387,22 +390,25 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     }
 }
 
-/// What `work` changes in the graph of `basis`, by `catalog`.
+/// What `work` changes in `graph`, by `catalog`.
 async fn changes<S: Shards>(
     work: Work<'_>,
-    basis: &Basis<'_, S>,
+    graph: &Numbering<'_, '_, S>,
     catalog: &Catalog,
 ) -> Result<Changes, Unanswered> {
     match work {
         Work::Mark(partitions) => Ok(Changes::marking(catalog.mark(), partitions.iter().copied())),
-        Work::Adapt(rows, part) => Ok(adapt(basis, (catalog, rows), part).await?),
+        Work::Adapt(rows, part) => {
+            let adapted = adapt(graph, (catalog, rows), part).await?;
+            Ok(adapted.into_changes())
+        }
         Work::Fill(id, vertices) => match catalog.building(id)? {
-            Some(building) => Ok(fill(basis, building, vertices).await?),
+            Some(building) => Ok(fill(graph, building, vertices).await?),
             // Someone else built it as well.
             None => Ok(Changes::default()),
         },
         Work::Enter(id, edges) => match catalog.building(id)? {
-            Some(building) => Ok(fill_edges(basis, building, edges).await?),
+            Some(building) => Ok(fill_edges(graph, building, edges).await?),
             None => Ok(Changes::default()),
         },
     }

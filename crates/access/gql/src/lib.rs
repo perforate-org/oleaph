@@ -33,6 +33,7 @@ pub use catalog::index::{
 };
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
+pub use catalog::table::preset::Sequence;
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{Column, Need, Openness, Orphan, Rows, Table, Tables, Undeclared};
 pub use catalog::{Catalog, Named, Unnamed};
@@ -52,7 +53,7 @@ pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::{Found, Query};
 pub use run::Broken;
-pub use run::change::adapt::{Part, adapt, ends_from};
+pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
 pub use run::change::fill::{fill, fill_edges, numbered_edges};
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;

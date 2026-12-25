@@ -9,6 +9,7 @@
 mod catalogs;
 mod indexing;
 mod known;
+mod numbers;
 mod queries;
 mod sent;
 mod tabling;

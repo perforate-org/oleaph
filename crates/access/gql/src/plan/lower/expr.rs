@@ -17,6 +17,7 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
+use crate::catalog::table::preset::{Giving, Preset, Sequence};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
@@ -152,14 +153,29 @@ impl<'q> Terms<'q> {
     }
 
     /// The columns of the table of `rows` that have a default, with it.
-    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Expr)>, Refused> {
+    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Filler)>, Refused> {
         let table = self.catalog.table(rows);
         let columns = table.into_iter().flat_map(Table::columns);
-        let presets = columns.filter_map(|column| {
-            let preset = preset(column.preset()?, self.catalog, self.parameters);
-            Some(preset.map(|preset| (column.property(), preset)))
-        });
-        presets.collect()
+        let mut presets = Vec::new();
+        for column in columns {
+            let filler = match (column.preset(), column.sequence(rows)) {
+                (Some(Preset::Number { giving, .. }), Some(sequence)) => {
+                    Filler::Number(sequence, *giving)
+                }
+                (Some(Preset::Source(source)), _) => {
+                    Filler::Value(preset(source.says(), self.catalog, self.parameters)?)
+                }
+                (Some(Preset::Number { .. }) | None, _) => continue,
+            };
+            presets.push((column.property(), filler));
+        }
+        Ok(presets)
+    }
+
+    /// The refusal of a value for `property`, which numbers rows itself.
+    pub(super) fn numbered_already(&self, property: PropertyId) -> Refused {
+        let name = self.catalog.property_name(property);
+        Refused::Given(name.map(ToString::to_string).unwrap_or_default())
     }
 
     /// The label `name` of nodes, if the catalog has a number for it.
@@ -552,6 +568,15 @@ impl<'q> Terms<'q> {
             .map(Expr::Bound)
             .ok_or_else(|| Refused::unsupported("an aggregate outside a result"))
     }
+}
+
+/// What a row is to have in a column that it says nothing of.
+#[derive(Debug)]
+pub(super) enum Filler {
+    /// What this is.
+    Value(Expr),
+    /// The next number of this, whether or not a row may say another.
+    Number(Sequence, Giving),
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in

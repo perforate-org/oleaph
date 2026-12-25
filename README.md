@@ -465,7 +465,10 @@ DROP TABLE knows;
 - 辺の端になっている頂点は、辺が残っていると消せない。`ON DELETE CASCADE` なら辺も一緒に消える。
 - `DROP TABLE` は、表が空のときだけ通る。`DROP COLUMN` は宣言だけを外し、書いた値は
   プロパティとして残る。
-- まだ支えていないもの: `SERIAL` と `gen_random_uuid()` の既定値、`STORAGE INLINE`、
+- `SERIAL` と `GENERATED … AS IDENTITY` の列は、値のない行に番号を付ける。番号は重ならないが、
+  書く側がまとめて取るので、飛ぶことと、書いた順にならないことがある。`GENERATED ALWAYS` の列は
+  番号を書けず、変えられない。前からある行に番号があれば、その最大の次から数える。
+- まだ支えていないもの: `gen_random_uuid()` の既定値、`STORAGE INLINE`、
   2 列以上のキー、`CHECK`、`REFERENCES`。
 
 どの表にも、データベースが付けた id がある。SQL では `_id`、GQL では `ELEMENT_ID` で読む。

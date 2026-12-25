@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use oleaph_gql::{Catalog, Text};
 use oleaph_shard::NamespaceId;
 
+use crate::numbers::Numbers;
+
 /// How many statements are known to have been looked at, at most.
 const MOST_SHAPED: usize = 4096;
 
@@ -18,9 +20,16 @@ pub struct Known {
     catalogs: Mutex<BTreeMap<NamespaceId, Arc<Catalog>>>,
     /// The statements whose types the newest catalog was read for.
     shaped: Mutex<BTreeSet<(NamespaceId, String)>>,
+    /// The numbers for new rows that were taken already.
+    numbers: Numbers,
 }
 
 impl Known {
+    /// The numbers for new rows.
+    pub(crate) const fn numbers(&self) -> &Numbers {
+        &self.numbers
+    }
+
     /// The names known of `namespace`, which are none at first.
     pub(crate) fn get(&self, namespace: NamespaceId) -> Arc<Catalog> {
         let known = held(&self.catalogs);

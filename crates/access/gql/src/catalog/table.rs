@@ -6,6 +6,7 @@
 //! [marked](super::mark::Mark) (`specs/tables`); what was there before is
 //! looked through before the table is settled.
 
+pub(crate) mod preset;
 pub(crate) mod rules;
 pub(crate) mod source;
 
@@ -13,11 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ValueType};
+use leaph_gql::ast::ValueType;
 use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
+use self::preset::{Giving, Preset, Sequence};
 use self::source::Source;
 use super::index::{Carriers, Sharing};
 use super::mark::Mark;
@@ -108,7 +110,7 @@ pub struct Column {
     /// sees to it.
     sharing: Sharing,
     /// What a row has that says nothing of it.
-    preset: Option<Source<Expr>>,
+    preset: Option<Preset>,
 }
 
 impl Column {
@@ -134,7 +136,7 @@ impl Column {
     }
 
     /// It, where a row has `preset` that says nothing of it.
-    pub(crate) fn preset_to(self, preset: Option<Source<Expr>>) -> Self {
+    pub(crate) fn preset_to(self, preset: Option<Preset>) -> Self {
         Self { preset, ..self }
     }
 
@@ -161,8 +163,49 @@ impl Column {
     }
 
     /// What a row has that says nothing of it.
-    pub(crate) fn preset(&self) -> Option<&Expr> {
-        self.preset.as_ref().map(Source::says)
+    pub(crate) const fn preset(&self) -> Option<&Preset> {
+        self.preset.as_ref()
+    }
+
+    /// What numbers the rows of the table of `rows`, if this does.
+    #[must_use]
+    pub const fn sequence(&self, rows: Rows) -> Option<Sequence> {
+        if let Some(Preset::Number { since, .. }) = self.preset {
+            Some(Sequence::new((rows, self.property), self.kind(), since))
+        } else {
+            None
+        }
+    }
+
+    /// The whole number that it keeps where `value` is, if that is one.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "no other value is a whole number of a type that columns have"
+    )]
+    pub(crate) fn number(&self, value: &[u8]) -> Option<i64> {
+        match self.stored(Value::from_binary_bytes(value).ok()?).ok()? {
+            Value::Int16(number) => Some(number.into()),
+            Value::Int32(number) => Some(number.into()),
+            Value::Int64(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// Whether a row keeps what it has in it for good.
+    const fn is_fixed(&self) -> bool {
+        matches!(
+            self.preset,
+            Some(Preset::Number {
+                giving: Giving::Refused,
+                ..
+            })
+        )
+    }
+
+    /// It, as it comes with the catalog of `mark`.
+    fn begun(self, mark: Mark) -> Self {
+        let preset = self.preset.map(|preset| preset.begun(mark));
+        Self { preset, ..self }
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
@@ -187,7 +230,7 @@ impl Column {
             need: choice(reader, [Need::Optional, Need::Required])?,
             sharing: choice(reader, [Sharing::Many, Sharing::One])?,
             preset: if choice(reader, [false, true])? {
-                Some(Source::decode(reader)?)
+                Some(Preset::decode(reader)?)
             } else {
                 None
             },
@@ -519,8 +562,10 @@ impl Tables {
         table: &Table,
         (name, since): (&Name, Mark),
     ) -> Result<Self, Undeclared> {
+        let columns = || table.columns.iter().cloned();
         let begun = |by| Table {
             since: by,
+            columns: columns().map(|column| column.begun(by)).collect(),
             ..table.clone()
         };
         match self.held.get(&rows) {
@@ -543,7 +588,8 @@ impl Tables {
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
         let property = column.property;
         let there = held.column(property);
-        if held.stage == Stage::Widened(property) && there == Some(column) {
+        let begun = |by| column.clone().begun(by);
+        if held.stage == Stage::Widened(property) && there == Some(&begun(held.since)) {
             return Ok(self.clone());
         }
         if !held.is_settled() {
@@ -553,7 +599,7 @@ impl Tables {
             return Err(Undeclared::ColumnExists(name.clone()));
         }
         let mut wider = held.clone();
-        wider.columns.push(column.clone());
+        wider.columns.push(begun(since));
         wider.stage = Stage::Widened(property);
         wider.since = since;
         Ok(self.having(rows, wider))
@@ -663,7 +709,7 @@ impl Tables {
     /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
     /// since u64 | openness u8 | orphan u8 | key u8 (property u16)? | ends u32
     /// (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
-    /// sharing u8 | preset u8 (expression)?)*)*`, the rows ascending.
+    /// sharing u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_len(out, self.held.len())?;
         for (rows, table) in self.iter() {

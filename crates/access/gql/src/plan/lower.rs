@@ -46,6 +46,9 @@ pub enum Refused {
     /// It names a variable that nothing binds.
     #[error("nothing binds the variable {0}")]
     Unbound(String),
+    /// It gives a value to a column that numbers rows itself.
+    #[error("the column {0} takes no value but its own")]
+    Given(String),
     /// It writes names that the catalog has no number for yet. It can be
     /// asked again once they are [learned](Catalog::learn).
     #[error("{} names are to be learned first", .0.len())]

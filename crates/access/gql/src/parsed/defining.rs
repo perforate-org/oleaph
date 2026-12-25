@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_sql::schema::{
-    Column as Written, ColumnDefault, Mode, Nullability, OnDelete, OnExisting, OnMissing,
-    SchemaChange, Shape, Storage, Table as Declared, Uniqueness,
+    Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting,
+    OnMissing, SchemaChange, Shape, Storage, Table as Declared, Uniqueness,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
@@ -14,6 +14,7 @@ use super::indexing::Otherwise;
 use super::tables::Named as Schema;
 use crate::catalog::index::Sharing;
 use crate::catalog::name::Name;
+use crate::catalog::table::preset::{Giving, Preset};
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Table};
 use crate::catalog::{Catalog, Named};
@@ -136,7 +137,12 @@ impl Definition {
                 let table = name(add.table())?;
                 let column = column(add.column(), catalog)?;
                 // The rows that there are would each get their own.
-                let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
+                let is_timeless = |preset: &Preset| match preset {
+                    Preset::Source(preset) => {
+                        lower::preset(preset.says(), catalog, &BTreeMap::new()).is_ok()
+                    }
+                    Preset::Number { .. } => true,
+                };
                 if !column.preset().is_none_or(is_timeless) {
                     return Err(refused("a new column whose default is the time"));
                 }
@@ -255,6 +261,8 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
     let preset = match written.default() {
         None => None,
         Some(ColumnDefault::Value(value)) => Some(preset(value, written.value_type(), catalog)?),
+        Some(ColumnDefault::Generated(Generated::Serial)) => Some(Preset::number(Giving::Free)),
+        Some(ColumnDefault::Generated(Generated::Always)) => Some(Preset::number(Giving::Refused)),
         Some(_) => return Err(refused("a default that is made for each row")),
     };
     let need = match written.nullability() {
@@ -271,12 +279,13 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
 }
 
 /// The default `value` of a column that keeps values of `kind`.
-fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Source<Expr>, Refused> {
+fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
     let preset = Source::new(value).ok_or_else(|| refused("a default of this form"))?;
     let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
     let made = constant(&lower::preset(value, catalog, &some_time)?);
     let made = made.map_err(|fault| refuse(&fault))?;
     let kept = leaph_gql_eval::store::store(made, kind);
-    kept.map(|_| preset).map_err(|error| refuse(&error))
+    kept.map(|_| Preset::Source(preset))
+        .map_err(|error| refuse(&error))
 }

@@ -1,7 +1,7 @@
 //! What a query runs over.
 
 use std::error::Error;
-use std::future::Future;
+use std::future::{Future, ready};
 
 use lara_graph::NodeLabel;
 use oleaph_codec::Order;
@@ -10,6 +10,7 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::index::entry::{Stretch, node_of};
 use crate::catalog::mark::Mark;
+use crate::catalog::table::preset::Sequence;
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
 /// a key beside a vertex.
@@ -132,6 +133,16 @@ pub trait Graph: Sync {
     /// What it has where each of `pages` is, in their order.
     fn paged(&self, pages: &[Page])
     -> impl Future<Output = Result<Vec<Paged>, Self::Error>> + Send;
+
+    /// The next `count` numbers of `sequence`, ascending, which nobody else
+    /// gets. One that nothing is written to keeps none, so any will do.
+    fn numbers(
+        &self,
+        _sequence: Sequence,
+        count: usize,
+    ) -> impl Future<Output = Result<Vec<i64>, Self::Error>> + Send {
+        ready(Ok((1..).take(count).collect()))
+    }
 }
 
 #[cfg(test)]

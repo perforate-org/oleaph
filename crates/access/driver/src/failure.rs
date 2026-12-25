@@ -185,9 +185,12 @@ impl From<Unanswered> for Failure {
             Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::QueryFailed,
             Unanswered::Breach { why, .. } => match why {
                 Why::Value(..) => Code::TypeMismatch,
-                Why::Null(_) | Why::Undeclared(_) | Why::Ends | Why::Leaving | _ => {
-                    Code::ConstraintViolation
-                }
+                Why::Null(_)
+                | Why::Fixed(_)
+                | Why::Undeclared(_)
+                | Why::Ends
+                | Why::Leaving
+                | _ => Code::ConstraintViolation,
             },
             Unanswered::Unfit(_) => Code::InvalidArgument,
             Unanswered::Unheard => Code::ResultLost,
@@ -349,6 +352,7 @@ mod tests {
             (Broken::TooMany.into(), Code::QueryFailed),
             (breach(Why::Null(property)), Code::ConstraintViolation),
             (breach(Why::Undeclared(property)), Code::ConstraintViolation),
+            (breach(Why::Fixed(property)), Code::ConstraintViolation),
             (breach(Why::Ends), Code::ConstraintViolation),
             (breach(Why::Leaving), Code::ConstraintViolation),
             (

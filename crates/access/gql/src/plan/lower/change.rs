@@ -1,5 +1,6 @@
 //! From the planner's operators that change the graph to steps.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use leaph_gql::Value;
@@ -9,12 +10,17 @@ use leaph_gql_planner::plan::{PlanOp, PropertyAssignment, RemovePlanItem, SetPla
 use oleaph_data::PropertyId;
 
 use super::Refused;
-use super::expr::Terms;
+use super::expr::{Filler, Terms};
 use super::names::Scope;
 use crate::catalog::table::Rows;
+use crate::catalog::table::preset::{Giving, Sequence};
 use crate::plan::change::{Change, Leaving, Merge, Rewrite};
 use crate::plan::expr::{Expr, Property};
 use crate::plan::{Landing, Slot, Step};
+
+/// Places that are to have a number before they are asked for, each of the
+/// sequence beside it.
+type Numbers = Vec<(Slot, Sequence)>;
 
 /// Adds the step of `op`, which changes the graph, to `steps`.
 #[expect(
@@ -44,9 +50,15 @@ pub(super) fn change(
                 Some(name) => scope.bind(name),
                 None => scope.fresh(),
             };
-            added(terms, op, (slot, properties), scope)?
+            let (change, numbers) = added(terms, op, (slot, properties), scope)?;
+            number(numbers, steps);
+            change
         }
-        PlanOp::SetProperties { items } => Change::Rewrite(sets(terms, items, scope)?),
+        PlanOp::SetProperties { items } => {
+            let (all, numbers) = sets(terms, items, scope)?;
+            number(numbers, steps);
+            Change::Rewrite(all)
+        }
         PlanOp::RemoveProperties { items } => {
             let items = items
                 .iter()
@@ -63,6 +75,26 @@ pub(super) fn change(
     };
     steps.push(Step::Change(change));
     Ok(())
+}
+
+/// Has `steps` give the rows `numbers`, together with those for the changes
+/// just before: a statement asks for all of them at once.
+fn number(numbers: Numbers, steps: &mut Vec<Step>) {
+    if numbers.is_empty() {
+        return;
+    }
+    for step in steps.iter_mut().rev() {
+        let Step::Change(change) = step else {
+            break;
+        };
+        match change {
+            Change::Number(all) => return all.extend(numbers),
+            // It neither adds rows nor takes any away.
+            Change::Node { .. } | Change::Edge { .. } => {}
+            Change::Rewrite(_) | Change::Delete(_) => break,
+        }
+    }
+    steps.push(Step::Change(Change::Number(numbers)));
 }
 
 /// What becomes of rows that were matched with a pattern: the operators of
@@ -111,8 +143,10 @@ pub(super) fn merge(
             let ends = [src, dst].map(|end| before.slot(end));
             merge.ends.extend(ends.into_iter().flatten());
         }
-        let change = added(terms, op, (slot, properties), scope)?;
-        merge.new.push((slot, change));
+        let (change, numbers) = added(terms, op, (slot, properties), scope)?;
+        let numbers = numbers.into_iter();
+        let numbers = numbers.map(|(place, of)| (place, Change::Number(vec![(place, of)])));
+        merge.new.extend(numbers.chain([(slot, change)]));
     }
     merge.on_create = written(terms, rest, scope)?;
     Ok(merge)
@@ -129,27 +163,35 @@ fn written<'o>(
         let PlanOp::SetProperties { items } = op else {
             return Err(super::refused(op));
         };
-        all.extend(sets(terms, items, scope)?);
+        let (more, numbers) = sets(terms, items, scope)?;
+        if !numbers.is_empty() {
+            let what = "a MERGE that puts something into a table that numbers its rows";
+            return Err(Refused::unsupported(what));
+        }
+        all.extend(more);
     }
     Ok(all)
 }
 
-/// The new vertex or edge of `op`, with a place and properties.
+/// The new vertex or edge of `op`, with a place and properties, and the
+/// numbers that it needs.
 fn added(
     terms: &mut Terms<'_>,
     op: &PlanOp,
     (slot, properties): (Slot, Vec<(PropertyId, Expr)>),
-    scope: &Scope,
-) -> Result<Change, Refused> {
+    scope: &mut Scope,
+) -> Result<(Change, Numbers), Refused> {
     if let PlanOp::InsertVertex { labels, .. } = op {
         let labels = labels.iter().map(|label| terms.new_node_label(label));
         let labels: Vec<_> = labels.collect::<Result<_, _>>()?;
         let tables: Vec<_> = labels.iter().copied().map(Rows::Nodes).collect();
-        return Ok(Change::Node {
+        let (properties, numbers) = with_presets(terms, properties, &tables, scope)?;
+        let node = Change::Node {
             slot,
             labels,
-            properties: with_presets(terms, properties, &tables)?,
-        });
+            properties,
+        };
+        return Ok((node, numbers));
     }
     let PlanOp::InsertEdge {
         src,
@@ -177,60 +219,91 @@ fn added(
         }
     };
     let label = terms.new_edge_label(label)?;
-    Ok(Change::Edge {
+    let (properties, numbers) = with_presets(terms, properties, &[Rows::Edges(label)], scope)?;
+    let edge = Change::Edge {
         slot,
         from,
         label,
         to,
-        properties: with_presets(terms, properties, &[Rows::Edges(label)])?,
-    })
+        properties,
+    };
+    Ok((edge, numbers))
 }
 
 /// `properties`, and the defaults of the columns of `tables` that they say
-/// nothing of, of the first table that has one.
+/// nothing of, of the first table that has one, with the numbers for them.
 fn with_presets(
     terms: &Terms<'_>,
     mut properties: Vec<(PropertyId, Expr)>,
     tables: &[Rows],
-) -> Result<Vec<(PropertyId, Expr)>, Refused> {
+    scope: &mut Scope,
+) -> Result<(Vec<(PropertyId, Expr)>, Numbers), Refused> {
+    let mut numbers = Numbers::new();
+    // Of a column that two tables have, the second has what the first gives.
+    let said: BTreeSet<_> = properties.iter().map(|(given, _)| *given).collect();
     for table in tables {
-        for (property, preset) in terms.presets(*table)? {
-            if properties.iter().all(|(given, _)| *given != property) {
-                properties.push((property, preset));
+        for (property, filler) in terms.presets(*table)? {
+            if said.contains(&property) {
+                may_be_given(terms, property, &filler)?;
+            } else if properties.iter().all(|(given, _)| *given != property) {
+                properties.push((property, filled(filler, &mut numbers, scope)));
             }
         }
     }
-    Ok(properties)
+    Ok((properties, numbers))
 }
 
-/// What `items` of a `SET` write.
+/// What `filler` is of a row that has `numbers`, which get what it needs.
+fn filled(filler: Filler, numbers: &mut Numbers, scope: &mut Scope) -> Expr {
+    match filler {
+        Filler::Value(value) => value,
+        Filler::Number(sequence, _) => {
+            let slot = scope.fresh();
+            numbers.push((slot, sequence));
+            Expr::Bound(slot)
+        }
+    }
+}
+
+/// Nothing, unless a row may not say itself what `property` is, which it has
+/// `filler` for.
+fn may_be_given(terms: &Terms<'_>, property: PropertyId, filler: &Filler) -> Result<(), Refused> {
+    match filler {
+        Filler::Number(_, Giving::Refused) => Err(terms.numbered_already(property)),
+        Filler::Number(_, Giving::Free) | Filler::Value(_) => Ok(()),
+    }
+}
+
+/// What `items` of a `SET` write, and the numbers for it.
 fn sets(
     terms: &mut Terms<'_>,
     items: &[SetPlanItem],
     scope: &mut Scope,
-) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+) -> Result<(Vec<(Slot, Rewrite)>, Numbers), Refused> {
     let mut all = Vec::new();
     for item in items {
         all.extend(set(terms, item, scope)?);
     }
-    let presets = presets(terms, &all)?;
+    let (presets, numbers) = presets(terms, &all, scope)?;
     all.extend(presets);
-    Ok(all)
+    Ok((all, numbers))
 }
 
 /// What a vertex that gets a label in `written` has from then on in the
 /// columns of the label that have a default, where it has nothing and
-/// `written` says nothing of them.
+/// `written` says nothing of them, with the numbers for them.
 fn presets(
     terms: &Terms<'_>,
     written: &[(Slot, Rewrite)],
-) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    scope: &mut Scope,
+) -> Result<(Vec<(Slot, Rewrite)>, Numbers), Refused> {
     let mut presets: Vec<(Slot, Rewrite)> = Vec::new();
+    let mut numbers = Numbers::new();
     for (slot, rewrite) in written {
         let Rewrite::Label(label) = rewrite else {
             continue;
         };
-        for (property, preset) in terms.presets(Rows::Nodes(*label))? {
+        for (property, filler) in terms.presets(Rows::Nodes(*label))? {
             let says = |(place, other): &(Slot, Rewrite)| {
                 place == slot
                     && match other {
@@ -242,9 +315,14 @@ fn presets(
             let is_whole = |(place, other): &(Slot, Rewrite)| {
                 place == slot && matches!(other, Rewrite::Properties(_))
             };
-            if written.iter().chain(&presets).any(says) {
+            if written.iter().any(says) {
+                may_be_given(terms, property, &filler)?;
                 continue;
             }
+            if presets.iter().any(says) {
+                continue;
+            }
+            let preset = filled(filler, &mut numbers, scope);
             // Nothing is left of what it had where all is written anew.
             let value = if written.iter().any(is_whole) {
                 preset
@@ -259,7 +337,7 @@ fn presets(
             presets.push((*slot, Rewrite::Property(property, value)));
         }
     }
-    Ok(presets)
+    Ok((presets, numbers))
 }
 
 /// What `item` of a `SET` writes.

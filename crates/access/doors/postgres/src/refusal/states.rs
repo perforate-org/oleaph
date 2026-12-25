@@ -65,6 +65,7 @@ impl From<&Unfit> for State {
             Unfit::Unplanned(why) => Self::from(why),
             Unfit::Refused(Refused::Parameter(_)) => Self::Protocol,
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
+            Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             // Those that go by themselves came where they may not.
             Unfit::Indexing(_) | Unfit::Defining(_) => Self::Within,
@@ -166,6 +167,7 @@ impl From<Why> for State {
             Why::Null(_) => Self::NullValue,
             Why::Value(_, why) => Self::from(why),
             Why::Undeclared(_) => Self::UndefinedColumn,
+            Why::Fixed(_) => Self::Generated,
             Why::Ends | Why::Leaving => Self::ForeignKey,
             _ => Self::Internal,
         }

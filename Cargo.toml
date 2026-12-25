@@ -94,11 +94,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "4d00fe4a6e5b7d61f5f35f4453585b5a63758cb9", default-features = false, features = ["cypher", "format"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "4d00fe4a6e5b7d61f5f35f4453585b5a63758cb9", default-features = false, features = ["cypher"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "4d00fe4a6e5b7d61f5f35f4453585b5a63758cb9", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "492a19ab2d05bd892124b383d2d53c1f6b3bdd37", default-features = false, features = ["cypher", "format"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "492a19ab2d05bd892124b383d2d53c1f6b3bdd37", default-features = false, features = ["cypher"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "492a19ab2d05bd892124b383d2d53c1f6b3bdd37", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "4d00fe4a6e5b7d61f5f35f4453585b5a63758cb9", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "492a19ab2d05bd892124b383d2d53c1f6b3bdd37", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "d0975405f18c6ef49a0fccad200a14b5d6d96f28", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }

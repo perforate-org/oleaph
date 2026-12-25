@@ -11,7 +11,7 @@ pub(crate) mod fill;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use futures_util::future::try_join;
+use futures_util::future::{try_join, try_join_all};
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
@@ -23,10 +23,11 @@ use super::facts::{Facts, Read};
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
-use super::{Broken, group};
+use super::{Broken, group, is_within_bounds};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::with_properties;
 use crate::catalog::table::Orphan;
+use crate::catalog::table::preset::Sequence;
 use crate::plan::change::{Change, Leaving, Merge, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
@@ -66,6 +67,7 @@ pub(super) async fn change<G: Graph>(
     rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     match change {
+        Change::Number(all) => number(known, all, rows).await,
         Change::Node {
             slot,
             labels,
@@ -87,6 +89,58 @@ pub(super) async fn change<G: Graph>(
             doomed.delete(known).await?;
             Ok(rows)
         }
+    }
+}
+
+/// `rows`, each with a number of its own in each place of `all`, from the
+/// sequence beside it.
+async fn number<G: Graph>(
+    known: &Known<'_, G>,
+    all: &[(Slot, Sequence)],
+    mut rows: Vec<Row>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let mut places: BTreeMap<Sequence, Vec<Slot>> = BTreeMap::new();
+    for (slot, sequence) in all {
+        places.entry(*sequence).or_default().push(*slot);
+    }
+    let (graph, _) = known.parts();
+    let taken = places.iter().map(|(sequence, slots)| {
+        let count = rows.len().saturating_mul(slots.len());
+        let is_bounded = is_within_bounds(count);
+        async move {
+            if !is_bounded {
+                return Err(Broken::TooMany);
+            }
+            numbered(graph, *sequence, count).await
+        }
+    });
+    let taken = try_join_all(taken).await?;
+    for (slots, numbers) in places.values().zip(taken) {
+        let mut numbers = numbers.into_iter();
+        for row in &mut rows {
+            for (slot, number) in slots.iter().zip(numbers.by_ref().take(slots.len())) {
+                row.put(*slot, Value::Int64(number));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// The next `count` numbers of `sequence`, as `graph` gives them.
+async fn numbered<G: Graph>(
+    graph: &G,
+    sequence: Sequence,
+    count: usize,
+) -> Result<Vec<i64>, Broken<G::Error>> {
+    let numbers = graph.numbers(sequence, count).await;
+    let numbers = numbers.map_err(Broken::Unread)?;
+    if numbers.len() == count {
+        Ok(numbers)
+    } else {
+        Err(Broken::Lost)
     }
 }
 

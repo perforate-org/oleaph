@@ -5,11 +5,15 @@ use oleaph_data::PropertyId;
 
 use super::Slot;
 use super::expr::Expr;
+use crate::catalog::table::preset::Sequence;
 
 /// A change, made for all rows at once: whatever it computes is of the
 /// graph before any row changed it.
 #[derive(Debug, Clone)]
 pub(crate) enum Change {
+    /// A number for each row in each of these places, which nothing else has
+    /// from the sequence beside it.
+    Number(Vec<(Slot, Sequence)>),
     /// A new vertex for each row.
     Node {
         /// Where the row has it from now on.

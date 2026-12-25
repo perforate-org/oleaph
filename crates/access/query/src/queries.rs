@@ -22,6 +22,7 @@ use oleaph_storage::Deadline;
 use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
 use crate::known::Known;
+use crate::numbers::Numbering;
 use crate::sent::{self, Asked, Report};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
@@ -546,7 +547,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         (edits, catalog): (&[Edit], &Arc<Catalog>),
     ) -> Result<Result<(Vec<Unplaced>, Changes), Unmade>, Unanswered> {
         let mut catalog = Arc::clone(catalog);
-        let mut draft = Draft::of(basis, &catalog);
+        let graph = self.numbering(basis);
+        let mut draft = Draft::of(&graph, &catalog);
         let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
@@ -562,15 +564,23 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Ok(Ok((answers, changes)))
     }
 
+    /// The graph of `basis`, which gives new rows their numbers.
+    pub(crate) fn numbering<'a>(
+        &'a self,
+        basis: &'a Basis<'shards, S>,
+    ) -> Numbering<'a, 'shards, S> {
+        Numbering::new(self.shards, basis, self.known.numbers())
+    }
+
     /// Runs `edit` on `draft`, of the graph of `namespace`: its answer by the
     /// names in `catalog`, or in a newer one which that becomes, but for the
     /// ids of new vertices, and what the edits come to with it.
-    pub(crate) async fn step<'q, 'run>(
+    pub(crate) async fn step<'q, 'run, 'basis>(
         &self,
         namespace: NamespaceId,
-        (edit, draft): (&'q Edit, Draft<'run, Basis<'shards, S>>),
+        (edit, draft): (&'q Edit, Draft<'run, Numbering<'basis, 'shards, S>>),
         catalog: &mut Arc<Catalog>,
-    ) -> Result<Result<(Unplaced, Ran<'q, 'run, 'shards, S>), Unmade>, Unanswered> {
+    ) -> Result<Result<(Unplaced, Ran<'q, 'run, 'basis, 'shards, S>), Unmade>, Unanswered> {
         let mut edited = match Box::pin(edit.run(draft)).await {
             Ok(edited) => edited,
             Err(Broken::Unread(error)) => return Ok(Err(error.into())),
@@ -628,7 +638,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
 }
 
 /// An edit that ran over a namespace.
-type Ran<'q, 'run, 'shards, S> = Edited<'q, 'run, Basis<'shards, S>>;
+type Ran<'q, 'run, 'basis, 'shards, S> = Edited<'q, 'run, Numbering<'basis, 'shards, S>>;
 
 /// What edits that ran once came to: their answers, or why nothing is
 /// changed.

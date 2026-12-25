@@ -349,3 +349,76 @@ fn a_strict_table_has_nothing_but_its_columns() {
     asked.writes("MATCH (i:item) SET i:painted, i.colour = 'red'");
     assert_eq!(asked.sql("SELECT colour FROM painted"), [[text("red")]]);
 }
+
+/// The one whole number in each row that `text` in GQL comes to.
+fn numbers(asked: &Asked, text: &str) -> Vec<i64> {
+    let rows = asked.gql(text);
+    let numbers = rows.iter().map(|row| match row.as_slice() {
+        [Value::Int32(number)] => i64::from(*number),
+        other => panic!("{text}: {other:?}"),
+    });
+    numbers.collect()
+}
+
+/// This graph counts anew with each query, so that what one gives out twice
+/// shows.
+#[test]
+fn each_row_that_a_query_makes_has_a_number_of_its_own() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no SERIAL, name TEXT, also SERIAL)");
+    asked.does("CREATE EDGE TABLE near (FROM item TO item, no SERIAL)");
+    let all = "MATCH (i:item) RETURN i.no ORDER BY i.no";
+    for query in [
+        "INSERT (:item {name: 'a'}), (:item {name: 'b'}), (:item {name: 'c'})",
+        "FOR name IN ['a', 'b', 'c'] INSERT (:item {name: name})",
+        "INSERT (a:item)-[:near]->(b:item)-[:near]->(c:item)",
+        "INSERT (:new), (:new), (:new) NEXT MATCH (n:new) SET n:item",
+        "FOR name IN ['a', 'b', 'c'] MERGE (:item {name: name})",
+        "INSERT (:item {no: 1}), (:item {no: 2}), (:item {no: 3})",
+        "INSERT (:new {no: 1}), (:new {no: 2}), (:new {no: 3}) NEXT MATCH (n:new) SET n:item",
+    ] {
+        asked.writes(query);
+        assert_eq!(numbers(&asked, all), [1, 2, 3], "{query}");
+        let both = numbers(&asked, "MATCH (i:item) RETURN i.also ORDER BY i.also");
+        assert_eq!(both, [1, 2, 3], "{query}");
+        let edges = "MATCH ()-[e:near]->() RETURN e.no ORDER BY e.no";
+        let edges = numbers(&asked, edges);
+        assert!(edges.is_empty() || edges == [1, 2], "{edges:?}");
+        asked.writes("MATCH (n) DETACH DELETE n");
+    }
+    let merged = "MERGE (n:new) ON CREATE SET n:item";
+    asked.gql_fails(merged, "a MERGE that puts something into a table");
+}
+
+#[test]
+fn a_column_that_numbers_for_good_takes_no_other_number() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER GENERATED ALWAYS AS IDENTITY, name TEXT)");
+    asked.writes("INSERT (:item {name: 'a'}), (:other)");
+    for query in [
+        "INSERT (:item {no: 5})",
+        "MERGE (:item {no: 5})",
+        "MATCH (o:other) SET o:item, o.no = 5",
+    ] {
+        asked.gql_fails(query, "the column no takes no value but its own");
+    }
+    let changed = "MATCH (i:item) SET i.no = 5";
+    asked.gql_fails(
+        changed,
+        "no of the table item is the number of a row for good",
+    );
+    asked.gql_fails("MATCH (i:item) REMOVE i.no", "may not be null");
+    asked.writes("MATCH (i:item) SET i.no = 1, i.name = 'b'");
+    assert_eq!(numbers(&asked, "MATCH (i:item) RETURN i.no"), [1]);
+}
+
+#[test]
+fn what_is_there_is_numbered_as_a_column_comes() {
+    let mut asked = Asked::default();
+    asked.writes("INSERT (:item), (:item {no: 7}), (:item), (:other)");
+    asked.does("CREATE TABLE item (no SERIAL)");
+    let all = "MATCH (i:item) RETURN i.no ORDER BY i.no";
+    assert_eq!(numbers(&asked, all), [1, 2, 7]);
+    let other = asked.gql("MATCH (o:other) RETURN o.no");
+    assert_eq!(other, [[Value::Null]]);
+}
