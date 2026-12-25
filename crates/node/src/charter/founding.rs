@@ -11,7 +11,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_bft::{ChunkHash, Ledger, Parted, Shared, Vouchers};
+use oleaph_bft::{ChunkHash, Ledger, Parted, Vouchers};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{Chunk, ChunkName};
 use oleaph_consensus::NodeId;
@@ -240,8 +240,8 @@ pub fn ledger(charter: &Charter, founding: Option<Parted>) -> io::Result<Ledger>
             let registry = Registry::new(charter.shard(), charter.first());
             ledger.ruled(Arc::new(registry))
         }
-        Keeps::Shared(directory) => ledger
-            .ruled(Arc::new(Shared::new(*directory)))
+        Keeps::Shared(rules) => ledger
+            .ruled(Arc::new(*rules))
             .listed(Arc::new(Listings::new())),
         Keeps::Directory(stewards) => ledger
             .ruled(Arc::new(Tenants::new(stewards.iter().copied())))

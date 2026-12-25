@@ -19,7 +19,8 @@ use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Abort, Command, Deadline, KvStateOn, MessageId, Span, Unreadable, Unsettled, Version,
+    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Span, Unreadable, Unsettled,
+    Version,
 };
 
 use crate::proved;
@@ -247,7 +248,7 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
         | Status::Unimported(_)
         | Status::Drafted(_)) => Reply::Status(status),
         Status::Unapplied => Reply::Failed("the shard did not apply the command".to_owned()),
-        Status::Forbidden => Reply::Failed("the sender may not write to the shard".to_owned()),
+        Status::Forbidden => Reply::Applied(Outcome::Aborted(Abort::Barred(Barred::Unallowed))),
         Status::Expired => Reply::Failed("the ingress expired before it applied".to_owned()),
         Status::Forgotten => Reply::Failed("what became of the ingress is forgotten".to_owned()),
     })
@@ -599,7 +600,9 @@ mod tests {
     use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch};
+    use oleaph_storage::{
+        Abort, Barred, Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch,
+    };
 
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -778,12 +781,14 @@ mod tests {
             Some(Reply::Status(Status::Ungrounded)),
             "the coordinator offers grounds"
         );
-        for failed in [
-            Status::Unapplied,
-            Status::Forbidden,
-            Status::Expired,
-            Status::Forgotten,
-        ] {
+        assert_eq!(
+            settled(Status::Forbidden),
+            Some(Reply::Applied(Outcome::Aborted(Abort::Barred(
+                Barred::Unallowed
+            )))),
+            "refused for good"
+        );
+        for failed in [Status::Unapplied, Status::Expired, Status::Forgotten] {
             assert!(
                 matches!(settled(failed.clone()), Some(Reply::Failed(_))),
                 "{failed:?}"

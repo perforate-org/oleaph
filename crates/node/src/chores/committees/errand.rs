@@ -97,7 +97,7 @@ pub async fn carry(
         replica,
     };
     match keeps {
-        Keeps::Shared(directory) => bringing.errands(*directory).await,
+        Keeps::Shared(rules) => bringing.errands(rules.directory()).await,
         Keeps::Directory(_) => bringing.burials().await,
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }

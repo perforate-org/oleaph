@@ -134,6 +134,17 @@ impl Window {
         }
     }
 
+    /// What of its span lies beyond `piece`, the first part of it in its
+    /// order, if anything does.
+    #[must_use]
+    pub fn beyond(&self, piece: &Span) -> Option<Span> {
+        match (self.order, piece.end()) {
+            (Order::Ascending, End::Before(end)) => self.span.split_at(end).map(|(_, after)| after),
+            (Order::Ascending, End::Unbounded) => None,
+            (Order::Descending, _) => self.span.split_at(piece.start()).map(|(before, _)| before),
+        }
+    }
+
     /// Writes its span, its order, and its limit: of entries, `u64`, and of
     /// bytes, `u64`.
     ///
@@ -212,6 +223,25 @@ mod tests {
         }
         let open = Window::new(Span::FULL, Order::Descending, Limit::NONE);
         assert_eq!(open.up_to(b"x"), Span::new("x", End::Unbounded).unwrap());
+    }
+
+    #[test]
+    fn a_window_goes_on_beyond_its_first_piece() {
+        let beyond =
+            |order, piece: Span| Window::new(span("b", "f"), order, Limit::NONE).beyond(&piece);
+        assert_eq!(
+            beyond(Order::Ascending, span("b", "d")),
+            Some(span("d", "f"))
+        );
+        assert_eq!(
+            beyond(Order::Descending, span("d", "f")),
+            Some(span("b", "d"))
+        );
+        for order in [Order::Ascending, Order::Descending] {
+            assert_eq!(beyond(order, span("b", "f")), None, "all of it");
+        }
+        let open = Window::new(Span::FULL, Order::Ascending, Limit::NONE);
+        assert_eq!(open.beyond(&Span::FULL), None, "without an end");
     }
 
     #[test]
