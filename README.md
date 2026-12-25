@@ -99,6 +99,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/crypto` | 署名鍵と署名。どれもアルゴリズム(`Algorithm`: Ed25519・ECDSA・ML-DSA-65/87・ML-DSA-65 と Ed25519 の合成・SLH-DSA)の識別子を持ち、用途ごとに耐量子の方式へ移す。`NodeSecret` から用途(`KeyPurpose`)ごとの鍵を導出 |
 | `crates/disk/wal` | 追記型 WAL。チェックサム版と署名版 |
 | `crates/disk/pages` | 4 KiB ページの記憶域: 書き換えたページをメモリに溜め、チェックポイントごとに不変の overlay ファイルへ書き、溜まった overlay を裏でベースへ畳む。読みはメモリ、overlay(新しい順)、ベースの順に探す |
+| `crates/disk/pieces` | Oleaph Storage の塊を片に分ける符号(Reed–Solomon): `k` 片に切り、予備を `m` 片まで(4 まで)作る。どの `k` 片からでも塊を戻せる。表も `unsafe` も使わず、コンパイラがベクトル命令にする |
 | `crates/disk/field` | 状態の木の葉をディスクに置くファイル: 鍵の範囲ごとに、値とハッシュを木の一部(数 KiB)ずつまとめて書き、書いた後は変えない。木の根は切り分け方に依らない |
 | `crates/disk/vault` | ファイルを丸ごと置いて読む場所の境界 `Vault`(復元用の記録やバケットの写しの置き場)と、ディレクトリの実装 |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
