@@ -155,3 +155,76 @@ fn who_knew_no_table_reads_what_its_edges_carry() {
         );
     });
 }
+
+const ITEM: &str = "CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT, \
+                    much BIGINT STORAGE INLINE)";
+
+#[test]
+fn whoever_changes_a_column_saw_what_was_there() {
+    over(404, async |cluster| {
+        let queries = Queries::new(cluster);
+        does(&queries, Text::sql(ITEM)).await;
+        let there = "INSERT INTO item VALUES (1, 'one', 0), (2, NULL, 0), (3, NULL, NULL)";
+        does(&queries, Text::sql(there)).await;
+        let clients: [_; 3] = std::array::from_fn(|_| Queries::new(cluster));
+        let more = async |client| {
+            for _ in 0..3 {
+                let more = "MATCH (i:item) WHERE i.no < 3 SET i.much = i.much + i.no";
+                does(client, Text::gql(more)).await;
+                // What is not there is seen as well.
+                let first =
+                    "MATCH (i:item {no: 3}) WHERE i.much IS NULL SET i.much = 7, i.name = 'x'";
+                does(client, Text::gql(first)).await;
+            }
+        };
+        let _all = join_all(clients.iter().map(more)).await;
+        let rows = asked(&queries, Text::sql("SELECT much FROM item ORDER BY no")).await;
+        assert_eq!(rows, [9, 18, 7].map(|much| [Value::Int64(much)]));
+        let mut transaction = Transaction::new(&queries, HERE);
+        for (text, much) in [
+            ("UPDATE item SET much = 1 WHERE no = 1 RETURNING much", 1),
+            (
+                "UPDATE item SET much = much + 1 WHERE no = 1 RETURNING much",
+                2,
+            ),
+        ] {
+            let answer = transaction.ask(Text::sql(text), &BTreeMap::new()).await;
+            assert_eq!(answer.unwrap().rows(), [[Value::Int64(much)]]);
+        }
+        transaction.commit().await.unwrap();
+        does(&queries, Text::sql("DELETE FROM item WHERE much = 2")).await;
+        let sum = "SELECT count(*), max(much) FROM item";
+        let sum = asked(&queries, Text::sql(sum)).await;
+        assert_eq!(sum, [[Value::Int64(2), Value::Int64(18)]]);
+    });
+}
+
+#[test]
+fn who_knew_no_column_reads_what_is_in_it() {
+    over(405, async |cluster| {
+        let [all, one, writes, sums] = std::array::from_fn(|_| Queries::new(cluster));
+        let queries = Queries::new(cluster);
+        let seen = "INSERT (:item {no: 1, much: 1}), (:item {no: 2, much: 2})";
+        does(&queries, Text::gql(seen)).await;
+        let much = "MATCH (i:item) RETURN i.much ORDER BY i.much";
+        for old in [&all, &one, &writes, &sums] {
+            let rows = asked(old, Text::gql(much)).await;
+            assert_eq!(rows, [1, 2].map(|much| [Value::Int64(much)]));
+        }
+        for text in [
+            "CREATE TABLE item (no BIGINT, much BIGINT STORAGE INLINE)",
+            "UPDATE item SET much = much + 10",
+        ] {
+            does(&queries, Text::sql(text)).await;
+        }
+        let rows = asked(&all, Text::gql(much)).await;
+        assert_eq!(rows, [11, 12].map(|much| [Value::Int64(much)]));
+        let found = "MATCH (i:item {no: 1}) RETURN i.much";
+        assert_eq!(asked(&one, Text::gql(found)).await, [[Value::Int64(11)]]);
+        let sum = "SELECT max(much) FROM item";
+        assert_eq!(asked(&sums, Text::sql(sum)).await, [[Value::Int64(12)]]);
+        does(&writes, Text::gql("MATCH (i:item) SET i.much = i.much * 2")).await;
+        let rows = asked(&queries, Text::gql(much)).await;
+        assert_eq!(rows, [22, 24].map(|much| [Value::Int64(much)]));
+    });
+}
