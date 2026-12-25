@@ -99,6 +99,8 @@ impl Past {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::{Past, Seeing, Unshown};
     use crate::state::{History, Older, Versions};
     use crate::version::Version;
@@ -156,5 +158,18 @@ mod tests {
         let others = History::from(&others);
         let of_another = shown(&others, &Older::then(None, &[], others.rows().1), at);
         assert!(refused(&of_another), "that of another key");
+    }
+
+    #[test]
+    fn older_versions_known_as_they_are_are_not_copied() {
+        let (few, all) = (tens(&["a", "b", "c"]), tens(&["a", "b", "c", "d"]));
+        let (few, all) = (History::from(&few), History::from(&all));
+        let known = Older::then(None, &[], few.rows().1).into_owned();
+        let then = |of: &History<'_>| {
+            let older = Older::then(Some(&known), &[], of.rows().1);
+            matches!(older, Cow::Borrowed(_))
+        };
+        assert!(then(&few), "the same");
+        assert!(!then(&all), "one more");
     }
 }
