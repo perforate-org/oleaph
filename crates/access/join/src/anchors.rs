@@ -53,20 +53,28 @@ struct Anchor {
 #[derive(Debug, Clone)]
 enum Leads {
     /// The global registry, which leads to other namespaces by name.
-    ToNames,
+    Names,
     /// Every key of a namespace, which goes by a name.
-    ToKeys(NamespaceId, NamespaceName),
+    Keys(NamespaceId, NamespaceName),
+    /// The directory of the namespaces that share shards, by name.
+    Tenants,
+    /// Namespaces that the directory leads to.
+    Shared,
 }
 
 impl Anchor {
-    /// What `charter` tells a client, if it charters the registry or names
-    /// a namespace.
+    /// What `charter` tells a client, if it charters the registry, the
+    /// directory of the namespaces that share shards or a shard they share,
+    /// or names a namespace.
     fn of(charter: &Charter) -> Option<Self> {
-        let leads = if *charter.keeps() == Keeps::Registry {
-            Leads::ToNames
-        } else {
-            let (namespace, name) = charter.namespace()?;
-            Leads::ToKeys(*namespace, name.clone())
+        let leads = match charter.keeps() {
+            Keeps::Registry => Leads::Names,
+            Keeps::Directory(_) => Leads::Tenants,
+            Keeps::Shared(_) => Leads::Shared,
+            Keeps::Data | _ => {
+                let (namespace, name) = charter.namespace()?;
+                Leads::Keys(*namespace, name.clone())
+            }
         };
         Some(Self {
             shard: charter.shard(),
@@ -105,8 +113,10 @@ impl Anchor {
     fn give<R: Reach, T: Time>(&self, client: Client<R, T>, dir: &Path) -> Client<R, T> {
         let standing = self.standing(dir);
         match &self.leads {
-            Leads::ToNames => client.finding(self.shard, standing),
-            Leads::ToKeys(namespace, name) => {
+            Leads::Names => client.finding(self.shard, standing),
+            Leads::Tenants => client.listing(self.shard, standing),
+            Leads::Shared => client.sharing(self.shard, standing),
+            Leads::Keys(namespace, name) => {
                 client.anchored(name, (*namespace, self.shard), standing)
             }
         }
@@ -130,7 +140,8 @@ impl Anchor {
 
 impl Anchors {
     /// The charters in `files`, each of a shard that keeps the global
-    /// registry or a namespace, and those of `kept`, which a node keeps,
+    /// registry, the directory of the namespaces that share shards, or
+    /// namespaces, and those of `kept`, which a node keeps,
     /// that lead a client somewhere: a node may keep a shard that no
     /// client is routed to. For a client that keeps its own files in
     /// `dir`.

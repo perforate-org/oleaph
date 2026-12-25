@@ -48,17 +48,16 @@
 //! ```
 
 mod algorithm;
-mod attempt;
 mod delegation;
 mod der;
-mod hashed;
+mod derived;
 #[cfg(feature = "ic")]
 pub mod ic;
 mod key;
-mod lattice;
 pub mod merkle;
 mod principal;
 mod resistant;
+mod scheme;
 mod secret;
 
 pub use algorithm::{Algorithm, Resistance};
@@ -67,6 +66,7 @@ pub use delegation::CanisterRoot;
 pub use delegation::{
     Assertion, Broken, Callers, Chain, Delegation, PasskeyRoot, Root, SignedDelegation, Trust,
 };
+pub use derived::Derived;
 pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey, from_hex};
 pub use principal::{InvalidPrincipal, Principal};
 pub use resistant::{

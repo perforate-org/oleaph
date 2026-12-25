@@ -152,6 +152,15 @@ fn read(keys: Keys, entries: impl FnOnce(Vec<(Vec<u8>, Vec<u8>)>) -> Reply) -> O
     }
 }
 
+/// The proof `reply` holds, if it is one.
+pub(crate) fn shown(reply: Reply) -> Option<Certified> {
+    if let Reply::Certified(bytes) = reply {
+        decode(&bytes)
+    } else {
+        None
+    }
+}
+
 /// What `bytes`, a [`Reply::Certified`], hold.
 pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
     let mut reader = Reader::new(bytes);
@@ -337,8 +346,12 @@ pub(crate) mod fixture {
     /// claim other shards act on.
     pub(crate) fn certified(ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
         let settles = matches!(claim, Claim::Txn(_) | Claim::Taken(_));
-        let signers = if settles { 1..=3 } else { 1..=2 };
-        let signers = signers.map(|member| (NodeId::new(u64::from(member)), key(member)));
+        certified_by(if settles { 3 } else { 2 }, ledger, claim, time)
+    }
+
+    /// The same, on the word of the first `many` members.
+    pub(crate) fn certified_by(many: u8, ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
+        let signers = (1..=many).map(|member| (NodeId::new(u64::from(member)), key(member)));
         let certificate = certificate(ledger, signers, DOMAIN, time);
         Certified::new(ledger.prove(claim).unwrap(), certificate)
     }

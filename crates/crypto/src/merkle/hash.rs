@@ -14,8 +14,8 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
+use crate::derived::Derived;
 use crate::merkle::bits::Position;
-use crate::merkle::block::Derived;
 
 verus! {
 
@@ -250,9 +250,9 @@ const EMPTY: &str = "oleaph-crypto 2026-11 merkle empty";
 
 /// The key derived from each: deriving it costs a compression, as much as
 /// hashing a leaf's own bytes, so it is done once.
-static CONTENT_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(CONTENT));
-static LEAF_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(LEAF));
-static FORK_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(FORK));
+static CONTENT_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(CONTENT));
+static LEAF_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(LEAF));
+static FORK_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(FORK));
 
 #[cfg(test)]
 mod tests {

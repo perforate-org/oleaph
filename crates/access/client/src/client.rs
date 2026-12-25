@@ -23,12 +23,12 @@ use oleaph_meta::{
     Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+#[cfg(feature = "bft")]
+use oleaph_storage::Version;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
-#[cfg(feature = "bft")]
-use self::absent::Absent;
 #[cfg(feature = "bft")]
 use self::agree::Tally;
 #[cfg(feature = "bft")]
@@ -36,16 +36,13 @@ use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Taken, Turn, yielded};
 #[cfg(feature = "bft")]
-use self::budget::Budget;
-#[cfg(feature = "bft")]
-use self::canvass::Canvass;
-#[cfg(feature = "bft")]
-use self::carry::{Carries, Lands};
+use self::carry::Lands as _;
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Hearing, Write, handed_on};
-use crate::across::Mixed;
+use self::hand::{Absent, Budget, Hearing, Write, handed_on};
 #[cfg(feature = "bft")]
+use self::tenant::{Home, Lodging};
+use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
@@ -58,28 +55,18 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Listed, Onward, Succession, Vouched, dag::Weight};
+use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched, dag::Weight};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_storage::MessageId;
-#[cfg(feature = "bft")]
-use oleaph_storage::Version;
 
-#[cfg(feature = "bft")]
-mod absent;
 #[cfg(feature = "bft")]
 mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
 #[cfg(feature = "bft")]
-pub use self::anchor::Unresolved;
-#[cfg(feature = "bft")]
 mod batch;
-#[cfg(feature = "bft")]
-mod budget;
-#[cfg(feature = "bft")]
-mod canvass;
 #[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
@@ -87,6 +74,12 @@ pub use self::carry::{Carriage, Carried, Uncarried};
 mod fast;
 #[cfg(feature = "bft")]
 mod hand;
+#[cfg(feature = "bft")]
+mod serving;
+#[cfg(feature = "bft")]
+mod tenant;
+#[cfg(feature = "bft")]
+pub use self::tenant::{Unopened, Unresolved};
 mod time;
 pub use self::time::Time;
 
@@ -155,6 +148,9 @@ pub struct Client<R, T> {
     /// The global meta shard it finds namespaces in, if any.
     #[cfg(feature = "bft")]
     global: Option<ShardId>,
+    /// The directory of the namespaces that share shards, if any.
+    #[cfg(feature = "bft")]
+    directory: Option<ShardId>,
 }
 
 /// What a client knows of the cluster.
@@ -179,6 +175,10 @@ struct Known {
     /// the global meta shard's committee, vouches for.
     #[cfg(feature = "bft")]
     anchors: BTreeMap<ShardId, Anchor>,
+    /// Where each namespace that shares a shard is, by the shard this client
+    /// routes it by, which no one else knows.
+    #[cfg(feature = "bft")]
+    homes: BTreeMap<ShardId, Home>,
     /// The namespaces of those shards: no region meta says what they are.
     vouched: BTreeSet<NamespaceId>,
     /// The replicas of each shard whose namespace takes writes on the
@@ -199,8 +199,13 @@ impl Known {
     /// of its committee, when a charter or the global meta shard vouches
     /// for one, or else every node a region meta tells of. `None` for a
     /// Byzantine fault tolerant shard nothing but a region meta tells of:
-    /// nobody the client believes keeps it.
+    /// nobody the client believes keeps it. Nor does anyone keep one that
+    /// only this client routes by.
     fn keepers(&self, shard: ShardId) -> Option<&BTreeMap<NodeId, Peer>> {
+        #[cfg(feature = "bft")]
+        if self.homes.contains_key(&shard) {
+            return None;
+        }
         #[cfg(feature = "bft")]
         if let Some(anchor) = self.anchors.get(&shard) {
             return Some(anchor.standing().peers());
@@ -279,6 +284,33 @@ impl Known {
         }
     }
 
+    /// Routes the namespace named `name`, which `home` holds, by a shard of
+    /// its own that only this client knows: its id here, the same for as
+    /// long as the name is that namespace's.
+    #[cfg(feature = "bft")]
+    fn house(&mut self, name: &NamespaceName, home: Home) -> Option<NamespaceId> {
+        if let Some(id) = self.namespaces.get(name).map(Namespace::id)
+            && let Some(own) = self.maps.get(&id).and_then(|map| map.iter().next())
+            && let Some(held) = self.homes.get_mut(&own.id())
+            && held.holds_the_same_as(home)
+        {
+            *held = home;
+            return Some(id);
+        }
+        // The registries count up from zero, so the ids they give are far
+        // from these.
+        let housed = self.homes.len();
+        let id = NamespaceId::new(u32::MAX.checked_sub(u32::try_from(housed).ok()?)?);
+        let shard = ShardId::new(u64::MAX.checked_sub(u64::try_from(housed).ok()?)?);
+        if self.maps.contains_key(&id) {
+            return None;
+        }
+        let map = ShardMap::from_shards(id, [Shard::whole(id, shard)])?;
+        let _new = self.homes.insert(shard, home);
+        self.keep(name, map, BTreeMap::new());
+        Some(id)
+    }
+
     /// The Byzantine fault tolerant shards mapped: the namespace of each,
     /// and its committee.
     #[cfg(feature = "bft")]
@@ -338,6 +370,8 @@ impl<R: Reach, T: Time> Client<R, T> {
                 claimed: BTreeSet::new(),
                 #[cfg(feature = "bft")]
                 anchors: BTreeMap::new(),
+                #[cfg(feature = "bft")]
+                homes: BTreeMap::new(),
                 vouched: BTreeSet::new(),
                 fast: BTreeMap::new(),
                 placed: BTreeMap::new(),
@@ -367,6 +401,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             checks: Checks::default(),
             #[cfg(feature = "bft")]
             global: None,
+            #[cfg(feature = "bft")]
+            directory: None,
         }
     }
 
@@ -550,6 +586,57 @@ impl<R: Reach, T: Time> Client<R, T> {
         self
     }
 
+    /// The client, finding by name the namespaces that share shards in
+    /// `directory`, which stands as `standing` says: as its charter has it,
+    /// or further on. It reads and writes those on the shards it is told of
+    /// by [`Client::sharing`].
+    ///
+    /// Anyone may open a namespace there under a name none goes by there. A
+    /// name the client was given a charter of, or finds in the global meta
+    /// shard, is what those say; the directory goes before a region meta.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn listing(mut self, directory: ShardId, standing: Standing) -> Self {
+        self.directory = Some(directory);
+        self.sharing(directory, standing)
+    }
+
+    /// The client, believing the committee of `shard`, which many namespaces
+    /// share, and which stands as `standing` says: as its charter has it, or
+    /// further on.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn sharing(self, shard: ShardId, standing: Standing) -> Self {
+        self.known.lock().believe(Anchor::new(shard, standing));
+        self
+    }
+
+    /// Opens a namespace named `name` that shares a shard with others, as
+    /// this client's signer's, and has its shard hold it: its id here, which
+    /// may be read and written at once. One this signer opened before under
+    /// the name is told as if it were new.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; after [`Unopened::Pending`] or [`Unopened::Unanswered`]
+    /// it may be open still, and asking again tells.
+    #[cfg(feature = "bft")]
+    pub async fn open(&self, name: &NamespaceName) -> Result<NamespaceId, Unopened> {
+        Lodging::new(self).open(name).await
+    }
+
+    /// Erases the namespace named `name`, which this client's signer opened,
+    /// and all it holds, for good. Its shard does so a little later, and the
+    /// name is free again after.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    #[cfg(feature = "bft")]
+    pub async fn erase(&self, name: &NamespaceName) -> Result<(), Unopened> {
+        Lodging::new(self).erase(name).await
+    }
+
     /// The client, routing the Byzantine fault tolerant namespace
     /// `namespace`, named `name`, to `shard`, which holds every key of it
     /// and stands as `standing` says: as its charter has it, or further
@@ -620,17 +707,9 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn trace(&self, mut finding: Finding) -> Option<Found> {
         let shard = self.global?;
         let committee = self.follow(shard).await?.committee();
-        let Reply::Begun { at, .. } = self.read(&committee, Call::Begin, shard).await? else {
-            return None;
-        };
+        let at = self.version(shard, &committee).await?;
         loop {
-            let call = Call::Get {
-                at,
-                key: finding.key(),
-            };
-            let Reply::Value(value) = self.read(&committee, call, shard).await? else {
-                return None;
-            };
+            let value = self.held((shard, &committee), at, finding.key()).await?;
             match finding.read(value.as_deref()).ok()? {
                 Step::Read(next) => finding = next,
                 Step::Found(found) => return Some(found),
@@ -639,22 +718,54 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
     }
 
+    /// A version that `shard`, which `committee` keeps, reached.
+    #[cfg(feature = "bft")]
+    async fn version(&self, shard: ShardId, committee: &BTreeSet<NodeId>) -> Option<Version> {
+        let Reply::Begun { at, .. } = self.read(committee, Call::Begin, shard).await? else {
+            return None;
+        };
+        Some(at)
+    }
+
+    /// What `shard`, which `committee` keeps, held at version `at` under
+    /// `key`, or `None` when its members do not answer.
+    #[cfg(feature = "bft")]
+    async fn held(
+        &self,
+        (shard, committee): (ShardId, &BTreeSet<NodeId>),
+        at: Version,
+        key: Vec<u8>,
+    ) -> Option<Option<Vec<u8>>> {
+        let Reply::Value(value) = self.read(committee, Call::Get { at, key }, shard).await? else {
+            return None;
+        };
+        Some(value)
+    }
+
     /// Finds the namespace named `name` in the global meta shard, as
     /// [`Client::find`] does, and routes it from now on: to the shard and
     /// committee that keep a Byzantine fault tolerant namespace, or as the
     /// region meta of a crash fault tolerant namespace's operator maps it.
-    /// Its id, or `None` when nothing found leads to it: no namespace goes
-    /// by the name, its operator has not said where its region meta
-    /// listens, or no node of it answers with the namespace.
+    /// One the global meta shard does not name, or that this client finds
+    /// in none, it looks for in the [directory](Client::listing) of those
+    /// that share shards. Its id, or `None` when nothing found leads to it:
+    /// no namespace goes by the name, its operator has not said where its
+    /// region meta listens, or no node of it answers with the namespace.
     #[cfg(feature = "bft")]
     pub async fn learn_named(&self, name: &NamespaceName) -> Option<NamespaceId> {
-        let found = self.find(name).await?;
-        self.take_up(name, found).await
+        if self.global.is_some() {
+            let found = self.find(name).await?;
+            if found != Found::Unnamed {
+                return self.take_up(name, found).await;
+            }
+        }
+        Lodging::new(self).lodged(name).await.ok()?
     }
 
     /// The namespace named `name`, by what this client believes most: the
     /// charter it was given of it, or the global meta shard, if it finds in
-    /// one, or, of a crash fault tolerant one neither names, the region
+    /// one, or the [directory](Client::listing) of the namespaces that share
+    /// shards, if it was given one, or, of a crash fault tolerant one neither names, the region
     /// meta it learned the shards from. That one it asks again about a
     /// name it does not know, as of a namespace made since.
     ///
@@ -677,6 +788,9 @@ impl<R: Reach, T: Time> Client<R, T> {
                 let taken = self.take_up(name, found).await;
                 return taken.ok_or(Unresolved::Unnamed);
             }
+        }
+        if let Some(id) = Lodging::new(self).lodged(name).await? {
+            return Ok(id);
         }
         if known.is_none() {
             // The global registry, if there is one, answered that it does
@@ -1053,31 +1167,6 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
-    /// The members of `committee` in the order to ask them: from the node
-    /// this client runs in on, if it sits there, and else from the first on,
-    /// with those that went away last.
-    #[cfg(feature = "bft")]
-    fn in_turn(&self, committee: &BTreeSet<NodeId>) -> Vec<NodeId> {
-        let first = self.beside.filter(|me| committee.contains(me));
-        let first = first.or_else(|| committee.first().copied());
-        let present = self.present(committee);
-        let mut members: Vec<_> = committee
-            .iter()
-            .map(|id| (!present(id), Some(*id) < first, *id))
-            .collect();
-        members.sort_unstable();
-        members.into_iter().map(|(.., id)| id).collect()
-    }
-
-    /// Notes that each of `members` was asked and did not answer yet.
-    #[cfg(feature = "bft")]
-    fn missed(&self, members: &BTreeSet<NodeId>) {
-        let now = self.time.now();
-        for id in members {
-            self.absent.missed(*id, now);
-        }
-    }
-
     /// Notes whether `id` was there to give `answer`.
     #[cfg(feature = "bft")]
     fn note(&self, id: NodeId, answer: &Result<Reply, Missed>) {
@@ -1085,61 +1174,6 @@ impl<R: Reach, T: Time> Client<R, T> {
             Ok(_) => self.absent.answered(id),
             Err(_) => self.absent.missed(id, self.time.now()),
         }
-    }
-
-    /// Makes `call` on the members of `committee`, a Byzantine fault
-    /// tolerant shard's: the reply enough of them give alike, or `None`
-    /// when they do not agree. It asks as many as must agree, and once
-    /// they all answered without agreeing, or none did for a while, one more
-    /// at a time: in place of one that was silent, behind, or answered
-    /// otherwise.
-    #[cfg(feature = "bft")]
-    async fn agree(
-        &self,
-        committee: &BTreeSet<NodeId>,
-        call: Call,
-        shard: ShardId,
-    ) -> Option<Reply> {
-        let mut canvass = Canvass::new(committee.len())?;
-        let wanted = canvass.wants(&call);
-        let request = Request::Shard(shard, call);
-        let mut members = self
-            .in_turn(committee)
-            .into_iter()
-            .filter_map(|id| self.keeper(shard, id));
-        let asking = &request;
-        let ask = |(id, peer): (NodeId, Peer)| async move {
-            let answer = self.ask_once(id, peer.clone(), asking).await;
-            self.note(id, &answer);
-            (id, peer, answer)
-        };
-        let mut asked = FuturesUnordered::new();
-        for member in members.by_ref().take(wanted) {
-            canvass.ask(member.0);
-            asked.push(ask(member));
-        }
-        while !asked.is_empty() {
-            let heard = self.time.within(STATUS_PAUSE, asked.next()).await;
-            let heard = heard.flatten();
-            // One that went away would keep the caller waiting: another is
-            // asked beside it.
-            let more = heard.is_none() || asked.is_empty();
-            let agreed = if let Some(heard) = heard {
-                canvass.hear(heard)
-            } else {
-                self.missed(canvass.waiting());
-                None
-            };
-            if agreed.is_some() {
-                return agreed;
-            }
-            let next = || members.next().or_else(|| canvass.again());
-            if let Some(member) = more.then(next).flatten() {
-                canvass.ask(member.0);
-                asked.push(ask(member));
-            }
-        }
-        None
     }
 
     /// Reads `call` from the members of `committee`, `shard`'s: the
@@ -1157,7 +1191,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(proved) = self.prove(committee, &call, shard).await {
             return Some(proved);
         }
-        self.agree(committee, call, shard).await
+        agree::agree(self, &self.time, committee, call, shard).await
     }
 
     /// What the member of `committee` this client asks for proofs answers to
@@ -1196,7 +1230,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let (id, peer) = self.keeper(shard, id)?;
         let request = Request::Shard(shard, Call::Certified(Box::new(call.clone())));
         let reply = self.ask_member(id, peer, &request).await;
-        let answer = match reply.and_then(shown) {
+        let answer = match reply.and_then(proved::shown) {
             Some(certified) => self.check(shard, call, &certified).await,
             None => None,
         };
@@ -1213,7 +1247,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// if a quorum of it said lately that it sits still, or, when that one
     /// did not sign it, the one its members then lead on to.
     #[cfg(feature = "bft")]
-    async fn open<'c>(
+    async fn vouched<'c>(
         &self,
         shard: ShardId,
         certified: &'c Certified,
@@ -1228,10 +1262,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         certified.open(newer.vouchers(), weight).ok()
     }
 
-    /// The answer to `call` that `certified` proves, if it [opens](Client::open).
+    /// The answer to `call` that `certified` proves, if it is [vouched for](Client::vouched).
     #[cfg(feature = "bft")]
     async fn check(&self, shard: ShardId, call: &Call, certified: &Certified) -> Option<Reply> {
-        let vouched = self.open(shard, certified, proved::weight(call)).await?;
+        let vouched = self.vouched(shard, certified, proved::weight(call)).await?;
         // The proof is the answer, for the shard that acts on it to check
         // again.
         let shows = if let Call::Txn(id, progress) = call {
@@ -1272,7 +1306,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             Call::Grounded(command, proofs) => {
                 let proofs: Option<Vec<_>> =
                     proofs.iter().map(|bytes| proved::decode(bytes)).collect();
-                (*command, Some(oleaph_bft::Grounds::new(proofs?)?))
+                (*command, Some(Grounds::new(proofs?)?))
             }
             Call::Begin
             | Call::Get { .. }
@@ -1635,6 +1669,24 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
     }
 
+    /// Makes `call` on `shard`, which others know too, and learns the shards
+    /// afresh when it does not hold what the call touches.
+    async fn call_held(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        let reply = self.call_keepers(shard, call).await?;
+        #[cfg(feature = "bft")]
+        self.provers.lock().wrote(shard, &reply);
+        #[cfg(feature = "bft")]
+        if let Reply::Misrouted(held) = &reply
+            && self.found_again(held).await
+        {
+            return Some(reply);
+        }
+        if matches!(reply, Reply::Misrouted(_)) {
+            let _learned: bool = self.learn().await;
+        }
+        Some(reply)
+    }
+
     /// Makes `call` on those who keep `shard`: the committee a charter or
     /// the global meta shard vouches for, or a crash fault tolerant
     /// shard's nodes. A Byzantine fault tolerant shard only a region meta
@@ -1668,13 +1720,18 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// The Byzantine fault tolerant shard `shard`, as the client knows it.
+    /// One of no namespace's own, as a directory's, is founded as one of the
+    /// default namespace.
     #[cfg(feature = "bft")]
     fn target(&self, shard: ShardId) -> Option<Shard> {
-        self.known
-            .lock()
+        let known = self.known.lock();
+        let mapped = known
             .maps
             .values()
-            .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())
+            .find_map(|map| map.iter().find(|held| held.id() == shard).cloned());
+        let anchored = known.anchors.contains_key(&shard);
+        drop(known);
+        mapped.or_else(|| anchored.then(|| Shard::whole(NamespaceId::DEFAULT, shard)))
     }
 
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
@@ -1727,16 +1784,6 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
         let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
         Ok(reply)
-    }
-}
-
-/// The proof `reply` holds, if it is one.
-#[cfg(feature = "bft")]
-fn shown(reply: Reply) -> Option<Certified> {
-    if let Reply::Certified(bytes) = reply {
-        proved::decode(&bytes)
-    } else {
-        None
     }
 }
 
@@ -1813,19 +1860,15 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.untold
             .told(|on, changed| on == shard && changed.meets_any(&call))
             .await;
-        let reply = self.call_keepers(shard, call).await?;
         #[cfg(feature = "bft")]
-        self.provers.lock().wrote(shard, &reply);
+        let home = self.known.lock().homes.get(&shard).copied();
         #[cfg(feature = "bft")]
-        if let Reply::Misrouted(held) = &reply
-            && self.found_again(held).await
-        {
-            return Some(reply);
+        if let Some(home) = home {
+            // Its state would weigh on every call, of any shard.
+            let ask = |asked| self.call_held(home.shard(), asked);
+            return Box::pin(home.call(self.target(shard)?, call, ask)).await;
         }
-        if matches!(reply, Reply::Misrouted(_)) {
-            let _learned: bool = self.learn().await;
-        }
-        Some(reply)
+        self.call_held(shard, call).await
     }
 
     fn now(&self) -> Deadline {
@@ -1868,8 +1911,8 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let (id, peer) = self.keeper(shard, self.beside?)?;
         let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
         let reply = self.ask_member(id, peer.clone(), &attested).await?;
-        let certified = shown(reply)?;
-        let vouched = self.open(shard, &certified, Weight::OneHonest).await?;
+        let certified = proved::shown(reply)?;
+        let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
         if !proved::is_fresh(&vouched, moment(self.time.now())) {
             return None;
         }
@@ -1938,37 +1981,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             }
         }
         None
-    }
-}
-
-#[cfg(feature = "bft")]
-impl<R: Reach, T: Time> Lands for Client<R, T> {
-    async fn settle(
-        &self,
-        committee: &BTreeSet<NodeId>,
-        shard: ShardId,
-        [submit, ask]: [Call; 2],
-    ) -> Option<Reply> {
-        self.settle_each(committee, shard, submit, vec![ask])
-            .await
-            .into_iter()
-            .next()
-            .flatten()
-    }
-}
-
-#[cfg(feature = "bft")]
-impl<R: Reach, T: Time> Carries for Client<R, T> {
-    fn signer(&self) -> Option<&Signer> {
-        self.signer.as_ref()
-    }
-
-    fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
-        self.known.lock().maps.get(&namespace).cloned()
-    }
-
-    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        self.committee(shard)
     }
 }
 
