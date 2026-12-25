@@ -3236,6 +3236,7 @@ dependencies = [
  "leaph-sql",
  "oleaph-client",
  "oleaph-data",
+ "oleaph-doors",
  "oleaph-gql",
  "oleaph-query",
  "oleaph-raft",

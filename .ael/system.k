@@ -148,7 +148,7 @@ ael.Component("http") {
     statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
 }
 
-ael.Component("doors") {
+ael.Component("entries") {
     title = "Entry points"
     statement = "Protocols of other databases, whose clients reach a namespace as if it were one of theirs."
 }
@@ -333,7 +333,7 @@ ael.Decision("crypto_agility") {
 
 # The parents own their directories, so a new crate beside the others is
 # owned on the day it appears; the children's longer globs win.
-impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/access/doors/**")] }
+impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
 impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
