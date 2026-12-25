@@ -158,13 +158,15 @@ impl PropertySchema for Named<'_> {
             .map(ToString::to_string)
     }
 
-    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
         let Some(rows) = self.nodes(label) else {
             return Vec::new();
         };
         let unique = self.0.unique(rows.carriers());
-        let names = unique.filter_map(|by| self.0.property_name(by.alone()?));
-        names.map(ToString::to_string).collect()
+        let name = |property| Some(self.0.property_name(property)?.to_string());
+        unique
+            .filter_map(|by| by.properties().map(name).collect())
+            .collect()
     }
 }
 
@@ -180,8 +182,8 @@ impl PropertySchema for Keyed<'_> {
         Vec::new()
     }
 
-    fn node_unique_properties(&self, label: &str) -> Vec<String> {
-        self.0.node_unique_properties(label)
+    fn node_unique_keys(&self, label: &str) -> Vec<Vec<String>> {
+        self.0.node_unique_keys(label)
     }
 }
 

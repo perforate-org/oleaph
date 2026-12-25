@@ -72,9 +72,9 @@ pub(crate) enum Apart {
         /// match nothing.
         with: Vec<Expr>,
     },
-    /// Its unique properties, no one of which a row may share with another. A
-    /// NULL is shared with none.
-    Keys(Vec<Expr>, Met),
+    /// Its unique keys, each of one value or more, all of which no row may
+    /// share with another. A NULL is shared with none.
+    Keys(Vec<Vec<Expr>>, Met),
 }
 
 /// What becomes of a row that has a match, or shares a key with one before.

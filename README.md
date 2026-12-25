@@ -535,7 +535,12 @@ DROP TABLE knows;
   辿っても、値をほかの場所から読まずに済み、置く場所も減る。置けるのは幅の決まった型(数、真偽、
   日付と時刻)で、1 つの表で合わせて 8 バイトまで。両端と値が同じ辺が何本あってもよいが、2 本目からは
   値を別に置く。`TIMESTAMP` は 1677〜2262 年の値を 8 バイトで置き、その外の値も別に置く。
-- まだ支えていないもの: 頂点の表の `STORAGE INLINE`、2 列以上のキー、`CHECK`、`REFERENCES`。
+- 頂点の表の列にも `STORAGE INLINE` と書ける。値は種類ごとに詰めて並べて置き、その列だけを読む集計が
+  速くなる。
+- `PRIMARY KEY (a, b)`・`UNIQUE (a, b)`・`CREATE INDEX … (a, b)` は、いくつかの列をまとめて見る。
+  `ON CONFLICT (a, b)` は、同じ列のキー(書く順はどちらでもよい)で重なりを調べる。
+- `REFERENCES` は、指す先の行がないまま確定することを断る。
+- まだ支えていないもの: `CHECK`。
 
 ```sql
 INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
