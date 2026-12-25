@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "oleaph"
 # The crate's, which is the workspace's.
 dynamic = ["version"]
-description = "OleaphDB's client for Python: typed maps, a graph and queries over it, in as few round trips as each operation allows"
+description = "Oleaph DB's client for Python: typed maps, a graph and queries over it, in as few round trips as each operation allows"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 # The last is made where wheels are, of all that is linked into them.

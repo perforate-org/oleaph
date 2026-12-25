@@ -92,11 +92,7 @@ fn the_shape_of_what_is_known_is_told_without_asking() {
         let parsed = Parsed::sql("SELECT k FROM t").unwrap();
         let shape = async |queries: &Queries<'_, oleaph_sim::Cluster>| {
             let shape = queries.shape(HERE, &parsed).await.unwrap();
-            shape
-                .columns
-                .into_iter()
-                .map(|(_, ty)| ty)
-                .collect::<Vec<_>>()
+            format!("{:?}", shape.columns)
         };
         let _made = sql(&early, "CREATE TABLE t (k INT)").await;
         let known = shape(&early).await;

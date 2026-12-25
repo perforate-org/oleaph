@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-field"
-description = "OleaphDB's files of plots: subtrees of a shard's state tree, values and hashes together, on disk"
+description = "Oleaph DB's files of plots: subtrees of a shard's state tree, values and hashes together, on disk"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

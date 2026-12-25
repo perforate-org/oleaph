@@ -1,4 +1,4 @@
-//! The native half of `@oleaph/client`, OleaphDB's client for JavaScript.
+//! The native half of `@oleaph/client`, Oleaph DB's client for JavaScript.
 //!
 //! It binds what every language's client shares (`oleaph_driver`) as a
 //! [Node-API] module. JavaScript lays keys and values out itself
