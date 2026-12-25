@@ -27,6 +27,8 @@ oleaph-wal.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Itself, so that the tests of this crate alone are those of its `bft` too.
+oleaph-meta = { path = ".", features = ["bft"] }
 futures-util.workspace = true
 oleaph-itf.workspace = true
 parking_lot.workspace = true

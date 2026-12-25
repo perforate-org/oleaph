@@ -1,0 +1,207 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math/rand"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Fault breaks the cluster, and returns how to mend it.
+type Fault struct {
+	Name  string
+	Break func(*Cluster, *rand.Rand) (what string, mend func() error)
+}
+
+// Faults are all that can be asked for, by name.
+var Faults = []Fault{
+	{"kill", killSome},
+	{"pause", pauseSome},
+	{"part", part},
+	{"power", losePower},
+	{"split", split},
+}
+
+func some(c *Cluster, r *rand.Rand) []*Node {
+	count := []int{1, 1, 2, 3}[r.Intn(4)]
+	nodes := make([]*Node, 0, count)
+	for _, i := range r.Perm(len(c.Nodes))[:count] {
+		nodes = append(nodes, c.Nodes[i])
+	}
+	return nodes
+}
+
+func names(nodes []*Node) string {
+	all := make([]string, len(nodes))
+	for i, n := range nodes {
+		all[i] = fmt.Sprintf("n%d", n.ID)
+	}
+	slices.Sort(all)
+	return strings.Join(all, " ")
+}
+
+func start(c *Cluster, nodes []*Node) func() error {
+	return func() error {
+		for _, n := range nodes {
+			if err := c.Start(n); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// mortal are nodes that may die at once: fewer than a quorum under
+// Interval, whose nodes hold the last writes in their processes alone.
+func mortal(c *Cluster, r *rand.Rand) []*Node {
+	nodes := some(c, r)
+	if c.Keep == Interval {
+		return nodes[:1]
+	}
+	return nodes
+}
+
+func killSome(c *Cluster, r *rand.Rand) (string, func() error) {
+	nodes := mortal(c, r)
+	for _, n := range nodes {
+		n.Kill()
+	}
+	return names(nodes), start(c, nodes)
+}
+
+func pauseSome(c *Cluster, r *rand.Rand) (string, func() error) {
+	nodes := some(c, r)
+	for _, n := range nodes {
+		n.Pause()
+	}
+	return names(nodes), func() error {
+		for _, n := range nodes {
+			n.Resume()
+		}
+		return nil
+	}
+}
+
+// black takes the power of the nodes. The processes die together before any
+// disk goes back: one that lived on would hear of what another is about to
+// forget.
+func black(nodes []*Node) (failed error) {
+	for _, n := range nodes {
+		n.Kill()
+	}
+	for _, n := range nodes {
+		failed = errors.Join(failed, n.LosePower())
+	}
+	return failed
+}
+
+func losePower(c *Cluster, r *rand.Rand) (string, func() error) {
+	nodes := mortal(c, r)
+	failed := black(nodes)
+	return names(nodes), func() error {
+		return errors.Join(failed, start(c, nodes)())
+	}
+}
+
+// part cuts the network between nodes, and never between a node and its
+// clients: whole halves, or one direction only, or all but a ring's worth.
+func part(c *Cluster, r *rand.Rand) (string, func() error) {
+	order := r.Perm(len(c.Nodes))
+	a, b, d := c.Nodes[order[0]], c.Nodes[order[1]], c.Nodes[order[2]]
+	var what string
+	var cuts [][2]*Node
+	switch r.Intn(4) {
+	case 0:
+		what = fmt.Sprintf("n%d from the rest", a.ID)
+		cuts = [][2]*Node{{a, b}, {b, a}, {a, d}, {d, a}}
+	case 1:
+		what = fmt.Sprintf("n%d from n%d", a.ID, b.ID)
+		cuts = [][2]*Node{{a, b}, {b, a}}
+	case 2:
+		what = fmt.Sprintf("what n%d sends", a.ID)
+		cuts = [][2]*Node{{a, b}, {a, d}}
+	default:
+		what = fmt.Sprintf("what n%d is sent", a.ID)
+		cuts = [][2]*Node{{b, a}, {d, a}}
+	}
+	rule := func(verb string, cut [2]*Node) error {
+		return run("iptables", "-w", verb, "INPUT", "-p", "udp", "-s", cut[0].host, "-d", cut[1].host, "-j", "DROP")
+	}
+	var failed error
+	for _, cut := range cuts {
+		failed = errors.Join(failed, rule("-A", cut))
+	}
+	return what, func() error {
+		for _, cut := range cuts {
+			failed = errors.Join(failed, rule("-D", cut))
+		}
+		return failed
+	}
+}
+
+// split has the leaders cut a shard in two: once among the keys of
+// `oleaph client`, else among the slots of the Redis keys.
+func split(c *Cluster, r *rand.Rand) (string, func() error) {
+	line := fmt.Sprintf("split slot %d", 1+r.Intn(16383))
+	if r.Intn(3) == 0 {
+		line = "split t" + string(rune('0'+r.Intn(10)))
+	}
+	c.Tell(line)
+	return line, func() error { return nil }
+}
+
+// Needs names what a fault takes from the machine and does not find.
+func Needs(name string) error {
+	if name == "part" {
+		if _, err := exec.LookPath("iptables"); err != nil {
+			return err
+		}
+		return run("iptables", "-w", "-S", "INPUT")
+	}
+	return nil
+}
+
+// Storm breaks a cluster and says so.
+type Storm struct {
+	cluster *Cluster
+	random  *rand.Rand
+	say     func(string, ...any)
+}
+
+// Rage breaks and mends the cluster with random faults until stop, then
+// leaves it whole.
+func (s Storm) Rage(faults []Fault, stop <-chan struct{}) error {
+	wait := func(least, most time.Duration) bool {
+		select {
+		case <-stop:
+			return false
+		case <-time.After(least + time.Duration(s.random.Int63n(int64(most-least)))):
+			return true
+		}
+	}
+	for wait(500*time.Millisecond, 4*time.Second) {
+		fault := faults[s.random.Intn(len(faults))]
+		what, mend := fault.Break(s.cluster, s.random)
+		s.say("%s: %s", fault.Name, what)
+		wait(200*time.Millisecond, 5*time.Second)
+		if err := mend(); err != nil {
+			return fmt.Errorf("mending %s of %s: %w", fault.Name, what, err)
+		}
+		s.say("%s: mended", fault.Name)
+	}
+	return nil
+}
+
+// Darken has every node lose power at once, with the writes of up to a
+// second in memory only: more than Interval stands.
+func (s Storm) Darken() error {
+	time.Sleep(8 * time.Second)
+	err := black(s.cluster.Nodes)
+	s.say("power: every node")
+	err = errors.Join(err, start(s.cluster, s.cluster.Nodes)())
+	time.Sleep(4 * time.Second)
+	return err
+}

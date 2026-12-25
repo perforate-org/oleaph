@@ -34,6 +34,8 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# Itself, so that the tests of this crate alone are those of its `bft` too.
+oleaph-net = { path = ".", features = ["bft"] }
 criterion.workspace = true
 oleaph-wal.workspace = true
 oleaph-web.workspace = true
