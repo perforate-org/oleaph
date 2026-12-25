@@ -83,7 +83,7 @@ fn a_reference_to_what_is_not_there_does_not_come_to_be() {
 }
 
 /// Has each of `texts` done, or not, and says how many were.
-async fn busy(cluster: &Cluster, texts: Vec<String>) -> usize {
+pub(super) async fn busy(cluster: &Cluster, texts: Vec<String>) -> usize {
     let queries = Queries::new(cluster);
     let mut done = 0;
     for said in texts {

@@ -13,6 +13,7 @@ use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Sorted};
 use crate::catalog::name::Name;
+use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::{Key, Rank};
 use crate::catalog::table::preset::Filling;
 use crate::catalog::table::reference::{Action, Actions, Checked, Reference};
@@ -44,6 +45,8 @@ impl<'c> Referring<'c> {
         let names = there.chain(keys).map(Key::name);
         let others = held.into_iter().flat_map(Table::references);
         let names = names.chain(others.map(Reference::name));
+        let conditions = held.into_iter().flat_map(Table::conditions);
+        let names = names.chain(conditions.map(Condition::name));
         Self {
             catalog,
             rows,

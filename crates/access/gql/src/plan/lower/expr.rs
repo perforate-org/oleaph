@@ -19,12 +19,13 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
+use crate::catalog::table::condition::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
-use crate::plan::Repeats;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{NOW, USER};
+use crate::plan::{Repeats, Slot};
 
 /// The parts of an aggregate, whether the planner found it or it stands
 /// in an expression.
@@ -584,6 +585,17 @@ pub(crate) fn preset(
 ) -> Result<Expr, Refused> {
     let mut terms = Terms::new(catalog, parameters);
     terms.expr(preset, &mut Scope::default())
+}
+
+/// What `clause` says of a row that has the value of each of its columns in
+/// the place beside the property of that. It may ask for nothing that is another
+/// each time.
+pub(crate) fn clause(clause: &Clause) -> Result<(Expr, Vec<(PropertyId, Slot)>), Refused> {
+    let (catalog, nothing) = (Catalog::default(), BTreeMap::new());
+    let mut scope = Scope::default();
+    let (says, reads) = clause.over(|column| scope.bind(column));
+    let says = Terms::new(&catalog, &nothing).expr(says, &mut scope)?;
+    Ok((says, reads))
 }
 
 /// Not `expr`.

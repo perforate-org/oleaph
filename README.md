@@ -541,7 +541,9 @@ DROP TABLE knows;
 - `PRIMARY KEY (a, b)`・`UNIQUE (a, b)`・`CREATE INDEX … (a, b)` は、いくつかの列をまとめて見る。
   `ON CONFLICT (a, b)` は、同じ列のキー(書く順はどちらでもよい)で重なりを調べる。
 - `REFERENCES` は、指す先の行がないまま確定することを断る。
-- まだ支えていないもの: `CHECK`。
+- `CHECK (price > 0)` は、条件が偽になる行を断る。値がなくて分からない行は通す。条件には、その行の
+  列と定数だけを書ける。`ALTER TABLE … ADD CHECK` は前からある行も確かめ、合わない行があれば
+  取り消される。列の型を変えると、条件も新しい型で読み直す。その列を `DROP COLUMN` すると条件も消える。
 
 ```sql
 INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;

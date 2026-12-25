@@ -7,6 +7,7 @@ use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::kept;
+use super::meet::meet;
 use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
@@ -256,6 +257,7 @@ fn adapted<'p>(
         .map(|(property, value)| (property, value.to_vec()));
     let whole = Record::of(values.chain(missing.cloned())).map_err(|_| Fault::NotKept)?;
     let whole = sight.facts().adapted(rows, (now, whole))?;
+    meet(sight, sight.facts().unmet(rows, &whole))?;
     if let Owner::Edge(edge) = owner {
         super::conform::joins(sight, edge)??;
     }

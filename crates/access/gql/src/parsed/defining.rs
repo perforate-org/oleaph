@@ -1,6 +1,7 @@
 //! The statements that declare tables, change them and drop them.
 
 mod column;
+mod conditions;
 mod keys;
 mod references;
 
@@ -12,15 +13,18 @@ use leaph_sql::schema::{
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
+use self::conditions::Requiring;
 use self::keys::Keys;
 use self::references::Referring;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
+use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::{Column, Openness, Orphan, Rows, Storage, Table, Undeclared};
+use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::{self, Refused};
 
@@ -58,17 +62,19 @@ pub enum Pace {
 pub enum TableChange {
     /// There is to be one.
     Make(Rows, Table, Otherwise),
-    /// It is to have one more column, and these keys and references of it.
-    Widen(Rows, Column, Vec<Key>, Vec<Reference>, Otherwise),
+    /// It is to have one more column, and more of it.
+    Widen(Rows, Column, More, Otherwise),
     /// It is to have a column less.
     Narrow(Rows, Column, Dependents, Otherwise),
-    /// Its column that is the first is to be the second.
-    Alter(Rows, Box<[Column; 2]>),
+    /// One of its columns is to be another.
+    Alter(Rows, Box<Alteration>),
     /// It is to have one more key.
     Bind(Rows, Key),
     /// Its rows are to name others by this as well.
     Refer(Rows, Reference),
-    /// It is to be without the key or the reference of this name.
+    /// Its rows are to meet this as well.
+    Require(Rows, Condition),
+    /// It is to be without the key, the reference or the condition of this name.
     Unbind(Rows, Name, Dependents, Otherwise),
     /// There is to be none any more.
     Drop(Rows, Dependents, Otherwise),
@@ -111,6 +117,7 @@ impl TableChange {
             | Self::Alter(..)
             | Self::Bind(..)
             | Self::Refer(..)
+            | Self::Require(..)
             | Self::Index(_)
             | Self::Astray(..) => Dependents::Hold,
         }
@@ -298,10 +305,15 @@ fn altered(
             let keys = Keys::new(catalog, rows, (columns, table.keys())).all(add.constraints())?;
             let named = Referring::new(catalog, rows, (columns, &keys), Some(table));
             let references = named.all(add.constraints())?;
+            let mut more = More {
+                keys,
+                references,
+                conditions: Vec::new(),
+            };
+            let required = Requiring::new(catalog, rows, &more, Some(table));
+            more.conditions = required.all(add.constraints())?;
             let otherwise = existing(add.existing());
-            Ok(TableChange::Widen(
-                rows, column, keys, references, otherwise,
-            ))
+            Ok(TableChange::Widen(rows, column, more, otherwise))
         }
         Altered::DropColumn(drop) => {
             let name = name(drop.column())?;
@@ -322,6 +334,13 @@ fn altered(
             let reference = references.pop();
             let reference = reference.ok_or_else(|| refused("this constraint"))?;
             Ok(TableChange::Refer(rows, reference))
+        }
+        Altered::AddConstraint(constraint) if matches!(constraint.rule(), Rule::Check(_)) => {
+            let required = Requiring::new(catalog, rows, &More::default(), Some(table));
+            let mut conditions = required.all(std::slice::from_ref(constraint))?;
+            let condition = conditions.pop();
+            let condition = condition.ok_or_else(|| refused("this constraint"))?;
+            Ok(TableChange::Require(rows, condition))
         }
         Altered::AddConstraint(constraint) => {
             let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
@@ -347,7 +366,9 @@ fn altered(
             if is_keyed && column::has_documents(now.kind()) {
                 return Err(refused("an index of a column of this type").into());
             }
-            Ok(TableChange::Alter(rows, Box::new([was.clone(), now])))
+            let alteration = Alteration::new([was.clone(), now]);
+            let alteration = conditions::retyped(alteration, (rows, table), catalog)?;
+            Ok(TableChange::Alter(rows, Box::new(alteration)))
         }
         _ => Err(refused("this change of a table").into()),
     }
@@ -420,8 +441,14 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
         let keys = Keys::new(catalog, rows, (&columns, &[]));
         let keys = keys.all(table.constraints())?;
         let referring = Referring::new(catalog, rows, (&columns, &keys), None);
-        let references = referring.all(table.constraints())?;
-        Ok((keys, references))
+        let mut more = More {
+            references: referring.all(table.constraints())?,
+            keys,
+            conditions: Vec::new(),
+        };
+        let required = Requiring::new(catalog, rows, &more, None);
+        more.conditions = required.all(table.constraints())?;
+        Ok(more)
     };
     let openness = match table.mode() {
         Mode::Strict => Openness::Strict,
@@ -432,8 +459,9 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
         for column in &columns {
             is_placed(rows, column)?;
         }
-        let (keys, references) = having(rows)?;
-        let declared = Table::new(columns, keys).referring(references);
+        let more = having(rows)?;
+        let declared = Table::new(columns, more.keys).referring(more.references);
+        let declared = declared.requiring(more.conditions);
         return Ok((rows, declared.opened(openness)));
     };
     let pairs = edge.connections().iter();
@@ -444,8 +472,9 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
     };
     let rows = catalog.edge_label(&label).map(Rows::Edges);
     let rows = rows.ok_or_else(unnamed)?;
-    let (keys, _none) = having(rows)?;
-    let declared = Table::new(columns, keys).opened(openness);
+    let more = having(rows)?;
+    let declared = Table::new(columns, more.keys).opened(openness);
+    let declared = declared.requiring(more.conditions);
     let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
     let pairs = pairs.collect::<Result<_, Refused>>()?;
     Ok((rows, declared.between(pairs, orphan)))

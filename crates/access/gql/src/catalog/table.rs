@@ -6,6 +6,8 @@
 //! [marked](super::mark::Mark) (`specs/tables`); what was there before is
 //! looked through before the table is settled.
 
+pub(crate) mod alteration;
+pub(crate) mod condition;
 pub(crate) mod key;
 pub(crate) mod naming;
 pub(crate) mod preset;
@@ -22,6 +24,8 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
+use self::alteration::Alteration;
+use self::condition::Condition;
 use self::key::{Key, Rank};
 use self::preset::{Filling, Giving, Mint, Preset, Sequence};
 use self::reference::Reference;
@@ -328,6 +332,8 @@ enum Stage {
     Altered(PropertyId),
     /// As [`Self::Declared`], for the last of its references alone.
     Referring,
+    /// As [`Self::Declared`], for the last of its conditions alone.
+    Requiring,
     /// All rows are as it says.
     Settled,
     /// Nothing gets its label any more, so that it can go when nothing has
@@ -344,6 +350,8 @@ pub struct Table {
     keys: Vec<Key>,
     /// What says which rows of tables its rows name.
     references: Vec<Reference>,
+    /// What each of its rows meets.
+    conditions: Vec<Condition>,
     openness: Openness,
     /// The labels that an edge goes from and to, one pair of these. None
     /// for vertices.
@@ -364,6 +372,7 @@ impl Table {
             columns,
             keys,
             references: Vec::new(),
+            conditions: Vec::new(),
             openness: Openness::Open,
             ends: Vec::new(),
             orphan: Orphan::Holds,
@@ -438,12 +447,12 @@ impl Table {
         self.orphan
     }
 
-    /// Whether what it says holds, but for a column or a reference that is only
-    /// coming, and it is not on its way out.
+    /// Whether what it says holds, but for a column, a reference or a condition
+    /// that is only coming, and it is not on its way out.
     const fn is_standing(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Settled | Stage::Widened(_) | Stage::Referring
+            Stage::Settled | Stage::Widened(_) | Stage::Referring | Stage::Requiring
         )
     }
 
@@ -536,6 +545,7 @@ impl Table {
                 out.push(5);
                 out.extend_from_slice(&property.get().to_le_bytes());
             }
+            Stage::Requiring => out.push(6),
         }
         out.extend_from_slice(&self.since.encode());
         out.push(match self.openness {
@@ -551,6 +561,9 @@ impl Table {
         put_len(out, self.references.len())?;
         let mut references = self.references.iter();
         references.try_for_each(|reference| reference.encode(out))?;
+        put_len(out, self.conditions.len())?;
+        let mut conditions = self.conditions.iter();
+        conditions.try_for_each(|condition| condition.encode(out))?;
         put_len(out, self.ends.len())?;
         for end in self.ends.iter().flat_map(|(from, to)| [from, to]) {
             out.extend_from_slice(&end.id().to_le_bytes());
@@ -570,6 +583,7 @@ impl Table {
             3 => Stage::Leaving,
             4 => Stage::Referring,
             5 => Stage::Altered(PropertyId::new(reader.read()?)),
+            6 => Stage::Requiring,
             _ => return Err(DecodeError::Invalid),
         };
         let since = Mark::read(reader)?;
@@ -579,6 +593,8 @@ impl Table {
         let keys = keys.collect::<Result<_, _>>()?;
         let references = (0..reader.read::<u32>()?).map(|_| Reference::decode(reader));
         let references = references.collect::<Result<_, _>>()?;
+        let conditions = (0..reader.read::<u32>()?).map(|_| Condition::decode(reader));
+        let conditions = conditions.collect::<Result<_, _>>()?;
         let ends = (0..reader.read::<u32>()?).map(|_| {
             let ends = (reader.read()?, reader.read()?);
             Ok((NodeLabel::new(ends.0), NodeLabel::new(ends.1)))
@@ -589,6 +605,7 @@ impl Table {
             columns: columns.collect::<Result<_, _>>()?,
             keys,
             references,
+            conditions,
             openness,
             ends,
             orphan,
@@ -608,6 +625,30 @@ impl Table {
         &self.references
     }
 
+    /// It, whose rows meet each of `conditions`.
+    pub(crate) fn requiring(self, conditions: Vec<Condition>) -> Self {
+        Self { conditions, ..self }
+    }
+
+    /// What each of its rows meets, in the order that was declared.
+    #[must_use]
+    pub fn conditions(&self) -> &[Condition] {
+        &self.conditions
+    }
+
+    /// Those that rows which were there before may not meet, each with its place
+    /// among all.
+    pub(crate) fn unmet(&self) -> impl Iterator<Item = (usize, &Condition)> {
+        let last = self.conditions.len().saturating_sub(1);
+        let is_so = move |(place, condition): &(usize, &Condition)| match self.stage {
+            Stage::Declared => true,
+            Stage::Widened(property) | Stage::Altered(property) => condition.says().has(property),
+            Stage::Requiring => *place == last,
+            Stage::Settled | Stage::Leaving | Stage::Referring => false,
+        };
+        self.conditions.iter().enumerate().filter(is_so)
+    }
+
     /// Those that rows which were there before are still to be held against, each
     /// with its place among all.
     pub(crate) fn unproven(&self) -> impl Iterator<Item = (usize, &Reference)> {
@@ -616,7 +657,7 @@ impl Table {
             Stage::Declared => true,
             Stage::Widened(property) => reference.by().has(property),
             Stage::Referring => *place == last,
-            Stage::Settled | Stage::Leaving | Stage::Altered(_) => false,
+            Stage::Settled | Stage::Leaving | Stage::Altered(_) | Stage::Requiring => false,
         };
         self.references.iter().enumerate().filter(is_so)
     }
@@ -624,7 +665,15 @@ impl Table {
     /// Whether it has something called `name` that rows are to keep to.
     pub(super) fn has(&self, name: &Name) -> bool {
         let mut references = self.references.iter();
-        self.key(name).is_some() || references.any(|reference| reference.name() == name)
+        self.key(name).is_some()
+            || references.any(|reference| reference.name() == name)
+            || self.condition(name).is_some()
+    }
+
+    /// The condition called `name`.
+    fn condition(&self, name: &Name) -> Option<&Condition> {
+        let mut conditions = self.conditions.iter();
+        conditions.find(|condition| condition.name() == name)
     }
 
     /// Whether it has a key of the columns `by`.
@@ -697,13 +746,15 @@ pub enum Undeclared {
 }
 
 /// What is declared of a new column, or of several.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "it says all that there is")]
-pub struct More<'a> {
+pub struct More {
     /// The keys that they are.
-    pub keys: &'a [Key],
+    pub keys: Vec<Key>,
     /// How they name rows of tables.
-    pub references: &'a [Reference],
+    pub references: Vec<Reference>,
+    /// What rows meet by them.
+    pub conditions: Vec<Condition>,
 }
 
 /// What is to become of a table (`specs/tables`).
@@ -713,18 +764,19 @@ pub(super) enum Step<'a> {
     Declare(&'a Table),
     /// It is to have this column as well, which goes by the name, and what is
     /// declared of it.
-    Widen(&'a Column, More<'a>, &'a Name),
+    Widen(&'a Column, &'a More, &'a Name),
     /// It is to be without the column for this property, which goes by the
     /// name.
     Narrow(PropertyId, &'a Name),
     /// It has this key as well, which an index sees to already.
     Bind(&'a Key),
-    /// Its column that is the first is to be the second, which goes by the
-    /// name.
-    Alter([&'a Column; 2], &'a Name),
+    /// One of its columns, which goes by the name, is to be another.
+    Alter(&'a Alteration, &'a Name),
     /// Its rows name others by this as well.
     Refer(&'a Reference),
-    /// It is to be without the key or the reference of this name.
+    /// Its rows meet this as well.
+    Require(&'a Condition),
+    /// It is to be without the key, the reference or the condition of this name.
     Unbind(&'a Name),
     /// Nothing is to get its label any more.
     Leave,
@@ -814,9 +866,10 @@ impl Tables {
                 self.widen(rows, (column, more), (name, called, mark))
             }
             Step::Narrow(property, called) => self.narrow(rows, property, (name, called, mark)),
-            Step::Alter(columns, called) => self.alter(rows, columns, (name, called, mark)),
+            Step::Alter(alteration, called) => self.alter(rows, alteration, (name, called, mark)),
             Step::Bind(key) => self.bind(rows, key, name),
             Step::Refer(reference) => self.refer(rows, reference, (name, mark)),
+            Step::Require(condition) => self.require(rows, condition, (name, mark)),
             Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
             Step::Leave => self.leaving(rows, (name, mark)),
             Step::Settle(since) => self.settled(rows, (name, since)),
@@ -854,7 +907,7 @@ impl Tables {
     fn widen(
         &self,
         rows: Rows,
-        (column, more): (&Column, More<'_>),
+        (column, more): (&Column, &More),
         (table, name, since): (&Name, &Name, Mark),
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
@@ -862,13 +915,18 @@ impl Tables {
         let property = column.property;
         let there = held.column(property);
         let begun = |by| column.clone().begun(by);
-        let More { keys, references } = more;
+        let More {
+            keys,
+            references,
+            conditions,
+        } = more;
         let is_kept = |key| held.keys.contains(key);
         let is_referring = |reference| held.references.contains(reference);
         if held.stage == Stage::Widened(property)
             && there == Some(&begun(held.since))
             && keys.iter().all(is_kept)
             && references.iter().all(is_referring)
+            && conditions.iter().all(|one| held.conditions.contains(one))
         {
             return Ok(self.clone());
         }
@@ -879,7 +937,8 @@ impl Tables {
             return Err(Undeclared::ColumnExists(name.clone()));
         }
         let names = keys.iter().map(Key::name);
-        let mut names = names.chain(references.iter().map(Reference::name));
+        let names = names.chain(references.iter().map(Reference::name));
+        let mut names = names.chain(conditions.iter().map(Condition::name));
         if let Some(taken) = names.find(|one| held.has(one)) {
             return Err(Undeclared::KeyExists(taken.clone()));
         }
@@ -887,6 +946,7 @@ impl Tables {
         wider.keys.extend_from_slice(keys);
         self.has_keys(rows, &wider, references)?;
         wider.references.extend_from_slice(references);
+        wider.conditions.extend_from_slice(conditions);
         wider.columns.push(begun(since));
         wider.stage = Stage::Widened(property);
         wider.since = since;
@@ -914,6 +974,8 @@ impl Tables {
         narrower.keys.retain(|key| !key.by().has(property));
         let stays = |reference: &Reference| !reference.by().has(property);
         narrower.references.retain(stays);
+        let stands = |condition: &Condition| !condition.says().has(property);
+        narrower.conditions.retain(stands);
         narrower.since = since;
         narrower.stage = match held.stage {
             Stage::Settled => Stage::Settled,
@@ -922,6 +984,7 @@ impl Tables {
             | Stage::Widened(_)
             | Stage::Altered(_)
             | Stage::Referring
+            | Stage::Requiring
             | Stage::Leaving => {
                 return Err(Undeclared::Busy(table.clone()));
             }
@@ -929,20 +992,21 @@ impl Tables {
         Ok(self.having(rows, narrower))
     }
 
-    /// These with the column `before` of the table of `rows` as `after` has it,
-    /// which the rows there are may still have to be looked through for: they
-    /// alone, when it is so already.
+    /// These with a column of the table of `rows` as `alteration` has it, which
+    /// the rows there are may still have to be looked through for: they alone,
+    /// when it is so already.
     ///
     /// One that asks no more of a row than the rows are known to keep to holds
     /// at once. So it takes back one that never came to hold.
     fn alter(
         &self,
         rows: Rows,
-        [before, after]: [&Column; 2],
+        alteration: &Alteration,
         (table, name, since): (&Name, &Name, Mark),
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
+        let (before, after) = (alteration.before(), alteration.after());
         let property = after.property;
         let there = held.column(property);
         let there = there.ok_or_else(|| Undeclared::NoColumn(name.clone()))?;
@@ -975,6 +1039,12 @@ impl Tables {
         let mut columns = altered.columns.iter_mut();
         if let Some(column) = columns.find(|column| column.property == property) {
             column.clone_from(after);
+        }
+        for condition in &mut altered.conditions {
+            let mut others = alteration.conditions().iter();
+            if let Some(other) = others.find(|other| other.name() == condition.name()) {
+                condition.clone_from(other);
+            }
         }
         altered.since = since;
         Ok(self.having(rows, altered))
@@ -1018,15 +1088,17 @@ impl Tables {
         Ok(self.having(rows, bound))
     }
 
-    /// These without the key or the reference called `key` of the table of `rows`,
-    /// called `name`.
+    /// These without the key, the reference or the condition called `key` of the
+    /// table of `rows`, called `name`.
     fn unbind(
         &self,
         rows: Rows,
         key: &Name,
         (name, since): (&Name, Mark),
     ) -> Result<Self, Undeclared> {
-        if let Some(without) = self.unrefer(rows, key, (name, since)) {
+        let without = self.unrefer(rows, key, (name, since));
+        let without = without.or_else(|| self.unrequire(rows, key, (name, since)));
+        if let Some(without) = without {
             return without;
         }
         let held = self.settled_one(rows, name)?;
@@ -1057,7 +1129,11 @@ impl Tables {
             .clone();
         match table.stage {
             Stage::Leaving => return Ok(self.clone()),
-            Stage::Declared | Stage::Widened(_) | Stage::Altered(_) | Stage::Referring => {
+            Stage::Declared
+            | Stage::Widened(_)
+            | Stage::Altered(_)
+            | Stage::Referring
+            | Stage::Requiring => {
                 return Err(Undeclared::Busy(name.clone()));
             }
             Stage::Settled => {}
@@ -1091,7 +1167,11 @@ impl Tables {
     fn without(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
         match self.since(rows, (name, since))?.stage {
             Stage::Declared | Stage::Leaving => {}
-            Stage::Widened(_) | Stage::Altered(_) | Stage::Referring | Stage::Settled => {
+            Stage::Widened(_)
+            | Stage::Altered(_)
+            | Stage::Referring
+            | Stage::Requiring
+            | Stage::Settled => {
                 return Err(Undeclared::Busy(name.clone()));
             }
         }
@@ -1132,7 +1212,7 @@ impl Tables {
 
     /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
     /// since u64 | openness u8 | orphan u8 | keys u32 (name | rank u8 | by)* |
-    /// references u32 (reference)* |
+    /// references u32 (reference)* | conditions u32 (condition)* |
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
@@ -1275,6 +1355,54 @@ impl Tables {
         fewer.since = since;
         Some(Ok(self.having(rows, fewer)))
     }
+
+    /// These with `condition` in the table of `rows`, called `name`, as well, from
+    /// `since` on: they alone, when that was begun so before and is not settled.
+    fn require(
+        &self,
+        rows: Rows,
+        condition: &Condition,
+        (name, since): (&Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        let held = self.held.get(&rows);
+        let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
+        if held.stage == Stage::Requiring && held.conditions.last() == Some(condition) {
+            return Ok(self.clone());
+        }
+        if !held.is_settled() {
+            return Err(Undeclared::Busy(name.clone()));
+        }
+        if held.has(condition.name()) {
+            return Err(Undeclared::KeyExists(condition.name().clone()));
+        }
+        let mut requiring = held.clone();
+        requiring.conditions.push(condition.clone());
+        requiring.stage = Stage::Requiring;
+        requiring.since = since;
+        Ok(self.having(rows, requiring))
+    }
+
+    /// These without the condition called `condition` of the table of `rows`,
+    /// called `name`, if there is one, also when it never came to hold.
+    fn unrequire(
+        &self,
+        rows: Rows,
+        condition: &Name,
+        (name, since): (&Name, Mark),
+    ) -> Option<Result<Self, Undeclared>> {
+        let held = self.held.get(&rows)?;
+        let _there = held.condition(condition)?;
+        let last = held.conditions.last().map(Condition::name);
+        let is_coming = held.stage == Stage::Requiring && last == Some(condition);
+        if !(held.is_settled() || is_coming) {
+            return Some(Err(Undeclared::Busy(name.clone())));
+        }
+        let mut fewer = held.clone();
+        fewer.conditions.retain(|other| other.name() != condition);
+        fewer.stage = Stage::Settled;
+        fewer.since = since;
+        Some(Ok(self.having(rows, fewer)))
+    }
 }
 
 /// The one of `all` whose place is the next byte.
@@ -1297,7 +1425,7 @@ pub(crate) mod tests {
     use leaph_gql::Value;
     use oleaph_codec::Reader;
 
-    use super::{Column, More, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
+    use super::{Column, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
     use crate::catalog::Catalog;
     use crate::catalog::by::By;
     use crate::catalog::index::{IndexId, Phase, Sharing};
@@ -1331,20 +1459,15 @@ pub(crate) mod tests {
         let (change, catalog) = defined(catalog, sql);
         match change {
             TableChange::Make(rows, table, _) => (catalog.declare(rows, &table), rows),
-            TableChange::Widen(rows, column, keys, references, _) => {
-                let more = More {
-                    keys: &keys,
-                    references: &references,
-                };
-                (catalog.widen(rows, &column, more), rows)
+            TableChange::Widen(rows, column, more, _) => {
+                (catalog.widen(rows, &column, &more), rows)
             }
+            TableChange::Require(rows, condition) => (catalog.require(rows, &condition), rows),
             TableChange::Refer(rows, reference) => (catalog.refer(rows, &reference), rows),
             TableChange::Narrow(rows, column, ..) => {
                 (catalog.narrow(rows, column.property()), rows)
             }
-            TableChange::Alter(rows, columns) => {
-                (catalog.alter(rows, [&columns[0], &columns[1]]), rows)
-            }
+            TableChange::Alter(rows, alteration) => (catalog.alter(rows, &alteration), rows),
             TableChange::Bind(rows, key) => (catalog.bind(rows, &key), rows),
             TableChange::Unbind(rows, name, ..) => (catalog.unbind(rows, &name), rows),
             TableChange::Drop(rows, ..) => (catalog.leave(rows), rows),
@@ -1542,6 +1665,60 @@ pub(crate) mod tests {
         assert_eq!(learnt.narrow(knows, mail), missing);
         assert_eq!(learnt.leave(knows), missing);
         assert_eq!(learnt.settle(knows, Mark::default()), missing);
+    }
+
+    #[test]
+    fn a_table_gets_a_condition_at_a_time() {
+        let sql = "CREATE TABLE item (no INTEGER, price INTEGER CHECK (price > 0), CHECK (no > 1))";
+        let (coming, rows) = begun(&Catalog::default(), sql);
+        let coming = coming.unwrap();
+        let unmet = |catalog: &Catalog| {
+            let table = catalog.table(rows).unwrap();
+            table.unmet().map(|(place, _)| place).collect::<Vec<_>>()
+        };
+        assert_eq!(unmet(&coming), [0, 1]);
+        let settled = coming.settle(rows, since(&coming, rows)).unwrap();
+        assert_eq!(unmet(&settled), [0; 0]);
+
+        let add = "ALTER TABLE item ADD CONSTRAINT dear CHECK (price > no)";
+        let (requiring, _) = begun(&settled, add);
+        let requiring = requiring.unwrap();
+        assert_eq!(unmet(&requiring), [2]);
+        let table = requiring.table(rows).unwrap();
+        assert!(!table.is_settled());
+        assert!(requiring.standing().any(|(standing, _)| standing == rows));
+        let condition = table.conditions().last().unwrap();
+        assert_eq!(condition.says().written(), "price > no");
+        assert_eq!(condition.says().properties().count(), 2);
+        let bytes = requiring.encode().unwrap();
+        assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(&requiring));
+
+        // Whoever declares the same goes on with it, and nobody anything else.
+        let again = requiring.require(rows, condition);
+        assert_eq!(again.as_ref(), Ok(&requiring));
+        let busy = Err(Undeclared::Busy(name("item")));
+        let (first, _) = begun(&requiring, "ALTER TABLE item ADD CHECK (no > 2)");
+        assert_eq!(first, busy);
+        assert_eq!(requiring.unbind(rows, &name("item_no_check")), busy);
+        let without = requiring.unbind(rows, condition.name()).unwrap();
+        assert!(without.table(rows).unwrap().is_settled());
+        assert_eq!(unmet(&without), [0; 0]);
+        assert_eq!(without.table(rows).unwrap().conditions().len(), 2);
+        assert_ne!(since(&without, rows), since(&requiring, rows));
+
+        let done = requiring.settle(rows, since(&requiring, rows)).unwrap();
+        let exists = Err(Undeclared::KeyExists(name("dear")));
+        assert_eq!(done.require(rows, condition), exists);
+        let size = "ALTER TABLE item ADD COLUMN size INTEGER CHECK (size > no)";
+        let (wider, _) = begun(&done, size);
+        assert_eq!(unmet(&wider.unwrap()), [3]);
+        let (altered, _) = begun(&done, "ALTER TABLE item ALTER COLUMN price SET NOT NULL");
+        assert_eq!(unmet(&altered.unwrap()), [0, 2]);
+        let (narrow, _) = begun(&done, "ALTER TABLE item DROP COLUMN price");
+        let narrow = narrow.unwrap();
+        let mut left = narrow.table(rows).unwrap().conditions().iter();
+        assert_eq!(left.next().unwrap().name(), &name("item_no_check"));
+        assert_eq!(left.next(), None);
     }
 
     #[test]

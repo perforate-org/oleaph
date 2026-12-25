@@ -2,10 +2,10 @@
 //! keeps a graph on shards takes them.
 
 use oleaph_gql::{
-    By, Carriers, Catalog, Changes, Column, Definition, Dependents, IndexChange, IndexId, Key,
-    Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase, Reference, Rows, Sharing, Table,
-    TableChange, Text, Undeclared, Unfit, Unindexed, Wanted, adapt, ends_from, fill, fill_edges,
-    numbered_edges,
+    Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
+    IndexChange, IndexId, Key, Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase,
+    Reference, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Wanted,
+    adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
@@ -47,16 +47,18 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
     let before = held.clone();
     let (done, otherwise) = match change {
         TableChange::Make(rows, table, otherwise) => (make(held, *rows, table), *otherwise),
-        TableChange::Widen(rows, column, keys, references, otherwise) => {
-            let more = More { keys, references };
+        TableChange::Widen(rows, column, more, otherwise) => {
             (widen(held, *rows, (column, more)), *otherwise)
         }
         TableChange::Narrow(rows, column, _, otherwise) => {
             (narrow(held, *rows, column), *otherwise)
         }
-        TableChange::Alter(rows, columns) => (alter(held, *rows, columns), Otherwise::Fails),
+        TableChange::Alter(rows, altered) => (alter(held, *rows, altered), Otherwise::Fails),
         TableChange::Bind(rows, key) => (bind(held, *rows, key), Otherwise::Fails),
         TableChange::Refer(rows, reference) => (refer(held, *rows, reference), Otherwise::Fails),
+        TableChange::Require(rows, condition) => {
+            (require(held, *rows, condition), Otherwise::Fails)
+        }
         TableChange::Unbind(rows, name, _, otherwise) => (unbind(held, *rows, name), *otherwise),
         TableChange::Drop(rows, _, otherwise) => (drop_table(held, *rows), *otherwise),
         TableChange::Index(IndexChange::Make {
@@ -108,9 +110,9 @@ fn make(held: &mut Held, rows: Rows, table: &Table) -> Result<(), Failed> {
     settle(held, rows, table.keys())
 }
 
-fn widen(held: &mut Held, rows: Rows, (column, more): (&Column, More<'_>)) -> Result<(), Failed> {
+fn widen(held: &mut Held, rows: Rows, (column, more): (&Column, &More)) -> Result<(), Failed> {
     held.catalog = held.catalog.widen(rows, column, more)?;
-    settle(held, rows, more.keys)
+    settle(held, rows, &more.keys)
 }
 
 fn refer(held: &mut Held, rows: Rows, reference: &Reference) -> Result<(), Failed> {
@@ -118,8 +120,13 @@ fn refer(held: &mut Held, rows: Rows, reference: &Reference) -> Result<(), Faile
     settle(held, rows, &[])
 }
 
-fn alter(held: &mut Held, rows: Rows, [before, after]: &[Column; 2]) -> Result<(), Failed> {
-    held.catalog = held.catalog.alter(rows, [before, after])?;
+fn require(held: &mut Held, rows: Rows, condition: &Condition) -> Result<(), Failed> {
+    held.catalog = held.catalog.require(rows, condition)?;
+    settle(held, rows, &[])
+}
+
+fn alter(held: &mut Held, rows: Rows, altered: &Alteration) -> Result<(), Failed> {
+    held.catalog = held.catalog.alter(rows, altered)?;
     if held.catalog.table(rows).is_some_and(Table::is_settled) {
         held.mark = held.catalog.mark();
         return Ok(());
@@ -131,10 +138,10 @@ fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
     let table = held.catalog.table(rows);
     let lax = table.into_iter().flat_map(|table| table.lax(key));
     let lax: Vec<_> = lax
-        .map(|column| [column.clone(), column.required()])
+        .map(|column| Alteration::new([column.clone(), column.required()]))
         .collect();
-    for columns in &lax {
-        alter(held, rows, columns)?;
+    for altered in &lax {
+        alter(held, rows, altered)?;
     }
     match held.catalog.bind(rows, key) {
         Ok(_) | Err(Undeclared::Unkept(_)) => {}

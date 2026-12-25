@@ -134,7 +134,7 @@ impl<'f> Sight<'f> {
     }
 
     /// Whether `condition` is true for `row`, if that is known.
-    fn holds(&self, condition: &Expr, row: &Row) -> Result<Option<bool>, Fault> {
+    pub(super) fn holds(&self, condition: &Expr, row: &Row) -> Result<Option<bool>, Fault> {
         Ok(scalar::truthy(self.eval(condition, row)?)?)
     }
 

@@ -25,8 +25,8 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
     Some(match table {
         "pg_class" => relations
             .map(|relation| {
-                let (indexes, ties) = company(relation, schema);
-                relation.row(OWNER, indexes, ties)
+                let (indexes, among) = company(relation, schema);
+                relation.row(OWNER, indexes, among)
             })
             .collect(),
         "pg_attribute" => relations
@@ -58,8 +58,9 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
     })
 }
 
-/// Whether `relation` has indexes, and ties to other tables.
-pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, Company) {
+/// Whether `relation` has indexes, and ties to other tables, and how many
+/// conditions its rows meet.
+pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Company, i16)) {
     let indexes = schema.declared().iter().filter(|other| {
         let is_of =
             |shape: &Shape| matches!(shape, Shape::Index(index) if index.table() == relation.id());
@@ -67,7 +68,10 @@ pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, Company
     });
     let ties = schema.constraints().iter();
     let ties = ties.filter(|constraint| constraint.ties(relation.id()));
-    (Company::of(indexes), Company::of(ties))
+    let checks = schema.constraints().iter();
+    let checks = checks.filter(|constraint| constraint.checks(relation.id()));
+    let checks = i16::try_from(checks.count()).unwrap_or(i16::MAX);
+    (Company::of(indexes), (Company::of(ties), checks))
 }
 
 /// What `row` makes of each sequence, by what it is known by.

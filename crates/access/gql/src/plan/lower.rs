@@ -22,7 +22,7 @@ use leaph_gql_planner::plan::{
 };
 
 use self::expr::Terms;
-pub(crate) use self::expr::preset;
+pub(crate) use self::expr::{clause, preset};
 use self::names::Scope;
 use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;

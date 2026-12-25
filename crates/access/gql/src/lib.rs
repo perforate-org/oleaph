@@ -38,6 +38,8 @@ pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
+pub use catalog::table::alteration::Alteration;
+pub use catalog::table::condition::{Clause, Condition};
 pub use catalog::table::key::{Key, Rank};
 pub use catalog::table::preset::{Filling, Giving, Sequence, Uuids};
 pub use catalog::table::reference::{Action, Actions, Checked, Reference};

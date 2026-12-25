@@ -212,6 +212,7 @@ impl From<Why> for State {
             Why::Undeclared(_) => Self::UndefinedColumn,
             Why::Fixed(_) => Self::Generated,
             Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
+            Why::Unmet(_) => Self::Check,
             _ => Self::Internal,
         }
     }
@@ -413,6 +414,7 @@ mod tests {
             (Why::Fixed(property), State::Generated),
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
+            (Why::Unmet(0), State::Check),
             (Why::Value(property, NotStored::Null), State::NullValue),
             (
                 Why::Value(property, NotStored::OutOfRange),

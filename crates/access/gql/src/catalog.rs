@@ -30,6 +30,8 @@ use self::layout::{Layouts, packed};
 use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
+use self::table::alteration::Alteration;
+use self::table::condition::Condition;
 use self::table::key::Key;
 use self::table::reference::Reference;
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
@@ -428,7 +430,7 @@ impl Catalog {
     /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
     /// [`Undeclared::KeyExists`], [`Undeclared::Unreferred`],
     /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
-    pub fn widen(&self, rows: Rows, column: &Column, more: More<'_>) -> Result<Self, Undeclared> {
+    pub fn widen(&self, rows: Rows, column: &Column, more: &More) -> Result<Self, Undeclared> {
         if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
             && let Some(layout) = self.layouts.get(label)
             && !column.lies().is_some_and(|column| layout.has(column))
@@ -453,19 +455,18 @@ impl Catalog {
         Ok(self.tabled(tables, &self.left_by(rows, Some(property))))
     }
 
-    /// The next catalog, in which the first of `columns`, one of the table of
-    /// `rows`, is the second: this one, when it is.
+    /// The next catalog, in which a column of the table of `rows` is what
+    /// `alteration` has it be: this one, when it is.
     ///
     /// # Errors
     ///
     /// [`Undeclared::Missing`], [`Undeclared::NoColumn`],
     /// [`Undeclared::Nullable`] when it is of a primary key,
     /// [`Undeclared::Referred`] and [`Undeclared::Laid`] when it is to stay of
-    /// its type, and [`Undeclared::Busy`], also when it is not the first.
-    pub fn alter(&self, rows: Rows, columns: [&Column; 2]) -> Result<Self, Undeclared> {
-        let [_, after] = columns;
-        let name = self.property_called(after.property());
-        let tables = self.after(rows, Step::Alter(columns, &name))?;
+    /// its type, and [`Undeclared::Busy`], also when it is not what that has it be before.
+    pub fn alter(&self, rows: Rows, alteration: &Alteration) -> Result<Self, Undeclared> {
+        let name = self.property_called(alteration.after().property());
+        let tables = self.after(rows, Step::Alter(alteration, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 
@@ -498,19 +499,36 @@ impl Catalog {
         Ok(self.tabled(tables, &self.indexes))
     }
 
+    /// The next catalog, in which the rows of the table of `rows` begin to meet
+    /// `condition` as well: this one, when someone began that and did not come to
+    /// an end.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::KeyExists`] and
+    /// [`Undeclared::Busy`].
+    pub fn require(&self, rows: Rows, condition: &Condition) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Require(condition))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
     /// The next catalog, without the key `name` of the table of `rows`, whose
-    /// index is on its way out, or without the reference of that name.
+    /// index is on its way out, or without the reference or the condition of that
+    /// name.
     ///
     /// # Errors
     ///
     /// [`Undeclared::Missing`], [`Undeclared::NoKey`],
     /// [`Undeclared::Referred`] and [`Undeclared::Busy`].
     pub fn unbind(&self, rows: Rows, name: &Name) -> Result<Self, Undeclared> {
-        let is_reference = self.tables.reference(rows, name).is_some();
+        let is_key = |table: &Table| table.key(name).is_some();
+        let is_key = self.table(rows).is_some_and(is_key);
         let tables = self.after(rows, Step::Unbind(name))?;
         let is_its = |index: &Index| {
-            let is_key = !is_reference && index.purpose() == Purpose::Asked;
-            is_key && *index.name() == *name && rows.carriers() == index.carriers()
+            is_key
+                && index.purpose() == Purpose::Asked
+                && *index.name() == *name
+                && rows.carriers() == index.carriers()
         };
         let indexes = self.indexes.left(is_its);
         Ok(self.tabled(tables, &indexes))

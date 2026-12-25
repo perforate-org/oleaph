@@ -55,6 +55,8 @@ pub(crate) enum State {
     NullValue,
     /// An edge whose ends it may not go between, or that would lose one.
     ForeignKey,
+    /// A row that does not meet a condition of its table.
+    Check,
     Unique,
     /// More rows than one where there may be one.
     Twice,
@@ -118,6 +120,7 @@ impl State {
             Self::NullValue => "23502",
             Self::ForeignKey => "23503",
             Self::Unique => "23505",
+            Self::Check => "23514",
             Self::Twice => "21000",
             Self::Contended => "40001",
             Self::Unknown => "40003",

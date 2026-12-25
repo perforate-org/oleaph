@@ -224,6 +224,37 @@ fn rows_name_rows_of_other_tables() {
 }
 
 #[test]
+fn rows_meet_conditions() {
+    over(23, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                ("ALTER TABLE t ADD CHECK (k > 1)", "error 23514, idle"),
+                (
+                    "ALTER TABLE t ADD CONSTRAINT few CHECK (k < 9)",
+                    "ALTER TABLE, idle",
+                ),
+                ("INSERT INTO t VALUES (9, 'x')", "error 23514, idle"),
+                (
+                    "ALTER TABLE t ADD CONSTRAINT few CHECK (k < 8)",
+                    "error 42710, idle",
+                ),
+                ("ALTER TABLE t ADD CHECK (j < 8)", "error 42703, idle"),
+                ("ALTER TABLE t ADD CHECK (v < now())", "error 0A000, idle"),
+                (
+                    "BEGIN; ALTER TABLE t DROP CONSTRAINT few; INSERT INTO t VALUES (9, 'x'); \
+                     COMMIT",
+                    "BEGIN, ALTER TABLE, INSERT 0 1, COMMIT, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
 fn what_fails_says_why_and_leaves_nothing() {
     over(2, async |server| {
         let mut client = Client::of(server).await;

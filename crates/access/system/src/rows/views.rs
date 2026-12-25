@@ -83,7 +83,8 @@ fn indexes(schema: &Schema) -> impl Iterator<Item = (&Relation, &Index, &str)> {
 
 /// The row of `pg_tables` for `table`.
 fn tabled(table: &Relation, schema: &Schema, session: &Session) -> [(&'static str, Value); 7] {
-    let row = table.row(OWNER, company(table, schema).0, company(table, schema).1);
+    let (indexes, among) = company(table, schema);
+    let row = table.row(OWNER, indexes, among);
     let of = |name: &str| {
         let mut row = row.iter();
         let found = row.find(|(column, _)| *column == name);

@@ -1,8 +1,9 @@
 //! How what a catalog declares becomes what `PostgreSQL` would keep.
 
 use lara_graph::NodeLabel;
+use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Direction, End,
+    Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
     Filling as Given, Giving, Index as Indexed, IndexId, Key, Need, Nulls, Orphan, Phase, Rank,
     Reference, Rows, Sharing, Table, Uuids,
 };
@@ -105,7 +106,12 @@ impl<'c> Source<'c> {
 
     /// Those of its columns that `by` goes by.
     fn along(&self, by: &By) -> Option<Vec<Column>> {
-        let columns = by.properties().map(|property| {
+        self.found(by.properties())
+    }
+
+    /// Those of its columns that are for `properties`, in that order.
+    fn found(&self, properties: impl Iterator<Item = PropertyId>) -> Option<Vec<Column>> {
+        let columns = properties.map(|property| {
             let mut declared = self.declared();
             declared.find_map(|(column, of)| (of.property() == property).then_some(column))
         });
@@ -276,7 +282,10 @@ impl<'c> Source<'c> {
         });
         let references = self.table.references().iter().enumerate();
         let references = references.filter_map(|one| self.reference(one));
-        own.chain(self.links()).chain(references).collect()
+        let conditions = self.table.conditions().iter().enumerate();
+        let conditions = conditions.filter_map(|one| self.condition(one));
+        let own = own.chain(self.links()).chain(references);
+        own.chain(conditions).collect()
     }
 
     /// What `reference`, the `nth` that it has, has its rows name.
@@ -303,6 +312,22 @@ impl<'c> Source<'c> {
         let own = self.along(reference.by())?;
         let index = Oid::of_index(other.keeper(by)?)?;
         Some(Constraint::new(known, self.known()?, own, (index, rule)))
+    }
+
+    /// What `condition`, the `nth` that it has, has its rows meet.
+    fn condition(&self, (nth, condition): (usize, &Condition)) -> Option<Constraint> {
+        let known = (
+            Oid::of(Sort::Condition, self.rows, nth)?,
+            condition.name().as_str().to_owned(),
+        );
+        let columns = self.found(condition.says().properties())?;
+        let rule = Rule::Checks(condition.says().written().to_owned());
+        Some(Constraint::new(
+            known,
+            self.known()?,
+            columns,
+            (Oid::NONE, rule),
+        ))
     }
 
     /// What has the ends of its edges be rows of other tables.

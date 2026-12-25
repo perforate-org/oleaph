@@ -15,7 +15,8 @@ pub(crate) struct Constraint {
     /// The table, by its name too.
     of: (Oid, String),
     columns: Vec<Column>,
-    /// The index that sees to it, of the other table where it refers to one.
+    /// The index that sees to it, of the other table where it refers to one, if
+    /// one does.
     index: Oid,
     rule: Rule,
 }
@@ -38,6 +39,8 @@ pub(crate) enum Rule {
         actions: Actions,
         checked: Checked,
     },
+    /// A condition of the columns, as it was written, is false of no row.
+    Checks(String),
 }
 
 /// The constraint of a table that another table refers to.
@@ -74,6 +77,7 @@ impl Rule {
             Self::Primary => ('p', "PRIMARY KEY"),
             Self::Unique => ('u', "UNIQUE"),
             Self::Refers { .. } => ('f', "FOREIGN KEY"),
+            Self::Checks(_) => ('c', "CHECK"),
         }
     }
 }
@@ -106,8 +110,13 @@ impl Constraint {
     pub(crate) fn ties(&self, table: Oid) -> bool {
         match &self.rule {
             Rule::Refers { to, .. } => to.0 == table || self.of.0 == table,
-            Rule::Primary | Rule::Unique => false,
+            Rule::Primary | Rule::Unique | Rule::Checks(_) => false,
         }
+    }
+
+    /// Whether it is a condition of the rows of `table`.
+    pub(crate) fn checks(&self, table: Oid) -> bool {
+        self.of.0 == table && matches!(self.rule, Rule::Checks(_))
     }
 
     /// What a statement says that declares it.
@@ -116,6 +125,7 @@ impl Constraint {
         match &self.rule {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
             Rule::Unique => format!("UNIQUE ({columns})"),
+            Rule::Checks(condition) => format!("CHECK {}", within(condition)),
             Rule::Refers {
                 to,
                 key,
@@ -145,7 +155,7 @@ impl Constraint {
     fn waits(&self) -> [bool; 2] {
         match self.rule {
             Rule::Refers { checked, .. } => [checked != Checked::Each, checked == Checked::Commit],
-            Rule::Primary | Rule::Unique => [false; 2],
+            Rule::Primary | Rule::Unique | Rule::Checks(_) => [false; 2],
         }
     }
 
@@ -159,7 +169,7 @@ impl Constraint {
                 let on = (updated.0, deleted.0, 's');
                 (to.0, Some(numbers(key)), on)
             }
-            Rule::Primary | Rule::Unique => (Oid::NONE, None, (' ', ' ', ' ')),
+            Rule::Primary | Rule::Unique | Rule::Checks(_) => (Oid::NONE, None, (' ', ' ', ' ')),
         };
         let [deferrable, deferred] = self.waits();
         [
@@ -180,7 +190,11 @@ impl Constraint {
             ("confmatchtype", on.2.cell()),
             ("conislocal", true.cell()),
             ("coninhcount", 0_i16.cell()),
-            ("connoinherit", true.cell()),
+            // What is inherited, though nothing inherits, is a condition.
+            (
+                "connoinherit",
+                (!matches!(self.rule, Rule::Checks(_))).cell(),
+            ),
             ("conkey", numbers(&self.columns).cell()),
             ("confkey", key.cell()),
         ]
@@ -221,17 +235,30 @@ impl Constraint {
         ])
     }
 
+    /// Its row of `information_schema.check_constraints`, if it is a condition.
+    pub(crate) fn check(
+        &self,
+        database: &str,
+    ) -> Option<impl Iterator<Item = (&'static str, Value)> + use<>> {
+        let Rule::Checks(condition) = &self.rule else {
+            return None;
+        };
+        let clause = [("check_clause", within(condition).cell())];
+        Some(self.called(database).into_iter().chain(clause))
+    }
+
     /// Its rows of `information_schema.key_column_usage`, one for each of its
-    /// columns.
+    /// columns if they are a key or refer to one.
     pub(crate) fn key(
         &self,
         database: &str,
     ) -> impl Iterator<Item = impl Iterator<Item = (&'static str, Value)>> {
-        let places = match &self.rule {
-            Rule::Refers { by, .. } => by.places.as_slice(),
-            Rule::Primary | Rule::Unique => &[],
+        let (places, columns) = match &self.rule {
+            Rule::Refers { by, .. } => (by.places.as_slice(), self.columns.as_slice()),
+            Rule::Primary | Rule::Unique => (&[][..], self.columns.as_slice()),
+            Rule::Checks(_) => (&[][..], &[][..]),
         };
-        let columns = (1_i32..).zip(&self.columns).enumerate();
+        let columns = (1_i32..).zip(columns).enumerate();
         columns.map(move |(at, (nth, column))| {
             self.place(database).chain([
                 ("column_name", column.name().cell()),
@@ -249,7 +276,7 @@ impl Constraint {
     fn about(&self, database: &str) -> ([(&'static str, Value); 6], &[Column]) {
         let (table, columns) = match &self.rule {
             Rule::Refers { to, key, .. } => (&to.1, key),
-            Rule::Primary | Rule::Unique => (&self.of.1, &self.columns),
+            Rule::Primary | Rule::Unique | Rule::Checks(_) => (&self.of.1, &self.columns),
         };
         let [catalog, schema, name] = self.called(database);
         let table = [
@@ -263,9 +290,11 @@ impl Constraint {
         (table, columns)
     }
 
-    /// Its row of `information_schema.constraint_table_usage`.
-    pub(crate) fn uses(&self, database: &str) -> [(&'static str, Value); 6] {
-        self.about(database).0
+    /// Its row of `information_schema.constraint_table_usage`, which has no
+    /// conditions.
+    pub(crate) fn uses(&self, database: &str) -> Option<[(&'static str, Value); 6]> {
+        let is_there = !matches!(self.rule, Rule::Checks(_));
+        is_there.then(|| self.about(database).0)
     }
 
     /// Its rows of `information_schema.constraint_column_usage`, one for each
@@ -303,6 +332,14 @@ impl Constraint {
             ("delete_rule", done(actions.on_delete).1.cell()),
         ])
     }
+}
+
+/// `condition` within the brackets that `PostgreSQL` has around one, on a line
+/// of its own where it may end in a comment.
+fn within(condition: &str) -> String {
+    let condition = condition.trim();
+    let end = if condition.contains("--") { "\n" } else { "" };
+    format!("(({condition}{end}))")
 }
 
 /// The names of `columns`, as a statement lists them.
