@@ -3487,6 +3487,7 @@ dependencies = [
 name = "oleaph-wasm"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "criterion",
  "futures-util",

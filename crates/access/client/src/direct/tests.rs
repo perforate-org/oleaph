@@ -509,7 +509,11 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
         assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
         face
     };
-    assert_eq!(faced(Reply::Face(Face::Handler)), Ok(Face::Handler));
+    let digest = oleaph_storage::Digest::component(b"handler");
+    assert_eq!(
+        faced(Reply::Face(digest, Face::Handler)),
+        Ok((digest, Face::Handler))
+    );
     assert_eq!(
         faced(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))

@@ -100,6 +100,29 @@
 //! handler or a timer's firing, publishes on the same channels too, once
 //! its writes apply ([`Channels::announce`]).
 //!
+//! A handler's response to a `GET` that no one signed may let the node keep
+//! it and serve it again to all who ask for the same address (ISR), by two
+//! headers, which go no further than the node:
+//!
+//! ```text
+//! cdn-cache-control: max-age=<seconds>, stale-while-revalidate=<seconds>
+//! oleaph-kept-while: <key>=<value>, <key>
+//! ```
+//!
+//! The first (RFC 9213) says for how long; once `max-age` passed, the page
+//! is still served as another is drawn, for `stale-while-revalidate` more.
+//! The second names keys of the app's space and the values they are to hold,
+//! or none, both in unpadded base64url, at most 128: the node looks at them,
+//! and at which version of the app is installed, each time before it serves
+//! the page, so whoever asks after a change was answered gets a page that
+//! shows it. Either will do alone. What the node keeps is drawn from a
+//! request that carries no header of the visitor's but the host, so nothing
+//! of one visitor shows to another; a response that sets a cookie, varies by
+//! anything but `accept-encoding`, or says `no-store`, `no-cache` or
+//! `private` is not kept. `Cache-Status` (RFC 9211) tells how a page came,
+//! and `If-None-Match` is answered `304`. If a page cannot be drawn again,
+//! the one before is served.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
@@ -237,6 +260,7 @@ mod asked;
 mod fetched;
 mod hosted;
 mod outcall;
+mod pages;
 mod signed;
 mod socket;
 
@@ -259,13 +283,14 @@ use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Call, Deadline, Face, Interpreted};
+use oleaph_storage::{AppName, Call, Deadline, Digest, Face, Interpreted};
 pub use oleaph_web::MOUNTED;
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
 use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
+use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
@@ -280,6 +305,32 @@ pub const MOST_BODY: usize = 1 << 20;
 /// What a server trusts to check the chains of the callers that sign
 /// requests with, unless its [`Apps`] says otherwise.
 static KEYS_ONLY: Trust = Trust::keys_only();
+
+/// Which version of an app a namespace has installed, and what keys hold
+/// there, at one moment: what a page kept is checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// The digest of the app's body.
+    installed: Digest,
+    /// What each key asked for holds.
+    values: Vec<Option<Vec<u8>>>,
+}
+
+impl Standing {
+    /// The version whose body is of `installed`, and keys that hold
+    /// `values`, in the order they were asked for.
+    #[must_use]
+    pub const fn new(installed: Digest, values: Vec<Option<Vec<u8>>>) -> Self {
+        Self { installed, values }
+    }
+
+    /// Whether the version installed is `by`, as
+    /// [`DRAWN_BY`](oleaph_storage::DRAWN_BY) names it, and the keys hold
+    /// `held`.
+    fn is<'held>(&self, by: &[u8], held: impl Iterator<Item = &'held Option<Vec<u8>>>) -> bool {
+        oleaph_storage::drawn_by(self.installed).as_bytes() == by && self.values.iter().eq(held)
+    }
+}
 
 /// The namespaces and the calls of their apps a server reaches.
 pub trait Apps: Send + Sync + 'static {
@@ -326,6 +377,16 @@ pub trait Apps: Send + Sync + 'static {
     fn witness(&self, _namespace: NamespaceId) -> Witness {
         Witness::Node
     }
+
+    /// The digest of the body of `app` that `namespace` has installed now,
+    /// and what each of `keys` holds now, in their order: a page kept is
+    /// checked against them.
+    fn standing(
+        &self,
+        namespace: NamespaceId,
+        app: &AppName,
+        keys: Vec<Vec<u8>>,
+    ) -> impl Future<Output = Result<Standing, Error>> + Send;
 
     /// Runs `call` on `namespace`: whether it ended well, and what it
     /// replied.
@@ -376,12 +437,12 @@ pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
 /// Serves as [`serve`] does, with the apps' `WebSockets` listening and
 /// publishing on `channels`.
 pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: Arc<Channels>) {
+    let pages = Arc::<Pages>::default();
     loop {
         let stream = oleaph_doors::next(&listener).await;
         let apps = Arc::clone(&apps);
-        let channels = Arc::clone(&channels);
-        let service =
-            service_fn(move |request| answer((Arc::clone(&apps), Arc::clone(&channels)), request));
+        let kept = (Arc::clone(&channels), Arc::clone(&pages));
+        let service = service_fn(move |request| answer((Arc::clone(&apps), kept.clone()), request));
         drop(tokio::spawn(async move {
             // A connection that breaks ends; the others go on.
             let _ended = hyper::server::conn::http1::Builder::new()
@@ -394,7 +455,7 @@ pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: 
 
 /// The response to `request`.
 async fn answer<A: Apps>(
-    (apps, channels): (Arc<A>, Arc<Channels>),
+    (apps, (channels, pages)): (Arc<A>, (Arc<Channels>, Arc<Pages>)),
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (mut parts, body) = request.into_parts();
@@ -452,11 +513,21 @@ async fn answer<A: Apps>(
         if let Some(opening) = opening {
             return Ok(opening.open(shared, &channels).await);
         }
+        let address = match signing {
+            Some(_) => None,
+            None => Address::of((namespace, &visit), &parts.method, &parts.headers),
+        };
         let head = (&parts.method, &parts.headers);
         let told = (signing, apps.witness(namespace));
-        let answer = match visit.signed(head, body, told) {
-            Ok(call) => Answer::visited(apps.call(namespace, call).await),
-            Err(unasked) => Answer::unasked(unasked),
+        let own = async {
+            match visit.signed(head, body, told) {
+                Ok(call) => Answer::visited(apps.call(namespace, call).await),
+                Err(unasked) => Answer::unasked(unasked),
+            }
+        };
+        let answer = match address {
+            Some(address) => pages.answer(&shared, (address, &parts.headers), own).await,
+            None => own.await,
         };
         return Ok(answer.into_response());
     }

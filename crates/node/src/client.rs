@@ -494,7 +494,8 @@ impl Apps {
     /// The face of `app`, which its shards tell of.
     async fn ask_face(&self, app: Named) -> Option<Face> {
         let now = Wall::default().now();
-        let face = Direct::new(&self.client).face(app.0, &app.1).await.ok()?;
+        let told = Direct::new(&self.client).face(app.0, &app.1).await;
+        let (_digest, face) = told.ok()?;
         self.told.tell(app, face, now);
         Some(face)
     }
@@ -599,6 +600,19 @@ impl oleaph_http::Apps for Apps {
         } else {
             oleaph_http::Witness::Caller
         }
+    }
+
+    async fn standing(
+        &self,
+        namespace: NamespaceId,
+        app: &AppName,
+        keys: Vec<Vec<u8>>,
+    ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
+        let direct = Direct::new(&self.client);
+        let installed = direct.face(namespace, app);
+        let ((digest, _face), values) =
+            futures_util::try_join!(installed, direct.get_all(namespace, &keys))?;
+        Ok(oleaph_http::Standing::new(digest, values))
     }
 
     async fn call(
