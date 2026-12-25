@@ -315,7 +315,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{COPIES, HEAD, Keyring, Malformed, new_key};
-    use crate::{RecoveryKey, Unopened};
+    use crate::{OVERHEAD, RecoveryKey, Unopened};
 
     #[test]
     fn copies_are_left_once() {
@@ -342,6 +342,14 @@ mod tests {
     fn ring(secrets: &[&str]) -> Keyring {
         let lines: Vec<String> = secrets.iter().map(|digits| digits.repeat(32)).collect();
         lines.join("\n").parse().unwrap()
+    }
+
+    #[test]
+    fn a_sealed_file_is_as_much_longer_as_said() {
+        for len in [0, 1, 1000] {
+            let sealed = ring(&["01"]).seal("here", &vec![0; len]).unwrap();
+            assert_eq!(sealed.len(), len + OVERHEAD);
+        }
     }
 
     #[test]
