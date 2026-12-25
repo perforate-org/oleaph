@@ -1,11 +1,21 @@
-//! BLAKE3 in a key derived from a context, quick for a few bytes.
+//! BLAKE3 in a key derived from a context, quick for inputs of up to some
+//! kilobytes, in parts.
 //!
-//! A tree hashes mostly inputs of one or two of BLAKE3's 64-byte blocks. Its
-//! hasher is made for long ones: it holds a stack of hashes that takes
-//! longer to set up than such an input takes to hash. So these are hashed
-//! with what the hasher itself calls for each block, which the `blake3`
-//! crate shows but does not promise to keep; the tests hold it to what the
-//! hasher gives.
+//! BLAKE3's hasher is made for long inputs handed to it in long pieces, and
+//! two kinds of input here are not that:
+//!
+//! - One or two of BLAKE3's 64-byte blocks, as nearly all a tree hashes is.
+//!   The hasher holds a stack of hashes that takes longer to set up than
+//!   such an input takes to hash. So these are hashed with what the hasher
+//!   itself calls for each block, which the `blake3` crate shows but does not
+//!   promise to keep; the tests hold it to what the hasher gives.
+//! - Some kilobytes after a few bytes, such as a key or a command after its
+//!   length. The hasher computes as many of an input's 1 KiB chunks at a
+//!   time as the processor's registers are wide, but only of those that one
+//!   piece holds from their start, in a row as long as the input before
+//!   it. After the few bytes no chunk starts where the piece does, and the
+//!   first few go block by block. So the parts are put together first,
+//!   which takes less than it saves.
 
 use std::num::NonZero;
 
@@ -31,8 +41,23 @@ const WHOLE: u8 = DERIVED + START + END + ROOT;
 const FIRST: u8 = DERIVED + START;
 const LAST: u8 = DERIVED + END + ROOT;
 
-/// The key derived from a context, to hash in.
-pub(super) struct Derived {
+/// The most bytes [`joined`] puts together: the chunks of a longer
+/// input are soon hashed in long rows anyway.
+const JOINED: usize = 1 << 16;
+
+/// The key derived from a context, to hash in with BLAKE3.
+///
+/// What it gives is what BLAKE3's `derive_key` gives for the context and the
+/// parts one after another.
+///
+/// ```
+/// use oleaph_crypto::Derived;
+///
+/// let key = Derived::from_context("example 2026-12 greetings");
+/// assert_eq!(key.hash([b"hello, ", b"world"]), key.hash([b"hello, world"]));
+/// ```
+#[derive(Debug)]
+pub struct Derived {
     context: ContextKey,
     /// `context` in the words BLAKE3 computes in.
     key: [u32; 8],
@@ -41,7 +66,8 @@ pub(super) struct Derived {
 
 impl Derived {
     /// The key derived from `context`.
-    pub(super) fn from(context: &str) -> Self {
+    #[must_use]
+    pub fn from_context(context: &str) -> Self {
         let context = hash_derive_key_context(context);
         Self {
             context,
@@ -51,24 +77,30 @@ impl Derived {
     }
 
     /// A hasher in the key, to be given its input part by part.
-    pub(super) fn hasher(&self) -> blake3::Hasher {
+    pub(crate) fn hasher(&self) -> blake3::Hasher {
         blake3::Hasher::new_from_context_key(&self.context)
     }
 
     /// The hash of `parts` one after another.
-    pub(super) fn hash<const N: usize>(&self, parts: [&[u8]; N]) -> [u8; 32] {
-        self.short(parts).unwrap_or_else(|| {
-            let mut hasher = self.hasher();
+    #[must_use]
+    pub fn hash<const N: usize>(&self, parts: [&[u8]; N]) -> [u8; 32] {
+        if let Some(hash) = self.short(parts) {
+            return hash;
+        }
+        let mut hasher = self.hasher();
+        if let Some(whole) = joined(parts) {
+            let _hasher = hasher.update(&whole);
+        } else {
             for part in parts {
                 let _hasher = hasher.update(part);
             }
-            *hasher.finalize().as_bytes()
-        })
+        }
+        *hasher.finalize().as_bytes()
     }
 
     /// The chaining value of an input's chunk `number`, which holds `block`
     /// alone.
-    pub(super) fn chunk(&self, number: u64, block: &[u8; BLOCK]) -> [u8; 32] {
+    pub(crate) fn chunk(&self, number: u64, block: &[u8; BLOCK]) -> [u8; 32] {
         let mut hash = [0; 32];
         self.platform.hash_many(
             &[block],
@@ -120,12 +152,25 @@ impl Derived {
     }
 }
 
+/// `parts` as one piece, or `None` if they are longer than [`JOINED`].
+fn joined<const N: usize>(parts: [&[u8]; N]) -> Option<Vec<u8>> {
+    let mut whole = Vec::new();
+    for part in parts {
+        let len = whole.len().checked_add(part.len())?;
+        if len > JOINED {
+            return None;
+        }
+        whole.extend_from_slice(part);
+    }
+    Some(whole)
+}
+
 #[cfg(test)]
 mod tests {
     use blake3::hazmat::HasherExt as _;
     use blake3::platform::Platform;
 
-    use super::Derived;
+    use super::{Derived, JOINED, joined};
 
     const CONTEXT: &str = "oleaph-crypto 2026-12 merkle block tests";
 
@@ -133,9 +178,9 @@ mod tests {
     fn keys() -> [Derived; 2] {
         let plain = Derived {
             platform: Platform::Portable,
-            ..Derived::from(CONTEXT)
+            ..Derived::from_context(CONTEXT)
         };
-        [Derived::from(CONTEXT), plain]
+        [Derived::from_context(CONTEXT), plain]
     }
 
     /// The first `len` bytes of an input no two blocks of which are alike.
@@ -159,7 +204,7 @@ mod tests {
     #[test]
     fn an_input_in_parts_has_the_hash_of_the_whole() {
         let [key, _] = keys();
-        for len in [50, 64, 100, 128, 200] {
+        for len in [50, 64, 100, 128, 200, 1024, 1500, 5000, 65535] {
             let input = input(len);
             let whole = blake3::derive_key(CONTEXT, &input);
             for cut in [0, 7, 40, input.len()] {
@@ -174,6 +219,18 @@ mod tests {
         let [key, _] = keys();
         assert!(key.short([&[1; 100], &[2; 28]]).is_some(), "two blocks");
         assert_eq!(key.short([&[1; 100], &[2; 29]]), None, "a byte more");
+    }
+
+    #[test]
+    fn parts_are_put_together_unless_they_are_long() {
+        assert_eq!(joined([&[1, 2], &[], &[3]]), Some(vec![1, 2, 3]));
+        let most = vec![7; JOINED];
+        assert_eq!(joined([&most]).as_ref(), Some(&most));
+        assert_eq!(joined([&most, &[1]]), None);
+        let [key, _] = keys();
+        let long = [most.as_slice(), &[1]].concat();
+        let whole = blake3::derive_key(CONTEXT, &long);
+        assert_eq!(key.hash([&most, &[1]]), whole, "too long to put together");
     }
 
     #[test]

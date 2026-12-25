@@ -55,8 +55,9 @@ pub enum Error {
     #[error(transparent)]
     Charter(#[from] oleaph_charter::Error),
     /// A charter given to a client leads it nowhere: its shard keeps
-    /// neither the global registry nor a namespace.
-    #[error("{}: a client needs a charter with a `namespace` or a `registry` line", .0.display())]
+    /// neither the global registry, nor the directory of the namespaces that
+    /// share shards, nor a namespace.
+    #[error("{}: a client needs a charter with a `namespace`, `registry`, `steward` or `shared` line", .0.display())]
     Aimless(PathBuf),
     /// Only a region meta tells of the BFT namespace: nothing vouches for
     /// who keeps it.

@@ -1972,4 +1972,5 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
 }
 
 mod parcels;
+mod resting;
 mod standing;
