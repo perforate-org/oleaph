@@ -92,9 +92,10 @@ pub enum Message {
     /// Asks for the blocks of this round the receiver holds, whoever
     /// made them: a burst at most.
     All(Round),
-    /// How far the sender holds each author's blocks: up to which round.
-    /// The receiver sends what it holds beyond ([`Reach::told`]).
-    Holds(BTreeMap<NodeId, Round>),
+    /// The first round the sender keeps blocks of, and how far it holds
+    /// each author's: up to which round, of each it holds any of. The
+    /// receiver sends what it holds beyond ([`Reach::told`]).
+    Holds(Round, BTreeMap<NodeId, Round>),
     /// The commands a block names and does not carry.
     Parcel(Parcel),
     /// Asks for the parcel of this name.
@@ -137,7 +138,7 @@ impl Message {
     /// it has a connection to again, to be sent what it missed.
     #[must_use]
     pub fn holds(core: &Core) -> Self {
-        Self::Holds(core.holds())
+        Self::Holds(core.first_kept(), core.holds())
     }
 
     /// The messages that ask for the blocks of `names`, a burst each.
@@ -162,10 +163,10 @@ impl Message {
     /// Writes it to `out`: a tag, then for blocks their count, `u32`,
     /// and each ([`Block::encode`]), for names their count and each, and
     /// for a member's round the member and the round, a `u64` each, for
-    /// a round the round, and for how far blocks are held the count of
-    /// authors and each with its round, for a parcel the count of its
-    /// bytes and the bytes, and for a parcel's name its length, `u32`,
-    /// and its hash; for a state the certificate and the outline, for a
+    /// a round the round, and for how far blocks are held the first round
+    /// kept, then the count of authors and each with its round, for a
+    /// parcel the count of its bytes and the bytes, and for a parcel's name
+    /// its length, `u32`, and its hash; for a state the certificate and the outline, for a
     /// part of one its height and whether the manifest, which chunk or
     /// the way to which subtree, and for a manifest or a chunk the height,
     /// then the manifest, or the index and the bytes with their count; for
@@ -199,8 +200,9 @@ impl Message {
                 out.write_all(&[ALL_TAG])?;
                 out.write_all(&round.get().to_le_bytes())
             }
-            Self::Holds(held) => {
+            Self::Holds(first, held) => {
                 out.write_all(&[HOLDS_TAG])?;
+                out.write_all(&first.get().to_le_bytes())?;
                 put_count(out, held.len())?;
                 held.iter().try_for_each(|(author, round)| {
                     put_node(out, *author)?;
@@ -302,7 +304,7 @@ impl Message {
                 Self::Want(names)
             }
             ROUND_TAG => Self::Round(read_node(&mut reader)?, Round::new(reader.read()?)),
-            HOLDS_TAG => Self::Holds(held(&mut reader)?),
+            HOLDS_TAG => Self::Holds(Round::new(reader.read()?), held(&mut reader)?),
             ALL_TAG => Self::All(Round::new(reader.read()?)),
             PARCEL_TAG => Self::Parcel(Parcel::unpack(reader.bytes()?.to_vec())?),
             NEED_TAG => Self::Need(Carried::new(reader.read()?, Digest::new(reader.read()?))),
@@ -456,7 +458,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
     let names: Vec<BlockId> = match asked {
         Message::Need(named) => return core.parcel(*named).cloned().map(Reply::Parcel),
         Message::Blocks(_)
-        | Message::Holds(_)
+        | Message::Holds(..)
         | Message::Parcel(_)
         | Message::State(..)
         | Message::Part(..)
@@ -642,14 +644,15 @@ impl Reach {
     /// it missed, to one that says how far it holds blocks
     /// ([`Reach::told`]), and else the blocks asked for ([`answer`]).
     pub fn answers(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Reply> {
-        if let Message::Holds(held) = asked {
-            return self.told(core, peer, held);
+        if let Message::Holds(first, held) = asked {
+            return self.told(core, peer, (*first, held));
         }
         answer(core, asked)
     }
 
-    /// Notes that `peer` says it holds each author's blocks as far as
-    /// `held` has it, and returns what `core`'s member sends it: the
+    /// Notes that `peer` says it keeps the blocks of the round `first` and
+    /// those after, and holds each author's as far as `held` has it, and
+    /// returns what `core`'s member sends it: the
     /// blocks beyond that the member held when `peer` last said so, the
     /// earliest first, a burst at most: its own share of them, a burst
     /// after a burst for each member before it, unless `peer` lacks no
@@ -662,8 +665,20 @@ impl Reach {
     /// last said, unless it was sent a burst then: they come in their
     /// order, and the rest is on its way. One that `peer` lacks for
     /// longer is lost, whoever made it.
-    pub fn told(&mut self, core: &Core, peer: NodeId, held: &Held) -> Option<Reply> {
-        let from = |author: NodeId| held.get(&author).copied().unwrap_or(Round::FIRST);
+    ///
+    /// Of the rounds before `first` it is sent none: it takes no block of
+    /// them in, so that it would be sent the same ones each time it says how
+    /// far it holds blocks, and never those it waits for. A member that
+    /// stopped long ago leaves such blocks: one that did not start again
+    /// since may hold them yet, and one that did holds none.
+    pub fn told(
+        &mut self,
+        core: &Core,
+        peer: NodeId,
+        (first, held): (Round, &Held),
+    ) -> Option<Reply> {
+        let under = first.before().unwrap_or(Round::FIRST);
+        let from = |author: NodeId| held.get(&author).copied().unwrap_or(under).max(under);
         let mine = core.holds();
         let lowest = mine.keys().copied().map(from).min()?;
         let says = Said {
@@ -677,7 +692,11 @@ impl Reach {
         let coming = |author: NodeId| !answered && advanced(&before.theirs, held, author);
         // What it says stands for what its blocks showed: after a
         // loss of power it holds less than it sent.
-        let _before = self.peers.insert(peer, held.clone());
+        let mut known = held.clone();
+        for author in core.members() {
+            raise(&mut known, author, under);
+        }
+        let _before = self.peers.insert(peer, known);
         let lacking: Vec<(BlockId, &Vertex)> = core
             .since(lowest)
             .filter(|(_, block)| block.header().round().gt(&from(block.header().author())))

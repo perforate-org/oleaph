@@ -218,6 +218,16 @@ fn edges_are_what_a_program_makes_of_them() {
             let remove = Statement::remove_edges([a, b], &knows);
             assert_eq!(count(&cluster, &remove).await, removed);
         }
+        let again = Statement::add_edge([a, b], &knows, &record([]));
+        for _ in 0..2 {
+            assert_eq!(count(&cluster, &again).await, 1);
+        }
+        let beside = rows(&cluster, &Statement::neighbors(&[b], &any))
+            .await
+            .len();
+        let thinned = count(&cluster, &Statement::thin(b)).await;
+        assert_eq!(usize::try_from(thinned).unwrap(), beside, "all it has");
+        assert_eq!(count(&cluster, &Statement::thin(b)).await, 0);
         assert_eq!(count(&cluster, &Statement::remove_node(c)).await, 1);
         let late = Statement::add_edge([a, c], &knows, &record([]));
         assert_eq!(count(&cluster, &late).await, 0);
@@ -289,5 +299,21 @@ fn statements_are_one_transaction_that_keeps_to_the_indexes() {
         let given = BTreeMap::from([("ann".to_owned(), id(ann))]);
         let left = queries.gql(HERE, ordered, &given).await.unwrap();
         assert_eq!(left.rows(), [vec![text("Bob")], vec![text("Ann")]]);
+    });
+}
+
+#[test]
+fn a_change_in_sql_is_counted_for_who_asks() {
+    SimRuntime::with_seed(90).block_on(async {
+        let cluster = cluster(90).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        let table = Text::sql("CREATE TABLE t (k INT)");
+        let _made = queries.ask(HERE, table, &none).await.unwrap();
+        let insert = "INSERT INTO t VALUES (1), (2)";
+        for (text, count) in [(Text::sql(insert), 0), (Text::counted(insert), 2)] {
+            let answer = queries.ask(HERE, text, &none).await.unwrap();
+            assert_eq!(answer.count(), count);
+        }
     });
 }

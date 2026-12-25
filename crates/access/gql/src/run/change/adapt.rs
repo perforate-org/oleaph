@@ -10,7 +10,7 @@ use super::kept;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::table::preset::{Mint, Sequence};
-use crate::catalog::table::{Rows, Table};
+use crate::catalog::table::{Column, Rows, Table};
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
@@ -147,7 +147,7 @@ async fn mint<G: Graph>(
     owners: &BTreeSet<Owner>,
 ) -> Result<Mints, Broken<G::Error>> {
     let mut mints = Mints::default();
-    let columns = catalog.table(rows).into_iter().flat_map(Table::columns);
+    let columns = new(catalog, rows);
     let columns = columns.filter_map(|column| Some((column, column.mint(rows)?)));
     for (column, mint) in columns {
         let property = column.property();
@@ -180,12 +180,20 @@ async fn mint<G: Graph>(
     Ok(mints)
 }
 
-/// The defaults of the table of `rows`, as `catalog` has it, but for what
-/// is made for each row.
+/// The columns of the table of `rows` that are new, as `catalog` has it: a row
+/// that has nothing in one of the others was to have nothing.
+fn new(catalog: &Catalog, rows: Rows) -> impl Iterator<Item = &Column> {
+    catalog.table(rows).into_iter().flat_map(|table| {
+        let columns = table.columns().iter();
+        columns.filter(|column| table.is_new(column.property()))
+    })
+}
+
+/// The defaults of the new columns of the table of `rows`, as `catalog` has
+/// it, but for what is made for each row.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
-    let table = catalog.table(rows);
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
-    for column in table.into_iter().flat_map(Table::columns) {
+    for column in new(catalog, rows) {
         let Some(preset) = column.preset() else {
             continue;
         };

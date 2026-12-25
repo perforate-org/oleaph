@@ -21,7 +21,6 @@ use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{Ends, GlobalVertexId, Step, Vgp};
-use crate::removal::MOST_EDGES;
 use crate::value::AnyProperty;
 
 const NEIGHBORS: u8 = 1;
@@ -74,13 +73,6 @@ impl GraphRead {
         }
     }
 
-    /// What there is to know of `vertex` before it is removed: the edges that
-    /// go with it, and one more than may.
-    #[must_use]
-    pub const fn removing(vertex: GlobalVertexId) -> Self {
-        Self::Incident(vertex, MOST_EDGES.saturating_add(1))
-    }
-
     /// The read of how many edges it finds, if it finds all of a kind that a
     /// vertex has.
     #[must_use]
@@ -107,6 +99,16 @@ impl GraphRead {
             }
             Self::Room(vgp) => *vgp,
         }
+    }
+
+    /// Whether it and `next` read the neighbors of vertices of one partition
+    /// along one step, which are found faster together.
+    pub(crate) fn goes_with(&self, next: &Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Neighbors(one), Self::Neighbors(other))
+                if one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
+        )
     }
 
     /// The bytes it travels as, which name it among others.
@@ -463,6 +465,24 @@ mod tests {
         }
         for other in [GraphRead::Degree(of), GraphRead::Labels(vertex(1, 2))] {
             assert_eq!(other.degree(), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn neighbors_of_one_partition_along_one_step_go_together() {
+        let along = |vertex, label, direction| {
+            GraphRead::Neighbors(Neighbors::new(vertex, EdgeLabel::new(label), direction))
+        };
+        let one = along(vertex(1, 2), 3, Direction::Outgoing);
+        assert!(one.goes_with(&along(vertex(1, 9), 3, Direction::Outgoing)));
+        for other in [
+            along(vertex(2, 2), 3, Direction::Outgoing),
+            along(vertex(1, 2), 4, Direction::Outgoing),
+            along(vertex(1, 2), 3, Direction::Incoming),
+            GraphRead::Labels(vertex(1, 2)),
+        ] {
+            assert!(!one.goes_with(&other), "{other:?}");
+            assert!(!other.goes_with(&one), "{other:?}");
         }
     }
 

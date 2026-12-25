@@ -217,6 +217,10 @@ fn a_call_changes_the_graph_at_its_version() {
     let as_of = |moment| reading.graph_as_of(Deadline::from_millis(moment), &leaving(a));
     assert_eq!(as_of(1), Ok(Ok(found(Vec::new()))), "before the call");
     assert_eq!(as_of(2), Ok(Ok(found(vec![b]))), "with it");
+    let reads = [leaving(a), leaving(b)];
+    let each = reading.graph_each_as_of(Deadline::from_millis(2), &reads);
+    let both = vec![Ok(found(vec![b])), Ok(found(Vec::new()))];
+    assert_eq!(each, Ok(both), "each in its place");
 }
 
 #[test]
@@ -597,6 +601,13 @@ fn a_look_sees_the_graph_as_of_its_version() {
     let read = |at, vertex| reading.look(Version::new(at)).read(&leaving(vertex));
     assert_eq!(read(2, a), Ok(Ok(found(Vec::new()))));
     assert_eq!(read(3, a), Ok(Ok(found(vec![b]))));
+    let each = [leaving(a), leaving(b)];
+    let read_each = |at| reading.look(Version::new(at)).read_each(&each);
+    let nothing = || Ok(found(Vec::new()));
+    assert_eq!(read_each(2), Ok(vec![nothing(), nothing()]));
+    assert_eq!(read_each(3), Ok(vec![Ok(found(vec![b])), nothing()]));
+    let sketched = reading.sketch().read_each(&each);
+    assert_eq!(sketched, Ok(vec![Ok(found(vec![b])), nothing()]));
     let mut look = reading.look(Version::new(3));
     let change = Change::AddEdge(Ends::new(a, FOLLOWS, b));
     assert_eq!(look.make(change), Err(Abort::Ungranted));
@@ -621,6 +632,10 @@ fn a_look_sees_the_graph_as_of_its_version() {
     let split = Split::new(at, ShardId::new(2), restored.shard().epoch());
     let halves = restored.split(&split, Memory::default());
     let (_halves, _right) = halves.sure().unwrap();
+    let each = Reading::from(&restored)
+        .look(Version::new(3))
+        .read_each(&each);
+    assert_eq!(each, Err(Abort::Ungraphed), "one of them given away");
     let away = Reading::from(&restored)
         .look(Version::new(3))
         .read(&leaving(a));

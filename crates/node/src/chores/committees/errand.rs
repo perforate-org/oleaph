@@ -4,7 +4,9 @@
 //! The directory opens and erases a namespace by an errand of its shard,
 //! which the shard runs on a proof that the directory asks it, and the
 //! directory frees the name of an erased one on a proof that the shard
-//! erased it. Anyone may bring either: a client that opens a namespace does
+//! erased it. It moves one by an errand to each of two shards: the one that
+//! is to hold it takes what the other gave on proofs too, a chunk at a time.
+//! Anyone may bring any of these: a client that opens a namespace does
 //! not wait for this. The members of each committee bring what no one did,
 //! from the other's proofs ([`carry`]).
 //!
@@ -12,16 +14,17 @@
 //! what a second one brings only costs the shard a refusal. A member that
 //! does not when it should leaves it to the next.
 
+use std::fmt;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::{Errand, Grounds};
+use oleaph_bft::{Awaited, Entries, Errand, Grounds, Residence, Tenant};
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_meta::tenants::{Ask, Tenants, Unlistable};
 use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Deadline, End, Span};
+use oleaph_storage::{Deadline, End, Span, Window};
 
 use super::endorse::prove;
 use crate::charter::Committees;
@@ -32,8 +35,8 @@ use crate::client;
 /// turn is.
 pub const EVERY: Duration = Duration::from_secs(10);
 
-/// The most steps of errands, or names to free, that a member brings in one
-/// round: the node's other chores wait for it.
+/// The most steps of errands, chunks of a namespace, or proofs for the
+/// directory that a member brings in one round: the node's other chores wait for it.
 const MOST: usize = 64;
 
 /// Why a member did not bring what it should.
@@ -47,9 +50,9 @@ pub enum Unbrought {
     /// terms believe no committee of it.
     #[error("no member of {0} proves what it holds")]
     Unproved(ShardId),
-    /// The count of the errands a shard ran does not read.
-    #[error("the count of errands does not read: {0}")]
-    Uncounted(String),
+    /// What the shard keeps of its errands and namespaces does not read.
+    #[error("what the shard keeps of its namespaces does not read: {0}")]
+    Unread(String),
     /// What the directory holds does not read.
     #[error(transparent)]
     Unlistable(#[from] Unlistable),
@@ -73,8 +76,9 @@ pub enum Unbrought {
 /// bring the shard what others prove for it, if it is this member's turn:
 /// how many it brought.
 ///
-/// The next errands of a shard many namespaces share, from their directory;
-/// to a directory, what shows that a namespace is erased, from its shard.
+/// The next errands of a shard many namespaces share, from their directory,
+/// and what is on its way there, from the shards that gave it; to a
+/// directory, what it waits for of its namespaces, from their shards.
 /// To any other shard, nothing.
 ///
 /// # Errors
@@ -97,10 +101,18 @@ pub async fn carry(
         replica,
     };
     match keeps {
-        Keeps::Shared(rules) => bringing.errands(rules.directory()).await,
-        Keeps::Directory(_) => bringing.burials().await,
+        Keeps::Shared(rules) => {
+            let ran = bringing.errands(rules.directory()).await?;
+            Ok(ran.saturating_add(bringing.landings().await?))
+        }
+        Keeps::Directory(_) => bringing.learnt().await,
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
+}
+
+/// Why what a shard keeps does not read, as `undone` says.
+fn unread(undone: impl fmt::Debug) -> Unbrought {
+    Unbrought::Unread(format!("{undone:?}"))
 }
 
 /// Whether it is the turn of `node` among `members`, which take turns of
@@ -130,7 +142,7 @@ impl Bringing<'_> {
         let here = self.replica.shard().id();
         for brought in 0..MOST {
             let ran = self.replica.read(|state| Errand::ran(state.kv())).await?;
-            let place = ran.map_err(|undone| Unbrought::Uncounted(format!("{undone:?}")))?;
+            let place = ran.map_err(unread)?;
             let Some(grounds) = self.grounds(directory, &Errand::key(here, place)).await? else {
                 return Ok(brought);
             };
@@ -139,18 +151,57 @@ impl Bringing<'_> {
         Ok(MOST)
     }
 
-    /// Brings the directory the proofs that the namespaces it erases are
-    /// gone. One whose shard did not erase it yet is left for later.
-    async fn burials(&self) -> Result<usize, Unbrought> {
+    /// Brings the shard the namespaces on their way to it, as far as the
+    /// shards that gave them prove what they held. One that is not given yet
+    /// is left for later.
+    async fn landings(&self) -> Result<usize, Unbrought> {
+        let read = self.replica.read(|state| Awaited::all(state.kv())).await?;
+        let mut waiting = read.map_err(unread)?.into_iter();
+        let mut next = waiting.next();
+        let mut brought: usize = 0;
+        for _ in 0..MOST {
+            let Some(tenant) = next else {
+                break;
+            };
+            match self.land(tenant).await? {
+                Some(()) => brought = brought.saturating_add(1),
+                None => next = waiting.next(),
+            }
+        }
+        Ok(brought)
+    }
+
+    /// Brings the shard the next chunk of `tenant`, if it takes one.
+    async fn land(&self, tenant: Tenant) -> Result<Option<()>, Unbrought> {
         let read = self
             .replica
-            .read(|state| Tenants::erasing(state.kv(), MOST));
+            .read(move |state| Residence::of(state.kv(), tenant));
+        let Some(Residence::Awaited(awaited)) = read.await?.map_err(unread)? else {
+            return Ok(None);
+        };
+        let giver = awaited.by().other();
+        let Some(window) = awaited.chunk(tenant) else {
+            return Ok(None);
+        };
+        let (grounds, _entries) = self.proven(giver, window).await?;
+        Ok(self.bring(tenant.landing(), &grounds).await.ok())
+    }
+
+    /// Brings the directory the proofs of what it waits for of its
+    /// namespaces. What did not come to pass yet is left for later.
+    async fn learnt(&self) -> Result<usize, Unbrought> {
+        let read = self
+            .replica
+            .read(|state| Tenants::pending(state.kv(), MOST));
         let mut brought: usize = 0;
         for (tenant, listed) in read.await?? {
-            let Ok(Some(grounds)) = self.grounds(listed.shard(), Errand::COUNT).await else {
+            let Some((shard, key)) = listed.awaits(tenant) else {
                 continue;
             };
-            let ask = Ask::Bury(tenant).to_bytes()?;
+            let Ok(Some(grounds)) = self.grounds(shard, &key).await else {
+                continue;
+            };
+            let ask = Ask::Learn(tenant).to_bytes()?;
             if self.bring(ask, &grounds).await.is_ok() {
                 brought = brought.saturating_add(1);
             }
@@ -162,14 +213,21 @@ impl Bringing<'_> {
     /// proved to hold none.
     async fn grounds(&self, shard: ShardId, key: &[u8]) -> Result<Option<Grounds>, Unbrought> {
         let alone = Span::new(key, End::Before([key, &[0]].concat()));
+        let alone = alone.ok_or(Unbrought::Unproved(shard))?;
+        let (grounds, entries) = self.proven(shard, alone.into()).await?;
+        Ok((!entries.is_empty()).then_some(grounds))
+    }
+
+    /// What proves what `shard` holds of `window`, and that.
+    async fn proven(
+        &self,
+        shard: ShardId,
+        window: Window,
+    ) -> Result<(Grounds, Entries), Unbrought> {
         let from = (self.replica, shard);
-        let proven = prove(self.committees, &self.client, from, alone.as_slice()).await;
-        let (proofs, entries) = proven.ok_or(Unbrought::Unproved(shard))?;
-        if entries.is_empty() {
-            return Ok(None);
-        }
-        let grounds = proofs.into_grounds().ok_or(Unbrought::Unproved(shard))?;
-        Ok(Some(grounds))
+        let proven = prove(self.committees, &self.client, from, &[window]).await;
+        let proven = proven.and_then(|(proofs, entries)| Some((proofs.into_grounds()?, entries)));
+        proven.ok_or(Unbrought::Unproved(shard))
     }
 
     /// Has the shard take `command` on `grounds`.

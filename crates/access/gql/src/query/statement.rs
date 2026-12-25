@@ -255,6 +255,17 @@ impl Statement {
         Parameters::default().with("n", node).of(text.to_owned())
     }
 
+    /// Removes some of the edges of `node`, as many as fit a transaction, or
+    /// all that it has: `removed`, how many that was. A node that has too many
+    /// to go with it goes once this left it few enough.
+    #[must_use]
+    pub fn thin(node: GlobalVertexId) -> Self {
+        let text = "MATCH (n)-[e]-() WHERE ELEMENT_ID(n) = $n \
+                    RETURN DISTINCT e LIMIT 8192 NEXT \
+                    DELETE e RETURN COUNT(*) AS removed";
+        Parameters::default().with("n", node).of(text.to_owned())
+    }
+
     /// Adds an edge of `label` with `properties`, also where there is one
     /// already: `added`, how many edges that was. It is none when one of the
     /// nodes is not there.
@@ -417,6 +428,7 @@ mod tests {
             (Statement::add_edge([vertex, vertex], &person, &none), true),
             (Statement::remove_edges([vertex, vertex], &person), false),
             (Statement::remove_node(vertex), false),
+            (Statement::thin(vertex), false),
         ] {
             let answered = |given: Answer| {
                 let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));

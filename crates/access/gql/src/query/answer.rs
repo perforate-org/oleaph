@@ -220,7 +220,7 @@ mod tests {
     use leaph_gql::Value;
     use oleaph_codec::Reader;
 
-    use super::Answer;
+    use super::{Answer, Unplaced};
     use crate::plan::column::ResultColumn;
 
     #[test]
@@ -244,5 +244,14 @@ mod tests {
         let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
         let read = Answer::decode(&mut Reader::new(&bytes)).unwrap();
         assert_eq!((read.count(), read.rows().len()), (2, 0));
+    }
+
+    #[test]
+    fn an_answer_without_ids_waits_for_none() {
+        let rows = vec![vec![Value::Uint64(1), Value::Null]];
+        let columns = ["a", "b"].map(|name| ResultColumn::new(name.to_owned()));
+        let shown = Unplaced(Answer::new(columns.into(), rows));
+        assert!(!shown.is_awaiting());
+        assert!(!Unplaced::counting(2).is_awaiting());
     }
 }

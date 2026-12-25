@@ -30,16 +30,10 @@ impl<M: Keys> Graph for Part<'_, M> {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Self::Error> {
-        let mut finds = Vec::with_capacity(asks.len());
         for ask in asks {
-            let read = ask.read();
-            self.apart(read.vgp())?;
-            finds.push(match self.vertex(&read)? {
-                Ok(found) => Ok(A::found(found).ok_or(Unread::Unlike)?),
-                Err(refusal) => Err(refusal),
-            });
+            self.apart(ask.read().vgp())?;
         }
-        Ok(finds)
+        Ok(self.answers(asks)?)
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
