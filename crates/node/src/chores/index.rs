@@ -13,11 +13,20 @@
 //! Each round leaves a part in the index. Merging them takes long on a large
 //! index, so it goes on beside the rounds ([`Indexes::tidy`]), and searches
 //! wait for neither.
+//!
+//! What the indexes hold is saved every [`SAVE_EVERY`] and as the node stops,
+//! each in the directory `<dir>/index/<namespace>/<shard>`. A node that
+//! starts again opens them, and the first round makes up for what changed
+//! since. A shard this node no longer holds, or that is no longer
+//! searchable, loses its directory too.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oleaph_client::Hit;
 use oleaph_consensus::Replicated as _;
@@ -26,14 +35,21 @@ use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{AnyMedium, Keys, Searchable, Version};
+use tokio::task::{JoinHandle, spawn_blocking};
 
 /// How often this node brings its indexes up to its replicas.
 pub const EVERY: Duration = Duration::from_millis(500);
+
+/// How often this node saves its indexes: what a node that crashed has to
+/// index again.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
 
 /// The indexes of the searchable shards this node holds, by shard.
 #[derive(Debug, Clone)]
 pub struct Indexes {
     encoder: Encoder,
+    /// Where each index is saved, by namespace and shard.
+    dir: PathBuf,
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
 }
 
@@ -50,23 +66,26 @@ struct Held {
 type Taken = (Version, Vec<(Vec<u8>, Option<Vec<u8>>)>, Followed);
 
 impl Indexes {
-    /// No index yet; each embeds with `encoder`.
+    /// No index yet; each embeds with `encoder` and is saved under `dir`.
     #[must_use]
-    pub fn new(encoder: Encoder) -> Self {
+    pub fn new(encoder: Encoder, dir: PathBuf) -> Self {
         Self {
             encoder,
+            dir,
             held: Arc::default(),
         }
     }
 
     /// Brings the index of each searchable shard of `replicas` (those a
     /// store holds) up to its replica, and drops those of shards that are
-    /// not. Embedding is slow: run it off the node's event loop.
+    /// not, or that it no longer holds. Embedding is slow: run it off the node's event loop.
     ///
     /// How many shards it indexes.
     #[must_use]
     pub fn keep_up(&self, replicas: Vec<Arc<Replica>>) -> usize {
         let mut indexed = 0_usize;
+        let here: BTreeSet<ShardId> = replicas.iter().map(|replica| replica.shard_id()).collect();
+        self.drop_others(&here);
         let replicas = replicas
             .into_iter()
             // One that holds no state yet is not searchable, so its index
@@ -90,16 +109,42 @@ impl Indexes {
     /// Merges the parts that rounds left in the indexes. Slow on a large
     /// index: run it off the node's event loop, beside the rounds.
     ///
-    /// How many indexes are tidy; one that failed to merge is tried again
-    /// the next time, and answers searches as before.
-    #[must_use]
-    pub fn tidy(&self) -> usize {
+    /// One that failed to merge is tried again the next time, and answers
+    /// searches as before; a damaged one is dropped, to be made again.
+    pub fn tidy(&self) {
+        self.each(Index::tidy);
+    }
+
+    /// Saves the indexes. Off the node's event loop too. One that could not
+    /// be is as it was last saved, and is tried again the next time.
+    pub fn save(&self) {
+        self.each(Index::save);
+    }
+
+    /// Does `work` on each index, and drops those it finds damaged.
+    fn each(&self, work: impl Fn(&Index) -> Result<(), IndexError>) {
         let indexes: Vec<Arc<Index>> = self
             .lock()
             .values()
             .map(|held| Arc::clone(&held.index))
             .collect();
-        indexes.iter().filter(|index| index.tidy().is_ok()).count()
+        for index in indexes {
+            let _to_try_again = self.mended(&index, work(&index));
+        }
+    }
+
+    /// `worked`, what became of work on `index`. An index
+    /// found damaged is dropped: the next round begins it anew.
+    fn mended<T>(&self, index: &Arc<Index>, worked: Result<T, IndexError>) -> Result<T, Unkept> {
+        worked.map_err(|error| {
+            if error.is_damage() {
+                self.lock()
+                    .retain(|_, held| !Arc::ptr_eq(&held.index, index));
+                // What is left is damaged too, and opens as such.
+                drop(index.remove());
+            }
+            Unkept
+        })
     }
 
     /// The `k` passages of the namespace `namespace` that best match
@@ -147,40 +192,150 @@ impl Indexes {
             let documents = changes
                 .into_iter()
                 .filter_map(|(key, value)| Some((key, value?)));
-            return index.settle(version, documents).map_err(|_| Unkept);
+            return self.mended(&index, index.settle(version, documents));
         }
         // Changes with no index to take them: start over from everything.
         let index = self.of(shard).ok_or(Unkept)?;
-        let _applied = index.apply(version, changes).map_err(|_| Unkept)?;
-        Ok(())
+        self.mended(&index, index.apply(version, changes)).map(drop)
     }
 
-    /// The index to settle on every key of `shard`: the one it has, or an
-    /// empty one when it has none of `namespace`.
+    /// The index to settle on every key of `shard`: the one it has, or the
+    /// one saved of it, or an empty one.
     fn begin(&self, shard: ShardId, namespace: NamespaceId) -> Arc<Index> {
-        let mut indexes = self.lock();
-        let held = indexes
-            .remove(&shard)
-            .filter(|held| held.namespace == namespace)
-            .unwrap_or_else(|| Held {
-                namespace,
-                index: Arc::new(Index::new(self.encoder.clone())),
-            });
-        let index = Arc::clone(&held.index);
-        let _none = indexes.insert(shard, held);
+        if let Some(held) = self.lock().get(&shard)
+            && held.namespace == namespace
+        {
+            return Arc::clone(&held.index);
+        }
+        // Opening reads the files whole, while searches of others go on.
+        let index = Index::open(self.encoder.clone(), &self.dir_of(namespace, shard))
+            // It is made again each time the node starts, then.
+            .unwrap_or_else(|_| Index::new(self.encoder.clone()));
+        let index = Arc::new(index);
+        let held = Held {
+            namespace,
+            index: Arc::clone(&index),
+        };
+        let was = self.lock().insert(shard, held);
+        if let Some(was) = was {
+            drop(was.index.remove());
+        }
         index
     }
 
     /// Drops the index of `replica`'s shard, if it has one, and has the
     /// replica stop keeping its changes.
     fn drop_index(&self, replica: &Replica) {
-        if self.lock().remove(&replica.shard_id()).is_some() {
+        let shard = replica.shard_id();
+        let held = self.lock().remove(&shard);
+        if let Some(held) = held {
             replica.unfollow_changes();
+            drop(held.index.remove());
         }
+        // One saved before this node started. The replica may not be back
+        // where it was then, and still learn that it is searchable.
+        let dir = self.dir_of(replica.shard().namespace(), shard);
+        let at = || replica.read_local(|state| state.kv().version());
+        if Index::saved_at(&dir).is_some_and(|saved| saved <= at()) {
+            // Tried again on the next round.
+            drop(fs::remove_dir_all(dir));
+        }
+    }
+
+    /// Drops the indexes, held or saved, of shards that are not `here`.
+    fn drop_others(&self, here: &BTreeSet<ShardId>) {
+        let mut gone = Vec::new();
+        self.lock().retain(|shard, held| {
+            let is_here = here.contains(shard);
+            if !is_here {
+                gone.push(held.clone());
+            }
+            is_here
+        });
+        for held in gone {
+            drop(held.index.remove());
+        }
+        for dir in saved(&self.dir).unwrap_or_default() {
+            let shard = dir.file_name().and_then(|name| name.to_str()?.parse().ok());
+            if shard.is_some_and(|shard| !here.contains(&ShardId::new(shard))) {
+                // Tried again on the next round.
+                drop(fs::remove_dir_all(dir));
+            }
+        }
+    }
+
+    /// Where the index of `shard`, of `namespace`, is saved.
+    fn dir_of(&self, namespace: NamespaceId, shard: ShardId) -> PathBuf {
+        self.dir
+            .join(namespace.get().to_string())
+            .join(shard.get().to_string())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<ShardId, Held>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The directories of the indexes saved under `dir`.
+fn saved(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut indexes = Vec::new();
+    for namespace in fs::read_dir(dir)? {
+        for index in fs::read_dir(namespace?.path())? {
+            indexes.push(index?.path());
+        }
+    }
+    Ok(indexes)
+}
+
+/// Merging and saving the indexes, one round at a time, off the node's event
+/// loop.
+#[derive(Debug)]
+pub struct Tidying {
+    indexes: Indexes,
+    round: Option<JoinHandle<()>>,
+    saved: Instant,
+}
+
+impl Tidying {
+    /// Tidies and saves `indexes`; the first save comes [`SAVE_EVERY`] from
+    /// now.
+    #[must_use]
+    pub fn new(indexes: Indexes) -> Self {
+        Self {
+            indexes,
+            round: None,
+            saved: Instant::now(),
+        }
+    }
+
+    /// Begins a round, unless one is under way: it merges, and saves if it
+    /// is time to.
+    pub fn next(&mut self) {
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| !round.is_finished())
+        {
+            return;
+        }
+        let indexes = self.indexes.clone();
+        let is_due = self.saved.elapsed() >= SAVE_EVERY;
+        if is_due {
+            self.saved = Instant::now();
+        }
+        self.round = Some(spawn_blocking(move || {
+            indexes.tidy();
+            if is_due {
+                indexes.save();
+            }
+        }));
+    }
+
+    /// Saves the indexes as they are now, once the round under way ends.
+    pub async fn end(self) {
+        let indexes = self.indexes;
+        // One that failed left the indexes as they were last saved.
+        drop(spawn_blocking(move || indexes.save()).await);
     }
 }
 

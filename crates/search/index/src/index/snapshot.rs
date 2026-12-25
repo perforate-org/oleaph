@@ -3,7 +3,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_rank::Bm25Params;
@@ -12,8 +11,12 @@ use oleaph_storage::Version;
 use sextant_index::F32Row;
 
 use super::dense::{Dense, Encoder};
+use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
-use super::part::{Held, Merged, Part, Row, TEXT, split_passage_key};
+use super::held::{Held, Merged};
+use super::key;
+use super::part::{Part, Record, TEXT};
+use super::stored::Section;
 use super::tiers::{Fill, pick};
 use super::{Hit, IndexError};
 use crate::analyze::terms;
@@ -28,6 +31,16 @@ const CANDIDATES: usize = 50;
 pub(super) struct Snapshot {
     parts: Vec<Held>,
     watermark: Version,
+}
+
+impl From<Saved> for Snapshot {
+    fn from((watermark, parts): Saved) -> Self {
+        let parts = parts
+            .into_iter()
+            .map(|(part, listed)| Held::filed(part, listed))
+            .collect();
+        Self { parts, watermark }
+    }
 }
 
 /// Where a snapshot holds a passage. Passages order by key.
@@ -52,7 +65,7 @@ impl Snapshot {
     pub(super) fn values_at<'k>(
         &self,
         keys: &BTreeSet<&'k [u8]>,
-    ) -> Result<BTreeMap<&'k [u8], Hash>, CorruptSegment> {
+    ) -> Result<BTreeMap<&'k [u8], Hash>, IndexError> {
         let mut values = BTreeMap::new();
         for held in &self.parts {
             values.extend(held.values_at(keys)?);
@@ -65,12 +78,12 @@ impl Snapshot {
     pub(super) fn embeddings_at(
         &self,
         keys: &BTreeSet<&[u8]>,
-    ) -> Result<BTreeMap<String, Arc<Dense>>, CorruptSegment> {
+    ) -> Result<BTreeMap<String, Dense>, IndexError> {
         let mut embeddings = BTreeMap::new();
         for held in &self.parts {
-            embeddings.extend(held.rows_at(keys)?.into_iter().filter_map(|row| {
-                let dense = row.dense()?;
-                Some((row.text().to_owned(), Arc::clone(dense)))
+            embeddings.extend(held.embedded_at(keys)?.into_iter().map(|(record, vector)| {
+                let dense = Dense::new(vector.to_vec(), record.late().cloned());
+                (record.text().to_owned(), dense)
             }));
         }
         Ok(embeddings)
@@ -107,18 +120,36 @@ impl Snapshot {
 
     /// The parts to write as one next, merged; `None` when the snapshot is
     /// tidy.
-    pub(super) fn merge(&self) -> Result<Option<Merged>, IndexError> {
+    ///
+    /// A part made of one in a file goes to a file of `folder`.
+    pub(super) fn merge(&self, folder: Option<&Folder>) -> Result<Option<Merged>, IndexError> {
         let fills: Vec<Fill> = self.parts.iter().map(Held::fill).collect();
-        pick(&fills)
-            .map(|places| {
-                Merged::of(
-                    places
-                        .into_iter()
-                        .filter_map(|place| self.parts.get(place).cloned())
-                        .collect(),
-                )
-            })
-            .transpose()
+        let Some(places) = pick(&fills) else {
+            return Ok(None);
+        };
+        let inputs: Vec<Held> = places
+            .into_iter()
+            .filter_map(|place| self.parts.get(place).cloned())
+            .collect();
+        let folder = folder.filter(|_| inputs.iter().any(Held::is_filed));
+        Merged::of(inputs, folder).map(Some)
+    }
+
+    /// The parts that are in memory alone, merged into a file of `folder`;
+    /// `None` when none is.
+    pub(super) fn file(&self, folder: &Folder) -> Result<Option<Merged>, IndexError> {
+        let unfiled = self.parts.iter().filter(|held| !held.is_filed());
+        let inputs: Vec<Held> = unfiled.cloned().collect();
+        if inputs.is_empty() {
+            return Ok(None);
+        }
+        Merged::of(inputs, Some(folder)).map(Some)
+    }
+
+    /// Saves in `folder` what of the snapshot is in files.
+    pub(super) fn save(&self, folder: &Folder) -> Result<(), IndexError> {
+        let listed: Vec<Listed> = self.parts.iter().filter_map(Held::listed).collect();
+        folder.save(self.watermark, &listed)
     }
 
     /// This snapshot with `merged` in place of the parts it was made of.
@@ -149,27 +180,31 @@ impl Snapshot {
                 let late = fused
                     .iter()
                     .map(|(spot, _)| {
-                        let dense = self.row(spot).and_then(Row::dense);
-                        encoder.rerank(probe, dense.map(|dense| &**dense))
+                        let record = self.record(spot)?;
+                        let late = record.as_ref().and_then(Record::late);
+                        Ok(encoder.rerank(probe, late)?)
                     })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .collect::<Result<Vec<_>, IndexError>>()?;
                 fuse::rerank(fused, &late)
             }
             None => fused,
         };
         ranked.truncate(k);
-        Ok(ranked
-            .into_iter()
-            .filter_map(|(spot, score)| {
-                let (document, number) = split_passage_key(&spot.key)?;
-                Some(Hit {
-                    key: document.to_vec(),
-                    passage: number,
-                    text: self.row(&spot)?.text().to_owned(),
-                    score: fuse::fixed(score),
-                })
-            })
-            .collect())
+        let mut hits = Vec::with_capacity(ranked.len());
+        for (spot, score) in ranked {
+            let record = self.record(&spot)?;
+            hits.extend(
+                key::split(&spot.key)
+                    .zip(record)
+                    .map(|((document, passage), record)| Hit {
+                        key: document.to_vec(),
+                        passage,
+                        text: record.text().to_owned(),
+                        score: fuse::fixed(score),
+                    }),
+            );
+        }
+        Ok(hits)
     }
 
     /// The `wanted` live passages BM25 ranks highest for the words of
@@ -177,7 +212,7 @@ impl Snapshot {
     fn lexical(&self, query: &str, wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
         let terms = terms(query);
         let terms: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
-        let views: Vec<View<'_, Vec<u8>>> = self.parts.iter().map(Held::words).collect();
+        let views: Vec<View<'_, Section>> = self.parts.iter().map(Held::words).collect();
         let found = search(&views, TEXT, &terms, Bm25Params::default(), wanted)?;
         Ok(found
             .into_iter()
@@ -201,8 +236,8 @@ impl Snapshot {
             .enumerate()
             .flat_map(|(place, held)| {
                 held.live().filter_map(move |docid| {
-                    let dense = held.part().row(docid)?.dense()?;
-                    Some((F32Row::new(dense.row()).dot(query), place, docid))
+                    let vector = held.passage(docid).vector()?;
+                    Some((F32Row::new(vector).dot(query), place, docid))
                 })
             })
             .collect();
@@ -212,7 +247,7 @@ impl Snapshot {
             let Some(held) = self.parts.get(place) else {
                 continue;
             };
-            if let Some(key) = held.part().key(docid)? {
+            for key in held.keys_of(&[docid])? {
                 let spot = Spot {
                     key: key.to_vec(),
                     part: place,
@@ -224,8 +259,11 @@ impl Snapshot {
         Ok(spots)
     }
 
-    fn row(&self, spot: &Spot) -> Option<&Row> {
-        self.parts.get(spot.part)?.part().row(spot.docid)
+    fn record(&self, spot: &Spot) -> Result<Option<Record>, IndexError> {
+        self.parts
+            .get(spot.part)
+            .map(|held| held.passage(spot.docid).record())
+            .transpose()
     }
 }
 
@@ -299,7 +337,7 @@ mod tests {
     #[test]
     fn what_changes_during_a_merge_holds_after_it() {
         let before = eight();
-        let merged = before.merge().unwrap().expect("a full tier");
+        let merged = before.merge(None).unwrap().expect("a full tier");
         let changed = after(&before, 9, &[("doc3", &["new"]), ("doc5", &[])]);
         let tidied = changed.with(merged);
         assert_eq!(tidied.parts.len(), 2, "the merged part and the new one");
@@ -311,7 +349,7 @@ mod tests {
             .flat_map(|n| [format!("doc{n}#0 old one"), format!("doc{n}#1 old two")])
             .collect();
         assert_eq!(found(&tidied, "old"), old, "each with its own text");
-        assert!(tidied.merge().unwrap().is_none(), "tidy");
+        assert!(tidied.merge(None).unwrap().is_none(), "tidy");
     }
 
     #[test]
@@ -329,7 +367,7 @@ mod tests {
         let snapshot = after(&Snapshot::default(), 1, &[("a", &["x"]), ("b", &["y"])]);
         let emptied = after(&snapshot, 2, &[("a", &[]), ("b", &[])]);
         assert_eq!((emptied.parts.len(), emptied.len()), (1, 0));
-        let merged = emptied.merge().unwrap().expect("a hollow part");
+        let merged = emptied.merge(None).unwrap().expect("a hollow part");
         assert!(emptied.with(merged).parts.is_empty(), "nothing is left");
     }
 

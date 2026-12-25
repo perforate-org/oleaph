@@ -1,23 +1,30 @@
 //! The index: passages, their lexical index and their embeddings.
 
 mod dense;
+mod error;
+mod folder;
 mod fuse;
+mod held;
+mod key;
 mod part;
 mod snapshot;
+mod stored;
 mod tiers;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
 use blake3::Hash;
-use concorde_segment::{BuildError, CorruptSegment, DuplicateField, MergeError};
-use oleaph_infer::EmbedError;
 use oleaph_storage::Version;
 
-use crate::passage::passages;
+use crate::passage::{CUTTING, passages};
 use crate::text::text_of;
 
+use dense::Dense;
 pub use dense::Encoder;
+pub use error::IndexError;
+use folder::Folder;
 use part::{Cut, Part};
 use snapshot::Snapshot;
 
@@ -37,13 +44,15 @@ type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 #[derive(Debug)]
 pub struct Index {
     encoder: Encoder,
+    /// Where it is saved, if anywhere.
+    folder: Option<Folder>,
     current: RwLock<Arc<Snapshot>>,
     /// Held to replace the current snapshot by one made from it.
     changing: Mutex<()>,
     /// Held through a batch, so that batches come in version order.
     applying: Mutex<()>,
-    /// Held through a merge, so that no two take the same parts.
-    tidying: Mutex<()>,
+    /// Held through merges and saves, so that no two take the same parts.
+    tidying: Mutex<Filed>,
 }
 
 /// What [`Index::apply`] did.
@@ -92,38 +101,58 @@ impl Hit {
     }
 }
 
-/// Why the index could not apply changes or search.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum IndexError {
-    /// The embedding model failed on a passage or the query.
-    #[error(transparent)]
-    Embed(#[from] EmbedError),
-    /// A lexical segment could not be written.
-    #[error("writing a segment: {0}")]
-    Build(#[from] BuildError),
-    /// A lexical segment this index wrote reads back damaged.
-    #[error("reading a segment: {0}")]
-    Corrupt(#[from] CorruptSegment),
-    /// Lexical segments could not be merged.
-    #[error("merging segments: {0}")]
-    Merge(#[from] MergeError),
-    /// The lexical schema named a field twice.
-    #[error("the lexical schema: {0:?}")]
-    Schema(DuplicateField),
-    /// A document's text cuts into more passages than a passage number
-    /// holds.
-    #[error("a document has more than {} passages", u16::MAX)]
-    TooManyPassages,
+/// What became of the index's files.
+#[derive(Debug)]
+enum Filed {
+    /// They hold this snapshot.
+    Saved(Weak<Snapshot>),
+    /// They were removed, and are not to come back.
+    Removed,
+}
+
+impl Default for Filed {
+    fn default() -> Self {
+        Self::Saved(Weak::new())
+    }
 }
 
 impl Index {
-    /// An empty index at version 0 that embeds passages with `encoder`.
+    /// An empty index at version 0, in memory, that embeds passages with
+    /// `encoder`.
     #[must_use]
     pub fn new(encoder: Encoder) -> Self {
+        Self::holding(encoder, None, Snapshot::default())
+    }
+
+    /// The index last saved in the directory `dir`, or an empty one when none
+    /// is there that `encoder` made, to be saved there by [`Index::save`].
+    /// Only this index may use the directory.
+    ///
+    /// It holds the documents as they were then, less any whose files are
+    /// damaged: [`Index::settle`] it before the first [`Index::apply`].
+    ///
+    /// # Errors
+    ///
+    /// When the directory cannot be made, read or cleared of what a crash
+    /// left.
+    pub fn open(encoder: Encoder, dir: &Path) -> Result<Self, IndexError> {
+        let mut made = encoder.made();
+        made.extend_from_slice(&CUTTING.to_le_bytes());
+        let (folder, saved) = Folder::open(dir, made)?;
+        Ok(Self::holding(encoder, Some(folder), saved.into()))
+    }
+
+    /// The version the index saved in `dir` was at, if one is.
+    #[must_use]
+    pub fn saved_at(dir: &Path) -> Option<Version> {
+        Folder::watermark(dir)
+    }
+
+    fn holding(encoder: Encoder, folder: Option<Folder>, snapshot: Snapshot) -> Self {
         Self {
             encoder,
-            current: RwLock::default(),
+            folder,
+            current: RwLock::new(Arc::new(snapshot)),
             changing: Mutex::default(),
             applying: Mutex::default(),
             tidying: Mutex::default(),
@@ -248,11 +277,59 @@ impl Index {
     /// A lexical segment could not be read, merged or written. The index
     /// then holds what it held, in as many parts as the merges so far left.
     pub fn tidy(&self) -> Result<(), IndexError> {
-        let _tidying = held(&self.tidying);
-        while let Some(merged) = self.snapshot().merge()? {
+        let filed = held(&self.tidying);
+        if matches!(*filed, Filed::Removed) {
+            return Ok(());
+        }
+        while let Some(merged) = self.snapshot().merge(self.folder.as_ref())? {
             self.change(|current| Ok(current.with(merged)))?;
         }
+        drop(filed);
         Ok(())
+    }
+
+    /// Saves the index in its directory, if it has one, for [`Index::open`].
+    /// The parts it had in memory are read from files from then on, all but
+    /// their embeddings. Batches and searches go on meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// A file could not be written, or a part read. What was saved before
+    /// stays.
+    pub fn save(&self) -> Result<(), IndexError> {
+        let Some(folder) = &self.folder else {
+            return Ok(());
+        };
+        let mut filed = held(&self.tidying);
+        let Filed::Saved(saved) = &mut *filed else {
+            return Ok(());
+        };
+        if let Some(part) = self.snapshot().file(folder)? {
+            self.change(|current| Ok(current.with(part)))?;
+        }
+        let snapshot = self.snapshot();
+        let latest = Arc::downgrade(&snapshot);
+        if !saved.ptr_eq(&latest) {
+            snapshot.save(folder)?;
+            *saved = latest;
+        }
+        drop(filed);
+        Ok(())
+    }
+
+    /// Removes what was saved of it, if anything, for good: it is not merged
+    /// or saved from then on, so that another index may use the directory.
+    /// Waits for a merge or save under way.
+    ///
+    /// # Errors
+    ///
+    /// The directory could not be removed.
+    pub fn remove(&self) -> Result<(), IndexError> {
+        let mut filed = held(&self.tidying);
+        *filed = Filed::Removed;
+        let removed = self.folder.as_ref().map_or(Ok(()), Folder::remove);
+        drop(filed);
+        removed
     }
 
     /// The `k` passages that best match `query`, best first: the passages
@@ -284,18 +361,14 @@ impl Index {
             })
             .collect();
         let mut embeddings = self.snapshot().embeddings_at(keys)?;
-        let fresh: BTreeSet<&str> = texts
-            .iter()
-            .flat_map(|(_, _, passages)| passages.iter().map(String::as_str))
-            .filter(|&text| !embeddings.contains_key(text))
-            .collect();
-        let fresh: Vec<&str> = fresh.into_iter().collect();
+        let all = texts.iter().flat_map(|(_, _, passages)| passages);
+        let fresh = unembedded(all, &embeddings);
         let embedded = self.encoder.encode(&fresh)?;
         embeddings.extend(
             fresh
                 .into_iter()
                 .zip(embedded)
-                .filter_map(|(text, dense)| Some((text.to_owned(), Arc::new(dense?)))),
+                .filter_map(|(text, dense)| Some((text.to_owned(), dense?))),
         );
         texts
             .into_iter()
@@ -303,7 +376,7 @@ impl Index {
                 let passages = passages
                     .into_iter()
                     .map(|text| {
-                        let dense = embeddings.get(&text).map(Arc::clone);
+                        let dense = embeddings.get(&text).cloned();
                         (text, dense)
                     })
                     .collect();
@@ -329,9 +402,20 @@ impl Index {
     }
 }
 
-/// `turn`, taken. It guards no data, so a thread that panicked with it left
-/// nothing half done.
-fn held(turn: &Mutex<()>) -> MutexGuard<'_, ()> {
+/// Those of `texts` with no embedding among `embeddings`, each once.
+fn unembedded<'t>(
+    texts: impl Iterator<Item = &'t String>,
+    embeddings: &BTreeMap<String, Dense>,
+) -> Vec<&'t str> {
+    let fresh: BTreeSet<&str> = texts
+        .filter(|&text| !embeddings.contains_key(text))
+        .map(String::as_str)
+        .collect();
+    fresh.into_iter().collect()
+}
+
+/// `turn`, taken. A thread that panicked with it left nothing half done.
+fn held<T>(turn: &Mutex<T>) -> MutexGuard<'_, T> {
     turn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -343,21 +427,16 @@ mod tests {
     use oleaph_storage::Version;
 
     use super::dense::{Dense, Encoder, tests::tiny};
-    use super::{Applied, Index};
+    use super::{Applied, Index, unembedded};
 
     fn put(key: &str, value: &str) -> (Vec<u8>, Vec<u8>) {
         (key.as_bytes().to_vec(), value.as_bytes().to_vec())
     }
 
-    /// The embeddings the index keeps of the documents at `keys`, by text.
-    fn embeddings(index: &Index, keys: &[&str]) -> BTreeMap<String, Arc<Dense>> {
-        let keys: BTreeSet<&[u8]> = keys.iter().map(|key| key.as_bytes()).collect();
+    /// The embeddings the index keeps of the document at `key`, by text.
+    fn embeddings(index: &Index, key: &str) -> BTreeMap<String, Dense> {
+        let keys: BTreeSet<&[u8]> = [key.as_bytes()].into();
         index.snapshot().embeddings_at(&keys).unwrap()
-    }
-
-    /// A value of two passages, each a line too long to share one.
-    fn lines(first: &str, second: &str) -> String {
-        format!("{}\n{}", first.repeat(200), second.repeat(200))
     }
 
     #[test]
@@ -368,57 +447,75 @@ mod tests {
             let applied = index.apply(Version::new(at.into()), [change]).unwrap();
             assert_eq!(applied, Applied::Indexed);
         }
-        assert!(index.snapshot().merge().unwrap().is_some(), "a full tier");
+        assert!(
+            index.snapshot().merge(None).unwrap().is_some(),
+            "a full tier"
+        );
         index.tidy().unwrap();
-        assert!(index.snapshot().merge().unwrap().is_none(), "tidied");
+        assert!(index.snapshot().merge(None).unwrap().is_none(), "tidied");
         assert_eq!(index.len(), 8, "with all it held");
     }
 
     #[test]
     fn a_passage_left_as_it_was_is_not_embedded_again() {
         let index = Index::new(Encoder::Embedded(tiny().unwrap()));
-        let apply = |at: u64, value: &str| {
-            let (key, value) = put("doc", value);
-            let applied = index.apply(Version::new(at), [(key, Some(value))]);
-            assert_eq!(applied.unwrap(), Applied::Indexed);
-        };
-        apply(1, &lines("a", "b"));
-        let before = embeddings(&index, &["doc"]);
-        assert_eq!(before.len(), 2, "two passages");
-        apply(2, &lines("a", "c"));
-        let after = embeddings(&index, &["doc"]);
+        // A line each too long to share a passage.
         let [a, b, c] = ["a", "b", "c"].map(|letter| letter.repeat(200));
-        assert_eq!(after.keys().collect::<Vec<_>>(), [&a, &c]);
-        assert!(!after.contains_key(&b), "the old passage is gone");
-        assert!(Arc::ptr_eq(&before[&a], &after[&a]), "the same embedding");
+        let (key, value) = put("doc", &format!("{a}\n{b}"));
+        let applied = index.apply(Version::new(1), [(key, Some(value))]).unwrap();
+        assert_eq!(applied, Applied::Indexed);
+        let kept = embeddings(&index, "doc");
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [&a, &b]);
+        let texts = [a, c.clone(), c.clone()];
+        assert_eq!(unembedded(texts.iter(), &kept), [&c], "once");
     }
 
     #[test]
     fn settling_takes_in_only_what_differs() {
-        let index = Index::new(Encoder::Embedded(tiny().unwrap()));
+        let index = Index::new(Encoder::Lexical);
         let first = [put("a", "ship"), put("b", "nerve"), put("c", "brain")];
         index.settle(Version::new(5), first).unwrap();
         assert_eq!(index.watermark(), Version::new(5));
-        let before = index.snapshot();
-        index
-            .settle(
-                Version::new(3),
-                [put("a", "ship"), put("b", "signal"), put("d", "opened")],
-            )
-            .unwrap();
+        let now = [put("a", "ship"), put("b", "signal"), put("d", "opened")];
+        let unlike = index.unlike(now.clone().into()).unwrap();
+        assert_eq!(
+            unlike.keys().collect::<Vec<_>>(),
+            [b"b", b"d"],
+            "all but the one it holds"
+        );
+        index.settle(Version::new(3), now.clone()).unwrap();
         assert_eq!(index.watermark(), Version::new(3), "as told, though older");
         let keys: BTreeSet<Vec<u8>> = index.snapshot().documents().unwrap().into_iter().collect();
-        assert_eq!(
-            keys,
-            ["a", "b", "d"].map(|key| key.as_bytes().to_vec()).into()
-        );
-        let wanted: BTreeSet<&[u8]> = [b"a".as_slice()].into();
-        let was = before.embeddings_at(&wanted).unwrap();
-        let is = embeddings(&index, &["a"]);
-        assert!(Arc::ptr_eq(&was["ship"], &is["ship"]), "left in its part");
-        assert_eq!(
-            embeddings(&index, &["b"]).keys().collect::<Vec<_>>(),
-            ["signal"]
-        );
+        assert_eq!(keys, now.map(|(key, _)| key).into());
+    }
+
+    #[test]
+    fn an_index_is_saved_again_only_once_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(Encoder::Lexical, dir.path()).unwrap();
+        index.settle(Version::new(1), [put("a", "ship")]).unwrap();
+        index.save().unwrap();
+        let written = |removed: bool| {
+            let path = dir.path().join("index");
+            if removed {
+                std::fs::remove_file(&path).unwrap();
+            }
+            index.save().unwrap();
+            path.exists()
+        };
+        assert!(!written(true), "nothing changed");
+        index.settle(Version::new(2), []).unwrap();
+        assert!(written(false), "a document is gone");
+    }
+
+    #[test]
+    fn a_saved_index_keeps_no_old_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(Encoder::Lexical, dir.path()).unwrap();
+        index.settle(Version::new(1), [put("a", "ship")]).unwrap();
+        index.save().unwrap();
+        let saved = Arc::downgrade(&index.snapshot());
+        index.settle(Version::new(2), []).unwrap();
+        assert!(saved.upgrade().is_none(), "its parts are let go");
     }
 }
