@@ -150,12 +150,13 @@ func (p Purpose) conclude(found []string) error {
 	return nil
 }
 
-// proved says whether the judges found what [Storm.Darken] broke.
+// proved says whether the judges found what [Storm.Darken] or [Storm.Fork]
+// broke.
 func proved(found []string) error {
 	fmt.Println(strings.Join(found, "\n"))
 	for _, sign := range []string{"an append was lost", "transactions on one shard", "not linearizable"} {
 		if !slices.ContainsFunc(found, func(s string) bool { return strings.HasPrefix(s, sign) }) {
-			return fmt.Errorf("every node lost a second of writes, and no judge says %q", sign)
+			return fmt.Errorf("the cluster was broken past its promises, and no judge says %q", sign)
 		}
 	}
 	fmt.Println("the judges found what was broken")

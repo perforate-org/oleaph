@@ -275,7 +275,7 @@ ael.Component("itf") {
 ael.Component("outside") {
     parent = ref.component("checks")
     title = "Real nodes, broken from outside"
-    statement = "Go program that runs three real nodes, breaks them, and has judges by other authors check what clients saw against the README. It knows no crate."
+    statement = "Go program that runs a few real nodes, crash or Byzantine fault tolerant, breaks them, has one lie, and has judges by other authors check what clients saw against the README. It knows no crate."
 }
 
 # AEL resolves imports inside one crate only: an import of another workspace

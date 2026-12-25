@@ -1,4 +1,4 @@
-// Command outside runs three real nodes, breaks them, and asks whether what
+// Command outside runs a few real nodes, breaks them, and asks whether what
 // their clients saw keeps the promises of the README. See README.md.
 package main
 
@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,12 +65,13 @@ func (a asked) torture() (seen *Seen, found []string, err error) {
 	}
 	work.stop()
 
+	liar := a.liar(cluster)
 	for _, n := range cluster.Nodes {
-		if n.Died() {
+		if n != liar && n.Died() {
 			found = append(found, fmt.Sprintf("node %d ended by itself: see its log", n.ID))
 		}
 	}
-	if err := cluster.AwaitWrites(30 * time.Second); err != nil {
+	if err := cluster.Recovered(liar); err != nil {
 		found = append(found, err.Error())
 	} else {
 		work.lastly()
@@ -78,9 +80,19 @@ func (a asked) torture() (seen *Seen, found []string, err error) {
 	return seen, found, nil
 }
 
+// liar is the node that lies in this run, or nil.
+func (a asked) liar(c *Cluster) *Node {
+	if slices.ContainsFunc(a.faults, Fault.lies) {
+		return c.liar()
+	}
+	return nil
+}
+
 func (a asked) breaks(cluster *Cluster) error {
 	storm := Storm{cluster: cluster, random: rand.New(rand.NewSource(a.seed)), say: say}
 	switch {
+	case a.purpose == Prove && a.Stands == Byzantine:
+		return storm.Fork()
 	case a.purpose == Prove:
 		return storm.Darken()
 	case len(a.faults) == 0:

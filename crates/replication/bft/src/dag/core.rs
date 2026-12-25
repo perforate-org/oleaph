@@ -755,9 +755,7 @@ impl Core {
         }
         // A block it took in because of a leader block it had committed
         // waits until it finds that one committed again.
-        for _ in 0..core.waiting.len() {
-            core.settled(&mut step);
-        }
+        core.settled(&mut step);
         let held = core.blocks.iter().map(|(id, _)| id);
         let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
         core.drain.settled(&done);
@@ -806,20 +804,30 @@ impl Core {
     }
 
     /// Notes the last leader block the DAG commits, and takes in the
-    /// blocks that waited for that.
+    /// blocks that waited for that, until none does.
+    ///
+    /// It decides each slot once, and not from the first again for each
+    /// block that waits: a member that starts again has as many of both as
+    /// its node saved no state of.
     fn settled(&mut self, step: &mut Step) {
-        let (open, _) = self.open;
-        let led = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
-            .from(open)
-            .decided(self.round())
-            .into_iter()
-            .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
-            .map(|(slot, _)| slot.round())
-            .max();
-        if let Some(led) = led {
+        let (mut from, _) = self.open;
+        loop {
+            let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+                .from(from)
+                .decided(self.round());
+            let commits = decided
+                .iter()
+                .filter(|(_, decision)| matches!(decision, Decision::Commit(_)));
+            let Some(led) = commits.map(|(slot, _)| slot.round()).max() else {
+                return;
+            };
             self.dag.commit(led);
             let taken = self.pass();
+            if taken.is_empty() {
+                return;
+            }
             self.sweep(taken, step);
+            from = led;
         }
     }
 

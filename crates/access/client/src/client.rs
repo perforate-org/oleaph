@@ -1180,7 +1180,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(proved) = self.prove(committee, &call, shard).await {
             return Some(proved);
         }
-        agree::agree(self, &self.time, committee, call, shard).await
+        let floor = self.provers.lock().floor(shard);
+        agree::agree(self, &self.time, committee, call, (shard, floor)).await
     }
 
     /// What the member of `committee` this client asks for proofs answers to
@@ -1658,7 +1659,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn call_held(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let reply = self.call_keepers(shard, call).await?;
         #[cfg(feature = "bft")]
-        self.provers.lock().wrote(shard, &reply);
+        self.provers.lock().saw(shard, &reply);
         #[cfg(feature = "bft")]
         if let Reply::Misrouted(held) = &reply
             && self.found_again(held).await
@@ -1896,7 +1897,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     /// Nothing, unless the replica shows that its committee attested its
     /// state lately: one cut off from the others would tell of an old state
-    /// as the newest. Nor when this client wrote at a later version since.
+    /// as the newest. Nor when this client saw a later version since.
     #[cfg(feature = "bft")]
     async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
         let (id, peer) = self.keeper(shard, self.beside?)?;
