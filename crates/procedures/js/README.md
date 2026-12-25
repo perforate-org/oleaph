@@ -80,6 +80,10 @@ app.get("/following/:name", (c) => {
 - An integer is a `bigint`, which `JSON.stringify` refuses.
   `result.as({ name: t.text, age: t.number })` checks the columns, types
   them, and reads integers as numbers.
+- Dates, times and durations are JavaScript's own `Temporal`, as
+  `@oleaph/client` has them. The engine an app runs in has none, so the build
+  adds one to an app that uses it or `db.gql`, about 60 kB. An app's clock is
+  in UTC and it knows no time zone by name: give an offset, as `+09:00`.
 - The app carries the engine that answers it, 3 MB, only if it uses
   `db.gql`. So every replica runs the same one, and what it does counts
   against the call's fuel.
