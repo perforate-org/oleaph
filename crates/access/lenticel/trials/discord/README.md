@@ -30,8 +30,8 @@ DISCORD_TOKEN_FILE=~/.config/lenticel/discord-token node trial.mjs
 | `SSH_KEY` | the key for them | what `ssh` picks |
 
 `DISCORD_API` and `DISCORD_GATEWAY` point it at a simulated Discord, such as
-[Lenticel's](https://github.com/wiyota/lenticel/blob/main/trials/discord/discord.mjs). The logs and the data stay in a
-temporary directory, whose path is printed.
+[Lenticel's](https://github.com/wiyota/lenticel/blob/main/trials/discord/discord.mjs). The logs
+and the data stay in a temporary directory, whose path is printed.
 
 ## On separate machines
 
@@ -66,7 +66,7 @@ The same bot in Bun 1.5 at a simulated Discord on 2026-12-25, on one Linux machi
 | ioredis | `kill` | 40 of 40 | all 40 | 4 | 5.9 s (5.4–6.1) |
 | Bun's own | `kill` | 40 of 40 | all 40 | 5 | 5.9 s (5.2–6.1) |
 
-A network that splits was tried at a simulated Discord on the same day: three network namespaces of
+A network that splits was tried at a simulated Discord on 2026-12-24: three network namespaces of
 one Linux machine, each with a node and a daemon, and `iptables` that dropped every packet of the
 machine that ran the bot for 12 s. The daemon there goes on running, which a killed one does not.
 
