@@ -1,4 +1,4 @@
-//! OleaphDB's PostgreSQL-compatible entry point.
+//! Oleaph DB's PostgreSQL-compatible entry point.
 //!
 //! `psql` and the drivers of `PostgreSQL` reach a namespace through it, as
 //! a database, over version 3 of the protocol, and ask it SQL: a table is

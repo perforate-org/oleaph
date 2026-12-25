@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-resp"
-description = "OleaphDB's Redis-compatible entry point: the RESP2 and RESP3 protocols, Redis commands on a namespace's keys, and a server that speaks them"
+description = "Oleaph DB's Redis-compatible entry point: the RESP2 and RESP3 protocols, Redis commands on a namespace's keys, and a server that speaks them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -12,10 +12,10 @@ use oleaph_storage::{Abort, Answer, Ends, Failure, Lives, Op, Renew, Script, Whe
 use tokio::runtime::Handle;
 
 use crate::guard::only_if;
-use crate::names::{Names, Single, WorkerName};
+use crate::names::{DaemonName, Names, Single};
 use crate::reached::Reached;
 
-/// Which runner runs a worker for now, among all that reach the cluster.
+/// Which runner runs a daemon for now, among all that reach the cluster.
 ///
 /// A key holds the number of the holder and lives for the term, by the clock
 /// of its shard. To ask while another holds it only reads.
@@ -26,18 +26,18 @@ pub struct OleaphLease<S> {
 }
 
 impl<S: Shards + Send + 'static> OleaphLease<S> {
-    /// The lease of `worker` in `namespace`, reached as
+    /// The lease of `daemon` in `namespace`, reached as
     /// [`OleaphPlot::new`](crate::OleaphPlot::new) says.
     #[must_use]
     pub fn new(
         shards: Arc<S>,
         namespace: NamespaceId,
-        worker: &WorkerName,
+        daemon: &DaemonName,
         runtime: Handle,
     ) -> Self {
         Self {
             reached: Reached::new(shards, namespace, runtime),
-            tenant: Tenant::new(Names::of(worker).single(Single::Lease)),
+            tenant: Tenant::new(Names::of(daemon).single(Single::Lease)),
         }
     }
 

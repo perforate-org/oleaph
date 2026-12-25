@@ -1,4 +1,4 @@
-//! Byzantine fault tolerant consensus for OleaphDB's shards.
+//! Byzantine fault tolerant consensus for Oleaph DB's shards.
 //!
 //! A shard whose replicas are run by independent operators cannot trust
 //! any one of them, as Raft trusts its leader. Here, as on the Internet
@@ -65,7 +65,7 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{
-    Awaited, Errand, Meter, Move, Quota, Residence, Shared, Stored, Tenancy, Tenant, Usage,
+    Awaited, Errand, Meter, Move, Quota, Residence, Shared, Stored, Strain, Tenancy, Tenant, Usage,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Rules, Sight, Turn};

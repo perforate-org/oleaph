@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-metrics"
-description = "Counters and latency histograms, and the Prometheus text format OleaphDB exposes them in"
+description = "Counters and latency histograms, and the Prometheus text format Oleaph DB exposes them in"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

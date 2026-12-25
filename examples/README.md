@@ -1,6 +1,6 @@
 # Examples
 
-Programs that use OleaphDB, the same three in TypeScript and in Python.
+Programs that use Oleaph DB, the same three in TypeScript and in Python.
 
 | What it shows | TypeScript | Python |
 | --- | --- | --- |
