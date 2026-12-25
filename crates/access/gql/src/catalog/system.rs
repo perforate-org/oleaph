@@ -17,7 +17,7 @@ use leaph_sql::catalog::{SystemTable, tables};
 use oleaph_data::PropertyId;
 
 use super::index::entry::Stretch;
-use super::index::{Phase, Sharing};
+use super::index::{Carriers, Phase, Sharing};
 use super::name::Name;
 use super::{Catalog, Named};
 
@@ -131,15 +131,64 @@ impl<R: IntoIterator<Item = (&'static str, Value)>> FromIterator<R> for Sheet {
 /// How a query finds the tables of the system.
 #[derive(Debug)]
 pub(crate) struct System {
-    catalog: Catalog,
     /// Each table by the label of its rows.
     tables: BTreeMap<NodeLabel, &'static SystemTable>,
     /// The table whose index has its entries from each key on.
     shelves: BTreeMap<Vec<u8>, NodeLabel>,
 }
 
+/// The names of the tables and of their columns, and the indexes.
+static NAMES: LazyLock<Catalog> = LazyLock::new(named);
+
 /// The one there is.
 static SYSTEM: LazyLock<System> = LazyLock::new(System::new);
+
+/// The names by which a query of the system goes.
+pub(crate) fn names() -> &'static Catalog {
+    &NAMES
+}
+
+/// The tables, each by the label that `catalog` has for its rows.
+fn labeled(catalog: &Catalog) -> impl Iterator<Item = (NodeLabel, &'static SystemTable)> {
+    tables().iter().filter_map(|table| {
+        let label = Name::new(&table.label()).ok()?;
+        Some((catalog.node_label(&label)?, table))
+    })
+}
+
+fn named() -> Catalog {
+    let mut names = Vec::new();
+    for table in tables() {
+        names.extend(Name::new(&table.label()).map(Named::NodeLabel));
+        let columns = table.columns().iter();
+        names.extend(columns.filter_map(|(name, _)| Name::new(name).ok().map(Named::Property)));
+    }
+    let mut catalog = Catalog::default().learn(&names).unwrap_or_default();
+    let labeled: Vec<_> = labeled(&catalog).collect();
+    for (label, table) in labeled {
+        let columns = table.columns().iter().map(|(name, _)| *name);
+        for column in columns.filter(|name| SOUGHT.contains(name)) {
+            // One that has none is looked for among all rows.
+            if let Some(indexed) = indexed(&catalog, (label, table), column) {
+                catalog = indexed;
+            }
+        }
+    }
+    catalog
+}
+
+/// `catalog`, where an index finds the rows of a table by `column`.
+fn indexed(
+    catalog: &Catalog,
+    (label, table): (NodeLabel, &SystemTable),
+    column: &str,
+) -> Option<Catalog> {
+    let name = Name::new(&format!("{}.{column}", table.label())).ok()?;
+    let property = catalog.property(&Name::new(column).ok()?)?;
+    let made = catalog.index(&name, (label, property), Sharing::Many);
+    let (after, id) = made.ok()?;
+    after.advance(id, Phase::Ready).ok()
+}
 
 impl System {
     /// The one there is.
@@ -148,58 +197,20 @@ impl System {
     }
 
     fn new() -> Self {
-        let mut names = Vec::new();
-        for table in tables() {
-            names.extend(Name::new(&table.label()).map(Named::NodeLabel));
-            let columns = table.columns().iter();
-            names.extend(columns.filter_map(|(name, _)| Name::new(name).ok().map(Named::Property)));
+        let names = names();
+        let mut shelves = BTreeMap::new();
+        for (id, index) in names.each_index() {
+            let Carriers::Nodes(label) = index.carriers() else {
+                continue;
+            };
+            for (_, stretch) in names.stretches(id) {
+                let _none = shelves.insert(stretch.start, label);
+            }
         }
-        let catalog = Catalog::default().learn(&names).unwrap_or_default();
-        let labeled = tables().iter().filter_map(|table| {
-            let label = Name::new(&table.label()).ok()?;
-            Some((catalog.node_label(&label)?, table))
-        });
-        let tables: BTreeMap<_, _> = labeled.collect();
-        let mut system = Self {
-            catalog,
-            tables,
-            shelves: BTreeMap::new(),
-        };
-        let sought: Vec<_> = system.sought().collect();
-        for (label, property, name) in sought {
-            // One that is not there is looked for among all rows.
-            let _shelf = system.index(label, property, &name);
+        Self {
+            tables: labeled(names).collect(),
+            shelves,
         }
-        system
-    }
-
-    /// What is to have an index, and what that is called.
-    fn sought(&self) -> impl Iterator<Item = (NodeLabel, PropertyId, Name)> {
-        self.tables.iter().flat_map(|(label, table)| {
-            let columns = table.columns().iter().map(|(name, _)| *name);
-            let columns = columns.filter(|name| SOUGHT.contains(name));
-            columns.filter_map(|column| {
-                let index = Name::new(&format!("{}.{column}", table.label())).ok()?;
-                Some((*label, self.property(column)?, index))
-            })
-        })
-    }
-
-    /// Has the rows of `label` found by `property`.
-    fn index(&mut self, label: NodeLabel, property: PropertyId, name: &Name) -> Option<()> {
-        let indexed = self.catalog.index(name, (label, property), Sharing::Many);
-        let (catalog, id) = indexed.ok()?;
-        let catalog = catalog.advance(id, Phase::Ready).ok()?;
-        for (_, stretch) in catalog.stretches(id) {
-            let _none = self.shelves.insert(stretch.start, label);
-        }
-        self.catalog = catalog;
-        Some(())
-    }
-
-    /// The names.
-    pub(crate) const fn catalog(&self) -> &Catalog {
-        &self.catalog
     }
 
     /// The table whose rows carry `label`.
@@ -217,18 +228,18 @@ impl System {
         let mut before = self.shelves.range(..=stretch.start.clone());
         before.next_back().map(|(_, label)| *label)
     }
+}
 
-    /// What the column `name` is kept under.
-    pub(crate) fn property(&self, name: &str) -> Option<PropertyId> {
-        self.catalog.property(&Name::new(name).ok()?)
-    }
+/// What the column `name` is kept under.
+pub(crate) fn property(name: &str) -> Option<PropertyId> {
+    names().property(&Name::new(name).ok()?)
 }
 
 #[cfg(test)]
 mod tests {
     use leaph_sql::catalog::tables;
 
-    use super::{SOUGHT, System};
+    use super::{SOUGHT, System, property};
 
     #[test]
     fn every_table_and_column_has_a_number() {
@@ -238,7 +249,7 @@ mod tests {
             let table = system.table(label).unwrap();
             let mut columns = table.columns().iter();
             assert!(
-                columns.all(|(name, _)| system.property(name).is_some()),
+                columns.all(|(name, _)| property(name).is_some()),
                 "{table:?}"
             );
         }

@@ -6,7 +6,7 @@ use oleaph_gql::{Sheet, Value};
 use super::OWNER;
 use super::system::company;
 use crate::cell::Cell as _;
-use crate::schema::index::Index;
+use crate::schema::index::{Index, Naming};
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::{Home, Schema};
 use crate::session::Session;
@@ -26,7 +26,10 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
                     ("schemaname", Home::Public.name().cell()),
                     ("tablename", table.cell()),
                     ("indexname", relation.name().cell()),
-                    ("indexdef", index.definition(relation.name()).cell()),
+                    (
+                        "indexdef",
+                        index.definition(relation.name(), Naming::Whole).cell(),
+                    ),
                 ]
             });
             rows.collect()

@@ -7,7 +7,7 @@ use oleaph_gql::{
 };
 
 use super::Home;
-use super::column::{Column, Filling};
+use super::column::{Column, Filling, Identity};
 use super::constraint::{Constraint, Rule};
 use super::index::{Index, Role};
 use super::relation::{Relation, Shape};
@@ -131,7 +131,8 @@ impl<'c> Source<'c> {
     ) -> Option<Filling> {
         let says = match given {
             Given::Written(expression) => said::default(expression, kind),
-            Given::Number(Giving::Refused) => return Some(Filling::Identity),
+            Given::Number(Giving::Refused) => return Some(Filling::Identity(Identity::Always)),
+            Given::Number(Giving::Identity) => return Some(Filling::Identity(Identity::Default)),
             Given::Number(Giving::Free) => {
                 let sequence = quoted(&self.sequence(declared));
                 format!("nextval({}::regclass)", literal(&sequence))
@@ -177,7 +178,7 @@ impl<'c> Source<'c> {
             columns,
             Shape::Table(row, rows),
         );
-        let indexes = self.catalog.indexes().iter();
+        let indexes = self.catalog.each_index();
         let indexes = indexes.filter_map(|(id, index)| self.index(id, index));
         let relations = std::iter::once(table).chain(indexes);
         Some(relations.chain(self.sequences()).collect())
@@ -210,7 +211,7 @@ impl<'c> Source<'c> {
         let own = (1..).zip(&columns);
         let own = own.map(|(nth, one)| Column::new(nth, one.name().to_owned(), one.kind()));
         let own = own.collect();
-        let index = Index::new(self.known()?, columns, index.sharing(), role, index.phase());
+        let index = Index::new(self.known()?, columns, role, index.clone());
         let known = (Oid::of_index(id)?, name);
         Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
     }
@@ -228,7 +229,7 @@ impl<'c> Source<'c> {
         columns.filter_map(|(nth, (column, declared))| {
             let tie = match declared.filling()? {
                 Given::Number(Giving::Free) => Tie::Loose,
-                Given::Number(Giving::Refused) => Tie::Fast,
+                Given::Number(Giving::Refused | Giving::Identity) => Tie::Fast,
                 Given::Written(_) | Given::Uuid(_) => return None,
             };
             let of = (self.id()?, column.number());
@@ -247,7 +248,7 @@ impl<'c> Source<'c> {
     fn unique(&self, nth: usize, declared: &Declared) -> Option<((Oid, String), Oid)> {
         let name = self.catalog.constraint(self.rows, declared.property());
         let name = name.ok()?;
-        let (index, _) = self.catalog.indexes().named(&name)?;
+        let (index, _) = self.catalog.index_named(&name)?;
         let id = Oid::of(Sort::Constraint, self.rows, nth)?;
         Some(((id, name.as_str().to_owned()), Oid::of_index(index)?))
     }

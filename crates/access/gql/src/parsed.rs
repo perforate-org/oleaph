@@ -26,10 +26,10 @@ use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
-use crate::catalog::system::System;
+use crate::catalog::system::names;
+use crate::plan::SystemQuery;
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
-use crate::query::system::SystemQuery;
 
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
@@ -216,7 +216,7 @@ impl Parsed {
                 let planned = tables::plan(sql, catalog)?;
                 let (purpose, catalog) = match planned.source {
                     Source::Own => (purpose, catalog),
-                    Source::System => (Purpose::Read, System::get().catalog()),
+                    Source::System => (Purpose::Read, names()),
                 };
                 let mut lowered = lower::lower(&planned.plan, purpose, catalog, parameters)?;
                 let columns = lowered.plan.columns.iter_mut();

@@ -1,6 +1,6 @@
 //! The indexes of a table.
 
-use oleaph_gql::{Phase, Sharing, Value};
+use oleaph_gql::{Index as Made, Phase, Sharing, Value};
 
 use super::class;
 use super::column::Column;
@@ -14,9 +14,8 @@ pub(crate) struct Index {
     /// The table, by its name in SQL too.
     of: (Oid, String),
     columns: Vec<Column>,
-    sharing: Sharing,
     role: Role,
-    phase: Phase,
+    made: Made,
 }
 
 /// What an index does for its table.
@@ -30,21 +29,27 @@ pub(crate) enum Role {
     Finds,
 }
 
+/// How a statement names a table that is found without its schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    /// With it all the same.
+    Whole,
+    Short,
+}
+
 impl Index {
     /// One of `columns` of the table that is `of`.
     pub(crate) const fn new(
         of: (Oid, String),
         columns: Vec<Column>,
-        sharing: Sharing,
         role: Role,
-        phase: Phase,
+        made: Made,
     ) -> Self {
         Self {
             of,
             columns,
-            sharing,
             role,
-            phase,
+            made,
         }
     }
 
@@ -53,19 +58,24 @@ impl Index {
         self.of.0
     }
 
-    /// The columns of the table that it is of.
-    pub(crate) fn columns(&self) -> &[Column] {
-        &self.columns
+    /// The `nth` of the columns that it is of, as a statement has it.
+    pub(crate) fn column(&self, nth: usize) -> Option<String> {
+        let column = self.columns.get(nth)?;
+        Some(quoted(column.name()))
     }
 
     /// The statement that makes it, where it is called `name`.
-    pub(crate) fn definition(&self, name: &str) -> String {
-        let unique = match self.sharing {
+    pub(crate) fn definition(&self, name: &str, naming: Naming) -> String {
+        let unique = match self.made.sharing() {
             Sharing::One => "UNIQUE ",
             Sharing::Many => "",
         };
+        let home = match naming {
+            Naming::Whole => "public.",
+            Naming::Short => "",
+        };
         format!(
-            "CREATE {unique}INDEX {} ON public.{} USING btree ({})",
+            "CREATE {unique}INDEX {} ON {home}{} USING btree ({})",
             quoted(name),
             quoted(&self.of.1),
             super::listed(&self.columns)
@@ -81,13 +91,13 @@ impl Index {
             ("indrelid", self.of.0.cell()),
             ("indnatts", columns.cell()),
             ("indnkeyatts", columns.cell()),
-            ("indisunique", (self.sharing == Sharing::One).cell()),
+            ("indisunique", (self.made.sharing() == Sharing::One).cell()),
             ("indnullsnotdistinct", false.cell()),
             ("indisprimary", (self.role == Role::Primary).cell()),
             ("indisexclusion", false.cell()),
             ("indimmediate", true.cell()),
             ("indisclustered", false.cell()),
-            ("indisvalid", (self.phase == Phase::Ready).cell()),
+            ("indisvalid", (self.made.phase() == Phase::Ready).cell()),
             ("indcheckxmin", false.cell()),
             ("indisready", true.cell()),
             ("indislive", true.cell()),

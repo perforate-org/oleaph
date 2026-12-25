@@ -179,8 +179,8 @@ impl Column {
 
     /// The type of the values.
     #[must_use]
-    pub const fn kind(&self) -> &ValueType {
-        self.kind.says()
+    pub fn kind(&self) -> &ValueType {
+        &self.kind
     }
 
     /// Whether each row has a value.
@@ -191,11 +191,8 @@ impl Column {
 
     /// What a row has that says nothing of it.
     #[must_use]
-    pub const fn filling(&self) -> Option<Filling<'_>> {
-        match &self.preset {
-            Some(preset) => Some(preset.filling()),
-            None => None,
-        }
+    pub fn filling(&self) -> Option<Filling<'_>> {
+        self.preset.as_ref().map(Preset::filling)
     }
 
     /// How its values would lie with an edge; `None` for those that take more
@@ -217,9 +214,9 @@ impl Column {
 
     /// What a row that says nothing of it computes for it, unless that is
     /// [made](Self::mint) for the row.
-    pub(crate) const fn preset(&self) -> Option<&Expr> {
+    pub(crate) fn preset(&self) -> Option<&Expr> {
         if let Some(Preset::Source(preset)) = &self.preset {
-            Some(preset.says())
+            Some(preset)
         } else {
             None
         }
@@ -838,10 +835,10 @@ impl Tables {
     }
 }
 
-/// The one of `two` whose place is the next byte.
-fn choice<T: Copy>(reader: &mut Reader<'_>, two: [T; 2]) -> Result<T, DecodeError> {
+/// The one of `all` whose place is the next byte.
+fn choice<const N: usize, T: Copy>(reader: &mut Reader<'_>, all: [T; N]) -> Result<T, DecodeError> {
     let at = usize::from(reader.read::<u8>()?);
-    two.get(at).copied().ok_or(DecodeError::Invalid)
+    all.get(at).copied().ok_or(DecodeError::Invalid)
 }
 
 fn put_len(out: &mut Vec<u8>, len: usize) -> std::io::Result<()> {

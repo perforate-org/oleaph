@@ -15,6 +15,7 @@ use crate::object::Oid;
 use crate::rows::{self, OWNER, UTF8};
 use crate::said::quoted;
 use crate::schema::constraint::Constraint;
+use crate::schema::index::Naming;
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::sequence::Sequence;
 use crate::schema::{Home, Schema};
@@ -123,16 +124,16 @@ impl Told {
 
     /// The index known by `id` as a statement makes it, or the `nth` column
     /// of it alone.
-    fn index(&self, id: Oid, nth: i64) -> Option<String> {
+    fn index(&self, id: Oid, nth: i64, naming: Naming) -> Option<String> {
         let relation = self.schema.relation(id)?;
         let Shape::Index(index) = relation.shape() else {
             return None;
         };
         if nth == 0 {
-            return Some(index.definition(relation.name()));
+            return Some(index.definition(relation.name(), naming));
         }
         let nth = usize::try_from(nth).ok()?.checked_sub(1)?;
-        index.columns().get(nth).map(|column| quoted(column.name()))
+        index.column(nth)
     }
 
     /// The sequence that numbers `column` of the table that is `of`.
@@ -178,9 +179,15 @@ impl Told {
                 let found = constraints.find(|constraint| constraint.id() == id);
                 Ok(found.map(Constraint::definition).cell())
             }
-            (CatalogFunction::IndexDefinition, [id]) => Ok(self.index(object(id)?, 0).cell()),
-            (CatalogFunction::IndexDefinition, [id, nth, ..]) => {
-                Ok(self.index(object(id)?, integer(nth)?).cell())
+            (CatalogFunction::IndexDefinition, [id]) => {
+                Ok(self.index(object(id)?, 0, Naming::Whole).cell())
+            }
+            (CatalogFunction::IndexDefinition, [id, nth, others @ ..]) => {
+                let naming = match others {
+                    [Value::Bool(true)] => Naming::Short,
+                    _ => Naming::Whole,
+                };
+                Ok(self.index(object(id)?, integer(nth)?, naming).cell())
             }
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())

@@ -1,0 +1,398 @@
+-- psql, 0
+public | knows | table | ann
+public | person | table | ann
+public | person_a_seq | sequence | ann
+public | person_id_seq | sequence | ann
+public | person_k_seq | sequence | ann
+-- psql, 1
+public | knows | table | ann
+public | person | table | ann
+-- psql, 2
+public | knows | table | ann | permanent | heap | - | -
+public | person | table | ann | permanent | heap | - | -
+-- psql, 3
+335544320 | public | person
+-- psql, 4
+0 | r | true | false | true | false | false | false | false |  | 0 |  | p | d | heap
+-- psql, 5
+id | bigint | nextval('person_id_seq'::regclass) | true | - |  |
+email | text | - | true | - |  |
+name | character varying(40) | 'x'::character varying | false | - |  |
+score | numeric(10,2) | - | false | - |  |
+born | date | - | false | - |  |
+seen | timestamp with time zone | now() | true | - |  |
+ok | boolean | true | false | - |  |
+n | integer | 5 | false | - |  |
+u | uuid | gen_random_uuid() | false | - |  |
+j | jsonb | - | false | - |  |
+tags | text[] | - | false | - |  |
+r | real | - | false | - |  |
+k | integer | - | true | - | d |
+a | smallint | - | true | - | a |
+-- psql, 6
+person_pkey | true | true | false | true | CREATE UNIQUE INDEX person_pkey ON person USING btree (id) | PRIMARY KEY (id) | p | false | false | false | 0
+person_email_key | false | true | false | true | CREATE UNIQUE INDEX person_email_key ON person USING btree (email) | UNIQUE (email) | u | false | false | false | 0
+person_name | false | false | false | true | CREATE INDEX person_name ON person USING btree (name) | - | - | - | - | false | 0
+-- psql, 7
+-- psql, 8
+knows_dst_fkey | knows | FOREIGN KEY (dst) REFERENCES person(id)
+knows_src_fkey | knows | FOREIGN KEY (src) REFERENCES person(id)
+-- psql, 9
+-- psql, 10
+-- psql, 11
+-- psql, 12
+-- psql, 13
+-- psql, 14
+-- psql, 15
+-- psql, 16
+0 | r | true | false | true | false | false | false | false | - | 0 |  | p | d | heap
+-- psql, 17
+src | bigint | - | true | - |  |  | p |  | - | -
+dst | bigint | - | true | - |  |  | p |  | - | -
+since | date | - | false | - |  |  | p |  | - | -
+w | double precision | - | false | - |  |  | p |  | - | -
+-- psql, 18
+public | knows_w_key | index | ann | knows
+public | person_email_key | index | ann | person
+public | person_name | index | ann | person
+public | person_pkey | index | ann | person
+-- psql, 19
+public | person_a_seq | sequence | ann
+public | person_id_seq | sequence | ann
+public | person_k_seq | sequence | ann
+-- psql, 20
+-- psql, 21
+public | ann
+-- psql, 22
+shop | ann | UTF8 | libc | C.UTF-8 | C.UTF-8 | - | - | -
+-- psql, 23
+ann | false | true | false | false | true | -1 | - | false | false
+-- psql, 24
+-- psql, 25
+-- psql, 26
+public | knows | table | ann
+public | person | table | ann
+-- alembic, sa-create, sa-drop, sa-reflect, 27
+-- sa-create, sa-drop, 28
+person
+knows
+-- alembic, sa-reflect, 29
+person
+knows
+-- sa-reflect, 30
+src | bigint | - | true | knows | - |  | - | -
+dst | bigint | - | true | knows | - |  | - | -
+since | date | - | false | knows | - |  | - | -
+w | double precision | - | false | knows | - |  | - | -
+id | bigint | nextval('person_id_seq'::regclass) | true | person | - |  | - | -
+email | text | - | true | person | - |  | - | -
+name | character varying(40) | 'x'::character varying | false | person | - |  | - | -
+score | numeric(10,2) | - | false | person | - |  | - | -
+born | date | - | false | person | - |  | - | -
+seen | timestamp with time zone | now() | true | person | - |  | - | -
+ok | boolean | true | false | person | - |  | - | -
+n | integer | 5 | false | person | - |  | - | -
+u | uuid | gen_random_uuid() | false | person | - |  | - | -
+j | jsonb | - | false | person | - |  | - | -
+tags | text[] | - | false | person | - |  | - | -
+r | real | - | false | person | - |  | - | -
+k | integer | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 1, "always": false, "maxvalue": 2147483647, "minvalue": 1, "increment": 1} | -
+a | smallint | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 1, "always": true, "maxvalue": 32767, "minvalue": 1, "increment": 1} | -
+-- sa-reflect, 31
+335544320 | person
+469762048 | knows
+-- alembic, sa-reflect, 32
+335544320 | {id} | person_pkey | - | 1 | false
+-- sa-reflect, 33
+knows | knows_dst_fkey | FOREIGN KEY (dst) REFERENCES person(id) | public | -
+knows | knows_src_fkey | FOREIGN KEY (src) REFERENCES person(id) | public | -
+person | - | - | - | -
+-- alembic, sa-reflect, 34
+403 | btree
+-- alembic, sa-reflect, 35
+-- alembic, sa-reflect, 36
+335544320 | person_email_key | true | true | true | 0 | - | 403 | - | 1 | false | {email} | {false} | {3126}
+335544320 | person_name | false | true | false | 0 | - | 403 | - | 1 | false | {name} | {false} | {3126}
+469762048 | knows_w_key | true | true | true | 0 | - | 403 | - | 1 | false | {w} | {false} | {3123}
+-- sa-reflect, 37
+person | -
+knows | -
+-- sa-reflect, 38
+knows | - | - | -
+person | - | - | -
+-- sa-reflect, 39
+335544320 | person | - | - | - | - | -
+469762048 | knows | - | - | - | - | -
+-- sa-reflect, 40
+id | bigint | nextval('person_id_seq'::regclass) | true | person | - |  | - | -
+email | text | - | true | person | - |  | - | -
+name | character varying(40) | 'x'::character varying | false | person | - |  | - | -
+score | numeric(10,2) | - | false | person | - |  | - | -
+born | date | - | false | person | - |  | - | -
+seen | timestamp with time zone | now() | true | person | - |  | - | -
+ok | boolean | true | false | person | - |  | - | -
+n | integer | 5 | false | person | - |  | - | -
+u | uuid | gen_random_uuid() | false | person | - |  | - | -
+j | jsonb | - | false | person | - |  | - | -
+tags | text[] | - | false | person | - |  | - | -
+r | real | - | false | person | - |  | - | -
+k | integer | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 1, "always": false, "maxvalue": 2147483647, "minvalue": 1, "increment": 1} | -
+a | smallint | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 1, "always": true, "maxvalue": 32767, "minvalue": 1, "increment": 1} | -
+-- sa-reflect, 41
+335544320 | person
+-- sa-reflect, 42
+335544320 | {id} | person_pkey | - | 1 | false
+-- sa-reflect, 43
+person | - | - | - | -
+-- sa-reflect, 44
+335544320 | person_email_key | true | true | true | 0 | - | 403 | - | 1 | false | {email} | {false} | {3126}
+335544320 | person_name | false | true | false | 0 | - | 403 | - | 1 | false | {name} | {false} | {3126}
+-- sa-reflect, 45
+person | - | - | -
+-- sa-reflect, 46
+person | -
+-- sa-reflect, 47
+-- sa-reflect, 48
+information_schema
+public
+-- sa-reflect, 49
+-- alembic, 50
+src | bigint | - | true | knows | - |  | - | -
+dst | bigint | - | true | knows | - |  | - | -
+since | date | - | false | knows | - |  | - | -
+w | double precision | - | false | knows | - |  | - | -
+id | bigint | nextval('person_id_seq'::regclass) | true | person | - |  | - | -
+email | text | - | true | person | - |  | - | -
+name | character varying(40) | 'x'::character varying | false | person | - |  | - | -
+score | numeric(10,2) | - | false | person | - |  | - | -
+born | date | - | false | person | - |  | - | -
+seen | timestamp with time zone | now() | true | person | - |  | - | -
+ok | boolean | true | false | person | - |  | - | -
+n | integer | 5 | false | person | - |  | - | -
+u | uuid | gen_random_uuid() | false | person | - |  | - | -
+j | jsonb | - | false | person | - |  | - | -
+tags | text[] | - | false | person | - |  | - | -
+r | real | - | false | person | - |  | - | -
+k | integer | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 1, "always": false, "maxvalue": 2147483647, "minvalue": 1, "increment": 1} | -
+a | smallint | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 1, "always": true, "maxvalue": 32767, "minvalue": 1, "increment": 1} | -
+-- alembic, 51
+335544320 | person
+469762048 | knows
+-- alembic, 52
+knows | knows_dst_fkey | FOREIGN KEY (dst) REFERENCES person(id) | public | -
+knows | knows_src_fkey | FOREIGN KEY (src) REFERENCES person(id) | public | -
+person | - | - | - | -
+-- alembic, 53
+person | -
+knows | -
+-- alembic, 54
+knows | - | - | -
+person | - | - | -
+-- alembic, 55
+335544320 | person | - | - | - | - | -
+469762048 | knows | - | - | - | - | -
+-- alembic, 56
+person_id_seq | id
+-- django, 57
+person | t | -
+knows | t | -
+-- django, 58
+src | person | id | a
+dst | person | id | a
+-- django, 59
+knows_w_key | {w} | u | - | -
+knows_src_fkey | {src} | f | person.id | -
+knows_dst_fkey | {dst} | f | person.id | -
+-- django, 60
+knows_w_key | {w} | true | false | {ASC} | btree | - | -
+-- django, 61
+src | false | - | - | false | -
+dst | false | - | - | false | -
+since | true | - | - | false | -
+w | true | - | - | false | -
+-- django, 62
+person_pkey | {id} | p | - | -
+person_email_key | {email} | u | - | -
+-- django, 63
+person_pkey | {id} | true | true | {ASC} | btree | - | -
+person_email_key | {email} | true | false | {ASC} | btree | - | -
+person_name | {name} | false | false | {ASC} | btree | - | -
+-- django, 64
+-- django, 65
+name | true | 'x'::character varying | - | false | -
+email | false | - | - | false | -
+tags | true | - | - | false | -
+id | false | nextval('person_id_seq'::regclass) | - | false | -
+seen | false | now() | - | false | -
+ok | true | true | - | false | -
+n | true | 5 | - | false | -
+u | true | gen_random_uuid() | - | false | -
+score | true | - | - | false | -
+born | true | - | - | false | -
+j | true | - | - | false | -
+r | true | - | - | false | -
+k | false | - | - | true | -
+a | false | - | - | true | -
+-- psql, 66
+person
+knows
+-- typeorm, 67
+-- typeorm, 68
+-- typeorm, 69
+true
+-- typeorm, 70
+-- typeorm, 71
+-- typeorm, 72
+-- typeorm, 73
+-- sequelize, 74
+bool | b | 16 | 1000 | - | - | -
+_bool | b | 1000 | 0 | - | - | -
+bytea | b | 17 | 1001 | - | - | -
+_bytea | b | 1001 | 0 | - | - | -
+char | b | 18 | 1002 | - | - | -
+_char | b | 1002 | 0 | - | - | -
+name | b | 19 | 1003 | - | - | -
+_name | b | 1003 | 0 | - | - | -
+int8 | b | 20 | 1016 | - | - | -
+_int8 | b | 1016 | 0 | - | - | -
+int2 | b | 21 | 1005 | - | - | -
+_int2 | b | 1005 | 0 | - | - | -
+int2vector | b | 22 | 1006 | - | - | -
+_int2vector | b | 1006 | 0 | - | - | -
+int4 | b | 23 | 1007 | - | - | -
+_int4 | b | 1007 | 0 | - | - | -
+regproc | b | 24 | 1008 | - | - | -
+_regproc | b | 1008 | 0 | - | - | -
+text | b | 25 | 1009 | - | - | -
+_text | b | 1009 | 0 | - | - | -
+oid | b | 26 | 1028 | - | - | -
+_oid | b | 1028 | 0 | - | - | -
+oidvector | b | 30 | 1013 | - | - | -
+_oidvector | b | 1013 | 0 | - | - | -
+json | b | 114 | 199 | - | - | -
+_json | b | 199 | 0 | - | - | -
+float4 | b | 700 | 1021 | - | - | -
+_float4 | b | 1021 | 0 | - | - | -
+float8 | b | 701 | 1022 | - | - | -
+_float8 | b | 1022 | 0 | - | - | -
+bpchar | b | 1042 | 1014 | - | - | -
+_bpchar | b | 1014 | 0 | - | - | -
+varchar | b | 1043 | 1015 | - | - | -
+_varchar | b | 1015 | 0 | - | - | -
+date | b | 1082 | 1182 | - | - | -
+_date | b | 1182 | 0 | - | - | -
+time | b | 1083 | 1183 | - | - | -
+_time | b | 1183 | 0 | - | - | -
+timestamp | b | 1114 | 1115 | - | - | -
+_timestamp | b | 1115 | 0 | - | - | -
+timestamptz | b | 1184 | 1185 | - | - | -
+_timestamptz | b | 1185 | 0 | - | - | -
+interval | b | 1186 | 1187 | - | - | -
+_interval | b | 1187 | 0 | - | - | -
+timetz | b | 1266 | 1270 | - | - | -
+_timetz | b | 1270 | 0 | - | - | -
+numeric | b | 1700 | 1231 | - | - | -
+_numeric | b | 1231 | 0 | - | - | -
+regclass | b | 2205 | 2210 | - | - | -
+_regclass | b | 2210 | 0 | - | - | -
+regtype | b | 2206 | 2211 | - | - | -
+_regtype | b | 2211 | 0 | - | - | -
+uuid | b | 2950 | 2951 | - | - | -
+_uuid | b | 2951 | 0 | - | - | -
+jsonb | b | 3802 | 3807 | - | - | -
+_jsonb | b | 3807 | 0 | - | - | -
+regnamespace | b | 4089 | 4090 | - | - | -
+_regnamespace | b | 4090 | 0 | - | - | -
+_person | b | 603979777 | 0 | - | - | -
+_knows | b | 738197505 | 0 | - | - | -
+-- sequelize, 75
+person
+-- sequelize, 76
+person_email_key | false | true | 2 | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE UNIQUE INDEX person_email_key ON public.person USING btree (email)
+person_name | false | false | 3 | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE INDEX person_name ON public.person USING btree (name)
+person_pkey | true | true | 1 | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
+-- sequelize, 77
+PRIMARY KEY | id | nextval('person_id_seq'::regclass) | NO | bigint | - | -
+- | email | - | NO | text | - | -
+- | name | 'x'::character varying | YES | character varying(40) | - | -
+- | score | - | YES | numeric | - | -
+- | born | - | YES | date | - | -
+- | seen | now() | NO | timestamp with time zone | - | -
+- | ok | true | YES | boolean | - | -
+- | n | 5 | YES | integer | - | -
+- | u | gen_random_uuid() | YES | uuid | - | -
+- | j | - | YES | jsonb | - | -
+- | tags | - | YES | ARRAY | - | -
+- | r | - | YES | real | - | -
+- | k | - | NO | integer | - | -
+- | a | - | NO | smallint | - | -
+-- sequelize, 78
+-- sequelize, 79
+person
+knows
+-- knex, 80
+shop | public | person | BASE TABLE | - | - | - | - | - | YES | NO | -
+-- knex, 81
+shop | public | person | id | 1 | nextval('person_id_seq'::regclass) | NO | bigint | - | - | 64 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int8 | - | - | - | - | 1 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | email | 2 | - | NO | text | - | 1073741824 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | text | - | - | - | - | 2 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | name | 3 | 'x'::character varying | YES | character varying | 40 | 160 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | varchar | - | - | - | - | 3 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | score | 4 | - | YES | numeric | - | - | 10 | 10 | 2 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | numeric | - | - | - | - | 4 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | born | 5 | - | YES | date | - | - | - | - | - | 0 | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | date | - | - | - | - | 5 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | seen | 6 | now() | NO | timestamp with time zone | - | - | - | - | - | 6 | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | timestamptz | - | - | - | - | 6 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | ok | 7 | true | YES | boolean | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | bool | - | - | - | - | 7 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | n | 8 | 5 | YES | integer | - | - | 32 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int4 | - | - | - | - | 8 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | u | 9 | gen_random_uuid() | YES | uuid | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | uuid | - | - | - | - | 9 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | j | 10 | - | YES | jsonb | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | jsonb | - | - | - | - | 10 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | tags | 11 | - | YES | ARRAY | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | _text | - | - | - | - | 11 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | r | 12 | - | YES | real | - | - | 24 | 2 | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | float4 | - | - | - | - | 12 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | k | 13 | - | NO | integer | - | - | 32 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int4 | - | - | - | - | 13 | NO | YES | BY DEFAULT | 1 | 1 | 2147483647 | 1 | NO | NEVER | - | YES
+shop | public | person | a | 14 | - | NO | smallint | - | - | 16 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int2 | - | - | - | - | 14 | NO | YES | ALWAYS | 1 | 1 | 32767 | 1 | NO | NEVER | - | YES
+-- knex, 82
+shop | public | person | name | 3 | 'x'::character varying | YES | character varying | 40 | 160 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | varchar | - | - | - | - | 3 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+-- kysely, 83
+src | true | false | knows | r | public | int8 | pg_catalog | - | -
+dst | true | false | knows | r | public | int8 | pg_catalog | - | -
+since | false | false | knows | r | public | date | pg_catalog | - | -
+w | false | false | knows | r | public | float8 | pg_catalog | - | -
+id | true | true | person | r | public | int8 | pg_catalog | - | public.person_id_seq
+email | true | false | person | r | public | text | pg_catalog | - | -
+name | false | true | person | r | public | varchar | pg_catalog | - | -
+score | false | false | person | r | public | numeric | pg_catalog | - | -
+born | false | false | person | r | public | date | pg_catalog | - | -
+seen | true | true | person | r | public | timestamptz | pg_catalog | - | -
+ok | false | true | person | r | public | bool | pg_catalog | - | -
+n | false | true | person | r | public | int4 | pg_catalog | - | -
+u | false | true | person | r | public | uuid | pg_catalog | - | -
+j | false | false | person | r | public | jsonb | pg_catalog | - | -
+tags | false | false | person | r | public | _text | pg_catalog | - | -
+r | false | false | person | r | public | float4 | pg_catalog | - | -
+k | true | false | person | r | public | int4 | pg_catalog | - | public.person_k_seq
+a | true | false | person | r | public | int2 | pg_catalog | - | public.person_a_seq
+-- kysely, 84
+public
+pg_catalog
+information_schema
+pg_toast
+-- drizzle-kit, 85
+public | person | table | false
+public | knows | table | false
+-- drizzle-kit, 86
+-- drizzle-kit, 87
+public | person_id_seq | 1 | 1 | 9223372036854775807 | 1 | false | 1
+public | person_k_seq | 1 | 1 | 2147483647 | 1 | false | 1
+public | person_a_seq | 1 | 1 | 32767 | 1 | false | 1
+-- drizzle-kit, 88
+-- drizzle-kit, 89
+ann | true | false | false
+-- drizzle-kit, 90
+-- drizzle-kit, 91
+-- drizzle-kit, 92
+-- drizzle-kit, 93
+-- drizzle-kit, 94
+-- drizzle-kit, 95
+-- drizzle-kit, 96
+-- drizzle-kit, 97
+-- drizzle-kit, 98
+-- drizzle-kit, 99
+-- drizzle-kit, 100
+-- drizzle-kit, 101

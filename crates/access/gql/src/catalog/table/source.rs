@@ -1,6 +1,8 @@
 //! Types and expressions as a catalog keeps them: as GQL, which stays the
 //! same whatever becomes of the parser's own form of it.
 
+use std::ops::Deref;
+
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::format::{FormatError, FormatOptions, format_expr, format_value_type};
 use leaph_gql::{GqlError, Value, parser};
@@ -70,6 +72,14 @@ impl Source<ValueType> {
     }
 }
 
+impl<T> Deref for Source<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.says
+    }
+}
+
 impl<T: Spoken> Source<T> {
     /// That of `says`; `None` when GQL has no text for it that is read as
     /// the same.
@@ -77,11 +87,6 @@ impl<T: Spoken> Source<T> {
         let text = says.text().ok()?;
         let read = T::of(&text).ok()?;
         (read.text().ok()? == text).then_some(Self { text, says: read })
-    }
-
-    /// What it says.
-    pub(super) const fn says(&self) -> &T {
-        &self.says
     }
 
     /// Appends its text.

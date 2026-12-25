@@ -7,6 +7,7 @@ use leaph_gql_eval::postgres::eval_postgres_function;
 use oleaph_gql::Value;
 
 use crate::kind::Kind;
+use crate::scalar::Scalar;
 
 /// `name` as a statement has to have it.
 pub(crate) fn quoted(name: &str) -> String {
@@ -39,6 +40,20 @@ pub(crate) fn default(expression: &Expr, kind: Kind) -> String {
     said(expression, Some(kind)).unwrap_or_else(|| {
         let said = format_expr(expression, &FormatOptions::default());
         said.unwrap_or_default()
+    })
+}
+
+/// What `expression` is, if it reads the clock.
+#[expect(clippy::wildcard_enum_match_arm, reason = "only these read the clock")]
+const fn clock(expression: &Expr) -> Option<Scalar> {
+    Some(match &expression.kind {
+        ExprKind::CurrentTimestamp => Scalar::TimestampTz,
+        ExprKind::CurrentDate => Scalar::Date,
+        ExprKind::CurrentLocalTimestamp => Scalar::Timestamp,
+        ExprKind::ZonedDatetimeFunction(arguments) if arguments.is_empty() => Scalar::TimestampTz,
+        ExprKind::DateFunction(arguments) if arguments.is_empty() => Scalar::Date,
+        ExprKind::LocalDatetimeFunction(arguments) if arguments.is_empty() => Scalar::Timestamp,
+        _ => return None,
     })
 }
 
@@ -92,18 +107,16 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
             let target = Kind::of(target);
             match &expr.kind {
                 ExprKind::Literal(Value::Text(_)) => said(expr, Some(target))?,
+                _ if clock(expr).is_some_and(|own| Kind::one(own) == target) => said(expr, None)?,
                 _ => format!("({})::{}", said(expr, None)?, target.full()),
             }
         }
-        ExprKind::CurrentTimestamp => "now()".to_owned(),
-        ExprKind::ZonedDatetimeFunction(arguments) if arguments.is_empty() => "now()".to_owned(),
-        ExprKind::CurrentDate => "CURRENT_DATE".to_owned(),
-        ExprKind::DateFunction(arguments) if arguments.is_empty() => "CURRENT_DATE".to_owned(),
-        ExprKind::CurrentLocalTimestamp => "LOCALTIMESTAMP".to_owned(),
-        ExprKind::LocalDatetimeFunction(arguments) if arguments.is_empty() => {
-            "LOCALTIMESTAMP".to_owned()
+        _ => match clock(expression)? {
+            Scalar::Date => "CURRENT_DATE",
+            Scalar::Timestamp => "LOCALTIMESTAMP",
+            _ => "now()",
         }
-        _ => return None,
+        .to_owned(),
     })
 }
 
@@ -148,6 +161,16 @@ mod tests {
             ),
             ("CAST(5 AS STRING)", Scalar::Text, "(5)::text"),
             ("CURRENT_TIMESTAMP", Scalar::TimestampTz, "now()"),
+            (
+                "CAST(CURRENT_TIMESTAMP AS TIMESTAMP WITH TIME ZONE)",
+                Scalar::TimestampTz,
+                "now()",
+            ),
+            (
+                "CAST(CURRENT_TIMESTAMP AS DATE)",
+                Scalar::Date,
+                "(now())::date",
+            ),
             ("CURRENT_DATE", Scalar::Date, "CURRENT_DATE"),
             ("upper('x')", Scalar::Text, "UPPER('x')"),
         ] {

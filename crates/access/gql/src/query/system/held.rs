@@ -12,7 +12,7 @@ use oleaph_data::{Record, Value as _};
 use oleaph_graph::{Ask, Found, GlobalVertexId, GraphRead, Refusal, Vgp};
 
 use crate::catalog::index::entry::{Seen, Stretch};
-use crate::catalog::system::{Lore, Sheet, System};
+use crate::catalog::system::{Lore, Sheet, System, names, property};
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 
 /// The rows of one table, and what its indexes have of them.
@@ -53,14 +53,11 @@ fn row(label: NodeLabel, nth: usize) -> Option<GlobalVertexId> {
 impl Table {
     /// The one whose rows carry `label` and are those of `sheet`.
     fn new(label: NodeLabel, sheet: &Sheet) -> Self {
-        let system = System::get();
         let mut known = BTreeMap::new();
         let mut table = Self::default();
         for (nth, values) in sheet.rows().enumerate() {
             let kept = values.iter().filter_map(|(column, value)| {
-                let property = known
-                    .entry(*column)
-                    .or_insert_with(|| system.property(column));
+                let property = known.entry(*column).or_insert_with(|| property(column));
                 let is_there = *value != Value::Null;
                 Some((
                     (*property)?,
@@ -77,11 +74,20 @@ impl Table {
     /// Has the indexes find the `nth` row, which keeps `record`.
     fn enter(&mut self, label: NodeLabel, nth: usize, record: &Record) {
         let seen = Seen::Node(&[label], record);
-        let indexes = System::get().catalog().indexes();
-        let gained = indexes.upkeep(None, Some(seen)).unwrap_or_default().gained;
+        let gained = names().entered(seen).unwrap_or_default();
         let entries = gained.iter().zip(row(label, nth).into_iter().cycle());
         self.entries
             .extend(entries.map(|(place, vertex)| place.entry(vertex)));
+    }
+
+    /// What the `nth` row keeps.
+    fn record(&self, nth: usize) -> Option<&Record> {
+        self.records.get(nth)
+    }
+
+    /// How many rows there are.
+    const fn count(&self) -> usize {
+        self.records.len()
     }
 
     /// The entries in `stretch`, in key order.
@@ -117,12 +123,12 @@ impl Held {
     /// What `vertex` keeps, if it is one.
     fn record(&self, vertex: GlobalVertexId) -> Option<&Record> {
         let nth = usize::try_from(vertex.to_bits() & u64::from(u32::MAX)).ok()?;
-        self.table(label(vertex.vgp()))?.records.get(nth)
+        self.table(label(vertex.vgp()))?.record(nth)
     }
 
     /// The rows that carry `label`.
     fn rows(&self, label: NodeLabel) -> impl Iterator<Item = GlobalVertexId> {
-        let held = self.table(label).map_or(0, |table| table.records.len());
+        let held = self.table(label).map_or(0, Table::count);
         (0..held).filter_map(move |nth| row(label, nth))
     }
 
@@ -187,7 +193,7 @@ impl Graph for Held {
             .iter()
             .map(|stretch| self.entries(stretch).collect());
         Ok(Listing {
-            mark: System::get().catalog().mark(),
+            mark: names().mark(),
             entries: entries.collect(),
         })
     }
@@ -197,7 +203,7 @@ impl Graph for Held {
             let entries = self.entries(&page.stretch);
             let most = usize::try_from(page.most).unwrap_or(usize::MAX);
             Paged {
-                mark: System::get().catalog().mark(),
+                mark: names().mark(),
                 entries: match page.order {
                     Order::Ascending => entries.take(most).collect(),
                     Order::Descending => entries.rev().take(most).collect(),

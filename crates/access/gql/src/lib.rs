@@ -52,6 +52,7 @@ pub use parsed::defining::{Defining, Definition, TableChange};
 pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
+pub use plan::SystemQuery;
 pub use plan::given::{NOW, USER};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
@@ -61,7 +62,7 @@ pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
-pub use query::system::SystemQuery;
+pub use query::system::tell;
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};

@@ -23,8 +23,35 @@ pub(crate) struct Column {
 pub(crate) enum Filling {
     /// What an expression comes to, which is an object by itself.
     Default(Oid, String),
-    /// A number that no row may say.
-    Identity,
+    /// The next number.
+    Identity(Identity),
+}
+
+/// Whose numbers an identity has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Identity {
+    /// Always its own.
+    Always,
+    /// Its own where a row says none.
+    Default,
+}
+
+impl Identity {
+    /// Its letter in `pg_attribute`.
+    const fn letter(self) -> &'static str {
+        match self {
+            Self::Always => "a",
+            Self::Default => "d",
+        }
+    }
+
+    /// What a statement says that declares it.
+    const fn says(self) -> &'static str {
+        match self {
+            Self::Always => "ALWAYS",
+            Self::Default => "BY DEFAULT",
+        }
+    }
 }
 
 /// The largest whole number of `kind`.
@@ -82,10 +109,7 @@ impl Column {
     pub(crate) fn attribute(&self, relation: Oid) -> [(&'static str, Value); 21] {
         let [align, storage, category] = self.kind.letters();
         let size = self.kind.size();
-        let identity = match self.filling {
-            Some(Filling::Identity) => "a",
-            Some(Filling::Default(..)) | None => "",
-        };
+        let identity = self.identity().map_or("", Identity::letter);
         [
             ("attrelid", relation.cell()),
             ("attname", self.name.as_str().cell()),
@@ -120,7 +144,15 @@ impl Column {
     fn default(&self) -> Option<(Oid, &str)> {
         match &self.filling {
             Some(Filling::Default(id, says)) => Some((*id, says)),
-            Some(Filling::Identity) | None => None,
+            Some(Filling::Identity(_)) | None => None,
+        }
+    }
+
+    /// How it numbers its rows, if it is an identity.
+    const fn identity(&self) -> Option<Identity> {
+        match self.filling {
+            Some(Filling::Identity(identity)) => Some(identity),
+            Some(Filling::Default(..)) | None => None,
         }
     }
 
@@ -140,8 +172,8 @@ impl Column {
     /// table is.
     pub(crate) fn information(&self, database: &str) -> [(&'static str, Value); 28] {
         let kind = self.kind;
-        let is_identity = self.filling == Some(Filling::Identity);
-        let numbered = |value: &str| is_identity.then(|| value.to_owned()).cell();
+        let identity = self.identity();
+        let numbered = |value: &str| identity.map(|_| value.to_owned()).cell();
         let is_array = kind.element().is_some();
         let precise = Precision::of(kind);
         let longest = kind.longest();
@@ -178,8 +210,8 @@ impl Column {
             ("udt_name", kind.name().cell()),
             ("dtd_identifier", self.number.to_string().cell()),
             ("is_self_referencing", NO.cell()),
-            ("is_identity", if is_identity { YES } else { NO }.cell()),
-            ("identity_generation", numbered("ALWAYS")),
+            ("is_identity", identity.map_or(NO, |_| YES).cell()),
+            ("identity_generation", identity.map(Identity::says).cell()),
             ("identity_start", numbered("1")),
             ("identity_increment", numbered("1")),
             ("identity_maximum", numbered(&most(kind).to_string())),

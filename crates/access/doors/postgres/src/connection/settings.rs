@@ -44,7 +44,8 @@ const TOLD: [(&str, &str); 11] = [
 ];
 
 /// The other ones that it may ask for.
-const ASKED: [(&str, &str); 4] = [
+const ASKED: [(&str, &str); 5] = [
+    ("default_table_access_method", "heap"),
     ("server_version_num", "160000"),
     ("transaction_isolation", "serializable"),
     ("default_transaction_isolation", "serializable"),

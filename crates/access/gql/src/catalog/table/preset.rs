@@ -95,10 +95,12 @@ impl Uuids {
 
 /// Whether a row may say what is to be in a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
 pub enum Giving {
     /// It may, and has that then.
     Free,
+    /// The same, of a column that is an identity, as SQL has it.
+    Identity,
     /// It has the number that the column gives, for good.
     Refused,
 }
@@ -113,9 +115,9 @@ impl Preset {
     }
 
     /// It as it is told.
-    pub(super) const fn filling(&self) -> Filling<'_> {
+    pub(super) fn filling(&self) -> Filling<'_> {
         match self {
-            Self::Source(source) => Filling::Written(source.says()),
+            Self::Source(source) => Filling::Written(source),
             Self::Number { giving, .. } => Filling::Number(*giving),
             Self::Uuid(uuids) => Filling::Uuid(*uuids),
         }
@@ -144,6 +146,7 @@ impl Preset {
                 out.push(match giving {
                     Giving::Free => 0,
                     Giving::Refused => 1,
+                    Giving::Identity => 2,
                 });
                 out.extend_from_slice(&since.encode());
             }
@@ -163,7 +166,7 @@ impl Preset {
         match reader.read::<u8>()? {
             0 => Source::decode(reader).map(Self::Source),
             1 => Ok(Self::Number {
-                giving: choice(reader, [Giving::Free, Giving::Refused])?,
+                giving: choice(reader, [Giving::Free, Giving::Refused, Giving::Identity])?,
                 since: Mark::read(reader)?,
             }),
             2 => choice(reader, [Uuids::Random, Uuids::Timely]).map(Self::Uuid),

@@ -283,6 +283,9 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
         None => None,
         Some(ColumnDefault::Value(value)) => Some(preset(value, written.value_type(), catalog)?),
         Some(ColumnDefault::Generated(Generated::Serial)) => Some(Preset::number(Giving::Free)),
+        Some(ColumnDefault::Generated(Generated::Identity)) => {
+            Some(Preset::number(Giving::Identity))
+        }
         Some(ColumnDefault::Generated(Generated::Always)) => Some(Preset::number(Giving::Refused)),
         Some(ColumnDefault::Generated(Generated::RandomUuid)) => {
             Some(uuids(Uuids::Random, written.value_type())?)

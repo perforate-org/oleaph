@@ -56,6 +56,23 @@ pub(crate) struct Plan {
     pub ending: Ending,
 }
 
+/// A query of the system's tables, which can run once someone knows what is in
+/// them. It reads no graph.
+#[derive(Debug)]
+pub struct SystemQuery(Plan);
+
+impl SystemQuery {
+    /// The one that `plan` is, by the names of the system.
+    pub(crate) const fn new(plan: Plan) -> Self {
+        Self(plan)
+    }
+
+    /// What it does.
+    pub(crate) const fn plan(&self) -> &Plan {
+        &self.0
+    }
+}
+
 impl Plan {
     /// It, where every vertex that gets a label is to be there, as one that
     /// becomes a row of a table is in SQL.

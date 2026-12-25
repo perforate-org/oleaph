@@ -16,7 +16,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{EdgeValue, Vgp};
 
-use self::index::entry::Stretch;
+use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::layout::{Layouts, packed};
@@ -196,6 +196,26 @@ impl Catalog {
     #[must_use]
     pub const fn indexes(&self) -> &Indexes {
         &self.indexes
+    }
+
+    /// Each index of the graph.
+    pub fn each_index(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.indexes.iter()
+    }
+
+    /// The index called `name`.
+    #[must_use]
+    pub fn index_named(&self, name: &Name) -> Option<(IndexId, &Index)> {
+        self.indexes.named(name)
+    }
+
+    /// Where the entries come of something new that is `seen`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unordered`], as [`Indexes::upkeep`] says.
+    pub(crate) fn entered(&self, seen: Seen<'_>) -> Result<Vec<Place>, Unordered> {
+        Ok(self.indexes.upkeep(None, Some(seen))?.gained)
     }
 
     /// Where the entries of index `id` lie, each stretch with a partition whose
