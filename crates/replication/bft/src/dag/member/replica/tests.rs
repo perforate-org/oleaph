@@ -24,6 +24,7 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::intake::{Charge, Handed, Waiter};
+use super::usher::Usher;
 use super::{Host, LONGEST_WAIT, Replica};
 use crate::Docket;
 use crate::checkpoint::{Height, Interval, Succession};
@@ -33,8 +34,8 @@ use crate::committee::{
 };
 use crate::dag::member::tests::When;
 use crate::dag::{
-    Applying, BlockId, Config, Depth, Given, Member, Message, Parcel, Parting, Passed, Round,
-    Trailed, Voter, Weight, Words,
+    Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
+    Round, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
@@ -459,7 +460,7 @@ fn commands_handed_in_during_a_step_travel_in_one_block() {
     let replica = cluster.replica(1);
     let handed = |nonce| {
         let command = Order::Command(put(nonce, "a", &[nonce])).encode();
-        let given = Given::new(command.clone()).unwrap();
+        let given = Laned::new(Lane::Node, Given::new(command.clone()).unwrap());
         let (sender, receiver) = oneshot::channel();
         (Handed::new(command, given, Waiter::One(sender)), receiver)
     };
@@ -1724,5 +1725,6 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
 mod owed;
 mod pledges;
 mod renew;
+mod sharing;
 mod split;
 mod stolen;

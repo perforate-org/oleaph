@@ -1832,6 +1832,13 @@ impl Ledger {
         self.state.shard()
     }
 
+    /// How much each of the namespaces that share the shard may use of it,
+    /// if its rules let several.
+    #[must_use]
+    pub fn quota(&self) -> Option<Quota> {
+        self.commands.quota()
+    }
+
     /// The shard's data.
     #[must_use]
     pub const fn kv(&self) -> &FieldedState {
