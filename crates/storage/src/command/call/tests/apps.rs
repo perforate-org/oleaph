@@ -502,6 +502,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     use crate::across::{Primary, TxnId};
     use crate::command::outcall::{OutcallId, Outcalled, Response};
     use crate::command::two_phase::Decide;
+    use crate::span::NamespaceId;
 
     interpreting();
     let mut state = KvState::default();

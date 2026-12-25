@@ -27,19 +27,29 @@ pub(super) async fn listed_at(
     loop {
         let look = AsOf::new(moment, vec![Look::Vertices(page)]);
         let reply = shards.call(shard, Call::AsOf(look)).await;
-        let error = match reply.ok_or(Error::Unanswered)? {
-            Reply::AsOf(sights) => return Ok((page, listed(sights)?)),
-            other => Error::of(other),
-        };
-        match &error {
-            Error::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
-                clear(shards, shard, abort).await;
-            }
-            Error::Unsettled(Unsettled::Open { .. }) => {}
-            _ => return Err(error),
+        let reply = reply.ok_or(Error::Unanswered)?;
+        if let Reply::AsOf(sights) = reply {
+            return Ok((page, listed(sights)?));
         }
+        wait_out(shards, shard, Error::of(reply)).await?;
         shards.pause(pauses.next().ok_or(Error::Contended)?).await;
     }
+}
+
+/// Clears what `error` says is in the way of a list of `shard`, if it can be.
+///
+/// # Errors
+///
+/// `error`, when asking again would not pass it.
+async fn wait_out(shards: &impl Shards, shard: ShardId, error: Error) -> Result<(), Error> {
+    if let Error::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) = &error {
+        clear(shards, shard, abort).await;
+        return Ok(());
+    }
+    if matches!(error, Error::Unsettled(Unsettled::Open { .. })) {
+        return Ok(());
+    }
+    Err(error)
 }
 
 /// The vertices of `sights`, which one page saw.
@@ -55,10 +65,11 @@ fn listed(mut sights: Vec<Sight>) -> Result<Vec<GlobalVertexId>, Error> {
 mod tests {
     use futures_util::FutureExt as _;
     use oleaph_graph::{GlobalVertexId, Roster, Vgp};
+    use oleaph_storage::Unsettled;
 
-    use super::{listed, listed_at};
+    use super::{listed, listed_at, wait_out};
     use crate::across::telling::tests::{Late, Runs, SECOND, run, write};
-    use crate::shards::Error;
+    use crate::shards::{Error, Shards as _};
 
     /// What a page of the second shard's vertices finds.
     fn list(late: &Late) -> Result<Vec<GlobalVertexId>, Error> {
@@ -84,6 +95,20 @@ mod tests {
         late.prepare_only();
         late.tick(200);
         assert_eq!(list(&late), Err(Error::Contended));
+    }
+
+    #[test]
+    fn a_list_asks_again_only_when_that_may_pass_what_failed() {
+        let late = Late::new(Runs::Nothing);
+        let after = |error| {
+            let waited = wait_out(&*late, SECOND, error);
+            waited.now_or_never().unwrap()
+        };
+        let closed = late.now();
+        assert_eq!(after(Error::Unsettled(Unsettled::Open { closed })), Ok(()));
+        for error in [Error::Unsettled(Unsettled::Forgotten), Error::Unanswered] {
+            assert_eq!(after(error.clone()), Err(error));
+        }
     }
 
     #[test]

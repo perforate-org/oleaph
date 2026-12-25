@@ -4,6 +4,7 @@ pub(crate) mod answer;
 pub(crate) mod cause;
 pub(crate) mod edit;
 pub mod frame;
+mod heading;
 #[cfg(feature = "json")]
 pub mod json;
 pub(crate) mod statement;

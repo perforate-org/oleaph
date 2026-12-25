@@ -19,5 +19,6 @@ mod made_up_edits;
 mod model;
 mod model_of_edits;
 mod outlines;
+mod shown;
 mod sought;
 mod written;

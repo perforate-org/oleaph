@@ -3,12 +3,10 @@
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
-use super::eval::Sight;
-use super::facts::Facts;
-use super::function;
 use crate::plan::Step;
-use crate::plan::expr::Expr;
 use crate::row::Row;
+use crate::run::function;
+use crate::run::known::told;
 
 /// The first vertex that `steps` find by its id, as far as their first row
 /// says it without the graph.
@@ -65,12 +63,4 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
         }
     }
     None
-}
-
-/// What `expr` is for `row`, unless the graph says it.
-fn told(expr: &Expr, row: &Row) -> Option<Value> {
-    let facts = Facts::default();
-    let sight = Sight::new(&facts);
-    let value = sight.eval(expr, row).ok()?;
-    sight.into_missing().is_empty().then_some(value)
 }

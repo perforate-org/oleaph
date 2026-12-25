@@ -260,8 +260,8 @@ fn an_engine_reads_pages_of_the_indexes_of_a_partition_and_nothing_else() {
     let mark = WriteBatch::new()
         .put(Mark::key(one), "\x07")
         .put(Mark::read_key(), "\x08");
-    let marked = command(&mut state, 3, Command::Kv(mark));
-    assert_eq!(marked, Outcome::Committed(Version::new(3)));
+    let put = command(&mut state, 3, Command::Kv(mark));
+    assert_eq!(put, Outcome::Committed(Version::new(3)));
     let marked = told(&mut state, 4, pages(&asked));
     assert_eq!(String::from_utf8_lossy(&marked), wanted("Some([7])"));
     assert_eq!(told(&mut state, 5, pages(&[])), b"[]");

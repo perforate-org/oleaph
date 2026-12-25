@@ -1513,6 +1513,7 @@ mod tests {
     };
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
+    use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
 
     fn part(namespace: u32, key: &str) -> Part {

@@ -2,6 +2,7 @@
 
 mod filed;
 mod outage;
+mod rehearsals;
 mod states;
 mod threads;
 

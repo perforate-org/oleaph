@@ -178,6 +178,11 @@ impl Held {
         Self { turns: 0, ..self }
     }
 
+    /// The graph on shards that take every row as far as they can.
+    pub(crate) fn patient(self) -> Self {
+        Self { turns: 100, ..self }
+    }
+
     /// How many fragments were sent to a shard.
     pub(crate) fn trips(&self) -> usize {
         self.trips.load(Ordering::Relaxed)

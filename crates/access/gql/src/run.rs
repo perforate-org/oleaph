@@ -9,14 +9,14 @@ mod branch;
 pub(crate) mod change;
 pub(crate) mod changed;
 pub(crate) mod eval;
-mod facts;
+pub(crate) mod facts;
 pub(crate) mod fault;
-mod function;
+pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
-pub(crate) mod heading;
 pub(crate) mod known;
 mod lookup;
+pub(crate) mod shown;
 pub(crate) mod wanted;
 
 use std::collections::BTreeSet;
