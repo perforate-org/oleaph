@@ -218,6 +218,11 @@ impl Apps {
         self.burned.burn(fuel);
     }
 
+    /// How much was at this height.
+    pub(crate) const fn burned(&self) -> u64 {
+        self.burned.get()
+    }
+
     /// Why `command` is not for now, if it is not: the calls before it
     /// burned all this height may, or it gives away keys the shard still
     /// keeps what a message came to for ([`Letters::is_for`]).

@@ -8,9 +8,9 @@ use oleaph_data::PropertyId;
 
 use super::early::reads;
 use super::expr::{Expr, Function, Labels};
-use super::{Listed, Lookup, Slot, Step};
+use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 use crate::catalog::Catalog;
-use crate::catalog::index::{Carriers, Sharing};
+use crate::catalog::index::{Carriers, End, Sharing};
 
 /// A way to find vertices.
 #[derive(Debug, Clone)]
@@ -141,6 +141,13 @@ impl Clues<'_> {
         lookups.min_by_key(extent)
     }
 
+    /// The best look into what an index has of the edges of each vertex, for
+    /// those that `hop` takes from one.
+    pub(super) fn near(&self, hop: &Hop) -> Option<Lookup> {
+        let (edge, carriers) = beside(hop)?;
+        self.lookup(edge, carriers)
+    }
+
     /// Each of the facts that says how something of `wanted` compares with
     /// what is known by then.
     fn compared<T>(&self, wanted: impl Fn(&Expr) -> Option<T>) -> Vec<(T, CmpOp, Expr)> {
@@ -171,6 +178,28 @@ impl Clues<'_> {
             }
         }
         facts
+    }
+}
+
+/// The place that `hop` puts the edge in, and what an index of the edges of the
+/// vertex that it sets out from is of. `None` where no such index is a help.
+pub(super) const fn beside(hop: &Hop) -> Option<(Slot, Carriers)> {
+    let end = match hop.along {
+        Along::Out => End::From,
+        Along::In => End::To,
+        Along::Either | Along::Neither => return None,
+    };
+    if let Hop {
+        to: Landing::Fill(_),
+        edge: Some(Landing::Fill(edge)),
+        taken: Taken::Of(label),
+        reach: Reach::One,
+        ..
+    } = hop
+    {
+        Some((*edge, Carriers::EdgesAt(end, *label)))
+    } else {
+        None
     }
 }
 
@@ -217,8 +246,8 @@ fn is_id_of(expr: &Expr, slot: Slot) -> bool {
     matches!(expr, Expr::Apply(Function::ElementId, of) if *of == [Expr::Bound(slot)])
 }
 
-/// The property of the vertex in `slot` that `expr` is.
-fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
+/// The property of what is in `slot` that `expr` is.
+pub(super) fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
     if let Expr::Property(of, property) = expr
         && **of == Expr::Bound(slot)
     {

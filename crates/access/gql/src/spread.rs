@@ -18,7 +18,7 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use crate::catalog::index::entry::Stretch;
 use crate::plan::Step;
 use crate::row::Row;
-use crate::run::graph::{Graph, Listing, RecordOf};
+use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 use crate::run::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
 use crate::spread::asked::Asked;
@@ -67,6 +67,13 @@ impl<E: Error + Send> Graph for Nowhere<E> {
 
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Apart<E>> {
         Err(Apart::Everywhere)
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Apart<E>> {
+        pages.first().map_or_else(
+            || Ok(Vec::new()),
+            |page| Err(Apart::Elsewhere(page.partition)),
+        )
     }
 }
 
@@ -214,7 +221,9 @@ impl<G: Parted> Trip<'_, G> {
             sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
             if !wanting.is_empty() {
                 at_once = at_once.saturating_add(at_once.get());
-                sorted.add(self.carry(wanting).await?);
+                let carried = self.carry(wanting).await?;
+                run.known().meet(carried.indexes());
+                sorted.add(carried);
             }
             done.add(sorted.done)?;
             ahead = sorted.left;

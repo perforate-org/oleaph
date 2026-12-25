@@ -63,10 +63,21 @@ pub async fn fill_edges<G: Graph>(
     let wants = edges.iter().map(owner).map(Owner::Edge).map(Want::Record);
     let mut facts = Facts::default();
     facts.learn(Read::of(graph, wants.collect()).await?)?;
+    let keeps = |edge: &Edge| {
+        let record = facts.record(Owner::Edge(*edge));
+        record.is_some_and(|record| !record.is_empty())
+    };
+    // One that is gone keeps nothing, as one that lost its properties does.
+    let doubted = edges.iter().map(owner).filter(|edge| !keeps(edge));
+    let doubted = doubted.map(Edge::ends).collect();
+    let there = facts.between(graph, &doubted).await?;
+    let there: BTreeSet<_> = there.into_values().flatten().collect();
     let mut entered = Vec::new();
     for edge in edges {
         let known = owner(edge);
-        // One that is gone keeps nothing.
+        if !keeps(&known) && !there.contains(&known) {
+            continue;
+        }
         let seen = facts.record(Owner::Edge(known));
         let seen = seen.map(|record| Seen::Edge(known.label(), record));
         let place = seen.map(|seen| building.place(seen)).transpose();
@@ -87,7 +98,7 @@ pub async fn numbered_edges<G: Graph>(
     carriers: Carriers,
     vertices: &[GlobalVertexId],
 ) -> Result<Vec<Numbered>, Broken<G::Error>> {
-    let Carriers::Edges(label) = carriers else {
+    let Some(label) = carriers.edges() else {
         return Ok(Vec::new());
     };
     let vertices = vertices.iter().copied().collect();

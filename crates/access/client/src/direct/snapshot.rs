@@ -13,7 +13,7 @@ use std::num::NonZeroUsize;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
-use oleaph_gql::{Carried, Fragment, Mark, Stretch};
+use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
@@ -221,10 +221,11 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<Result<Vec<GlobalVertexId>, Refusal>, Error> {
         let mut pauses = pauses();
         loop {
-            let [shard, beside] = common.of().map(|vertex| self.partition(vertex.vgp()));
+            let reads = common.reads();
+            let [shard, beside] = reads.map(|read| self.partition(read.read().vgp()));
             let shard = shard?;
             if shard != beside? {
-                let found = self.read(&common.reads()).await?;
+                let found = self.read(&reads).await?;
                 let found: Result<Vec<_>, _> = found.into_iter().collect();
                 return match found.map(<[_; 2]>::try_from) {
                     Ok(Ok([one, other])) => Ok(Ok(Common::among(one, other))),
@@ -429,18 +430,43 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ///
     /// As [`Snapshot::read`].
     pub(super) async fn indexed(&self, stretches: &[Stretch]) -> Result<Entries, Error> {
-        let mut sweeping = Sweeping::of(stretches);
-        let mut looks = vec![Look::Value(Mark::read_key())];
+        self.sweep([Mark::read_key()].into(), Sweeping::of(stretches))
+            .await
+    }
+
+    /// What the shards hold of the indexes where each of `pages` is, in
+    /// their order.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub(super) async fn paged(&self, pages: &[Page]) -> Result<Entries, Error> {
+        let marks = pages.iter().map(|page| Mark::key(page.partition));
+        self.sweep(marks.collect(), Sweeping::paged(pages)).await
+    }
+
+    /// What `sweeping` comes to, and what each of `marks` held.
+    async fn sweep(
+        &self,
+        marks: BTreeSet<Vec<u8>>,
+        mut sweeping: Sweeping,
+    ) -> Result<Entries, Error> {
+        let mut looks: Vec<_> = marks.iter().cloned().map(Look::Value).collect();
         looks.extend(sweeping.looks());
-        let mut sights = self.look(looks).await?.into_iter();
-        let Some(Sight::Value(mark)) = sights.next() else {
-            return Err(unfit());
-        };
-        sweeping.note(sights).ok_or_else(unfit)?;
+        let mut sights = self.look(looks).await?;
+        let swept = sights.split_off(marks.len().min(sights.len()));
+        let held = marks.into_iter().zip(sights).map(|(key, sight)| {
+            let Sight::Value(mark) = sight else {
+                return Err(unfit());
+            };
+            Ok((key, mark))
+        });
+        let held = held.collect::<Result<_, _>>()?;
+        sweeping.note(swept.into_iter()).ok_or_else(unfit)?;
         loop {
             let more = sweeping.looks();
             if more.is_empty() {
-                return Ok(sweeping.finish(mark));
+                return Ok(sweeping.finish(held));
             }
             let more = self.look(more).await?;
             sweeping.note(more.into_iter()).ok_or_else(unfit)?;
@@ -531,7 +557,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Look::Vertex(read) => self.partition(read.vgp()),
             Look::Vertices(roster) => self.partition(*roster.partitions().start()),
             Look::Value(key) | Look::Start(key) => self.direct.locate(self.namespace, key),
-            Look::Sweep(sweep) => self.direct.locate(self.namespace, sweep.start()),
+            Look::Sweep(window) => self.direct.locate(self.namespace, window.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
         }
     }

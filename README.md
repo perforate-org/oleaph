@@ -416,6 +416,7 @@ curl -X POST 'http://127.0.0.1:8080/default/_gql' \
 ```text
 CREATE INDEX ages FOR (n:Person) ON (n.age)
 CREATE INDEX since FOR ()-[e:KNOWS]->() ON (e.since)
+CREATE INDEX latest FOR (n)-[e:WROTE]->() ON (n, e.at)
 CREATE CONSTRAINT names FOR (n:Person) REQUIRE n.name IS UNIQUE
 DROP INDEX ages
 DROP CONSTRAINT names
@@ -432,6 +433,10 @@ DROP CONSTRAINT names
   まだ使えなかった索引は読まない。
 - 辺の索引は、`e.since = 2020` のような条件の辺を、両端の頂点と一緒に見つける。矢印の向きは
   どちらでもよい。頂点の条件の方が狭く絞れるときは、頂点から辿る。
+- `ON (n, e.at)` は、頂点ごとに、その頂点の辺を値の順に並べる索引で、頂点と同じシャードに置く。
+  1 つの頂点から辿るときの辺の条件と、`ORDER BY e.at DESC LIMIT 10` のような並べ替えに使う。
+  後者は、辺が何本あっても、答えに入りうる分だけを読む。入ってくる辺の順がほしいときは
+  `(n)<-[e:WROTE]-()` と書く。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 

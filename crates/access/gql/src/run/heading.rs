@@ -48,6 +48,9 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Lookup(..)
             | Step::Hop(_)
             | Step::Along(..)
+            | Step::Near(..)
+            | Step::Page(..)
+            | Step::Leading(_)
             | Step::Filter(_)
             | Step::DistinctEdges(_)
             | Step::Fold { .. }

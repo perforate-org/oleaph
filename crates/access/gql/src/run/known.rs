@@ -7,6 +7,7 @@ use super::eval::Sight;
 use super::facts::{Facts, Read};
 use super::fault::Fault;
 use super::graph::Graph;
+use crate::catalog::mark::Mark;
 
 /// The graph as of the moment of a query, and what the query has read of it
 /// and changed.
@@ -35,6 +36,11 @@ impl<'run, G: Graph> Known<'run, G> {
     /// What is known, to change it.
     pub(super) const fn facts_mut(&mut self) -> &mut Facts {
         &mut self.facts
+    }
+
+    /// Takes note of a `mark` that a part of the graph has.
+    pub(crate) fn meet(&mut self, mark: Option<Mark>) {
+        self.facts.meet(mark);
     }
 
     /// Where to read, and what is known already.

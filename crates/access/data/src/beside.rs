@@ -31,6 +31,9 @@ const EDGES: u8 = b'E';
 /// After [`OWN`], the mark of the slot's nodes for indexes.
 const INDEXES: u8 = b'I';
 
+/// After [`OWN`], what indexes have of the edges of the slot's nodes.
+const INDEXED: u8 = b'X';
+
 /// The key of what `partition` keeps for those who change its nodes, which
 /// tells them which indexes there are to keep: beside the nodes, as their
 /// records are.
@@ -57,6 +60,29 @@ pub fn edge_record_key(from: NodeId, number: u64) -> Vec<u8> {
     key.push(EDGES);
     from.index().put(&mut key);
     number.put(&mut key);
+    key
+}
+
+/// What the keys of the entries begin with that `index` has of the edges of
+/// `node`: beside the node, so that one shard holds them all.
+///
+/// ```text
+/// 0xFF | partition u16 | 0x00 0x00 | 'X' | index u32 | node u32
+/// ```
+#[must_use]
+pub fn edge_index_prefix(node: NodeId, index: u32) -> Vec<u8> {
+    let mut key = edge_index_partition(node.partition(), index);
+    node.index().put(&mut key);
+    key
+}
+
+/// What those begin with that `index` has of the edges of every node of
+/// `partition`.
+#[must_use]
+pub fn edge_index_partition(partition: u16, index: u32) -> Vec<u8> {
+    let mut key = own(partition);
+    key.push(INDEXED);
+    index.put(&mut key);
     key
 }
 
@@ -191,7 +217,7 @@ impl<V: Value> Beside<V> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Beside, edge_record_key, index_mark_key};
+    use super::{Beside, edge_index_partition, edge_index_prefix, edge_record_key, index_mark_key};
     use crate::error::Malformed;
     use crate::node::NodeId;
     use crate::record::Record;
@@ -244,6 +270,18 @@ mod tests {
         );
         let records = Beside::<Record>::records();
         assert_eq!(records.read_key(&key), Err(Malformed::Outside), "no node's");
+    }
+
+    #[test]
+    fn what_an_index_has_of_the_edges_of_a_node_lies_beside_it() {
+        let node = NodeId::new(0x0102, 3);
+        let of_node = edge_index_prefix(node, 0x0405);
+        assert_eq!(
+            of_node,
+            *b"\xFF\x01\x02\x00\x00X\x00\x00\x04\x05\x00\x00\x00\x03"
+        );
+        assert!(of_node.starts_with(&edge_index_partition(0x0102, 0x0405)));
+        assert!(!of_node.starts_with(&edge_index_partition(0x0102, 0x0406)));
     }
 
     #[test]

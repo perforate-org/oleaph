@@ -27,10 +27,10 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::index::entry::{
-    Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep, all as entries,
+pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
+pub use catalog::index::{
+    Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
 };
-pub use catalog::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
@@ -49,6 +49,6 @@ pub use run::Broken;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::fill::{fill, fill_edges, numbered_edges};
-pub use run::graph::{Graph, Listing, RecordOf};
+pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::fragment::{Apart, Carried, Fragment, Going, Stage};
