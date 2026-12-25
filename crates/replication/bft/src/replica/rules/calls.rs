@@ -31,6 +31,11 @@ impl Burned {
         self.0 = self.0.saturating_add(fuel);
     }
 
+    /// How much it is.
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+
     /// Whether what apps asked for burned its share of the height, half:
     /// the rest is for the calls clients make.
     pub(super) const fn is_half(self) -> bool {

@@ -5,6 +5,7 @@
 //! that the consensus goes on while it runs.
 
 use std::io;
+use std::sync::Arc;
 
 use oleaph_shard::Shard;
 use oleaph_storage::Version;
@@ -12,20 +13,118 @@ use oleaph_storage::Version;
 use super::consents::Consents;
 use super::{Config, Event, Ran, Settling};
 use crate::checkpoint::{Height, Milestone};
-use crate::committee::{Change, ChangeCertificate};
+use crate::committee::{Change, ChangeCertificate, Vouchers};
 use crate::dag::Base;
 use crate::order::Order;
 use crate::order::callers::Callers;
 use crate::rejection::Rejection;
-use crate::replica::{Depot, Haul, Ledger, Outline, Settled, Whole, Written};
+use crate::replica::{self, Depot, Haul, Ledger, Outline, Rehearsed, Settled, Whole, Written};
 use crate::vertex::Applied;
 use crate::view::Time;
+
+/// What a height of the ledger runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Load {
+    height: Height,
+    time: Time,
+    commands: Vec<Vec<u8>>,
+}
+
+impl Load {
+    /// That of the height `height` at `time`, which runs `commands` in order.
+    pub(super) const fn new((height, time): (Height, Time), commands: Vec<Vec<u8>>) -> Self {
+        Self {
+            height,
+            time,
+            commands,
+        }
+    }
+
+    /// The height.
+    pub(super) const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// Whether a command of the height names a change of the committee,
+    /// which may end the epoch there.
+    pub(super) fn changes(&self) -> bool {
+        let mut commands = self.commands.iter();
+        commands.any(|command| Order::names_change(command))
+    }
+
+    fn commands(&self) -> impl Iterator<Item = &[u8]> {
+        self.commands.iter().map(Vec::as_slice)
+    }
+}
+
+/// A copy of a ledger to run its next height on, before it is committed.
+#[derive(Debug)]
+pub(super) struct Rehearsing {
+    copy: replica::Rehearsing,
+    vouchers: Arc<Vouchers>,
+}
+
+impl Rehearsing {
+    /// Runs `load`: `None` when that is not its next height, or cannot run.
+    pub(super) fn run(self, load: &Load) -> Option<Rehearsal> {
+        let Self { copy, vouchers } = self;
+        if copy.height().next() != Some(load.height) {
+            return None;
+        }
+        let ran = copy.run(load.time, load.commands(), &vouchers).ok()?;
+        Some(Rehearsal {
+            load: load.clone(),
+            ran,
+            vouchers,
+        })
+    }
+}
+
+/// A height that ran on a copy of the ledger.
+#[derive(Debug, Clone)]
+pub(super) struct Rehearsal {
+    load: Load,
+    ran: Rehearsed,
+    vouchers: Arc<Vouchers>,
+}
+
+impl Rehearsal {
+    /// The height.
+    pub(super) const fn height(&self) -> Height {
+        self.load.height
+    }
+
+    /// The height, and its time.
+    #[cfg(test)]
+    pub(super) const fn at(&self) -> (Height, Time) {
+        (self.load.height, self.load.time)
+    }
+
+    /// Whether it ran `load`.
+    pub(super) fn is_of(&self, load: &Load) -> bool {
+        self.load == *load
+    }
+
+    /// Has `ledger` go on to what it came to, and returns what became of
+    /// the commands: `None`, and nothing changes, if the ledger was changed
+    /// otherwise since.
+    fn adopted_by(self, ledger: &mut Ledger) -> Option<Vec<Settled>> {
+        self.ran.adopted_by(ledger)
+    }
+
+    /// A copy of what it came to, to run the next height on.
+    pub(super) fn next(&self) -> Option<Rehearsing> {
+        Some(Rehearsing {
+            copy: self.ran.next()?,
+            vouchers: Arc::clone(&self.vouchers),
+        })
+    }
+}
 
 /// The ledger's next height, with all it takes to apply it.
 #[derive(Debug)]
 pub(super) struct Due {
-    time: Time,
-    commands: Vec<Vec<u8>>,
+    load: Load,
     /// Where the consensus starts again from the height, if a state is to
     /// be kept there.
     base: Option<Base>,
@@ -33,12 +132,11 @@ pub(super) struct Due {
 }
 
 impl Due {
-    /// The height at `time` that runs `commands` in order and names the
-    /// state it leaves as `naming` says.
-    pub(super) const fn new(time: Time, commands: Vec<Vec<u8>>, naming: Naming) -> Self {
+    /// The height that runs `load` and names the state it leaves as
+    /// `naming` says.
+    pub(super) const fn new(load: Load, naming: Naming) -> Self {
         Self {
-            time,
-            commands,
+            load,
             base: None,
             naming,
         }
@@ -49,11 +147,9 @@ impl Due {
         Self { base, ..self }
     }
 
-    /// Whether a command of the height names a change of the committee,
-    /// which may end the epoch there.
-    pub(super) fn changes(&self) -> bool {
-        let mut commands = self.commands.iter();
-        commands.any(|command| Order::names_change(command))
+    /// What it runs.
+    pub(super) const fn load(&self) -> &Load {
+        &self.load
     }
 }
 
@@ -149,6 +245,15 @@ pub(super) enum Went {
     Ended(Change),
 }
 
+/// What ran a height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// The ledger, once it was committed.
+    Ledger,
+    /// A copy of the ledger, before.
+    Copy,
+}
+
 /// What came of a height the runner applied.
 #[derive(Debug)]
 pub(super) struct Executed {
@@ -156,12 +261,25 @@ pub(super) struct Executed {
     reached: Reached,
     whole: Option<Whole>,
     went: Went,
+    /// The fuel its calls burned.
+    burned: u64,
+    by: By,
 }
 
 impl Executed {
     /// What the node learns of the height.
     pub(super) const fn settling(&self) -> &Settling {
         &self.settling
+    }
+
+    /// The fuel its calls burned.
+    pub(super) const fn burned(&self) -> u64 {
+        self.burned
+    }
+
+    /// What ran it.
+    pub(super) const fn by(&self) -> By {
+        self.by
     }
 
     /// What the node learns of the height, where the ledger stands then,
@@ -240,7 +358,34 @@ impl Runner {
         self.consents = consents;
     }
 
-    /// Applies `due`, the ledger's next height.
+    /// A copy of the ledger to run its next height on, if it takes one.
+    pub(super) fn rehearsing(&self) -> Option<Rehearsing> {
+        Some(Rehearsing {
+            copy: replica::Rehearsing::of(&self.ledger)?,
+            vouchers: Arc::new(self.config.vouchers().clone()),
+        })
+    }
+
+    /// Goes on to what `rehearsal` came to, in place of running its height,
+    /// and returns what became of the commands: `None`, and nothing
+    /// changes, if the ledger was changed otherwise since.
+    pub(super) fn adopt(&mut self, rehearsal: Rehearsal) -> Option<Vec<Settled>> {
+        rehearsal.adopted_by(&mut self.ledger)
+    }
+
+    /// Runs `load`, the ledger's next height, and returns what became of
+    /// the commands.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(super) fn pass(&mut self, load: &Load) -> io::Result<Vec<Settled>> {
+        let vouchers = self.config.vouchers();
+        Ok(self.ledger.pass(load.time, load.commands(), vouchers)?)
+    }
+
+    /// Goes on from `due`, the height `by` just ran, whose commands
+    /// `settled` so.
     ///
     /// The first change among its commands that the committee made ends its
     /// epoch at this height: the state there is kept, whenever the last
@@ -249,13 +394,15 @@ impl Runner {
     /// # Errors
     ///
     /// When a key cannot be read, or the state at a checkpoint not kept.
-    pub(super) fn run(&mut self, due: Due) -> io::Result<Executed> {
-        let advanced = due.commands.iter().map(Vec::as_slice);
-        let vouchers = self.config.vouchers();
-        let mut settled = self.ledger.pass(due.time, advanced, vouchers)?;
+    pub(super) fn finish(
+        &mut self,
+        due: Due,
+        (by, mut settled): (By, Vec<Settled>),
+    ) -> io::Result<Executed> {
+        let burned = self.ledger.burned();
         let ended = self.end(&due, &mut settled);
         let mut told = Vec::new();
-        for (command, became) in due.commands.iter().zip(&settled) {
+        for (command, became) in due.load.commands.iter().zip(&settled) {
             if *became == Settled::Endorsed {
                 self.consents.note(&self.config, command);
             }
@@ -275,14 +422,14 @@ impl Runner {
         };
         let whole = saved.and_then(|_| self.whole());
         told.extend(saved.map(Event::Saved));
-        let ran = due.commands.into_iter().zip(settled);
+        let ran = due.load.commands.into_iter().zip(settled);
         let ran = ran.map(|(command, became)| Ran {
             command,
             settled: became,
         });
         let settling = Settling {
             height: self.ledger.height(),
-            time: due.time,
+            time: due.load.time,
             epoch: self.config.epoch(),
             ran: ran.collect(),
             posted: self.ledger.take_posted(),
@@ -300,6 +447,8 @@ impl Runner {
             reached: Reached::by(&self.ledger),
             whole,
             went,
+            burned,
+            by,
         })
     }
 
@@ -307,7 +456,7 @@ impl Runner {
     /// the committee can make: it ends the epoch. Each other is refused.
     fn end(&self, due: &Due, settled: &mut [Settled]) -> Option<Change> {
         let mut ended = None;
-        let changes = due.commands.iter().zip(settled);
+        let changes = due.load.commands.iter().zip(settled);
         for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
         {
             let Ok(Order::Change(change)) = Order::decode(command) else {

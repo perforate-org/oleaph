@@ -10,7 +10,7 @@ use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
-use super::runner::{Due, Naming};
+use super::runner::Load;
 use super::{Applying, Attesting, BLOCKS, Done, Handover, Member, Nobody, Settling, Told};
 use crate::checkpoint::Part;
 use crate::checkpoint::{Height, Interval};
@@ -64,6 +64,9 @@ struct Table {
     /// The epoch each member saw the shard go on to.
     succeeded: Vec<Option<Epoch>>,
     settled: Vec<Vec<Settling>>,
+    /// The heights the first member ran before it committed them, each
+    /// with its time.
+    ahead: BTreeSet<(Height, Time)>,
     clock: u64,
     /// What makes a member's configuration of the plain one.
     shape: fn(Config) -> Config,
@@ -187,6 +190,7 @@ impl Table {
             leapt: vec![None; 4],
             succeeded: vec![None; 4],
             settled: vec![Vec::new(); 4],
+            ahead: BTreeSet::new(),
             shape,
             when,
             clock: 0,
@@ -206,6 +210,7 @@ impl Table {
         let now = self.now();
         let done = self.members[seat].handle(now, told).unwrap();
         self.took(seat, &done);
+        self.ahead.extend(self.members[0].applier.ran_ahead());
     }
 
     fn took(&mut self, seat: usize, done: &Done) {
@@ -979,11 +984,11 @@ fn change(epoch: u64, members: &[u64]) -> Vec<u8> {
 
 #[test]
 fn only_a_height_that_names_a_change_may_end_the_epoch() {
-    let due = |commands| Due::new(Time::ZERO, commands, Naming::Unnamed);
+    let load = |commands| Load::new((Height::new(1), Time::ZERO), commands);
     let plain = put(1, "a", b"1");
-    assert!(!due(Vec::new()).changes());
-    assert!(!due(vec![plain.clone()]).changes());
-    assert!(due(vec![plain, change(1, &[1, 2, 3, 4])]).changes());
+    assert!(!load(Vec::new()).changes());
+    assert!(!load(vec![plain.clone()]).changes());
+    assert!(load(vec![plain, change(1, &[1, 2, 3, 4])]).changes());
 }
 
 #[test]
@@ -1474,4 +1479,24 @@ fn a_node_that_starts_after_the_epoch_it_was_to_follow_ended_takes_the_state() {
     }
     assert!(table.leapt[4].is_some());
     sits(&mut table);
+}
+
+#[test]
+fn members_run_ahead_what_they_then_commit() {
+    let mut table = Table::when(unwritten, plain, When::Apart);
+    for nonce in 1..=12 {
+        table.submit(usize::from(nonce % 4), put(nonce, "a", &[nonce]));
+        table.carry();
+    }
+    let settled = table.settled[0].iter();
+    let committed: Vec<_> = settled.map(|one| (one.height(), one.time())).collect();
+    let ahead = &table.ahead;
+    assert!(ahead.len() >= 6, "{ahead:?} of {committed:?}");
+    assert!(ahead.iter().all(|one| committed.contains(one)), "{ahead:?}");
+    for seat in 0..4 {
+        assert_eq!(table.ledger(seat), table.ledger(0));
+        assert_eq!(applied(&table.ran(seat)), 12);
+        let holding = table.members[seat].holding();
+        assert_eq!(holding.ledger().attested(), holding.ledger().afresh());
+    }
 }
