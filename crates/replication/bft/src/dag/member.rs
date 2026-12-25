@@ -49,8 +49,8 @@ use super::picture::Picture;
 use super::sync::{Asked, Namer, Taken, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
-    Journal, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits, Weight,
-    Words, asks,
+    Journal, Lane, Laned, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait,
+    Waits, Weight, Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
@@ -123,14 +123,14 @@ pub enum Told {
     /// It has waited for the leaders of a round as long as it was to.
     Expired(Round),
     /// Clients give it these commands, in this order.
-    Given(Vec<Given>),
+    Given(Vec<Laned>),
 }
 
 impl Told {
-    /// A client gives it `command`.
+    /// Its node gives it `command`.
     #[must_use]
     pub fn given(command: impl Into<Given>) -> Self {
-        Self::Given(vec![command.into()])
+        Self::Given(vec![Laned::new(Lane::Node, command)])
     }
 }
 
@@ -693,7 +693,7 @@ impl Member {
         self.config.key().is_some()
     }
 
-    /// Whether a command it was given waits for its next block
+    /// Whether a command its node gave it waits for its next block
     /// ([`Core::loaded`]).
     #[must_use]
     pub fn loaded(&self) -> bool {

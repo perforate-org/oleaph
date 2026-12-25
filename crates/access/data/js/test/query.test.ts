@@ -48,7 +48,7 @@ test("a value is read as it was laid out", () => {
     text: "h\u00e9llo",
     zero: -0,
     wide: -(1n << 127n),
-    price: new Decimal(-1250n, 2),
+    price: new Decimal(-125n, 1),
     list: [1n, "two", [false]],
     record: { a: 1n, b: { c: null } },
   };
@@ -107,8 +107,21 @@ test("a decimal is written as it is read", () => {
   for (const text of ["", "1.", ".5", "1e3", "0x1"]) {
     assert.throws(() => Decimal.parse(text), RangeError);
   }
-  assert.throws(() => new Decimal(1n << 96n), RangeError);
-  assert.throws(() => new Decimal(1n, 29), RangeError);
+  assert.throws(() => new Decimal(10n ** 38n), RangeError);
+  assert.throws(() => new Decimal(1n, 39), RangeError);
+  assert.equal(new Decimal(-(10n ** 38n) + 1n, 38).scale, 38);
+  assert.equal(new Decimal(10n ** 39n, 2).units, 10n ** 39n, "37 digits are not zeros at the end");
+});
+
+test("the zeros at the end of a decimal are for show", () => {
+  const [half, padded] = [Decimal.parse("2.5"), Decimal.parse("2.50")];
+  assert.ok(half.equals(padded) && !half.equals(Decimal.parse("25")));
+  assert.equal(`${padded}`, "2.50");
+  // After the tag of a record, a count and a name without letters.
+  const laid = (value: Decimal) => putRecord(new Writer(), { "": value }).frame.subarray(9);
+  assert.deepEqual(laid(padded), bytes(17, 1, 25));
+  assert.deepEqual(laid(Decimal.parse("0.00")), bytes(17, 0, 0));
+  assert.deepEqual(laid(Decimal.parse("-0.00000256")), bytes(17, 0x8f, 8, 0, 1));
 });
 
 test("a Float is a float whichever number it holds, and a plain number may be an integer", () => {

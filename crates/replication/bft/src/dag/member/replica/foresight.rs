@@ -21,7 +21,7 @@ use oleaph_shard::Shard;
 use parking_lot::Mutex;
 
 use crate::committee::Vouchers;
-use crate::dag::{BlockId, Member, Message};
+use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::callers::Callers;
 use crate::order::{Docket, Gist, Order};
 use crate::replica::moment;
@@ -158,14 +158,28 @@ impl Foresight {
     }
 
     /// The order of `bytes` as a block is to carry it, its signature
-    /// checked as of `time`.
-    pub(super) fn abridged(&self, bytes: Vec<u8>, time: Time) -> Docket {
+    /// checked as of `time`, and the lane it waits in, which `lane` tells.
+    /// Bytes that are no order wait with those of anyone.
+    pub(super) fn abridged(
+        &self,
+        bytes: Vec<u8>,
+        time: Time,
+        lane: impl FnOnce(&Gist) -> Lane,
+    ) -> (Docket, Lane) {
         let Ok(order) = Order::decode(&bytes) else {
-            return Docket::new(bytes);
+            return (Docket::new(bytes), Lane::Strangers);
         };
         let docket = self.abridge(order, bytes);
+        let gist = docket.read(&self.callers);
+        let lane = gist.map_or(Lane::Strangers, |gist| lane(&gist));
         let _good = self.check(self.carried(&docket, time));
-        docket
+        (docket, lane)
+    }
+
+    /// Whether the signature of the ingress or ingresses that the order of
+    /// `gist` carries is good, as of `time`.
+    pub(super) fn good(&self, gist: &Gist, time: Time) -> bool {
+        gist.spoken(&self.shard, time, &self.trust).is_ok()
     }
 }
 
