@@ -92,8 +92,10 @@
 //! update.ask(&Statement::add_edge([ann, bob], &friend, &BTreeMap::new()))?;
 //! ```
 //!
-//! [`Update::graph`] keeps no indexes and no properties that queries see, so a
-//! graph that queries ask is changed by queries and statements alone.
+//! [`Update::graph`] goes by the numbers that a program chose, below 32,768. It
+//! is refused ([`Refusal::Reserved`]) a change to what goes by a name, whose
+//! records and indexes queries and statements keep. A node that it removes
+//! takes all of its own with it.
 //!
 //! # An HTTP handler
 //!

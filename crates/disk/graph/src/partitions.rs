@@ -184,10 +184,10 @@ pub enum Error {
     #[error("{0} is already held here")]
     Held(Vgp),
     /// A vertex was given the label ghosts carry.
-    #[error("the ghost label is reserved")]
+    #[error("the label is kept for the database")]
     ReservedLabel,
     /// The property is the one ghosts have.
-    #[error("the ghosts' property is reserved")]
+    #[error("the property is kept for the database")]
     ReservedProperty,
     /// The node is a ghost, not a vertex.
     #[error("{0} is a ghost, not a vertex")]

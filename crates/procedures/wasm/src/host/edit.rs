@@ -13,13 +13,12 @@ use oleaph_gql::{
     BadName, Broken, Catalog, Changes, Fault, Graph, Listing, Name, Named, Newcomers, Numbers,
     Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
 };
-use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, GraphRead};
+use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, Incident};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group};
 
-use super::Served;
-use crate::host::graph::MOST_READ;
 use crate::host::oleaph::db::engine;
 use crate::host::oleaph::db::graph::Refusal;
+use crate::host::reach::{MOST_READ, Served};
 
 /// How often numbers are drawn for new edges until none of them is another's:
 /// there are so many that the second time is one for a caller who tries.
@@ -202,7 +201,7 @@ fn settle(session: &mut Calling<'_, '_>, settled: &Settled<'_>) -> Result<(), Un
         let Change::RemoveNode(vertex) = change else {
             return None;
         };
-        Some(GraphRead::removing(*vertex))
+        Some(Incident::removing(*vertex).read())
     });
     let _known = session.read_graph_each(&removed.collect::<Vec<_>>())?;
     for change in changes {

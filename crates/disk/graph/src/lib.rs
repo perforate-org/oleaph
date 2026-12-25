@@ -60,7 +60,7 @@ pub use change::place::Place;
 pub use change::seen::Sightings;
 pub use change::{Change, TooManyLabels};
 pub use found::{Finding, Found, TooMany};
-pub use id::{Ends, GlobalVertexId, Step, Vgp};
+pub use id::{Ends, FIRST_NAMED, GlobalVertexId, Step, Vgp, is_named};
 pub use intent::EdgeIntent;
 pub use partitions::answer::Answer;
 pub use partitions::apart::Apart;

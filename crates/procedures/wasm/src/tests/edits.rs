@@ -12,6 +12,7 @@ use oleaph_storage::{
     Abort, Access, Command, Deadline, Outcome, Sure as _, Version, WriteBatch, group,
 };
 
+use super::call;
 use super::engine::{asking, reads, records, told, vertices};
 use super::graph::{command, text};
 
@@ -215,6 +216,60 @@ fn nodes_and_edges_come_and_go_with_what_they_keep() {
     assert_eq!(told(&mut state, 8, records(&of)), nothing);
     let gone = told(&mut state, 9, outline(&[removed(first)]));
     assert_eq!(gone, b"missing");
+}
+
+/// What the procedure `named` of the guest that numbers its labels itself
+/// says of `vertex`.
+fn numbering(state: &mut ShardState, version: u64, named: &str, vertex: GlobalVertexId) -> String {
+    let bits = vertex.to_bits();
+    let node = format!("{}:{}", bits >> 32, bits & u64::from(u32::MAX));
+    text(&command(
+        state,
+        version,
+        Command::Call(call(named, &[], &[&node])),
+    ))
+}
+
+#[test]
+fn a_node_that_goes_by_its_number_takes_what_goes_by_names_with_it() {
+    let mut state = shard(&unique());
+    let query = outline(&[
+        added(&[robot()], Some(7), &[]),
+        added(&[], None, &[]),
+        added(&[], Some(9), &[]),
+        linked(Ends::new(new(0), made(), new(1)), Some(8)),
+    ]);
+    let nodes = placed(&told(&mut state, 2, query));
+    let [robot_seven, maker, alone] = nodes[..] else {
+        panic!("{nodes:?}");
+    };
+    // An edge alone tells that something goes by a name here.
+    let mut other = state.clone();
+    assert_eq!(numbering(&mut other, 3, "retire", maker), "gone");
+    let many = |of: &ShardState| of.kv().len().sure();
+    assert_eq!(many(&other) + 1, many(&state), "the record of the edge");
+    for (version, node) in [(3, robot_seven), (5, maker), (7, alone)] {
+        assert_eq!(numbering(&mut state, version, "retire", node), "gone");
+        let again = numbering(&mut state, version + 1, "retire", node);
+        assert_eq!(again, "refused: missing");
+    }
+    let keys = state.kv().iter().map(|entry| entry.sure().0.into_owned());
+    let left = [Mark::key(robot_seven.vgp()), group::catalog()];
+    assert_eq!(keys.collect::<Vec<_>>(), left, "no record and no entry");
+    let another = outline(&[added(&[robot()], Some(7), &[])]);
+    assert_eq!(placed(&told(&mut state, 9, another)).len(), 1, "free again");
+}
+
+#[test]
+fn what_goes_by_a_name_is_not_changed_by_its_number() {
+    let mut state = shard(&names());
+    let nodes = placed(&told(
+        &mut state,
+        2,
+        outline(&[added(&[robot()], None, &[])]),
+    ));
+    let refused = numbering(&mut state, 3, "meddle", nodes[0]);
+    assert_eq!(refused, ["refused: reserved"; 7].join("\n"));
 }
 
 #[test]
