@@ -1348,6 +1348,7 @@ async fn a_remote_reaches_the_objects_under_its_prefix() {
         let refused = notes.put("a", b"1").unwrap_err().to_string();
         assert!(refused.contains("NoSuchBucket"), "{refused}");
         assert!(notes.get("a").is_err(), "no bucket is no empty one");
+        assert!(notes.part("a", (0, 1)).is_err(), "nor to parts");
     });
     empty.await.unwrap();
     Catalog::new(&gate.0.0)
