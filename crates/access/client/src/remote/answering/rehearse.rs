@@ -467,11 +467,17 @@ impl<'state, M: Medium> Home<'state, M> {
         mut ask: impl FnMut(&mut Scout) -> Result<T, Missing>,
     ) -> Result<T, Stopped<M::Error>> {
         // Each time it reads more of what the shard holds, and in the end all
-        // that is asked for, or stops where nothing missing is to be had here.
+        // that is asked for, or stops where nothing missing is to be had here:
+        // what is missing still, once read, is not.
+        let mut filled = None;
         loop {
             match ask(&mut self.read) {
                 Ok(found) => return Ok(found),
-                Err(missing) => self.fill(missing)?,
+                Err(missing) if filled.as_ref() == Some(&missing) => return Err(missing.into()),
+                Err(missing) => {
+                    self.fill(missing.clone())?;
+                    filled = Some(missing);
+                }
             }
         }
     }
@@ -730,6 +736,23 @@ mod tests {
             (Err(true), Scout::default()),
             "another shard's come first"
         );
+    }
+
+    #[test]
+    fn what_is_missing_still_once_it_was_read_is_not_read_again() {
+        let replica = home();
+        let missing = Missing::Keys(vec![b"app/shop/a".to_vec()]);
+        let read = replica.read(|state| {
+            let view = state.kv().latest();
+            let mut home = Home::new(view, state.shard().keys(), Scout::default());
+            let mut asks = 0..2;
+            let found = home.answered(|_read| match asks.next() {
+                Some(_) => Err(missing.clone()),
+                None => Ok(()),
+            });
+            found.map_err(|stopped| matches!(stopped, Stopped::Lacks(_)))
+        });
+        assert_eq!(read.now_or_never().unwrap().unwrap(), Err(true));
     }
 
     #[test]
