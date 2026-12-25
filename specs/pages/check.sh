@@ -24,7 +24,7 @@ if runs mutants; then
     "the version not checked|s/      c.versions == Set\(c.page.version\),\n//"
     "a check joined after it began|s/moved\(c.group,/moved(c.group.union(come),/"
     "a drawing joined after it began|s/if \(d.present.contains\(v\)\) Answered/if (true) Answered/"
-    "one visitor's page kept|s/    kept' = kept,\n    drawing' = if \(may\)/    kept' = if (may) Holds(draws(tags, Only(v))) else kept,\n    drawing' = if (may)/"
+    "one visitor's page kept|s/    kept' = kept,\n    drawing' = if \(may and/    kept' = if (may) Holds(draws(tags, Only(v))) else kept,\n    drawing' = if (may and/"
     "those who waited in vain given nothing|s/if \(stage.get\(v\) == Waits\) Come else/if (false) Come else/"
   )
   check_mutants "$spec" two

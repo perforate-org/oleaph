@@ -27,6 +27,9 @@
 ///   whatever the app reads.
 /// - If the page drawn to keep may not be kept after all, the node holds
 ///   none, and those who waited for it have their own drawn.
+/// - A view that looked again as often as the node lets it, while the page
+///   kept changing, has its own drawn too: that shows all there is by then,
+///   and so no view looks forever.
 /// - A page may also be drawn again though it checks out, as it is old, and
 ///   be forgotten at any time.
 /// - If drawing fails, those who wait for it are answered with the page
@@ -258,15 +261,15 @@ module pages {
   // The node has pages drawn
   // ------------------------------------------------------------------
 
-  /// `v` has its own page drawn, of an address the node holds none of. If
-  /// the app says that it may be kept, it is drawn to keep.
+  /// `v` has its own page drawn: the node holds none of the address, or `v`
+  /// has looked often enough. If the app says that it may be kept, it is
+  /// drawn to keep, unless a drawing is on. How often is enough is left open,
+  /// as any view may take this.
   action drawOwn(v: str, tags: Set[str], may: bool): bool = all {
-    kept == Nothing,
-    drawing == Set(),
     stage.get(v) == Come,
     stage' = stage.set(v, Answered(draws(tags, Only(v)))),
     kept' = kept,
-    drawing' = if (may) Set({ present: present, drawn: Set() }) else drawing,
+    drawing' = if (may and drawing == Set()) Set({ present: present, drawn: Set() }) else drawing,
     check' = check,
     dataSame,
   }

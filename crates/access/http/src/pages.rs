@@ -31,6 +31,11 @@ use self::slot::{Came, Checked, Next, Served, Slot, Turn};
 use crate::Apps;
 use crate::answer::Answer;
 
+/// How often a request looks for the page kept before it has its own drawn.
+/// Two or three do, unless the page changes all the while: what comes of a
+/// drawing that began after the request came answers it.
+const LOOKS: usize = 8;
+
 /// The pages kept by one server.
 #[derive(Debug, Default)]
 pub(crate) struct Pages {
@@ -92,10 +97,11 @@ impl<A> Clone for Viewed<A> {
 
 impl<A: Apps> Viewed<A> {
     /// The page the slot keeps for a request that comes now, once it checks
-    /// out or is drawn again, or `None` when it keeps none.
+    /// out or is drawn again, or `None` when it keeps none, or none that
+    /// does within [`LOOKS`].
     async fn kept(&self) -> Option<(Arc<Page>, Served)> {
         let came = self.slot.come();
-        loop {
+        for _ in 0..LOOKS {
             let found = match self.slot.next(came) {
                 Next::Own => return None,
                 Next::Drawn(drawn) => drawn.await.ok().flatten(),
@@ -105,6 +111,7 @@ impl<A: Apps> Viewed<A> {
                 return found;
             }
         }
+        None
     }
 
     /// The page for the request that came at `came` once a check, which it
