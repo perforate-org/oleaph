@@ -83,6 +83,22 @@ async fn main() -> ExitCode {
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Keep(told)) => oleaph_node::client::keeping::keep(&told)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Keeper(told)) => oleaph_node::client::keeping::keeper(&told)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Kept(told)) => oleaph_node::client::keeping::kept(&told)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Bring(told)) => oleaph_node::client::keeping::bring(&told)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
         Ok(_) => Err("unsupported command".to_owned()),
         Err(usage) => Err(usage.to_string()),
     };

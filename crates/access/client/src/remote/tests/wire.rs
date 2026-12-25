@@ -453,11 +453,14 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        prop_oneof![
-            Just(oleaph_storage::Face::Procedures),
-            Just(oleaph_storage::Face::Handler)
-        ]
-        .prop_map(Reply::Face),
+        (
+            any::<[u8; 20]>().prop_map(oleaph_storage::Digest::new),
+            prop_oneof![
+                Just(oleaph_storage::Face::Procedures),
+                Just(oleaph_storage::Face::Handler)
+            ]
+        )
+            .prop_map(|(digest, face)| Reply::Face(digest, face)),
         proptest::option::of(prop_oneof![
             Just(oleaph_storage::Readiness::Ready),
             Just(oleaph_storage::Readiness::Preparing),

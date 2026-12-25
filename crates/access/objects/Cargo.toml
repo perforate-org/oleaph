@@ -10,6 +10,10 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# A catalog in memory, for the tests of what reads one.
+memory = []
+
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
@@ -24,6 +28,7 @@ oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 rustls.workspace = true

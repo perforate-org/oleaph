@@ -8,7 +8,6 @@
 use std::io;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
 use oleaph_client::Shards;
 use oleaph_query::Known;
@@ -22,10 +21,6 @@ use crate::frame::{self, First, Key, Malformed, Message};
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
 use crate::startup::Startup;
-
-/// How long the server waits after it fails to take a client, as when it
-/// has no file descriptors left, before it tries again.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// How much a connection reads at once, at least.
 const READ_SIZE: usize = 16_384;
@@ -60,19 +55,12 @@ pub trait Databases: Send + Sync + 'static {
 pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>) {
     let running = Arc::default();
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            tokio::time::sleep(ACCEPT_PAUSE).await;
-            continue;
-        };
+        let stream = oleaph_doors::next(&listener).await;
         let databases = Arc::clone(&databases);
         let running = Arc::clone(&running);
         drop(tokio::spawn(async move {
             // A client that goes away is no fault of the server's.
-            let _gone: io::Result<()> = async {
-                stream.set_nodelay(true)?;
-                answer(stream, &*databases, &running).await
-            }
-            .await;
+            let _gone = answer(stream, &*databases, &running).await;
         }));
     }
 }

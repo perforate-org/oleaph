@@ -1,0 +1,276 @@
+//! A page that may be served again, and what it was drawn from.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hyper::StatusCode;
+use hyper::body::Bytes;
+use oleaph_storage::{CDN_CACHE_CONTROL, DRAWN_BY, Digest, Header, KEPT_WHILE, drawn_by};
+use tokio::time::Instant;
+
+use super::Address;
+use crate::Apps;
+use crate::answer::{Answer, names};
+
+/// The most keys a page may name in [`KEPT_WHILE`]: each is read before the
+/// page is served again.
+const MOST_KEYS: usize = 128;
+
+/// A page an app drew, and said may be kept.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Page {
+    status: StatusCode,
+    headers: Vec<Header>,
+    body: Bytes,
+    /// Its `ETag`.
+    tag: String,
+    /// The version of the app that drew it.
+    by: Vec<u8>,
+    /// The keys of the app that are to hold what they held.
+    while_: Vec<Held>,
+    lasts: Lasts,
+    drawn: Instant,
+}
+
+/// A key within an app's space, and the value it held, if any.
+type Held = (Vec<u8>, Option<Vec<u8>>);
+
+/// How long a page may be served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lasts {
+    /// As long as what it was drawn from holds.
+    Holding,
+    /// For so long, and for so long after while it is drawn again.
+    For { fresh: Duration, stale: Duration },
+}
+
+/// Whether what a page was drawn from is as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds {
+    /// It is.
+    Yes,
+    /// It is not, or nobody could tell.
+    No,
+}
+
+/// What may be done with a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// It may be served.
+    Good,
+    /// It may be served while it is drawn again.
+    Old,
+    /// It is to be drawn again first.
+    Gone,
+}
+
+/// What came of having a handler draw a page.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Drawn {
+    /// A page that may be kept.
+    Page(Arc<Page>),
+    /// An answer that may not be.
+    Passing(Answer),
+    /// The handler failed, or did not run: a page kept is still better.
+    Failed(Answer),
+}
+
+impl Drawn {
+    /// What `answer`, of a handler asked for a page now, is.
+    pub(crate) fn of(answer: Answer) -> Self {
+        let (status, headers, body) = match answer.into_visited() {
+            Ok(visited) => visited,
+            Err(other) => return Self::Failed(other),
+        };
+        if status.is_server_error() {
+            return Self::Failed(Answer::responded(status, headers, body));
+        }
+        match Saying::of(status, &headers) {
+            Some(saying) => Self::Page(Arc::new(saying.page(status, headers, body))),
+            None => Self::Passing(Answer::responded(status, headers, body)),
+        }
+    }
+}
+
+/// What a response says of how it may be kept.
+struct Saying {
+    by: Vec<u8>,
+    while_: Vec<Held>,
+    lasts: Lasts,
+}
+
+impl Saying {
+    /// What `headers`, of a response of `status`, say, if it may be kept.
+    /// One that sets a cookie, or that differs with more of a request than
+    /// its address, is for whoever asked for it.
+    fn of(status: StatusCode, headers: &[Header]) -> Option<Self> {
+        let lasting = matches!(
+            status,
+            StatusCode::OK
+                | StatusCode::MOVED_PERMANENTLY
+                | StatusCode::PERMANENT_REDIRECT
+                | StatusCode::NOT_FOUND
+                | StatusCode::GONE
+        );
+        let alike = |field: &str| field.is_empty() || field.eq_ignore_ascii_case("accept-encoding");
+        if !lasting
+            || valued(headers, "set-cookie").next().is_some()
+            || !listed(headers, "vary")?.into_iter().all(alike)
+        {
+            return None;
+        }
+        let while_ = listed(headers, KEPT_WHILE)?.into_iter();
+        let while_ = while_.filter(|held| !held.is_empty()).map(held);
+        let while_: Vec<Held> = while_.collect::<Option<_>>()?;
+        let lasts = Lasts::of(&listed(headers, CDN_CACHE_CONTROL)?, &while_)?;
+        (while_.len() <= MOST_KEYS).then_some(())?;
+        Some(Self {
+            by: valued(headers, DRAWN_BY).next()?.to_vec(),
+            while_,
+            lasts,
+        })
+    }
+
+    /// The page of `status`, `headers` and `body`, drawn now. A browser that
+    /// keeps it asks each time whether it is the newest, unless the app says
+    /// otherwise.
+    fn page(self, status: StatusCode, mut headers: Vec<Header>, body: Bytes) -> Page {
+        // What tells the node alone.
+        let said = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY];
+        headers.retain(|(name, _)| !said.iter().any(|said| name.eq_ignore_ascii_case(said)));
+        if valued(&headers, "cache-control").next().is_none() {
+            headers.push(("cache-control".into(), b"no-cache".to_vec()));
+        }
+        let given = valued(&headers, "etag").next();
+        let given = given.and_then(|tag| String::from_utf8(tag.to_vec()).ok());
+        let tag = given.unwrap_or_else(|| {
+            let tag = format!("\"{}\"", drawn_by(Digest::of(&body)));
+            headers.push(("etag".into(), tag.as_bytes().to_vec()));
+            tag
+        });
+        Page {
+            status,
+            headers,
+            body,
+            tag,
+            by: self.by,
+            while_: self.while_,
+            lasts: self.lasts,
+            drawn: Instant::now(),
+        }
+    }
+}
+
+impl Lasts {
+    /// How long the directives of [`CDN_CACHE_CONTROL`] let a page be kept,
+    /// if at all, when it is also to be kept only while the keys `while_`
+    /// names hold what they held.
+    fn of(directives: &[&str], while_: &[Held]) -> Option<Self> {
+        let denies = |name: &&str| ["no-store", "no-cache", "private"].contains(name);
+        if directives.iter().any(denies) {
+            return None;
+        }
+        let seconds = |name: &str| {
+            let mut values = directives.iter();
+            let value = values.find_map(|directive| directive.strip_prefix(name))?;
+            Some(Duration::from_secs(value.parse().ok()?))
+        };
+        let Some(fresh) = seconds("max-age=") else {
+            return (!while_.is_empty()).then_some(Self::Holding);
+        };
+        let stale = seconds("stale-while-revalidate=").unwrap_or_default();
+        (!fresh.is_zero() || !stale.is_zero()).then_some(Self::For { fresh, stale })
+    }
+}
+
+impl Page {
+    /// Whether the version of the app that drew the page is installed, and
+    /// the keys it names hold what they held, as `apps` tells now.
+    pub(super) async fn check(&self, apps: &impl Apps, address: &Address) -> Holds {
+        let keys = self.while_.iter().map(|(key, _)| key.as_slice());
+        match address.standing(apps, keys).await {
+            Ok(told) if told.is(&self.by, self.while_.iter().map(|(_, value)| value)) => Holds::Yes,
+            Ok(_) | Err(_) => Holds::No,
+        }
+    }
+
+    /// What may be done with the page now, given whether what it was drawn
+    /// from `holds`.
+    pub(super) fn fit(&self, holds: Holds) -> Fit {
+        if holds == Holds::No {
+            return Fit::Gone;
+        }
+        let Lasts::For { fresh, stale } = self.lasts else {
+            return Fit::Good;
+        };
+        let age = self.drawn.elapsed();
+        if age < fresh {
+            Fit::Good
+        } else if age < fresh.saturating_add(stale) {
+            Fit::Old
+        } else {
+            Fit::Gone
+        }
+    }
+
+    /// The page as an answer to a request, with `status` as its
+    /// `Cache-Status`; that it is what the browser has when `unless`, the
+    /// request's `If-None-Match`, names it.
+    pub(super) fn answer(&self, unless: Option<&str>, status: &str) -> Answer {
+        let mut headers = self.headers.clone();
+        headers.push(("cache-status".into(), status.as_bytes().to_vec()));
+        if self.status == StatusCode::OK && unless.is_some_and(|unless| names(unless, &self.tag)) {
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+            return Answer::responded(StatusCode::NOT_MODIFIED, headers, Bytes::new());
+        }
+        Answer::responded(self.status, headers, self.body.clone())
+    }
+
+    /// About how many bytes it takes.
+    pub(super) fn size(&self) -> usize {
+        let headers = self.headers.iter();
+        let headers = headers.map(|(name, value)| name.len().saturating_add(value.len()));
+        let held = self.while_.iter();
+        let held = held.map(|(key, value)| {
+            let value = value.as_ref().map_or(0, Vec::len);
+            key.len().saturating_add(value)
+        });
+        headers
+            .chain(held)
+            .fold(self.body.len(), usize::saturating_add)
+    }
+}
+
+/// The values of the headers called `name` among `headers`.
+fn valued<'headers>(
+    headers: &'headers [Header],
+    name: &str,
+) -> impl Iterator<Item = &'headers [u8]> {
+    headers
+        .iter()
+        .filter(move |(named, _)| named.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_slice())
+}
+
+/// What the headers called `name` list, separated by commas: `None` when one
+/// is not text.
+fn listed<'headers>(headers: &'headers [Header], name: &str) -> Option<Vec<&'headers str>> {
+    let mut listed = Vec::new();
+    for value in valued(headers, name) {
+        let value = std::str::from_utf8(value).ok()?;
+        listed.extend(value.split(',').map(str::trim));
+    }
+    Some(listed)
+}
+
+/// The key, and the value it is to hold, that an item of [`KEPT_WHILE`]
+/// names.
+fn held(item: &str) -> Option<Held> {
+    let read = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
+    match item.split_once('=') {
+        Some((key, value)) => Some((read(key)?, Some(read(value)?))),
+        None => Some((read(item)?, None)),
+    }
+}

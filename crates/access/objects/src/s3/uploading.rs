@@ -3,10 +3,11 @@
 
 use std::num::NonZeroU16;
 
-use crate::catalog::{Refused, When};
+use crate::catalog::Refused;
 use crate::entry::{ETag, Upload};
 use crate::s3::fault::Fault;
 use crate::s3::text::query_pairs;
+use crate::store::When;
 use crate::upload::{MOST_PARTS, UploadId};
 
 /// The most bytes the body of a completion may hold: room for every
@@ -84,7 +85,10 @@ pub(crate) fn completion(body: &[u8]) -> Result<Vec<(NonZeroU16, ETag)>, Fault> 
         let tag = inner(part, "ETag")?
             .replace("&quot;", "\"")
             .replace("&#34;", "\"");
-        parts.push((number, ETag::read(&tag).ok_or(Refused::InvalidPart)?));
+        parts.push((
+            number,
+            tag.parse::<ETag>().map_err(|_| Refused::InvalidPart)?,
+        ));
         rest = next;
     }
     if parts.is_empty() {

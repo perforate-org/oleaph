@@ -1,3 +1,6 @@
+// An app that checks its types needs those of the host too.
+/// <reference path="./host.d.ts" />
+
 /**
  * What a handler or a procedure reads and writes, and what it sends: the
  * imports of the `oleaph:db` world, typed by maps.

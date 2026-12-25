@@ -8,7 +8,7 @@ use oleaph_seal::Keyring;
 use zeroize::Zeroizing;
 
 /// The keys in the file `path`.
-pub(super) fn read(path: &Path) -> io::Result<Keyring> {
+pub(in crate::args) fn read(path: &Path) -> io::Result<Keyring> {
     let unread = |error: String| io::Error::other(format!("seal {}: {error}", path.display()));
     let text = fs::read_to_string(path).map_err(|error| unread(error.to_string()))?;
     text.parse().map_err(|error| unread(format!("{error}")))

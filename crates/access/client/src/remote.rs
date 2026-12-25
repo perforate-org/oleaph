@@ -424,7 +424,7 @@ pub enum Call {
     /// A call of an app that only reads: [`Reply::Applied`] with the
     /// outcome a command's would be, or a refusal of the version.
     Query(Box<Query>),
-    /// How an app, as the shard installed it, meets the web: a
+    /// Which version of an app the shard installed, and how it meets the web: a
     /// [`Reply::Face`].
     Face(AppName),
     /// How ready the node is to run the app's body of a digest, which a
@@ -605,8 +605,8 @@ pub enum Reply {
     Routed(Routed),
     /// The answer to [`Call::Procedures`].
     Procedures(Vec<Procedure>),
-    /// The answer to [`Call::Face`].
-    Face(Face),
+    /// The answer to [`Call::Face`]: the digest of the app's body, too.
+    Face(Digest, Face),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -1109,7 +1109,7 @@ impl Reply {
             | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
-            | Self::Face(_)
+            | Self::Face(..)
             | Self::Readiness(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
@@ -1221,7 +1221,7 @@ impl Reply {
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
-            Self::Face(face) => query::put_face(&mut out, *face),
+            Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
@@ -1308,7 +1308,10 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
-            FACED => Self::Face(query::read_face(&mut reader)?),
+            FACED => {
+                let (digest, face) = query::read_face(&mut reader)?;
+                Self::Face(digest, face)
+            }
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
