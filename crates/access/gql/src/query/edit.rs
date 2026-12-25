@@ -12,6 +12,7 @@ use super::heading::heading;
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Lowered, Purpose};
 use crate::run::changed::Changes;
 use crate::run::fault::Fault;
@@ -25,6 +26,7 @@ use crate::run::{Broken, Run};
 #[derive(Debug)]
 pub struct Edit {
     lowered: Lowered,
+    columns: Vec<ResultColumn>,
 }
 
 impl Edit {
@@ -41,8 +43,9 @@ impl Edit {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
-        let lowered = parsed.lowered(Purpose::Change(parsed.ending()), catalog, parameters)?;
-        Ok(Self { lowered })
+        let purpose = Purpose::Change(parsed.ending());
+        let (lowered, columns) = parsed.answered(purpose, catalog, parameters)?;
+        Ok(Self { lowered, columns })
     }
 
     /// The names that it looks for and the catalog has no number for.
@@ -55,7 +58,7 @@ impl Edit {
     /// Whether it returns anything.
     #[must_use]
     pub const fn returns(&self) -> bool {
-        !self.lowered.plan.columns.is_empty()
+        !self.columns.is_empty()
     }
 
     /// The first vertex that it finds by its id, as far as that is known
@@ -77,7 +80,7 @@ impl Edit {
         &'q self,
         draft: Draft<'q, G>,
     ) -> Result<Edited<'q, G>, Broken<G::Error>> {
-        let mut found = Found::of(&self.lowered.plan, draft.run).await?;
+        let mut found = Found::of(&self.lowered.plan, &self.columns, draft.run).await?;
         found.conform().await?;
         Ok(Edited { found })
     }

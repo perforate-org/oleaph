@@ -6,6 +6,7 @@
 
 mod access;
 pub(crate) mod change;
+pub(crate) mod column;
 mod early;
 pub(crate) mod expr;
 pub(crate) mod lower;
