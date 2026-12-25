@@ -87,8 +87,8 @@ impl Usher {
 }
 
 /// The namespace whose keys alone `command` is of, with its `sender`.
-fn writer((sender, command): (Principal, &Command)) -> Option<(Tenant, Principal)> {
-    Some((Tenant::of(command)?, sender))
+fn writer((sender, command): (Principal, Command)) -> Option<(Tenant, Principal)> {
+    Some((Tenant::of(&command)?, sender))
 }
 
 /// Whether `writer` may write to that namespace, as `holding` says now or

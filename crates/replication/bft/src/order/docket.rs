@@ -206,12 +206,12 @@ impl Gist {
         Some((first.sender(), self.order.keys()?))
     }
 
-    /// The first of the commands the order brings that change the shard by
-    /// their sender's word alone, with that sender, if it brings any.
-    pub(crate) fn leading(&self) -> Option<(Principal, &Command)> {
+    /// A copy of the first of the commands the order brings that change the
+    /// shard by their sender's word alone, with that sender, if it brings any.
+    pub(crate) fn leading(&self) -> Option<(Principal, Command)> {
         let alone = matches!(self.order, Order::Command(_) | Order::Batch(_));
         let first = self.order.ingresses().next().filter(|_| alone)?;
-        Some((first.sender(), self.asked.first()?.command.as_ref()?))
+        Some((first.sender(), self.asked.first()?.command()?))
     }
 
     /// The places in the order of the ingresses that carry a request of a
