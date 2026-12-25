@@ -106,7 +106,11 @@ pub async fn ends_from<G: Graph>(
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     let table = catalog.table(rows);
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
-    for column in table.into_iter().flat_map(Table::new_columns) {
+    let new = table.into_iter().flat_map(|table| {
+        let columns = table.columns().iter();
+        columns.filter(|column| table.is_new(column.property()))
+    });
+    for column in new {
         let preset = column.preset();
         // It could be computed as it was declared, unless it says what time
         // it is: that a row was there before says nothing of when.

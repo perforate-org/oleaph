@@ -306,15 +306,8 @@ impl Table {
 
     /// Whether what it is at may still come to nothing, and leave what
     /// was there before as it was: all of it, or `property` alone.
-    pub(super) fn is_new(&self, property: PropertyId) -> bool {
+    pub(crate) fn is_new(&self, property: PropertyId) -> bool {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
-    }
-
-    /// The columns that rows may lack only since they were there before those
-    /// were declared.
-    pub(crate) fn new_columns(&self) -> impl Iterator<Item = &Column> {
-        let columns = self.columns.iter();
-        columns.filter(|column| self.is_new(column.property))
     }
 
     /// Whether an edge may go between vertices of these labels.

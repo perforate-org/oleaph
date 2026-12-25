@@ -114,7 +114,7 @@ fn a_call_asks_one_instance_of_the_engine_its_app_carries() {
 fn the_engine_is_told_the_time_of_the_call() {
     let mut state = ShardState::default();
     for (version, nanos) in [(3, "3000000"), (4, "4000000")] {
-        let told = told(&mut state, version, b"t".to_vec());
+        let told = told(&mut state, version, b"w".to_vec());
         assert_eq!(told, nanos.as_bytes());
     }
 }

@@ -355,8 +355,8 @@ fn a_column_of_no_known_type_is_told_of_once_a_query_ran() {
         assert_eq!(told, "parsed, bound, gives [a:20], (9), SELECT 1, idle");
         // One that changes rows does not run: it may never be asked to.
         let change = asked("UPDATE t SET v = 'new' WHERE k = 1 RETURNING $1 AS a");
-        let told = client.told(change.sync()).await;
-        assert_eq!(told, "parsed, bound, gives [a:25], idle");
+        let untouched = "parsed, bound, gives [a:25], idle";
+        assert_eq!(client.told(change.sync()).await, untouched);
         let kept = "gives [v:25], (one), SELECT 1, idle";
         assert_eq!(client.sql("SELECT v FROM t WHERE k = 1").await, kept);
         // The first parameter is 1.
@@ -460,8 +460,8 @@ fn a_connection_begins_as_it_is_asked_to() {
         assert!(told.ends_with("idle"), "{told}");
         for (minor, setting) in [(2, "application_name"), (0, "_pq_.some")] {
             let mut either = Client::dialed(server);
-            let told = either.begin(minor, &[("user", "me"), (setting, "x")]).await;
-            assert!(told.starts_with("only 3.0 without "), "{told}");
+            let answered = either.begin(minor, &[("user", "me"), (setting, "x")]).await;
+            assert!(answered.starts_with("only 3.0 without "), "{answered}");
         }
         let mut lost = Client::dialed(server);
         let elsewhere = [("user", "me"), ("database", "no")];
