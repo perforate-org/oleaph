@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = 0 procedures | 1 handler
+//! face  = (0 procedures | 1 handler) digest
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! ```
 
@@ -168,10 +168,10 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
         })
         .await;
     match installed {
-        Ok(Some((digest, Some(body), fuel))) => Reply::Face(oleaph_storage::face(
-            Language::Wasm,
-            Body::new(digest, &body, fuel),
-        )),
+        Ok(Some((digest, Some(body), fuel))) => {
+            let body = Body::new(digest, &body, fuel);
+            Reply::Face(digest, oleaph_storage::face(Language::Wasm, body))
+        }
         Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
         Err(error) => failed(error),
@@ -183,8 +183,8 @@ pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, De
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
-/// Appends `face`, tagged.
-pub(in crate::remote) fn put_face(out: &mut Vec<u8>, face: Face) {
+/// Appends the `digest` of an app's body and its `face`, tagged.
+pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, face: Face) {
     out.extend_from_slice(&[
         FACED,
         match face {
@@ -192,6 +192,7 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, face: Face) {
             Face::Procedures | _ => PROCEDURES,
         },
     ]);
+    digest.encode(out);
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -227,12 +228,13 @@ pub(in crate::remote) fn read_readiness(
 }
 
 /// Reads what [`put_face`] wrote past its tag.
-pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Face, DecodeError> {
-    match reader.read::<u8>()? {
-        PROCEDURES => Ok(Face::Procedures),
-        HANDLER => Ok(Face::Handler),
-        other => Err(DecodeError::Tag(other)),
-    }
+pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<(Digest, Face), DecodeError> {
+    let face = match reader.read::<u8>()? {
+        PROCEDURES => Face::Procedures,
+        HANDLER => Face::Handler,
+        other => return Err(DecodeError::Tag(other)),
+    };
+    Ok((Digest::decode(reader)?, face))
 }
 
 #[cfg(test)]

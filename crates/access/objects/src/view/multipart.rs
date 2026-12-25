@@ -16,9 +16,10 @@ use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::catalog::{Catalog, Filling, Put, Refused, Store, When, keys_of, part_key, upload_key};
+use crate::catalog::{Catalog, Filling, Refused, keys_of, part_key, upload_key};
 use crate::entry::{Body, ETag, Entry, Moment, Upload};
 use crate::name::{BucketName, ObjectKey};
+use crate::store::{Put, Store, When};
 use crate::upload::{LEAST_PART, MOST_PARTS, Parts, UploadId};
 
 /// The most parts a scan of an upload's parts returns at once.

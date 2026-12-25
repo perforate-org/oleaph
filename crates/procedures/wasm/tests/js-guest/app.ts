@@ -4,6 +4,7 @@
 
 import { Hono } from "hono";
 import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, sockets, t } from "@oleaph/app";
+import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's space. */
@@ -76,6 +77,16 @@ app.get("/now", (c) => c.text(`${Date.now()} ${db.now()}`));
 app.get("/random", (c) => c.text(String(Math.random())));
 app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q") ?? null }));
 app.post("/echo", async (c) => c.text(await c.req.text()));
+/** A page that says while what it may be kept. */
+app.get("/kept", (c) => {
+  const seconds = (name: string) => c.req.query(name) === undefined ? {} : { [name]: Number(c.req.query(name)) };
+  const caching = { tags: c.req.queries("tag") ?? [], ...seconds("maxAge"), ...seconds("swr") };
+  return c.text("page", 200, cached(caching));
+});
+app.post("/kept", (c) => {
+  invalidate(c.req.queries("tag") ?? []);
+  return c.text("changed");
+});
 /** Three chunks of one buffer, each made once the last is taken. */
 app.get("/stream", (c) => {
   const text = new TextEncoder().encode("one two three");

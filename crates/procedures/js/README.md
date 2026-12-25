@@ -145,6 +145,38 @@ app.get("/following/:name", (c) => {
   `db.gql`, `db.sql` or `db.graph`. So every replica runs the same one, and what it does counts
   against the call's fuel.
 
+## Pages kept until they change
+
+A node keeps a page and serves it again to all who ask for it, without
+running the app, until what it shows changes (ISR). Name what it shows by
+tags with `cached`, and `invalidate` them in the call that changes it:
+
+```ts
+import { cached, invalidate } from "@oleaph/app/cache";
+
+app.get("/items/:id", (c) => {
+  const id = c.req.param("id");
+  return c.html(page(db.get(items, id)), 200, cached({ tags: [`item:${id}`] }));
+});
+app.put("/items/:id", async (c) => {
+  const id = c.req.param("id");
+  db.put(items, id, await c.req.text());
+  invalidate([`item:${id}`]);
+  return c.text("changed");
+});
+```
+
+- Whoever asks after a change was answered gets a page that shows it, on
+  every node: the change and its tags apply in one commit, and a node looks
+  at the tags before it serves a page.
+- `maxAge` and `swr`, in seconds, also bound how long a page is served, and
+  for how long after that it is served as another is drawn.
+- A page is drawn to be kept from a request with none of the visitor's
+  cookies and headers. One that sets a cookie is not kept.
+- A new version of the app has every page drawn again.
+- A procedure called with key prefixes of its own must declare
+  `oleaph.tags` too, to `invalidate`.
+
 ## WebSockets
 
 A node keeps each WebSocket opened to an app's handler and asks the
