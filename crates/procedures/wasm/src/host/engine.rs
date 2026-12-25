@@ -67,10 +67,15 @@ fn span(stretch: Stretch) -> Option<Span> {
     Span::new(stretch.start, End::Before(stretch.end))
 }
 
+/// Nothing but `key`.
+fn alone(key: Vec<u8>) -> Option<Span> {
+    let after = [key.as_slice(), &[0]].concat();
+    Span::new(key, End::Before(after))
+}
+
 /// The one key `key`.
 fn only(key: Vec<u8>) -> Option<Window> {
-    let after = [key.as_slice(), &[0]].concat();
-    Span::new(key, End::Before(after)).map(Window::from)
+    alone(key).map(Window::from)
 }
 
 /// All of `stretches`, after the mark alone.
@@ -121,6 +126,12 @@ impl Pages {
         let marks = marked.iter().map(|partition| only(Mark::key(*partition)));
         let pages = asked.into_iter().map(|page| {
             let partition = Vgp::new(page.partition);
+            let limit = Limit::entries(page.most.into());
+            if page.most == 0 {
+                // Whoever wants the mark alone need not say of which index.
+                let mark = alone(Mark::key(partition))?;
+                return Some(Window::new(mark, Order::Ascending, limit));
+            }
             // Of an index as a whole, any partition's mark will do.
             let whole = Stretch::new(page.start.clone(), page.end.clone());
             let stretch = whole.or_else(|| Stretch::beside(partition, page.start, page.end))?;
@@ -128,7 +139,6 @@ impl Pages {
                 engine::Order::Ascending => Order::Ascending,
                 engine::Order::Descending => Order::Descending,
             };
-            let limit = Limit::entries(page.most.into());
             Some(Window::new(span(stretch)?, order, limit))
         });
         let windows = marks.chain(pages).collect::<Option<_>>();

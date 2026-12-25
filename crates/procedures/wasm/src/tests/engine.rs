@@ -277,13 +277,16 @@ fn an_engine_reads_pages_of_the_indexes_of_a_partition_and_nothing_else() {
     let elsewhere = edge_index_partition(2, 1);
     let outside = pages(&[(1, up, all), (1, up, [&first, &elsewhere])]);
     assert_eq!(told(&mut state, 6, outside), b"declined");
-    let more = told(&mut state, 7, pages(&[(9, up, all); 6]));
+    let anywhere = pages(&[(0, up, [&first, &elsewhere]), (0, up, [&[], &[]])]);
+    let marks = told(&mut state, 7, anywhere);
+    assert_eq!(marks, b"[(Some([7]), []), (Some([7]), [])]");
+    let more = told(&mut state, 8, pages(&[(9, up, all); 6]));
     assert_eq!(more, b"crowded", "eighteen of them");
-    let most = told(&mut state, 8, pages(&[(9, up, all); 5]));
+    let most = told(&mut state, 9, pages(&[(9, up, all); 5]));
     assert_ne!(most, b"crowded", "the mark is none of the fifteen");
     let nothing = (0, up, all);
-    assert_ne!(told(&mut state, 9, pages(&[nothing; 16])), b"crowded");
-    assert_eq!(told(&mut state, 10, pages(&[nothing; 17])), b"crowded");
+    assert_ne!(told(&mut state, 10, pages(&[nothing; 16])), b"crowded");
+    assert_eq!(told(&mut state, 11, pages(&[nothing; 17])), b"crowded");
 }
 
 #[test]
