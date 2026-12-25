@@ -28,7 +28,8 @@
 //! A [`Graph`] is a namespace's graph, which [`Db::graph`] opens. Its
 //! methods are named as those of `lara-graph`, the graph each partition
 //! of a namespace is, and take its labels: [`Graph::add_node`],
-//! [`Graph::add_edge`], [`Graph::neighbors_directed`]. A [`Snapshot`]
+//! [`Graph::add_edge`], [`Graph::neighbors_directed`].
+//! [`Graph::extend_with_edges`] adds many edges at once. A [`Snapshot`]
 //! reads many nodes, whichever shards hold them, as of one moment. An
 //! edge can carry a value ([`Graph::add_edge_with_value`]) and a node have
 //! some under a [`Property`] ([`Graph::set_property`]), each a [`GraphValue`],
@@ -59,7 +60,7 @@ mod map;
 
 pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
-pub use error::Error;
+pub use error::{Error, Unfinished};
 pub use graph::{Graph, Snapshot};
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue};
 pub use map::Map;
