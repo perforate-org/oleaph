@@ -393,15 +393,17 @@ async fn signed() {
 
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
     assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
-    a_call_of_an_app_keeps_no_one_waiting(&nodes[&1]).await;
 }
 
 /// A client inside a node asks it to run an app beside whatever else the
 /// client does, such as asking another node the same, and for the rest at
-/// once.
-async fn a_call_of_an_app_keeps_no_one_waiting(node: &Node) {
+/// once. On one thread nothing else runs until the asking waits.
+#[tokio::test]
+async fn a_call_of_an_app_keeps_no_one_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
     let id = NodeId::new(1);
-    let near = node.server.near(id);
+    let near = nodes[&1].server.near(id);
     let peer = Peer::new(
         LOOPBACK.parse().unwrap(),
         secret(1).public_key(KeyPurpose::Transport),
@@ -415,7 +417,7 @@ async fn a_call_of_an_app_keeps_no_one_waiting(node: &Node) {
             reply = &mut asking => Some(reply.unwrap()),
             () = std::future::ready(()) => None,
         };
-        assert_eq!(at_once.is_none(), waits, "{request:?}: {at_once:?}");
+        assert_eq!(at_once.is_none(), waits, "{at_once:?}");
         if waits {
             let told = asking.await.unwrap();
             let unproven = matches!(&told, Reply::Failed(why) if why.contains("another call"));
