@@ -80,6 +80,7 @@ fn what_fails_says_why_and_leaves_nothing() {
                 ),
                 ("SELECT k / 0 FROM t", "error 22012, idle"),
                 ("CREATE TABLE t (k INT)", "error 42P07, idle"),
+                ("SELECT CAST(k AS money) FROM t", "error 42704, idle"),
                 ("SHOW nothing", "error 42704, idle"),
                 // What another has is only known at the end, and then those
                 // before it are not done either.
