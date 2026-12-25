@@ -227,6 +227,21 @@ fn a_forgotten_right_half_opens_on_its_home_alone() {
 }
 
 #[test]
+fn a_right_half_whose_home_is_in_pages_does_not_open_on_the_one_in_memory() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    let right = ShardId::new(9);
+    replica.layout.keep_in_pages(right).unwrap();
+    let _early = replica.open_shard(right);
+    assert!(replica.nursery.take(right).is_none(), "forgotten");
+}
+
+#[test]
 fn a_right_half_in_pages_is_not_kept_in_memory() {
     let replica = Replica::new(Keys::InPages);
     let mut machine = filled(&replica, 4);
