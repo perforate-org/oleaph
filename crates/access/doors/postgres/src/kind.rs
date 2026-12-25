@@ -86,7 +86,8 @@ impl Scalar {
                 precision: None,
                 scale: None,
             },
-            Self::Text | Self::Varchar | Self::Uuid => ValueType::String {
+            Self::Uuid => ValueType::Uuid,
+            Self::Text | Self::Varchar => ValueType::String {
                 min_length: None,
                 max_length: None,
             },
@@ -128,6 +129,7 @@ impl Scalar {
             | ValueType::Decimal { .. } => Self::Numeric,
             ValueType::String { .. } | ValueType::Null => Self::Text,
             ValueType::Char { .. } | ValueType::Varchar { .. } => Self::Varchar,
+            ValueType::Uuid => Self::Uuid,
             ValueType::Date => Self::Date,
             ValueType::Time | ValueType::LocalTime { .. } => Self::Time,
             ValueType::ZonedTime { .. } => Self::TimeTz,
@@ -155,6 +157,7 @@ impl Scalar {
             Value::Float32(_) => Self::Float4,
             Value::Float64(_) => Self::Float8,
             Value::Text(_) => Self::Text,
+            Value::Uuid(_) => Self::Uuid,
             Value::Date(_) => Self::Date,
             Value::Time(_) | Value::LocalTime(_) => Self::Time,
             Value::ZonedTime(..) => Self::TimeTz,

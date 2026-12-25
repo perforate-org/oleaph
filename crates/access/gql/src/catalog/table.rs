@@ -19,7 +19,7 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
-use self::preset::{Giving, Preset, Sequence};
+use self::preset::{Giving, Mint, Preset, Sequence};
 use self::source::Source;
 use super::index::{Carriers, Sharing};
 use super::mark::Mark;
@@ -162,13 +162,22 @@ impl Column {
         self.sharing
     }
 
-    /// What a row that says nothing of it computes for it, unless that is the
-    /// next of the [numbers](Self::sequence) of the table.
+    /// What a row that says nothing of it computes for it, unless that is
+    /// [made](Self::mint) for the row.
     pub(crate) const fn preset(&self) -> Option<&Expr> {
         if let Some(Preset::Source(preset)) = &self.preset {
             Some(preset.says())
         } else {
             None
+        }
+    }
+
+    /// What is made for a row of the table of `rows` that says nothing of it.
+    pub(crate) fn mint(&self, rows: Rows) -> Option<Mint> {
+        if let Some(Preset::Uuid(uuids)) = self.preset {
+            Some(Mint::Uuid(uuids))
+        } else {
+            self.sequence(rows).map(Mint::Number)
         }
     }
 

@@ -4,13 +4,14 @@ use std::error::Error;
 use std::future::{Future, ready};
 
 use lara_graph::NodeLabel;
+use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::index::entry::{Stretch, node_of};
 use crate::catalog::mark::Mark;
-use crate::catalog::table::preset::Sequence;
+use crate::catalog::table::preset::{Sequence, Uuids};
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
 /// a key beside a vertex.
@@ -149,6 +150,16 @@ pub trait Graph: Sync {
         count: usize,
     ) -> impl Future<Output = Result<Vec<i64>, Self::Error>> + Send {
         ready(Ok((1..).take(count).collect()))
+    }
+
+    /// `count` new ones of `uuids`, which nobody else has. One that nothing is
+    /// written to keeps none, so any will do.
+    ///
+    /// # Errors
+    ///
+    /// Nothing random is to be had.
+    fn uuids(&self, _uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Self::Error> {
+        Ok(vec![Uuid::from_bytes([0; 16]); count])
     }
 }
 

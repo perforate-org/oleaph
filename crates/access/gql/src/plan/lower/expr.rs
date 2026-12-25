@@ -17,7 +17,7 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
-use crate::catalog::table::preset::{Giving, Sequence};
+use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
@@ -158,8 +158,8 @@ impl<'q> Terms<'q> {
         let columns = table.into_iter().flat_map(Table::columns);
         let mut presets = Vec::new();
         for column in columns {
-            let filler = match (column.sequence(rows), column.preset()) {
-                (Some(sequence), _) => Filler::Number(sequence, column.giving()),
+            let filler = match (column.mint(rows), column.preset()) {
+                (Some(mint), _) => Filler::Mint(mint, column.giving()),
                 (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
                 (None, None) => continue,
             };
@@ -571,8 +571,8 @@ impl<'q> Terms<'q> {
 pub(super) enum Filler {
     /// What this is.
     Value(Expr),
-    /// The next number of this, whether or not a row may say another.
-    Number(Sequence, Giving),
+    /// What is made for the row, whether or not it may say another.
+    Mint(Mint, Giving),
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in

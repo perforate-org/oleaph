@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::EdgeLabel;
-use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::kept;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
-use crate::catalog::table::preset::Sequence;
+use crate::catalog::table::preset::{Mint, Sequence};
 use crate::catalog::table::{Rows, Table};
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
@@ -36,12 +35,12 @@ pub enum Part<'a> {
 /// What the columns of a table that have a default have by it.
 type Presets = Vec<(PropertyId, Vec<u8>)>;
 
-/// The numbers of the rows of a table, by the columns that number them.
+/// What the columns of a table have made for its rows.
 #[derive(Debug, Default)]
-struct Numbers {
-    /// Those that rows get where they have none.
+struct Mints {
+    /// What rows get where they have nothing.
     given: BTreeMap<Owner, Presets>,
-    /// The greatest that a row has already.
+    /// The greatest number that a row has already, by what numbers them.
     greatest: BTreeMap<Sequence, i64>,
 }
 
@@ -102,11 +101,11 @@ pub async fn adapt<G: Graph>(
             edges.into_values().flatten().map(Owner::Edge).collect()
         }
     };
-    let numbers = number(&mut known, (catalog, rows), &owners).await?;
+    let mints = mint(&mut known, (catalog, rows), &owners).await?;
     let adapted = known.settle(|sight| {
         let all = owners.iter().map(|owner| {
-            let numbers = numbers.given.get(owner).into_iter().flatten();
-            adapted(sight, *owner, (rows, presets.iter().chain(numbers)))
+            let made = mints.given.get(owner).into_iter().flatten();
+            adapted(sight, *owner, (rows, presets.iter().chain(made)))
         });
         all.collect::<Result<Vec<_>, _>>()
     });
@@ -115,7 +114,7 @@ pub async fn adapt<G: Graph>(
     }
     Ok(Adapted {
         changes: known.facts().changes()?,
-        greatest: numbers.greatest,
+        greatest: mints.greatest,
     })
 }
 
@@ -140,18 +139,18 @@ pub async fn ends_from<G: Graph>(
         .collect())
 }
 
-/// The numbers that those of `owners` are to get which are rows of the table
-/// of `rows` and lack one, as `catalog` has it.
-async fn number<G: Graph>(
+/// What is made for those of `owners` which are rows of the table of `rows`
+/// and lack it, as `catalog` has it.
+async fn mint<G: Graph>(
     known: &mut Known<'_, G>,
     (catalog, rows): (&Catalog, Rows),
     owners: &BTreeSet<Owner>,
-) -> Result<Numbers, Broken<G::Error>> {
-    let mut numbers = Numbers::default();
+) -> Result<Mints, Broken<G::Error>> {
+    let mut mints = Mints::default();
     let columns = catalog.table(rows).into_iter().flat_map(Table::columns);
-    let columns = columns.filter_map(|column| Some((column, column.sequence(rows)?)));
-    for (column, sequence) in columns {
-        let property = sequence.property();
+    let columns = columns.filter_map(|column| Some((column, column.mint(rows)?)));
+    for (column, mint) in columns {
+        let property = column.property();
         let all = known.settle(|sight| {
             let held = owners.iter().filter_map(|owner| {
                 let row = row(sight, *owner, rows).transpose()?;
@@ -161,26 +160,28 @@ async fn number<G: Graph>(
         });
         let (having, lacking): (Vec<_>, Vec<_>) =
             all.await?.into_iter().partition(|(_, held)| held.is_some());
-        let having = having.into_iter().filter_map(|(_, held)| held);
-        let greatest = having.filter_map(|held| column.number(&held)).max();
-        let greatest = greatest.map(|greatest| (sequence, greatest));
-        numbers.greatest.extend(greatest);
+        if let Mint::Number(sequence) = mint {
+            let having = having.into_iter().filter_map(|(_, held)| held);
+            let greatest = having.filter_map(|held| column.number(&held)).max();
+            let greatest = greatest.map(|greatest| (sequence, greatest));
+            mints.greatest.extend(greatest);
+        }
         if lacking.is_empty() {
             continue;
         }
         let (graph, _) = known.parts();
-        let taken = super::numbered(graph, sequence, lacking.len()).await?;
-        for ((owner, _), number) in lacking.into_iter().zip(taken) {
-            let bytes = kept(&Value::Int64(number))?;
-            let given = numbers.given.entry(owner).or_default();
+        let made = super::minted(graph, mint, lacking.len()).await?;
+        for ((owner, _), value) in lacking.into_iter().zip(made) {
+            let bytes = kept(&value)?;
+            let given = mints.given.entry(owner).or_default();
             given.extend(bytes.map(|bytes| (property, bytes)));
         }
     }
-    Ok(numbers)
+    Ok(mints)
 }
 
-/// The defaults of the table of `rows`, as `catalog` has it, but for the
-/// numbers that are made.
+/// The defaults of the table of `rows`, as `catalog` has it, but for what
+/// is made for each row.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     let table = catalog.table(rows);
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());

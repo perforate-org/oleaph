@@ -1,6 +1,7 @@
 //! Values in binary, each type as its `send` and `recv` of `PostgreSQL` have
 //! it. All integers are big-endian.
 
+use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Value, store};
 
 use super::{from_json, numeric, to_json};
@@ -66,7 +67,7 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
         Value::Float32(number) => put(&number.to_be_bytes()),
         Value::Float64(number) => put(&number.to_be_bytes()),
         Value::Decimal(number) => numeric::write(&number.to_string(), out)?,
-        Value::Text(text) if scalar == Scalar::Uuid => put(&uuid(&text)?),
+        Value::Uuid(uuid) => put(&uuid.into_bytes()),
         Value::Text(text) => put(text.as_bytes()),
         Value::Date(days) => put(&days.checked_sub(EPOCH)?.to_be_bytes()),
         Value::LocalTime(nanos) => put(&micros(nanos)?.to_be_bytes()),
@@ -141,7 +142,7 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
         Scalar::Float8 => Value::Float64(f64::from_be_bytes(bytes.try_into().ok()?)),
         Scalar::Numeric => store(Value::Text(numeric::read(bytes)?), &scalar.declared()).ok()?,
         Scalar::Text | Scalar::Varchar => Value::Text(text()?),
-        Scalar::Uuid => Value::Text(spelt(bytes.try_into().ok()?)),
+        Scalar::Uuid => Value::Uuid(Uuid::from_bytes(bytes.try_into().ok()?)),
         Scalar::Json => from_json(&text()?)?,
         Scalar::Date => {
             let days = i32::from_be_bytes(bytes.try_into().ok()?);
@@ -193,21 +194,4 @@ fn nanos(bytes: [u8; 8]) -> Option<u64> {
     let is_of_a_day = (0..DAY_MICROS).contains(&micros);
     let micros = u64::try_from(micros).ok().filter(|_| is_of_a_day)?;
     micros.checked_mul(1000)
-}
-
-/// The bytes that the 32 hexadecimal digits of `spelt` say, whatever
-/// hyphens are among them.
-fn uuid(spelt: &str) -> Option<[u8; 16]> {
-    let digits: String = spelt.chars().filter(|letter| *letter != '-').collect();
-    let number = u128::from_str_radix(&digits, 16).ok()?;
-    (digits.len() == 32).then(|| number.to_be_bytes())
-}
-
-/// The UUID in `bytes`, as it is written.
-fn spelt(bytes: [u8; 16]) -> String {
-    let mut spelt = format!("{:032x}", u128::from_be_bytes(bytes));
-    for at in [20, 16, 12, 8] {
-        spelt.insert(at, '-');
-    }
-    spelt
 }

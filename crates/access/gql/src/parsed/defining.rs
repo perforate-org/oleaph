@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
+use leaph_gql::value::uuid::Uuid;
+use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
     Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting,
     OnMissing, SchemaChange, Shape, Storage, Table as Declared, Uniqueness,
@@ -14,7 +16,7 @@ use super::indexing::Otherwise;
 use super::tables::Named as Schema;
 use crate::catalog::index::Sharing;
 use crate::catalog::name::Name;
-use crate::catalog::table::preset::{Giving, Preset};
+use crate::catalog::table::preset::{Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Table};
 use crate::catalog::{Catalog, Named};
@@ -249,7 +251,7 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
     }
     let property = catalog.property(&name(written.name())?);
     let kind = written.value_type();
-    if !leaph_gql_eval::store::is_storable(kind) {
+    if !is_storable(kind) {
         return Err(refused("a column of this type"));
     }
     let kind = Source::new(kind).ok_or_else(|| refused("a column of this type"))?;
@@ -258,6 +260,12 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
         Some(ColumnDefault::Value(value)) => Some(preset(value, written.value_type(), catalog)?),
         Some(ColumnDefault::Generated(Generated::Serial)) => Some(Preset::number(Giving::Free)),
         Some(ColumnDefault::Generated(Generated::Always)) => Some(Preset::number(Giving::Refused)),
+        Some(ColumnDefault::Generated(Generated::RandomUuid)) => {
+            Some(uuids(Uuids::Random, written.value_type())?)
+        }
+        Some(ColumnDefault::Generated(Generated::TimelyUuid)) => {
+            Some(uuids(Uuids::Timely, written.value_type())?)
+        }
         Some(_) => return Err(refused("a default that is made for each row")),
     };
     let need = match written.nullability() {
@@ -273,6 +281,15 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
     Ok(column.preset_to(preset))
 }
 
+/// New `uuids` as the default of a column that keeps values of `kind`: UUIDs,
+/// or texts that are long enough.
+fn uuids(uuids: Uuids, kind: &ValueType) -> Result<Preset, Refused> {
+    let some = Value::Uuid(Uuid::from_bytes([0; 16]));
+    store(some, kind)
+        .map(|_| Preset::Uuid(uuids))
+        .map_err(|error| refused(&format!("a default that is {error}")))
+}
+
 /// The default `value` of a column that keeps values of `kind`.
 fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
@@ -280,7 +297,7 @@ fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, R
     let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
     let made = constant(&lower::preset(value, catalog, &some_time)?);
     let made = made.map_err(|fault| refuse(&fault))?;
-    let kept = leaph_gql_eval::store::store(made, kind);
+    let kept = store(made, kind);
     kept.map(|_| Preset::Source(preset))
         .map_err(|error| refuse(&error))
 }

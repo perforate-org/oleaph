@@ -15,6 +15,7 @@ export { IntegerLayout } from "./value.ts";
 export { Decimal } from "./query/decimal.ts";
 export { QueryResult } from "./query/result.ts";
 export { TemporalValue, type TemporalParts } from "./query/temporal.ts";
+export { Uuid } from "./query/uuid.ts";
 export type { Direction, EdgeOptions, NewNode } from "./query/ask.ts";
 export type { ColumnType, Edge, Node, Path, Row, Shape } from "./query/column.ts";
 export type { QueryParameter, QueryValue } from "./query/value.ts";

@@ -12,6 +12,7 @@ from decimal import Decimal
 from enum import IntEnum
 from struct import Struct
 from typing import Any, NamedTuple, cast
+from uuid import UUID
 
 from . import temporal
 from ._frame import BYTE, UNSIGNED, Reader, sized
@@ -26,6 +27,7 @@ type QueryValue = (
     | str
     | bytes
     | Decimal
+    | UUID
     | Temporal
     | list[QueryValue]
     | dict[str, QueryValue]
@@ -40,6 +42,7 @@ type QueryParameter = (
     | str
     | bytes
     | Decimal
+    | UUID
     | Temporal
     | PythonTemporal
     | Sequence[QueryParameter]
@@ -86,6 +89,7 @@ class _Tag(IntEnum):
     DATETIME = 35
     LOCAL_DATETIME = 36
     ZONED_DATETIME = 37
+    UUID = 38
 
 
 _FLOAT = Struct("<d")
@@ -193,6 +197,8 @@ def encode_value(value: QueryParameter) -> bytes:
             return BYTE.pack(_Tag.BYTES) + sized(bytes(value))
         case Decimal():
             return _encode_decimal(value)
+        case UUID():
+            return BYTE.pack(_Tag.UUID) + value.bytes
         case datetime.date() | datetime.time() | datetime.timedelta():
             return _encode_temporal(temporal.of(value))
         case Mapping():
@@ -303,6 +309,7 @@ _DECODE: dict[int, Callable[[Reader], QueryValue]] = {
     _Tag.DECIMAL: _decode_decimal,
     _Tag.TEXT: Reader.text,
     _Tag.BYTES: Reader.bytes,
+    _Tag.UUID: lambda read: UUID(bytes=read.raw(16)),
     _Tag.LIST: lambda read: read.many(decode_value),
     _Tag.RECORD: _decode_record,
     **{tag: _decode_wide(size, signed=signed) for tag, (size, signed) in _WIDE.items()},

@@ -15,6 +15,7 @@ from typing import (
     get_origin,
     get_type_hints,
 )
+from uuid import UUID
 
 from . import temporal
 from .errors import DecodeError
@@ -22,7 +23,7 @@ from .errors import DecodeError
 type Read[T] = Callable[[Any], T]
 """Gives a value the type it is expected to have, or fails as ``DecodeError``."""
 
-_PLAIN = (bool, bytes, str, list, dict, Decimal, NoneType)
+_PLAIN = (bool, bytes, str, list, dict, Decimal, UUID, NoneType)
 _TEMPORAL = (*get_args(temporal.Temporal.__value__),)
 _PYTHON_TEMPORAL = (*get_args(temporal.PythonTemporal.__value__),)
 

@@ -19,6 +19,7 @@ export {
   t,
   TemporalValue,
   TypedMap,
+  Uuid,
   wholeMap,
 } from "@oleaph/data";
 export type {

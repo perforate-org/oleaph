@@ -27,7 +27,7 @@ use super::{Broken, group, is_within_bounds};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::with_properties;
 use crate::catalog::table::Orphan;
-use crate::catalog::table::preset::Sequence;
+use crate::catalog::table::preset::Mint;
 use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
@@ -67,7 +67,7 @@ pub(super) async fn change<G: Graph>(
     rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     match change {
-        Change::Number(all) => number(known, all, rows).await,
+        Change::Mint(all) => mint(known, all, rows).await,
         Change::Node {
             slot,
             labels,
@@ -92,53 +92,62 @@ pub(super) async fn change<G: Graph>(
     }
 }
 
-/// `rows`, each with a number of its own in each place of `all`, from the
-/// sequence beside it.
-async fn number<G: Graph>(
+/// `rows`, each with something of its own in each place of `all`, as beside
+/// it.
+async fn mint<G: Graph>(
     known: &Known<'_, G>,
-    all: &[(Slot, Sequence)],
+    all: &[(Slot, Mint)],
     mut rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     if rows.is_empty() {
         return Ok(rows);
     }
-    let mut places: BTreeMap<Sequence, Vec<Slot>> = BTreeMap::new();
-    for (slot, sequence) in all {
-        places.entry(*sequence).or_default().push(*slot);
+    let mut places: BTreeMap<Mint, Vec<Slot>> = BTreeMap::new();
+    for (slot, mint) in all {
+        places.entry(*mint).or_default().push(*slot);
     }
     let (graph, _) = known.parts();
-    let taken = places.iter().map(|(sequence, slots)| {
+    let made = places.iter().map(|(mint, slots)| {
         let count = rows.len().saturating_mul(slots.len());
         let is_bounded = is_within_bounds(count);
         async move {
             if !is_bounded {
                 return Err(Broken::TooMany);
             }
-            numbered(graph, *sequence, count).await
+            minted(graph, *mint, count).await
         }
     });
-    let taken = try_join_all(taken).await?;
-    for (slots, numbers) in places.values().zip(taken) {
-        let mut numbers = numbers.into_iter();
+    let made = try_join_all(made).await?;
+    for (slots, values) in places.values().zip(made) {
+        let mut values = values.into_iter();
         for row in &mut rows {
-            for (slot, number) in slots.iter().zip(numbers.by_ref().take(slots.len())) {
-                row.put(*slot, Value::Int64(number));
+            for (slot, value) in slots.iter().zip(values.by_ref().take(slots.len())) {
+                row.put(*slot, value);
             }
         }
     }
     Ok(rows)
 }
 
-/// The next `count` numbers of `sequence`, as `graph` gives them.
-async fn numbered<G: Graph>(
+/// `count` new ones of `mint`, as `graph` makes them.
+async fn minted<G: Graph>(
     graph: &G,
-    sequence: Sequence,
+    mint: Mint,
     count: usize,
-) -> Result<Vec<i64>, Broken<G::Error>> {
-    let numbers = graph.numbers(sequence, count).await;
-    let numbers = numbers.map_err(Broken::Unread)?;
-    if numbers.len() == count {
-        Ok(numbers)
+) -> Result<Vec<Value>, Broken<G::Error>> {
+    let made: Vec<_> = match mint {
+        Mint::Number(sequence) => {
+            let numbers = graph.numbers(sequence, count).await;
+            let numbers = numbers.map_err(Broken::Unread)?;
+            numbers.into_iter().map(Value::Int64).collect()
+        }
+        Mint::Uuid(uuids) => {
+            let uuids = graph.uuids(uuids, count).map_err(Broken::Unread)?;
+            uuids.into_iter().map(Value::Uuid).collect()
+        }
+    };
+    if made.len() == count {
+        Ok(made)
     } else {
         Err(Broken::Lost)
     }

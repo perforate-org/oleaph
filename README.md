@@ -471,8 +471,11 @@ DROP TABLE knows;
   番号を書けず、変えられない。前からある行に番号があれば、その最大の次から数える。
 - 一意な値がもうある行を足すときのことは `ON CONFLICT` で決める。`DO NOTHING` はその行を捨て、
   `DO UPDATE SET` は前からある行を変える。同時に書いても、行が重なったり誤りになったりしない。
-- まだ支えていないもの: `gen_random_uuid()` の既定値、`STORAGE INLINE`、
-  2 列以上のキー、`CHECK`、`REFERENCES`。
+- `UUID` は 16 バイトで持つ。`DEFAULT gen_random_uuid()`(`uuidv4()` も同じ)と `uuidv7()` は、
+  値のない行ごとに新しい UUID を作る。`uuidv7()` は作った順に並ぶので新しい行が索引の端に集まり、
+  書き込みが多い表の主キーには `gen_random_uuid()` の方がシャードに散る。前からある行にも
+  1 行ずつ作る。GQL では値を `CAST('…' AS UUID)` と書く。
+- まだ支えていないもの: `STORAGE INLINE`、2 列以上のキー、`CHECK`、`REFERENCES`。
 
 ```sql
 INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
@@ -520,10 +523,10 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
 - 一意の重なり(`23505`)は、取引の中では `COMMIT` のときに分かる。
 - `CREATE TABLE` などの宣言は、取引の中ではできない。
 - `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
-- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、日付と時刻、
-  `interval` と、それらの配列。
+- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、日付と
+  時刻、`interval` と、それらの配列。
 - まだ支えていないもの: 認証と TLS、`pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
-  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`、`json` と `uuid` の型。
+  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`、`json` の型。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 

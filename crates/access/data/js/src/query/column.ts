@@ -9,6 +9,7 @@ import type { NodeId } from "../node.ts";
 import * as data from "../type.ts";
 import { Decimal } from "./decimal.ts";
 import { TemporalValue } from "./temporal.ts";
+import { Uuid } from "./uuid.ts";
 import type { QueryValue } from "./value.ts";
 
 export * from "../type.ts";
@@ -62,6 +63,7 @@ function shown(value: QueryValue): string {
   if (value instanceof Uint8Array) return "a value of bytes";
   if (value instanceof Decimal) return "a decimal";
   if (value instanceof TemporalValue) return `a ${value.parts.kind}`;
+  if (value instanceof Uuid) return "a UUID";
   if (Array.isArray(value)) return "a list";
   return typeof value === "object" ? "a record" : `a ${typeof value}`;
 }
@@ -110,6 +112,11 @@ export const decimal: ColumnType<Decimal> = type("a decimal", (value) => {
   if (value instanceof Decimal) return value;
   return typeof value === "bigint" ? new Decimal(value) : undefined;
 });
+
+/** A UUID. */
+export const uuid: ColumnType<Uuid> = type("a UUID", (value) =>
+  value instanceof Uuid ? value : undefined,
+);
 
 /** A date, a time or a duration. */
 export const temporal: ColumnType<TemporalValue> = type("a date, a time or a duration", (value) =>
@@ -187,6 +194,6 @@ export function row<S extends Shape>(
 }
 
 function isRecord(value: QueryValue): value is { readonly [field: string]: QueryValue } {
-  const others = [Uint8Array, Decimal, TemporalValue, Array];
+  const others = [Uint8Array, Decimal, TemporalValue, Uuid, Array];
   return typeof value === "object" && value !== null && !others.some((of) => value instanceof of);
 }

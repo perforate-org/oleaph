@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Broken, Fault, Text, Value};
 
 use crate::graph::{Failed, Held};
@@ -454,6 +455,47 @@ fn what_is_there_is_numbered_as_a_column_comes() {
     assert_eq!(numbers(&asked, all), [1, 2, 7]);
     let other = asked.gql("MATCH (o:other) RETURN o.no");
     assert_eq!(other, [[Value::Null]]);
+}
+
+#[test]
+fn a_uuid_is_kept_as_one_or_as_the_text_that_shows_it() {
+    let mut asked = Asked::default();
+    let shown = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+    let given = Value::Uuid(shown.parse().unwrap());
+    // This graph makes but this one.
+    let made = Value::Uuid(Uuid::from_bytes([0; 16]));
+    asked.writes("INSERT (:item {no: 0}), (:other)");
+    asked.does(
+        "CREATE TABLE item (no INTEGER, id UUID DEFAULT gen_random_uuid(), \
+         also UUID DEFAULT uuidv7(), name TEXT DEFAULT uuidv4())",
+    );
+    asked.writes("INSERT (:item {no: 1})");
+    asked.changes(&format!(
+        "INSERT INTO item (no, id, also, name) VALUES (2, '{shown}', NULL, uuid '{shown}')"
+    ));
+    let spelt = text(&made.to_string());
+    let all = asked.sql("SELECT id, also, name FROM item ORDER BY no");
+    let anew = [made.clone(), made, spelt];
+    let as_given = [given.clone(), Value::Null, text(shown)];
+    assert_eq!(all, [anew.clone(), anew, as_given]);
+    for found in [
+        format!("SELECT id FROM item WHERE id = '{}'", shown.to_uppercase()),
+        format!(
+            "SELECT id FROM item WHERE id > '{}'",
+            shown.replace("a0", "90")
+        ),
+    ] {
+        assert_eq!(asked.sql(&found), [[given.clone()]], "{found}");
+    }
+    let found = format!("MATCH (i:item {{id: CAST('{shown}' AS UUID)}}) RETURN i.id");
+    assert_eq!(asked.gql(&found), [[given]]);
+    asked.gql_fails("MATCH (i:item) SET i.id = 'a0eebc99'", "id");
+    let merged = "MERGE (n:new) ON CREATE SET n:item";
+    asked.gql_fails(merged, "a MERGE that puts something into a table");
+    for (kind, why) in [("VARCHAR(35)", "too long"), ("INTEGER", "of another type")] {
+        let refused = format!("CREATE TABLE short (id {kind} DEFAULT gen_random_uuid())");
+        asked.sql_fails(&refused, why);
+    }
 }
 
 /// Two rows, of which the second lacks what may be lacking.

@@ -33,7 +33,7 @@ pub use catalog::index::{
 };
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
-pub use catalog::table::preset::Sequence;
+pub use catalog::table::preset::{Sequence, Uuids};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{Column, Need, Openness, Orphan, Rows, Table, Tables, Undeclared};
 pub use catalog::{Catalog, Named, Unnamed};

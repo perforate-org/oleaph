@@ -77,7 +77,8 @@ result.as({ b: t.node, n: t.number }); // [{ b: { id: bob, ... }, n: 1 }]
 bigint, so none is rounded. `result.as` checks each against the type it is
 given, and types the rows so. A date, a time or a duration is a
 `TemporalValue`, whose text is ISO 8601's for `Temporal` to read; `t.date`
-makes a `Date` of a date or a datetime.
+makes a `Date` of a date or a datetime. A UUID is a `Uuid`, and is given to a
+query as one: `Uuid.parse(text)`.
 
 Queries change the graph too, each making all of its changes or none:
 

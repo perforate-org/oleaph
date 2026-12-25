@@ -10,10 +10,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use lara_graph::NodeLabel;
+use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
-use oleaph_gql::{Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch};
+use oleaph_gql::{Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::{self, Slot};
@@ -180,6 +182,25 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
     async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, Error> {
         let of = (self.shards, self.basis.namespace());
         self.numbers.take(of, sequence, count).await
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
+        let mut drawn = vec![[0; 16]; count];
+        getrandom::fill(drawn.as_flattened_mut())
+            .map_err(|error| Error::Failed(error.to_string()))?;
+        let since = Duration::from_micros(self.shards.now().micros());
+        let mut made: Vec<_> = drawn
+            .into_iter()
+            .map(|random| match uuids {
+                Uuids::Random => Uuid::random(random),
+                Uuids::Timely => Uuid::timely(since, random),
+            })
+            .collect();
+        if uuids == Uuids::Timely {
+            // Of one moment: the rows get them in their order.
+            made.sort_unstable();
+        }
+        Ok(made)
     }
 }
 

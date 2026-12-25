@@ -1,9 +1,10 @@
 //! Tables that are declared, of a graph on two shards: whoever writes keeps
 //! to them, in either language, and what was there before is made to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join3;
+use leaph_gql::value::uuid::Uuid;
 use oleaph_query::{Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
@@ -587,5 +588,58 @@ fn a_new_column_numbers_what_is_there_and_counts_anew_each_time() {
             .await;
         let all = numbers(&asked.sql("SELECT no FROM item ORDER BY no").await);
         assert!(matches!(*all, [40, next] if next > 40), "{all:?}");
+    });
+}
+
+/// The one UUID in each of `rows`.
+fn uuids(rows: &[Vec<Value>]) -> Vec<Uuid> {
+    let uuids = rows.iter().map(|row| match row.as_slice() {
+        [Value::Uuid(uuid)] => *uuid,
+        other => panic!("{other:?}"),
+    });
+    uuids.collect()
+}
+
+#[test]
+fn each_row_has_a_uuid_of_its_own() {
+    over(124, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .writes("INSERT (:Item {no: 1}), (:Item {no: 2}), (:Item {no: 3})")
+            .await;
+        asked.does("CREATE TABLE item (no INTEGER)").await;
+        for column in [
+            "a UUID DEFAULT gen_random_uuid()",
+            "b UUID DEFAULT uuidv7()",
+        ] {
+            let added = format!("ALTER TABLE item ADD COLUMN {column}");
+            asked.does(&added).await;
+        }
+        asked
+            .does("INSERT INTO item (no) VALUES (4), (5), (6), (7), (8)")
+            .await;
+        asked.does("INSERT INTO item (no) VALUES (9)").await;
+        for (column, version) in [("a", 4), ("b", 7)] {
+            let all = format!("SELECT {column} FROM item ORDER BY no");
+            let all = uuids(&asked.sql(&all).await);
+            let apart: BTreeSet<_> = all.iter().collect();
+            assert_eq!((all.len(), apart.len()), (9, 9), "{all:?}");
+            for uuid in &all {
+                assert_eq!(uuid.into_bytes()[6] >> 4, version, "{uuid}");
+            }
+            // What was there before is in no order.
+            let made = &all[3..];
+            assert_eq!(made.is_sorted(), version == 7, "{made:?}");
+        }
+        asked
+            .does("CREATE TABLE user (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), no INTEGER)")
+            .await;
+        let made = "INSERT INTO user (no) VALUES (1), (2), (3) RETURNING id";
+        for uuid in uuids(&asked.sql(made).await) {
+            let one = format!("SELECT id FROM user WHERE id = '{uuid}'");
+            assert_eq!(uuids(&asked.sql(&one).await), [uuid]);
+            let twice = format!("INSERT INTO user (id) VALUES ('{uuid}')");
+            asked.sql_fails(&twice, "only one may").await;
+        }
     });
 }

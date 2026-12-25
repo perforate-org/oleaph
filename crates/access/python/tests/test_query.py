@@ -3,6 +3,7 @@ import math
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -37,6 +38,7 @@ GIVEN: dict[str, QueryParameter] = {
     "signed256": -(1 << 255),
     "unsigned256": (1 << 256) - 1,
     "price": Decimal("-12.50"),
+    "id": UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
     "longest": Decimal((1 << 96) - 1).scaleb(-28),
     "list": [1, "two", [False]],
     "record": {"a": 1, "b": {"c": None}},
@@ -357,6 +359,7 @@ def test_an_answer_is_read_as_the_dataclass_it_is_given() -> None:
         (bool, 1),
         (bytes, "a"),
         (Decimal, 1),
+        (UUID, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
         (list[int], ["a"]),
         (list[int], "a"),
         (dict[str, int], {"a": "b"}),

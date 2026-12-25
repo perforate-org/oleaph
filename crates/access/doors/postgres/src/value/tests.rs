@@ -1,3 +1,4 @@
+use leaph_gql::value::uuid::Uuid;
 use proptest::prelude::*;
 
 use super::{Filled, Format, Kind, Value, read, write};
@@ -226,13 +227,7 @@ fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
                 Scalar::Interval,
                 Value::Duration(months, micros.saturating_mul(1000))
             )),
-        any::<u128>().prop_map(|number| {
-            let mut spelt = format!("{number:032x}");
-            for at in [20, 16, 12, 8] {
-                spelt.insert(at, '-');
-            }
-            (Scalar::Uuid, Value::Text(spelt))
-        }),
+        any::<[u8; 16]>().prop_map(|bytes| (Scalar::Uuid, Value::Uuid(Uuid::from_bytes(bytes)))),
     ]
 }
 

@@ -7,6 +7,7 @@ import { DecodeError } from "../decode-error.ts";
 import { type Reader, Writer } from "../frame.ts";
 import { TemporalValue } from "./temporal.ts";
 import { Decimal } from "./decimal.ts";
+import { Uuid } from "./uuid.ts";
 
 /**
  * A value in the result of a query, by its type in GQL: an integer of up to
@@ -23,6 +24,7 @@ export type QueryValue =
   | Uint8Array
   | Decimal
   | TemporalValue
+  | Uuid
   | readonly QueryValue[]
   | { readonly [field: string]: QueryValue };
 
@@ -41,6 +43,7 @@ export type QueryParameter =
   | Date
   | Decimal
   | TemporalValue
+  | Uuid
   | readonly QueryParameter[]
   | { readonly [field: string]: QueryParameter };
 
@@ -79,6 +82,7 @@ const Tag = {
   datetime: 35,
   localDatetime: 36,
   zonedDatetime: 37,
+  uuid: 38,
 } as const;
 
 /** The integers a bigint may lie as, the narrower first. */
@@ -123,6 +127,9 @@ function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer 
   }
   if (value instanceof Decimal) {
     return putDecimal(out, value);
+  }
+  if (value instanceof Uuid) {
+    return value.toBytes().reduce<Writer>((laid, byte) => laid.byte(byte), out.byte(Tag.uuid));
   }
   if (isList(value)) {
     return value.reduce<Writer>(putParameter, out.byte(Tag.list).unsigned(value.length));
@@ -272,6 +279,8 @@ export function readValue(read: Reader): QueryValue {
       return read.text();
     case Tag.bytes:
       return read.bytes().slice();
+    case Tag.uuid:
+      return Uuid.fromBytes(Uint8Array.from({ length: 16 }, () => read.byte()));
     case Tag.list:
       return Array.from({ length: read.unsigned() }, () => readValue(read));
     case Tag.record:

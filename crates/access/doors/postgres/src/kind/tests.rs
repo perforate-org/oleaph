@@ -18,7 +18,7 @@ fn each_type_has_numbers_of_its_own() {
         assert_eq!(Kind::One(scalar).size(), size);
         assert_eq!(Kind::Many(scalar).size(), -1);
         // What is stored as it is told of as it.
-        let is_text = matches!(scalar, Scalar::Varchar | Scalar::Uuid);
+        let is_text = scalar == Scalar::Varchar;
         let told = if is_text { Scalar::Text } else { scalar };
         assert_eq!(Scalar::of_type(&scalar.declared()), told);
     }

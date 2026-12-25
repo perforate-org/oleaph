@@ -25,6 +25,30 @@ pub(crate) enum Preset {
         /// is gone may come again, and counts from the beginning then.
         since: Mark,
     },
+    /// A new UUID, by how it is made.
+    Uuid(Uuids),
+}
+
+/// Something that is made for each row that lacks it, and never twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Mint {
+    /// The next number of this.
+    Number(Sequence),
+    /// A new UUID, by how it is made.
+    Uuid(Uuids),
+}
+
+/// The new UUIDs of a column, by how they are made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever makes them has to know them all"
+)]
+pub enum Uuids {
+    /// Of version 4: nothing but random.
+    Random,
+    /// Of version 7: later ones sort after those before.
+    Timely,
 }
 
 /// Whether a row may say what is to be in a column.
@@ -52,11 +76,11 @@ impl Preset {
                 giving,
                 since: mark,
             },
-            Self::Source(source) => Self::Source(source),
+            Self::Source(_) | Self::Uuid(_) => self,
         }
     }
 
-    /// Appends `kind u8 | (expression | giving u8 | since u64)`.
+    /// Appends `kind u8 | (expression | giving u8 | since u64 | uuids u8)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Source(source) => {
@@ -71,19 +95,27 @@ impl Preset {
                 });
                 out.extend_from_slice(&since.encode());
             }
+            Self::Uuid(uuids) => {
+                out.push(2);
+                out.push(match uuids {
+                    Uuids::Random => 0,
+                    Uuids::Timely => 1,
+                });
+            }
         }
         Ok(())
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        if choice(reader, [false, true])? {
-            Ok(Self::Number {
+        match reader.read::<u8>()? {
+            0 => Source::decode(reader).map(Self::Source),
+            1 => Ok(Self::Number {
                 giving: choice(reader, [Giving::Free, Giving::Refused])?,
                 since: Mark::read(reader)?,
-            })
-        } else {
-            Source::decode(reader).map(Self::Source)
+            }),
+            2 => choice(reader, [Uuids::Random, Uuids::Timely]).map(Self::Uuid),
+            _ => Err(DecodeError::Invalid),
         }
     }
 }
@@ -114,11 +146,6 @@ impl Sequence {
             // Of the small ones there are too few to leave some out.
             ahead: if kind.has_few() { 1 } else { MOST_AHEAD },
         }
-    }
-
-    /// The property that it numbers.
-    pub(crate) const fn property(&self) -> PropertyId {
-        self.property
     }
 
     /// How many of its numbers may be taken at once before they are asked

@@ -11,6 +11,7 @@ import {
   t,
   type TemporalParts,
   TemporalValue,
+  Uuid,
 } from "../src/index.ts";
 import { asks, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
 
@@ -42,6 +43,7 @@ test("a value is read as it was laid out", () => {
     zero: -0,
     wide: -(1n << 127n),
     price: new Decimal(-1250n, 2),
+    id: Uuid.parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
     list: [1n, "two", [false]],
     record: { a: 1n, b: { c: null } },
     zoned: new TemporalValue({ kind: "zoned-datetime", seconds: 5n, nanos: 1, offset: -3600 }),
@@ -103,6 +105,23 @@ test("a decimal is written as it is read", () => {
   }
   assert.throws(() => new Decimal(1n << 96n), RangeError);
   assert.throws(() => new Decimal(1n, 29), RangeError);
+});
+
+test("a UUID is written as it is read, in lower case", () => {
+  const text = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+  const uuid = Uuid.parse(text.toUpperCase());
+  assert.equal(`${uuid}`, text);
+  assert.equal(JSON.stringify({ uuid }), `{"uuid":"${text}"}`);
+  assert.deepEqual([...uuid.toBytes().slice(0, 3)], [0xa0, 0xee, 0xbc]);
+  assert.ok(Uuid.fromBytes(uuid.toBytes()).equals(uuid));
+  assert.ok(!uuid.equals(Uuid.fromBytes(new Uint8Array(16))));
+  assert.equal(t.uuid.read(uuid), uuid);
+  assert.throws(() => t.uuid.read(text), DecodeError);
+  assert.throws(() => t.record({}).read(uuid), DecodeError);
+  for (const other of ["", text.slice(1), `${text}0`, text.replaceAll("-", "")]) {
+    assert.throws(() => Uuid.parse(other), RangeError);
+  }
+  assert.throws(() => Uuid.fromBytes(new Uint8Array(15)), RangeError);
 });
 
 test("a date, a time or a duration is written as ISO 8601 has it", () => {
