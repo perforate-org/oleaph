@@ -118,6 +118,35 @@ pub(super) fn neighbors_each<M: Memory>(
     }
 }
 
+/// As [`neighbors_each`], for the edges of each of `run`, with what they
+/// carry.
+pub(super) fn edges_each<M: Memory>(
+    view: View<'_, M>,
+    first: Neighbors,
+    run: &[GraphRead],
+    found: &mut Vec<Finding>,
+) {
+    let vgp = first.vertex().vgp();
+    let vertices = run.iter().filter_map(GraphRead::vertex);
+    let nodes: Vec<_> = vertices.map(GlobalVertexId::node).collect();
+    let (label, direction) = (first.label(), first.direction());
+    let graph = LowLevel::new(view.graph());
+    let kind = graph.kind(label);
+    // One list for all to gather in: how long each is shows at its end.
+    let mut listed = Vec::new();
+    graph.edges_each(&nodes, label, direction, |node, mut edges| {
+        let mut list = || {
+            is_vertex(view.graph(), GlobalVertexId::new(vgp, node))?;
+            listed.clear();
+            while let Some((other, value)) = edges.next_edge() {
+                listed.push((view.vertex(vgp, other)?, EdgeValue::carried(kind, value)));
+            }
+            Ok(Found::Edges(listed.clone()))
+        };
+        found.push(list().map_err(|error: Error| error.into()));
+    });
+}
+
 /// Adds to `listed` the vertices of `graph`, partition `vgp`'s, that `roster`
 /// asks for and `keeps` holds of, ascending, until it holds the most.
 pub(super) fn list_in<M: Memory>(

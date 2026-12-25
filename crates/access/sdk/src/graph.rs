@@ -162,24 +162,13 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     async fn remove_named(self, node: NodeId) -> Result<(), Error> {
         let id = vertex(node);
         let queries = Queries::new(self.shards);
-        loop {
-            match self.count(&queries, &Statement::remove_node(id)).await {
-                Ok(0) => return Err(failed(node, Failure::Missing)),
-                Ok(_) => return Ok(()),
-                Err(Error::Refused(Refusal::Crowded(_))) => {
-                    let _some = self.count(&queries, &Statement::thin(id)).await?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    /// How many `statement` says that it changed.
-    async fn count(self, queries: &Queries<'_, S>, statement: &Statement) -> Result<i64, Error> {
-        let ask = |text, parameters| queries.ask(self.namespace, text, parameters);
-        let answer = statement.answered::<_, Unanswered>(ask).await?;
+        let remove = Statement::remove_node(id);
+        let answer = queries.answer(self.namespace, &remove).await?;
         match answer.rows() {
-            [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => Ok(*count),
+            [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => match count {
+                0 => Err(failed(node, Failure::Missing)),
+                _ => Ok(()),
+            },
             _ => Err(unexpected(answer)),
         }
     }

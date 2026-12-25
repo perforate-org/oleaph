@@ -85,7 +85,11 @@ jobs:
       - name: All mutants
         if: github.event_name != 'pull_request'
         timeout-minutes: 270
-        run: .github/mutants.sh --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        # `alone` runs every crate's tests unmutated once. Each part would
+        # run them all again first, in some ten minutes: as long as the tests
+        # of one mutant's own crate may take (`mutants.sh`), so that the
+        # parts stopped there now and then, with no mutant tested.
+        run: .github/mutants.sh --baseline skip --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
