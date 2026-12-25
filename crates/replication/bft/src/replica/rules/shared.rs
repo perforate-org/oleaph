@@ -219,6 +219,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Errand, Quota, Shared, Tenancy, Tenant};
+    use crate::Docket;
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
@@ -376,7 +377,8 @@ mod tests {
             });
             let block = Tick::at(Time::new(second * SECOND), writes.collect());
             let copy = Rehearsing::of(&ledger).unwrap();
-            let ran = copy.run(block.time(), block.commands(), &vouchers());
+            let dockets: Vec<Docket> = block.commands().map(Docket::from).collect();
+            let ran = copy.run(block.time(), &dockets, &vouchers());
             let mut other = ledger.clone();
             let mut watching = ledger.clone().watching(Time::new(u64::MAX));
             let settled = ledger.apply(&block, &vouchers());

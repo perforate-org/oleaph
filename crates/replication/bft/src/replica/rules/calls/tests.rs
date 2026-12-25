@@ -12,6 +12,7 @@ use oleaph_storage::{
 use super::super::fixture::{installed, shop};
 use super::HEIGHT_FUEL;
 use crate::fixture::{caller, client, tick, vouchers};
+use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
 
 /// A call of the app that burns `fuel`.
@@ -242,7 +243,7 @@ fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     let read = requested(5, "GET", 1);
     assert_eq!(
         ledger
-            .credence()
+            .credence(&Asked::default())
             .vouches(ledger.kv(), &read, Deadline::ZERO),
         Ok(())
     );
