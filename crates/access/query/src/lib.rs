@@ -18,7 +18,7 @@ pub use catalogs::{Catalogs, Error};
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
     Answer, BadName, Catalog, Fault, Hop, Misread, Missing, Name, Named, NotStored, Refused,
-    Statement, Text, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, numbered,
+    Statement, Text, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, frame, numbered,
 };
 pub use queries::{Known, Queries};
 pub use unanswered::{Broken, Unanswered};

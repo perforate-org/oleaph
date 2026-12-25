@@ -45,6 +45,7 @@ pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::edit::{Draft, Edit, Edited};
+pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};

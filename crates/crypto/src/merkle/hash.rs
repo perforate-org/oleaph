@@ -15,6 +15,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 use crate::merkle::bits::Position;
+use crate::merkle::block::Derived;
 
 verus! {
 
@@ -67,9 +68,7 @@ impl Digest {
     #[must_use]
     #[verifier::external]
     pub fn of(content: &[u8]) -> Self {
-        let mut written = Content::new();
-        let _hasher = written.0.update(content);
-        written.digest()
+        Self(CONTENT_KEY.hash([content]))
     }
 
     /// The 32 bytes.
@@ -109,12 +108,8 @@ pub(super) fn leaf(key: &[u8], digest: Digest) -> (hash: Digest)
     ensures
         hash@ == blake3(Input::Leaf(leaf_input(key@, digest@)))@,
 {
-    let mut hasher = hasher(&LEAF_HASHER);
-    let _hasher = hasher
-        .update(&u64::try_from(key.len()).unwrap_or(u64::MAX).to_le_bytes())
-        .update(key)
-        .update(&digest.0);
-    Digest(*hasher.finalize().as_bytes())
+    let length = u64::try_from(key.len()).unwrap_or(u64::MAX).to_le_bytes();
+    Digest(LEAF_KEY.hash([length.as_slice(), key, &digest.0]))
 }
 
 /// The hash of a branch at `at` between `left` and `right`: one BLAKE3
@@ -152,14 +147,11 @@ fn fork_of(place: u64, left: Digest, right: Digest) -> (hash: Digest)
     ensures
         hash@ == blake3(Input::Fork(place, left@ + right@))@,
 {
-    use blake3::hazmat::HasherExt as _;
     let mut block = [0; 64];
     let (low, high) = block.split_at_mut(32);
     low.copy_from_slice(&left.0);
     high.copy_from_slice(&right.0);
-    let mut hasher = blake3::Hasher::new_from_context_key(&FORK_KEY);
-    let _hasher = hasher.set_input_offset(place).update(&block);
-    Digest(hasher.finalize_non_root())
+    Digest(FORK_KEY.chunk(place.checked_div(CHUNK).unwrap_or_default(), &block))
 }
 
 /// A digest is 32 bytes.
@@ -210,7 +202,7 @@ impl Content {
     /// Nothing written yet.
     #[must_use]
     pub fn new() -> Self {
-        Self(hasher(&CONTENT_HASHER))
+        Self(CONTENT_KEY.hasher())
     }
 
     /// The digest of what was written.
@@ -256,21 +248,11 @@ const FORK: &str = "oleaph-crypto 2026-11 merkle fork";
 /// The context of the empty tree's root.
 const EMPTY: &str = "oleaph-crypto 2026-11 merkle empty";
 
-/// A hasher in the context of each: deriving a context's key costs a
-/// compression, more than hashing a leaf's own bytes, so each is
-/// derived once and the hasher copied after.
-static CONTENT_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(CONTENT));
-static LEAF_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(LEAF));
-/// The key derived from [`FORK`], which [`fork`] starts from.
-static FORK_KEY: LazyLock<blake3::hazmat::ContextKey> =
-    LazyLock::new(|| blake3::hazmat::hash_derive_key_context(FORK));
-
-/// A fresh hasher in the context `derived` holds.
-fn hasher(derived: &LazyLock<blake3::Hasher>) -> blake3::Hasher {
-    blake3::Hasher::clone(derived)
-}
+/// The key derived from each: deriving it costs a compression, as much as
+/// hashing a leaf's own bytes, so it is done once.
+static CONTENT_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(CONTENT));
+static LEAF_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(LEAF));
+static FORK_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(FORK));
 
 #[cfg(test)]
 mod tests {

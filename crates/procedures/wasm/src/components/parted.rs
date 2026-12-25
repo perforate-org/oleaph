@@ -39,6 +39,7 @@ use wasmparser::{
 
 /// The section ids of a component this reads or writes.
 mod id {
+    pub(super) const CUSTOM: u8 = 0;
     pub(super) const CORE_MODULE: u8 = 1;
     pub(super) const CORE_INSTANCE: u8 = 2;
     pub(super) const CORE_TYPE: u8 = 3;
@@ -113,7 +114,7 @@ impl Parted {
 
 /// A section of a component, as it is in its bytes.
 #[derive(Debug, Clone, Copy)]
-struct Section<'a> {
+pub(super) struct Section<'a> {
     id: u8,
     bytes: &'a [u8],
 }
@@ -121,6 +122,11 @@ struct Section<'a> {
 impl<'a> Section<'a> {
     fn reader(self) -> BinaryReader<'a> {
         BinaryReader::new(self.bytes, 0)
+    }
+
+    /// What it holds, if it is a custom section: its name first.
+    pub(super) fn custom(self) -> Option<&'a [u8]> {
+        (self.id == id::CUSTOM).then_some(self.bytes)
     }
 
     const fn raw(self) -> RawSection<'a> {
@@ -192,7 +198,7 @@ fn reaches_no_module(bytes: &[u8]) -> bool {
 }
 
 /// The sections of the component `bytes`, if it is one.
-fn sections(bytes: &[u8]) -> Option<Vec<Section<'_>>> {
+pub(super) fn sections(bytes: &[u8]) -> Option<Vec<Section<'_>>> {
     let mut reader = BinaryReader::new(bytes, 0);
     let _header = reader.read_bytes(8).ok()?;
     let mut sections = Vec::new();

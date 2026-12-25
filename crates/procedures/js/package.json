@@ -16,6 +16,7 @@
   "files": [
     "src",
     "bin",
+    "engine.wasm",
     "node",
     "wit"
   ],

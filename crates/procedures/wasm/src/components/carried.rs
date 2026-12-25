@@ -1,0 +1,218 @@
+//! The query engine an app carries.
+//!
+//! An app in a language that links no engine imports `oleaph:db/gql`, and
+//! carries what answers it: a component of the world `querying`, in its
+//! custom section [`SECTION`]. One that carries none is told so when it asks
+//! ([`none`]): apps built with one SDK import alike, asking or not, and so
+//! share the compiled code of the language's own engine. The host compiles each engine once, whichever
+//! apps carry it, and a call that asks runs it in the call's own store. So
+//! the engine sees what the call sees, burns the call's fuel, and is the same
+//! on every replica, as the rest of the app is.
+
+use wasmparser::BinaryReader;
+use wasmtime::StoreContextMut;
+use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker};
+
+use super::parted;
+use crate::host::{Host, Hosting};
+use crate::web::Visitor;
+
+/// The custom section of an app that holds its engine.
+const SECTION: &str = "oleaph:gql";
+/// What an engine exports, and an app that carries one imports.
+const INTERFACE: &str = "oleaph:db/gql@0.1.0";
+const QUERY: &str = "query";
+
+/// The engine the app `body` carries, if it does.
+pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
+    let mut sections = parted::sections(body)?.into_iter();
+    sections.find_map(|section| {
+        let mut held = BinaryReader::new(section.custom()?, 0);
+        let named = held.read_string().ok()? == SECTION;
+        let rest = held.bytes_remaining();
+        named.then(|| held.read_bytes(rest).ok()).flatten()
+    })
+}
+
+/// What a query comes to: a frame, or why it has no answer.
+type Answered = (Result<Vec<u8>, String>,);
+
+/// An engine as the calls of one world run it.
+struct Asked<T: 'static> {
+    engine: InstancePre<T>,
+    query: ComponentExportIndex,
+}
+
+impl<T> Clone for Asked<T> {
+    fn clone(&self) -> Self {
+        Self {
+            engine: self.engine.clone(),
+            query: self.query,
+        }
+    }
+}
+
+impl<T: Hosting> Asked<T> {
+    /// What the query of the frame `asked` answers in the call of `store`.
+    async fn ask(
+        self,
+        mut store: StoreContextMut<'_, T>,
+        asked: (Vec<u8>,),
+    ) -> wasmtime::Result<Answered> {
+        let running = *store.data_mut().host().engine();
+        let instance = if let Some(instance) = running {
+            instance
+        } else {
+            let instance = self.engine.instantiate_async(&mut store).await?;
+            *store.data_mut().host().engine() = Some(instance);
+            instance
+        };
+        let query = instance.get_typed_func::<_, Answered>(&mut store, self.query)?;
+        query.call_async(&mut store, asked).await
+    }
+}
+
+/// An engine compiled and linked to the host, for the calls of each world.
+#[derive(Clone)]
+pub(super) struct Carried {
+    hosts: Asked<Host>,
+    visitors: Asked<Visitor>,
+}
+
+impl Carried {
+    /// `engine`, linked by `linker` and `visitors`.
+    ///
+    /// # Errors
+    ///
+    /// When it is no engine: it exports no query, or imports what the host
+    /// does not have.
+    pub(super) fn link(
+        engine: &Component,
+        linker: &Linker<Host>,
+        visitors: &Linker<Visitor>,
+    ) -> wasmtime::Result<Self> {
+        let interface = engine.get_export_index(None, INTERFACE);
+        let query = interface.and_then(|within| engine.get_export_index(Some(&within), QUERY));
+        let query = query.ok_or_else(|| wasmtime::Error::msg("the engine answers no query"))?;
+        Ok(Self {
+            hosts: Asked {
+                engine: linker.instantiate_pre(engine)?,
+                query,
+            },
+            visitors: Asked {
+                engine: visitors.instantiate_pre(engine)?,
+                query,
+            },
+        })
+    }
+
+    /// Has the apps that `linker` and `visitors` link ask it.
+    pub(super) fn give(
+        &self,
+        linker: &mut Linker<Host>,
+        visitors: &mut Linker<Visitor>,
+    ) -> wasmtime::Result<()> {
+        give(&self.hosts, linker)?;
+        give(&self.visitors, visitors)
+    }
+}
+
+/// Has the apps that `linker` links ask `engine`.
+fn give<T: Hosting>(engine: &Asked<T>, linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    let engine = engine.clone();
+    linker
+        .instance(INTERFACE)?
+        .func_wrap_async(QUERY, move |store, asked| {
+            Box::new(engine.clone().ask(store, asked))
+        })
+}
+
+/// Has the apps that `linker` links, which carry no engine, told so when they
+/// ask.
+pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    linker
+        .instance(INTERFACE)?
+        .func_wrap(QUERY, |_, _asked: (Vec<u8>,)| {
+            let why = "the app carries no engine that answers GQL";
+            Ok::<Answered, _>((Err(why.to_owned()),))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use oleaph_storage::{Caller, Deadline, Digest};
+    use wasmtime::component::{Component, Linker};
+    use wasmtime::{Engine, Store};
+
+    use crate::components::Components;
+    use crate::host::{Host, Hosting, ProceduresPre};
+    use crate::limits::Limits;
+    use crate::mailbox::Mailbox;
+    use crate::web::Visitor;
+
+    /// What `tests/asking-guest` builds: an app, and an engine that says how
+    /// many queries its instance was asked.
+    const ASKING: &[u8] = include_bytes!("../../tests/asking.wasm");
+    const ASKED: &[u8] = include_bytes!("../../tests/asked.wasm");
+
+    /// What the app replies in `store`, asking twice.
+    fn twice<T: Hosting>(mut store: Store<T>, linker: &Linker<T>, app: &Component) -> Vec<u8> {
+        store.set_fuel(1 << 30).unwrap();
+        let app = ProceduresPre::new(linker.instantiate_pre(app).unwrap()).unwrap();
+        let running = async {
+            let app = app.instantiate_async(&mut store).await?;
+            let args = [b"a".to_vec(), b"b".to_vec()];
+            app.call_call(&mut store, "", &[], &args).await
+        };
+        match pin!(running).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(told) => told.unwrap().unwrap(),
+            Poll::Pending => panic!("it asks the host nothing"),
+        }
+    }
+
+    #[test]
+    fn a_procedure_and_a_handler_ask_one_instance_each() {
+        let limits = Limits::default();
+        let engine = Engine::new(&limits.config()).unwrap();
+        let components = Components::new(&engine).unwrap();
+        let linkers = components.linkers.clone();
+        let linkers = linkers.carrying(&components.engine(ASKED).unwrap());
+        let linkers = linkers.unwrap();
+        let app = Component::new(&engine, ASKING).unwrap();
+        let host = || {
+            let told = (Deadline::new(0), Caller::Anonymous);
+            Host::new(Mailbox::default(), told, &limits)
+        };
+        let store = Store::new(&engine, host());
+        assert_eq!(twice(store, &linkers.procedures, &app), b"1 a\n2 b");
+        let visited = Store::new(&engine, Visitor::new(host(), &[]));
+        assert_eq!(twice(visited, &linkers.visitors, &app), b"1 a\n2 b");
+    }
+
+    #[test]
+    fn an_engine_is_compiled_once_and_kept() {
+        let engine = Engine::new(&Limits::default().config()).unwrap();
+        let components = Components::new(&engine).unwrap();
+        let kept = || {
+            let engines = components.engines.lock().unwrap();
+            (engines.compiled.len(), engines.bytes)
+        };
+        assert!(components.engine(ASKED).is_ok());
+        let once = kept();
+        assert_eq!(once.0, 1);
+        assert!(once.1 > 0, "its compiled code has bytes");
+        let digest = Digest::component(ASKED);
+        let used = || {
+            let engines = components.engines.lock().unwrap();
+            engines.compiled.get(&digest).map(|held| held.used)
+        };
+        let first = used();
+        assert!(components.engine(ASKED).is_ok());
+        assert!(used() > first, "used again");
+        assert_eq!(kept(), once);
+        assert!(components.engine(b"none").is_err());
+    }
+}

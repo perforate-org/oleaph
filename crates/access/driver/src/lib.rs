@@ -14,7 +14,7 @@
 //! - [`Cluster`], its [`Namespace`]s, a [`Snapshot`] of a graph and a
 //!   [`Look`] at a key are what a binding wraps.
 //! - `frame` reads the writes a call hands over and lays out what it is
-//!   answered, and `query` lays out the answers of queries.
+//!   answered; `oleaph_query::frame` lays out the answers of queries.
 //! - [`Failure`] names what went wrong by the code the languages tell errors
 //!   apart by.
 
@@ -23,7 +23,6 @@ mod failure;
 mod frame;
 mod link;
 mod namespace;
-mod query;
 
 pub use cluster::{Cluster, client_key};
 pub use failure::Failure;
