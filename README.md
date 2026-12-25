@@ -763,7 +763,7 @@ $K client --dir client --charter registry get a in ledger
 ```sh
 # 全ノードに同じ保管場所を渡す。
 oleaph run … --archive /backup/oleaph --metrics 127.0.0.1:9100
-# S3 互換のバケットでもよい。鍵のファイルの中身は「<ID> <秘密> [<リージョン>]」。
+# S3 互換のバケットでもよい。鍵のファイルの中身は`<ID> <秘密> [<リージョン>]`。
 oleaph run … --archive https://s3.example.com/backups/oleaph --archive-keys s3.key
 
 # 戻せる期間を見る。
@@ -889,7 +889,7 @@ oleaph keep photos at b2 at nas --dir client --peer 1=127.0.0.1:7001,$K1
 oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1:7001,$K1
 ```
 
-- アクセス鍵のファイルの中身は「<ID> <秘密> [<リージョン>]」。消す権限のない鍵でよい。
+- アクセス鍵のファイルの中身は`<ID> <秘密> [<リージョン>]`。消す権限のない鍵でよい。
   写し係が乗っ取られても、それまでの写しは消されない。
 - 写し先は 2 か所以上にして、運営する会社も分けるとよい。1 か所が一部を失っても、戻すときに
   ほかの場所から補う。
