@@ -1,15 +1,17 @@
-//! Where an archive's files are.
+//! Whole files at a place that whoever needs them reaches, such as the
+//! archive of a cluster or the copies of its buckets: a [`Directory`], or what
+//! else is a [`Vault`].
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use oleaph_wal::disk;
 
-/// Files by folder and name, that every node of a cluster reaches: each is
-/// put whole or not at all, and whoever looks after it was put finds it.
+/// Files by folder and name: each is put whole or not at all, and whoever looks
+/// after it was put finds it.
 ///
 /// A folder may hold folders, `<folder>/<name>`. Folders need not be made
 /// before something is put into them. Each call may take long: make them
@@ -26,6 +28,23 @@ pub trait Vault: fmt::Debug + Send + Sync {
     /// The bytes of `name` in `folder`, if it is there: an error of the
     /// kind [`io::ErrorKind::InvalidData`] when they are not those put.
     fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>>;
+
+    /// The bytes of `name` in `folder` from `start` on, `len` of them or as many
+    /// as there are, if it is there. Whoever asks checks them.
+    fn part(
+        &self,
+        folder: &str,
+        name: &str,
+        (start, len): (u64, u64),
+    ) -> io::Result<Option<Vec<u8>>> {
+        let whole = self.get(folder, name)?;
+        Ok(whole.map(|mut bytes| {
+            let start = usize::try_from(start).unwrap_or(usize::MAX);
+            let mut part = bytes.split_off(start.min(bytes.len()));
+            part.truncate(usize::try_from(len).unwrap_or(usize::MAX));
+            part
+        }))
+    }
 
     /// Whether `name` is in `folder`.
     fn holds(&self, folder: &str, name: &str) -> io::Result<bool>;
@@ -50,13 +69,14 @@ const TEMP_PREFIX: &str = ".part-";
 
 /// The files in a directory, such as one of a network file system.
 #[derive(Debug, Clone)]
-pub(super) struct Directory {
+pub struct Directory {
     root: PathBuf,
 }
 
 impl Directory {
     /// The files under `root`, which need not exist yet.
-    pub(super) const fn new(root: PathBuf) -> Self {
+    #[must_use]
+    pub const fn new(root: PathBuf) -> Self {
         Self { root }
     }
 
@@ -94,6 +114,21 @@ impl Vault for Directory {
 
     fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
         missing(fs::read(self.path(folder, name)))
+    }
+
+    fn part(
+        &self,
+        folder: &str,
+        name: &str,
+        (start, len): (u64, u64),
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(mut file) = missing(fs::File::open(self.path(folder, name)))? else {
+            return Ok(None);
+        };
+        let _at = file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        let _read = file.take(len).read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
     }
 
     fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
@@ -138,9 +173,10 @@ fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::time::SystemTime;
+    use std::{fs, io};
 
-    use super::{Directory, Vault as _};
+    use super::{Directory, Vault};
 
     #[test]
     fn a_vault_holds_what_was_put_whole() {
@@ -155,5 +191,57 @@ mod tests {
         assert_eq!(vault.names("log").unwrap(), ["a", "b"], "in order");
         assert_eq!(vault.get("log", "a").unwrap(), Some(b"one".to_vec()));
         assert_eq!(vault.get("log", "c").unwrap(), None);
+    }
+
+    /// Files that are only read whole.
+    #[derive(Debug)]
+    struct Whole(Directory);
+
+    impl Vault for Whole {
+        fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+            self.0.put(folder, name, bytes)
+        }
+
+        fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+            self.0.get(folder, name)
+        }
+
+        fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+            self.0.holds(folder, name)
+        }
+
+        fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+            self.0.names(folder)
+        }
+
+        fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+            self.0.dated(folder)
+        }
+
+        fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+            self.0.remove(folder, name)
+        }
+
+        fn place(&self, folder: &str, name: &str) -> String {
+            self.0.place(folder, name)
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_file_is_read_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = Directory::new(root.path().to_owned());
+        let whole = Whole(directory.clone());
+        directory.put("log", "a", b"abcdef").unwrap();
+        let vaults: [&dyn Vault; 2] = [&directory, &whole];
+        for vault in vaults {
+            let part = |start, len| vault.part("log", "a", (start, len)).unwrap().unwrap();
+            assert_eq!(part(0, 2), b"ab");
+            assert_eq!(part(2, 3), b"cde");
+            assert_eq!(part(4, 9), b"ef", "as many as there are");
+            assert_eq!(part(9, 1), b"");
+            assert_eq!(part(1, u64::MAX), b"bcdef");
+            assert_eq!(vault.part("log", "b", (0, 1)).unwrap(), None);
+        }
     }
 }

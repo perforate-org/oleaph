@@ -223,6 +223,10 @@ impl Vault for Shelf {
         self.0.get(&key(folder, name))
     }
 
+    fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+        self.0.part(&key(folder, name), range)
+    }
+
     fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
         self.0.holds(&key(folder, name))
     }

@@ -38,6 +38,10 @@ pub use keyring::{Hidden, Keyring, Malformed, new_key};
 pub use recovery::{Copy, RecoveryKey, Unrecovered};
 pub use split::{Split, Unsplit};
 
+/// The folder of a [`Vault`](oleaph_vault::Vault) that the sealed copies of
+/// secrets lie in: see [`Keyring::leave_copies`].
+pub const COPIES: &str = "recovery";
+
 /// How long every secret is.
 const SECRET: usize = 32;
 
