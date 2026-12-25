@@ -3,14 +3,26 @@
 use std::ops::Range;
 
 use oleaph_client::Shards;
-use oleaph_graph::EdgeIntent;
+use oleaph_graph::{EdgeIntent, Refusal, is_named};
 
 use super::Graph;
 use crate::error::Unfinished;
 
 impl<S: Shards> Graph<'_, S> {
-    /// Adds `edges` in order, many in each transaction.
+    /// Adds `edges` in order, many in each transaction, up to the first whose
+    /// label goes by a name.
     pub(super) async fn extend(self, edges: &[EdgeIntent]) -> Result<(), Unfinished> {
+        let is_named = |edge: &EdgeIntent| is_named(edge.ends().label().id());
+        let Some(first) = edges.iter().position(is_named) else {
+            return self.extend_by_number(edges).await;
+        };
+        let before = edges.get(..first).unwrap_or_default();
+        self.extend_by_number(before).await?;
+        let refused = first..first.saturating_add(1);
+        Err(Unfinished::new(refused, Refusal::ReservedLabel.into()))
+    }
+
+    async fn extend_by_number(self, edges: &[EdgeIntent]) -> Result<(), Unfinished> {
         let mut portions = Portions::of(edges.len());
         while let Some(portion) = portions.next() {
             let some = edges.get(portion.clone()).into_iter().flatten().copied();
