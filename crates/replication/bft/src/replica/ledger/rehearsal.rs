@@ -79,6 +79,7 @@ impl Rehearsing {
             touched: Touched::default(),
             group: ledger.group.clone(),
             hands: ledger.hands,
+            meter: ledger.meter.clone(),
             taken: ledger.taken,
             kept: ledger.kept,
             keeping: ledger.keeping,

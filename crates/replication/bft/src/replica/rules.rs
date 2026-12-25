@@ -14,10 +14,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Call, Collect, Command, Deadline, FieldedState, Hand};
+use oleaph_storage::{
+    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome,
+};
 
 pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
+use self::shared::Quota;
 use super::terms::Terms;
 use crate::committee::Passing;
 use crate::order::{Asked, Ingress};
@@ -89,6 +92,13 @@ pub trait Rules: fmt::Debug + Send + Sync {
         Err(Disallowed::new("the shard's rules take no proofs").into())
     }
 
+    /// How much the commands of each namespace may use of the shard in a
+    /// second, for rules that let several share it. A command of the keys
+    /// of one then counts against it, and past it changes nothing.
+    fn quota(&self) -> Option<Quota> {
+        None
+    }
+
     /// What they read a command that came with no proofs by. Commands they
     /// read [apart](Sight::Apart) from one another may apply in several
     /// threads at once.
@@ -99,14 +109,35 @@ pub trait Rules: fmt::Debug + Send + Sync {
 
 /// Why a shard's rules do not allow a command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct Disallowed(Arc<str>);
+#[error("{why}")]
+pub struct Disallowed {
+    why: Arc<str>,
+    barred: Barred,
+}
 
 impl Disallowed {
     /// Disallowed for `reason`.
     #[must_use]
     pub fn new(reason: impl fmt::Display) -> Self {
-        Self(reason.to_string().into())
+        Self {
+            why: reason.to_string().into(),
+            barred: Barred::Unallowed,
+        }
+    }
+
+    /// Disallowed for `reason`, as its namespace used its share of the
+    /// shard for the second.
+    pub(crate) fn spent(reason: impl fmt::Display) -> Self {
+        Self {
+            barred: Barred::Spent,
+            ..Self::new(reason)
+        }
+    }
+
+    /// What its sender is told became of the command.
+    #[must_use]
+    pub const fn outcome(&self) -> Outcome {
+        Outcome::Aborted(Abort::Barred(self.barred))
     }
 }
 
@@ -188,6 +219,15 @@ pub(crate) enum Wanted {
 }
 
 impl Wanted {
+    /// What it counts against, and its length, if the shard's rules count
+    /// what its commands use.
+    pub(crate) fn metered(&self) -> Option<(Quota, usize)> {
+        match self {
+            Self::Ruled(rules, command) => Some((rules.quota()?, command.len())),
+            Self::Own(_) | Self::Garbled => None,
+        }
+    }
+
     /// The same, which came with `grounds`: as a command of the key-value
     /// model, if it came with none and the shard's rules read it as one of
     /// keys alone out of `kv`, whatever the commands of keys do that came
