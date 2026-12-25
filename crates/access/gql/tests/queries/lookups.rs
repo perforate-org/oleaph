@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Answer, Carriers, End, Mark, Parsed, Query, Sharing, Value, fill, fill_edges, numbered_edges,
+    Answer, Broken, Carriers, End, Fault, Mark, Parsed, Query, Sharing, Value, fill, fill_edges,
+    numbered_edges,
 };
 
 use crate::graph::{Failed, Held};
@@ -389,7 +390,14 @@ fn an_index_is_not_gone_by_where_the_graph_says_another_thing() {
     for ask in ASKS {
         let looks = [Mark::default(), building, newer].map(|mark| {
             let held = indexed().ready().marked(mark);
-            assert_eq!(names(&ask(&held, text, &bob()).unwrap()), "Bob");
+            let answer = ask(&held, text, &bob());
+            if mark == newer {
+                // Nor is what a vertex has, where it may have it in a column.
+                let unlaid = Failed::Broken(Broken::Fault(Fault::Unlaid));
+                assert_eq!(format!("{:?}", answer.unwrap_err()), format!("{unlaid:?}"));
+            } else {
+                assert_eq!(names(&answer.unwrap()), "Bob");
+            }
             [held.looks(), held.scans()]
         });
         assert_eq!(looks, [[1, 1]; 3]);

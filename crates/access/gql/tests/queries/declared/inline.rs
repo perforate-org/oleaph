@@ -213,7 +213,6 @@ fn columns_share_the_room_of_an_edge() {
         let create = format!("CREATE EDGE TABLE wide (FROM person TO person, {column})");
         asked.sql_fails(&create, why);
     }
-    asked.sql_fails("CREATE TABLE city (no INTEGER STORAGE INLINE)", "nodes");
 }
 
 #[test]

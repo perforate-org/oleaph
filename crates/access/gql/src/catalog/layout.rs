@@ -610,7 +610,8 @@ mod tests {
 
     #[test]
     fn what_is_no_layout_is_not_read() {
-        let read = |bytes: &[u8]| Layouts::decode(&mut Reader::new(bytes));
+        // There are no columns after them.
+        let read = |bytes: &[u8]| Layouts::decode(&mut Reader::new(&[bytes, &[0; 4]].concat()));
         let bool = |label: u8| [label, 0, 1, 0, 0, 0];
         assert!(read(&[&[2, 0, 0, 0], &bool(4)[..], &bool(8)].concat()).is_ok());
         for (bytes, why) in [

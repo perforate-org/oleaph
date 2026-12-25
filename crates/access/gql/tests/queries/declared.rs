@@ -4,6 +4,7 @@
 //! index is there.
 
 mod altered;
+mod columns;
 mod inline;
 mod keys;
 mod references;

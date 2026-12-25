@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::{EdgeValue, Vgp};
+use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 
 use self::by::By;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
@@ -23,7 +23,7 @@ use self::index::readable::Readable;
 use self::index::{
     Building, Carriers, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
-use self::layout::{Layouts, packed};
+use self::layout::{Cell, Layouts, packed};
 use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
@@ -333,6 +333,20 @@ impl Catalog {
         let is_packed = Form::of(label) == Some(Form::Packed);
         let layout = self.layouts.get(as_named(label)).filter(|_| is_packed)?;
         layout.unpack(packed(value)?)
+    }
+
+    /// All the properties of a vertex that has `record` beside it and `values` in
+    /// the graph; `None` where one of these is of a column that was declared
+    /// after this.
+    #[must_use]
+    pub fn whole(
+        &self,
+        record: Record,
+        values: impl IntoIterator<Item = (AnyProperty, PropertyValue)>,
+    ) -> Option<Record> {
+        let cells = values.into_iter();
+        let cells: Vec<_> = cells.map(|(of, value)| Cell::new(of, value)).collect();
+        self.layouts.columns().whole(record, &cells)
     }
 
     /// How edges and vertices have properties with them.
@@ -1149,7 +1163,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 51]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 49]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 55]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 53]), Err(DecodeError::Truncated));
     }
 }

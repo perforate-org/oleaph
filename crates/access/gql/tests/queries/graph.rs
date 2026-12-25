@@ -20,8 +20,8 @@ use oleaph_gql::{
     Unkept, Value,
 };
 use oleaph_graph::{
-    Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
-    Partitions, Refusal, SharedMemory, Vgp,
+    AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors,
+    NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
 };
 
 /// The partitions of the nodes, one after another.
@@ -405,6 +405,24 @@ impl Held {
         }
     }
 
+    /// How many properties vertices have in their records, and how many in
+    /// columns of the graph.
+    pub(crate) fn lying(&self) -> [usize; 2] {
+        let records = self.nodes.iter().filter_map(|vertex| {
+            let record = self.records.get(&RecordOf::vertex(*vertex))?;
+            assert!(!record.is_empty(), "one without properties is none");
+            Some(Record::from_bytes(record.clone()).unwrap().iter().count())
+        });
+        let columns = self.nodes.iter().map(|vertex| self.columns(*vertex).len());
+        [records.sum(), columns.sum()]
+    }
+
+    /// What `vertex` has in columns.
+    fn columns(&self, vertex: GlobalVertexId) -> Vec<(AnyProperty, PropertyValue)> {
+        let found = self.partitions.read(&PropertiesOf::new(vertex).read());
+        PropertiesOf::found(found.unwrap()).unwrap()
+    }
+
     /// How many stretches of indexes were looked at.
     pub(crate) fn looks(&self) -> usize {
         self.looks.load(Ordering::Relaxed)
@@ -443,7 +461,10 @@ impl Held {
             let labels = NodeLabels::found(labels.unwrap()).unwrap();
             let record = self.records.get(&RecordOf::vertex(*vertex));
             let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
-            let seen = Seen::Node(&labels, &record.unwrap_or_default());
+            let record = self
+                .catalog
+                .whole(record.unwrap_or_default(), self.columns(*vertex));
+            let seen = Seen::Node(&labels, record.as_ref().unwrap());
             let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
             entries.extend(upkeep.gained.iter().map(|place| place.entry(*vertex)));
             entries.extend(self.wanted_edges(*vertex));
