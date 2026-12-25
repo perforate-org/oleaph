@@ -5,8 +5,8 @@ use std::fmt::{self, Display, Formatter};
 
 use oleaph_gql::Fault;
 
-use crate::made_up::{EDGE_LABELS, NODE_LABELS};
-use crate::model::Drawing;
+use super::model::Drawing;
+use super::{EDGE_LABELS, NODE_LABELS};
 
 /// What an edit begins with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

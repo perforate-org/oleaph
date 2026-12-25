@@ -102,7 +102,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
                 self.settle(&committee, shard, calls).await
             }
         }?;
-        self.provers.lock().wrote(shard, &reply);
+        self.provers.lock().saw(shard, &reply);
         Some(reply)
     }
 

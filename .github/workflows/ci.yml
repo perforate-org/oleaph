@@ -440,16 +440,21 @@ jobs:
           sudo "$RUNNER_TEMP/judges" -test.v
           go build -o "$RUNNER_TEMP/outside" .
           sudo "$RUNNER_TEMP/outside" -binary ../target/release/oleaph -prove
+          "$RUNNER_TEMP/outside" -binary ../target/release/oleaph -dir "$RUNNER_TEMP/fork" -prove -assurance bft
       # A new seed each run, printed first: more runs, more ground.
       - name: Nodes killed, paused and cut off
         run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/cut" -for 90s -faults kill,pause,part,split
       - name: Nodes that lose power
         run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/power" -for 90s -faults power,part,split -durability fast
+      - name: A Byzantine committee, one of whose members lies
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/lies" -for 90s -assurance bft -faults kill,part,rewind,twin
+      - name: A Byzantine committee whose members fail
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/committee" -for 60s -assurance bft -faults kill,pause,part,power
       - name: What happened, for a look
         if: failure()
         run: |
           mkdir "$RUNNER_TEMP/seen"
-          for run in cut power; do
+          for run in cut power fork lies committee; do
             sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --wildcards "$run/*.json" "$run/*.log" || true
           done
       - uses: actions/upload-artifact@v4

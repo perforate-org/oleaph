@@ -21,7 +21,7 @@ use oleaph_web::is_signed;
 use parking_lot::Mutex;
 
 use crate::committee::Vouchers;
-use crate::dag::{BlockId, Member, Message};
+use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::Order;
 use crate::order::callers::Callers;
 use crate::replica::moment;
@@ -149,19 +149,26 @@ impl Foresight {
     }
 
     /// The order of `bytes` as a block is to carry it, its signature
-    /// checked as of `time`.
-    pub(super) fn abridged(&self, bytes: Vec<u8>, time: Time) -> Vec<u8> {
+    /// checked as of `time`, and the lane it waits in, which `lane` tells.
+    /// Bytes that are no order wait with those of anyone.
+    pub(super) fn abridged(
+        &self,
+        bytes: Vec<u8>,
+        time: Time,
+        lane: impl FnOnce(&Order) -> Lane,
+    ) -> (Vec<u8>, Lane) {
         let Ok(order) = Order::decode(&bytes) else {
-            return bytes;
+            return (bytes, Lane::Strangers);
         };
+        let lane = lane(&order);
         let abridged = self.abridge(&order, bytes);
         let _good = self.check(Due::of(order, time));
-        abridged
+        (abridged, lane)
     }
 
     /// Whether the signature of the ingress or ingresses `order` carries is
     /// good, as of `time`.
-    fn good(&self, order: &Order, time: Time) -> bool {
+    pub(super) fn good(&self, order: &Order, time: Time) -> bool {
         let (shard, trust) = (&self.shard, &self.trust);
         match order {
             Order::Command(signed) | Order::Grounded(signed, _) | Order::Import(signed, _) => {

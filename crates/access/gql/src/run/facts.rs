@@ -226,6 +226,21 @@ impl Facts {
         Ok(added)
     }
 
+    /// Has what was written since [`Self::kept`] was last asked keep values of
+    /// the types that its tables declare: a [`Breach`] when it has others.
+    pub(super) fn retype(&mut self) -> Result<(), Breach> {
+        let mut retyped = Vec::new();
+        for owner in &self.touched.owners {
+            let shift = self.shift(*owner);
+            let typed = shift.map(|(before, after)| self.typed(before, after));
+            retyped.extend(typed.transpose()?.flatten().map(|typed| (*owner, typed)));
+        }
+        for (owner, typed) in retyped {
+            self.rewrite(owner, typed);
+        }
+        Ok(())
+    }
+
     fn touch(&mut self, owner: Owner) {
         if self.is_indexed(owner) {
             let _new = self.touched.owners.insert(owner);

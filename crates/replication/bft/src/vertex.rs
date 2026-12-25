@@ -22,6 +22,8 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
 pub use self::batch::{Batch, Command, TooLong};
+pub use self::lanes::{Lane, Laned};
+pub(crate) use self::lanes::{Lanes, Load};
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
 use crate::committee::{Committee, Domain};
@@ -32,6 +34,7 @@ use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 pub(crate) mod attest;
 mod batch;
+mod lanes;
 mod packed;
 mod parcel;
 mod payload;

@@ -198,6 +198,14 @@ impl Asker {
 }
 
 impl Commands {
+    /// How much each namespace may use of the shard, if several share it.
+    pub(crate) fn quota(&self) -> Option<Quota> {
+        match self {
+            Self::KeyValue => None,
+            Self::Ruled(rules) => rules.quota(),
+        }
+    }
+
     /// What `command` asks, as far as it says so itself.
     pub(crate) fn wanted(&self, command: Vec<u8>) -> Wanted {
         match self {

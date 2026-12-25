@@ -7,9 +7,7 @@
 //! moment it commits (`specs/edges/edges.qnt`). Otherwise it runs again, at
 //! a new moment.
 
-mod drawn;
 mod errand;
-mod indexed;
 mod noted;
 mod places;
 mod tries;
@@ -17,7 +15,9 @@ mod tries;
 use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Changes, Graph, Listing, Page, Paged, RecordOf, Stretch};
+use oleaph_gql::{
+    Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
+};
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{NamespaceId, Shard};
 use oleaph_storage::group::Slot;
@@ -25,9 +25,8 @@ use oleaph_storage::{Abort, Settling, Span, Version};
 use parking_lot::Mutex;
 
 pub use self::errand::{Errand, Fate, Returned};
-use self::indexed::Indexed;
 use self::noted::{Noted, Read};
-use self::places::{Newcomers, Numbers, Rooms};
+use self::places::Rooms;
 pub use self::tries::{Tries, Unmade};
 use super::placing::draw;
 use super::{Snapshot, answer_to, misrouted, outrun};
@@ -125,15 +124,17 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     ) -> Result<Across<'shards, S>, Unmade> {
         let noted = std::mem::take(&mut *self.noted.lock());
         let Read { keys, spans, seen } = noted.into_read()?;
-        let links = drawn::links(changes, numbers, self.shards.next_txn());
-        let drawn = drawn::intents(changes, numbers, &links)
+        let seed = self.shards.next_txn().get().to_le_bytes();
+        let settled = Settled::new(changes, numbers, &seed);
+        let drawn = settled
+            .intents()
             .ok_or_else(|| Error::Failed("a change to a vertex that goes".to_owned()))?;
         let drawn = drawn.having_seen(seen);
-        let writes = drawn::records(changes, numbers, &links).into_iter();
+        let writes = settled.records().into_iter();
         let mut writes: Vec<Write> = writes
             .map(|(record, bytes)| (record.key(), bytes))
             .collect();
-        let indexed = Indexed::of(changes, numbers, &links);
+        let indexed = settled.indexed();
         let mut keys = Vec::from_iter(keys);
         let doubted = indexed.doubted();
         keys.extend_from_slice(&doubted);
@@ -190,7 +191,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let mut rooms = Rooms::default();
         loop {
             let sites = (self.shards, self.namespace);
-            let unknown = match newcomers.place(sites, (drawn, settling), &rooms)? {
+            let unknown = match rooms.place(&newcomers, sites, (drawn, settling))? {
                 Ok(numbers) => return Ok(numbers),
                 Err(unknown) => unknown,
             };

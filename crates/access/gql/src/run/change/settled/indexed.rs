@@ -3,24 +3,46 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_gql::{Changes, Mark, Numbered, Place, Revised, Sharing};
+use oleaph_codec::DecodeError;
 use oleaph_graph::GlobalVertexId;
 
-use super::Error;
-use super::drawn::Link;
-use super::places::{Numbers, numbered};
-use super::tries::Unmade;
+use super::{Link, Numbers, numbered};
+use crate::catalog::index::Sharing;
+use crate::catalog::index::entry::{Numbered, Place};
+use crate::catalog::mark::Mark;
+use crate::run::changed::{Changes, Revised, is_new};
+
+/// Why an index cannot have what changes give it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unkept {
+    /// There are other indexes than the changes keep.
+    #[error("the indexes changed")]
+    Outdated,
+    /// Another vertex or edge has a value that only one may.
+    #[error("another has this value, and only one may")]
+    Taken,
+    /// What a partition keeps for its mark is none.
+    #[error("a mark does not decode: {0}")]
+    Malformed(#[from] DecodeError),
+}
 
 /// What the shards hold under some keys.
-pub(super) type Held = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+pub type Held = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// An entry: how many may have its value, its key, and what it keeps.
 type Entry = (Sharing, Vec<u8>, Vec<u8>);
 
+/// The mark of the partition of `vertex`, which has none before it has a
+/// number.
+fn mark(vertex: GlobalVertexId) -> Option<Vec<u8>> {
+    (!is_new(vertex)).then(|| Mark::key(vertex.vgp()))
+}
+
 /// The entries that changes take and add, and the marks of the partitions
 /// whose vertices they change.
 #[derive(Debug)]
-pub(super) struct Indexed {
+pub struct Indexed {
     marks: BTreeSet<Vec<u8>>,
     /// The mark of the indexes that the changes keep.
     mark: Mark,
@@ -40,11 +62,10 @@ impl Indexed {
             .chain(changes.removed.iter().copied());
         let mut indexed = Self {
             marks: vertices
-                .map(GlobalVertexId::vgp)
-                .chain(changes.marked.iter().copied())
+                .filter_map(mark)
+                .chain(changes.marked.iter().copied().map(Mark::key))
                 // An edge may be of a table, whatever it has.
-                .chain(links.iter().map(Link::partition))
-                .map(Mark::key)
+                .chain(links.iter().filter_map(|link| mark(link.ends.from())))
                 .collect(),
             mark: changes.mark,
             lost: Vec::new(),
@@ -76,7 +97,7 @@ impl Indexed {
 
     /// Takes the entries of `edge` in `lost`, and adds those in `gained`.
     fn turn(&mut self, edge: Numbered, lost: &[Place], gained: &[Place]) {
-        let _new = self.marks.insert(Mark::key(edge.ends.from().vgp()));
+        self.marks.extend(mark(edge.ends.from()));
         let entries = |places| entries(places, |place| place.edge_entry(edge));
         self.lost.extend(entries(lost));
         self.gained.extend(entries(gained));
@@ -84,7 +105,8 @@ impl Indexed {
 
     /// The keys whose values tell whether the changes may be made: those of
     /// the marks, and of entries that another may have.
-    pub(super) fn doubted(&self) -> Vec<Vec<u8>> {
+    #[must_use]
+    pub fn doubted(&self) -> Vec<Vec<u8>> {
         let entries = self.lost.iter().chain(&self.gained);
         let single = entries.filter(|(sharing, ..)| *sharing == Sharing::One);
         let single = single.map(|(_, key, _)| key.clone());
@@ -93,7 +115,7 @@ impl Indexed {
     }
 
     /// The keys of all entries.
-    pub(super) fn touched(&self) -> impl Iterator<Item = Vec<u8>> {
+    pub fn touched(&self) -> impl Iterator<Item = Vec<u8>> {
         let entries = self.lost.iter().chain(&self.gained);
         entries.map(|(_, key, _)| key.clone())
     }
@@ -102,16 +124,15 @@ impl Indexed {
     ///
     /// # Errors
     ///
-    /// [`Unmade::Outdated`] when someone knew of newer indexes, and
-    /// [`Unmade::Taken`] when a value that only one may have is another's.
-    pub(super) fn writes(self, held: &Held) -> Result<BTreeMap<Vec<u8>, Option<Vec<u8>>>, Unmade> {
+    /// [`Unkept::Outdated`] when someone knew of newer indexes, and
+    /// [`Unkept::Taken`] when a value that only one may have is another's.
+    pub fn writes(self, held: &Held) -> Result<Held, Unkept> {
         let holds = |key: &Vec<u8>| held.get(key).and_then(Option::as_ref);
         let mut writes = BTreeMap::new();
         for key in self.marks {
-            let mark = Mark::decode(holds(&key).map(Vec::as_slice));
-            let mark = mark.map_err(|error| Error::Failed(error.to_string()))?;
+            let mark = Mark::decode(holds(&key).map(Vec::as_slice))?;
             if mark > self.mark {
-                return Err(Unmade::Outdated);
+                return Err(Unkept::Outdated);
             }
             if mark < self.mark {
                 let _none = writes.insert(key, Some(self.mark.encode()));
@@ -128,7 +149,7 @@ impl Indexed {
                 || writes.contains_key(&key)
                 || holds(&key).is_none_or(|other| *other == value);
             if !is_free {
-                return Err(Unmade::Taken);
+                return Err(Unkept::Taken);
             }
             let _lost = writes.insert(key, Some(value));
         }
@@ -147,13 +168,13 @@ fn entries(places: &[Place], entry: impl Fn(&Place) -> (Vec<u8>, Vec<u8>)) -> Ve
 
 #[cfg(test)]
 mod tests {
+    use crate::Sharing::{Many, One};
+    use crate::{Catalog, Changes, Mark, Name, Named, Phase, Sharing};
     use lara_graph::NodeId;
     use oleaph_data::PropertyId;
-    use oleaph_gql::Sharing::{Many, One};
-    use oleaph_gql::{Catalog, Changes, Mark, Name, Named, Phase, Sharing};
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::{Entry, Held, Indexed, Numbers, Unmade};
+    use super::{Entry, Held, Indexed, Numbers, Unkept};
 
     /// The marks of three catalogs, the older the first.
     fn marks() -> [Mark; 3] {
@@ -207,10 +228,10 @@ mod tests {
         assert_eq!(writes(None), raised);
         assert_eq!(writes(Some(old)), raised);
         assert_eq!(writes(Some(mine)), Ok(Held::new()));
-        assert_eq!(writes(Some(new)), Err(Unmade::Outdated));
+        assert_eq!(writes(Some(new)), Err(Unkept::Outdated));
         let garbled = Held::from([(key, Some(b"garbled".to_vec()))]);
         let read = indexed(&[], &[]).writes(&garbled);
-        assert!(matches!(read, Err(Unmade::Failed(_))), "{read:?}");
+        assert!(matches!(read, Err(Unkept::Malformed(_))), "{read:?}");
     }
 
     #[test]
@@ -244,11 +265,11 @@ mod tests {
         let given = Ok(written(&[("a", Some("me"))]));
         assert_eq!(writes(&[], &[]), given);
         assert_eq!(writes(&[], &[("a", "me")]), given, "it was added before");
-        assert_eq!(writes(&[], &[("a", "you")]), Err(Unmade::Taken));
+        assert_eq!(writes(&[], &[("a", "you")]), Err(Unkept::Taken));
         let yours = [entry(One, "a", "you")];
         assert_eq!(writes(&yours, &[("a", "you")]), given, "you gave it up");
         // The index is being built, and has a third's already.
-        assert_eq!(writes(&yours, &[("a", "third")]), Err(Unmade::Taken));
+        assert_eq!(writes(&yours, &[("a", "third")]), Err(Unkept::Taken));
         let gone = indexed(&yours, &[]).writes(&held(&[("a", "third")]));
         assert_eq!(gone, Ok(Held::new()), "the third's stays");
     }
