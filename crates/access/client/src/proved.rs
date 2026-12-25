@@ -15,6 +15,7 @@
 //! committee for `f + 1` alike instead.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::time::Duration;
 
 use oleaph_bft::dag::Weight;
@@ -224,8 +225,8 @@ impl Provers {
     /// nothing.
     pub(crate) fn pass(&mut self, shard: ShardId, committee: &BTreeSet<NodeId>, id: NodeId) {
         let after = committee
-            .range(id..)
-            .nth(1)
+            .range((Bound::Excluded(id), Bound::Unbounded))
+            .next()
             .or_else(|| committee.first())
             .copied();
         if let Some(after) = after {
