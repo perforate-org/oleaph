@@ -243,6 +243,8 @@ fn a_node_answers_searches_over_http() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "notes",
             "--found",
         ],
         dir.path(),
@@ -276,6 +278,11 @@ fn a_node_answers_searches_over_http() {
     assert!(
         answered.contains(r#"{"answer":"passages","passages":[{"key":"tea""#),
         "{answered}"
+    );
+    let closed = super::apps::http(&addr, "GET", "/default/_search?q=green", "");
+    assert!(
+        closed.ends_with("default is not open to searches here"),
+        "{closed}"
     );
     let missing = super::apps::http(&addr, "GET", "/diary/_search?q=green", "");
     assert!(missing.contains("no namespace diary"), "{missing}");
@@ -335,6 +342,8 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "notes",
             "--judge",
             &judge,
             "--judge-server",

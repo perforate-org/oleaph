@@ -867,7 +867,7 @@ async fn http(
         client::Serving::new(
             http.trust().clone(),
             http.apps().cloned(),
-            http.gql().clone(),
+            http.open().clone(),
         ),
         broadcasting,
     )?))

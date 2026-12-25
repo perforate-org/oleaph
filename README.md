@@ -429,6 +429,12 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 1 つのシャードに収まる呼び出しより合意の回数が多く、返事は遅くなる。またぐ呼び出しから外部への
 HTTP(outcall)と publish はまだできない。
 
+### 文章を HTTP で検索する
+
+ノードは `--http <addr> --http-search <名前空間>` で、その名前空間の検索(`GET /<名前空間>/_search?q=…`)と
+質問(`POST /<名前空間>/_ask`)に HTTP で答える。`--http-search` は名前空間ごとに 1 回ずつ書く。
+検索はどの文章も見せうるし、だれが聞いたかは確かめないので、書かなければ 403 で断る。
+
 ### グラフに GQL と SQL で問い合わせる
 
 ノードは `--http <addr> --http-gql <名前空間>` で、その名前空間のグラフへの問い合わせに HTTP で答える。

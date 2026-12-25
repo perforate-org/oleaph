@@ -11,7 +11,7 @@ use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method,
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, serve};
+use super::{Apps, Door, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -100,6 +100,9 @@ fn site() -> AppName {
 /// into the Unix epoch.
 const NOW: u64 = 1_800_000_000_000;
 
+/// The namespace of `games`, the one that anyone may search.
+const GAMES: NamespaceId = NamespaceId::new(7);
+
 /// The namespace of `open`, the one that anyone may query.
 const OPEN: NamespaceId = NamespaceId::new(8);
 
@@ -126,7 +129,7 @@ impl Apps for Echo {
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         match name {
-            "games" => Some(NamespaceId::new(7)),
+            "games" => Some(GAMES),
             "open" => Some(OPEN),
             _ => None,
         }
@@ -206,8 +209,12 @@ impl Apps for Echo {
         Ok(Answered::Passages(hits))
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
-        namespace == OPEN
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
+        namespace
+            == match door {
+                Door::Queries => OPEN,
+                Door::Searches => GAMES,
+            }
     }
 
     /// The query and its parameters, or why there is no answer.
@@ -307,6 +314,7 @@ async fn a_get_of_search_answers_what_it_found() {
     for (target, status) in [
         ("/games/_search?q=down", "503"),
         ("/other/_search?q=tea", "404"),
+        ("/open/_search?q=tea", "403"),
     ] {
         let failed = exchange(&apps, &request("GET", target, "")).await;
         assert!(
@@ -337,6 +345,7 @@ async fn a_post_to_ask_answers_the_question() {
         ("down", "/games/_ask", "503"),
         ("tea?", "/games/_ask?quality=best", "400"),
         ("tea?", "/other/_ask", "404"),
+        ("tea?", "/open/_ask", "403"),
         ("", "/games/_ask", "400"),
     ] {
         let failed = exchange(&apps, &request("POST", target, body)).await;

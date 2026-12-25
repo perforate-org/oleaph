@@ -23,7 +23,7 @@ use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_http::Channels;
+use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, NamespaceName};
@@ -504,19 +504,19 @@ pub struct Serving {
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
-    /// The namespaces that anyone who reaches it may query.
-    open: BTreeSet<NamespaceName>,
+    /// The namespaces that anyone who reaches it may read, and how.
+    open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
-    /// own origins under `hosting` if given, and answers the queries of
-    /// anyone over the namespaces `open`.
+    /// own origins under `hosting` if given, and lets anyone read the
+    /// namespaces `open` as it says.
     #[must_use]
     pub const fn new(
         trust: oleaph_crypto::Trust,
         hosting: Option<oleaph_http::Hosting>,
-        open: BTreeSet<NamespaceName>,
+        open: BTreeSet<(Door, NamespaceName)>,
     ) -> Self {
         Self {
             trust,
@@ -720,9 +720,9 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
         let mut open = self.serving.open.iter();
-        open.any(|name| self.client.namespace(name) == Some(namespace))
+        open.any(|(opened, name)| *opened == door && self.client.namespace(name) == Some(namespace))
     }
 
     async fn query(

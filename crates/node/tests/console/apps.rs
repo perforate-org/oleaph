@@ -197,6 +197,8 @@ fn an_app_the_operator_installs_answers_http_requests() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "default",
             "--found",
         ],
         dir.path(),
