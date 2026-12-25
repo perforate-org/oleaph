@@ -383,6 +383,8 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
     reason = "the node's one loop: an arm per chore, which reads best in one place"
 )]
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
+    // A node that serves no clients itself opens many files all the same.
+    let _files = oleaph_doors::widen();
     let (secret, _) = secret::load_or_create(settings.dir())?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {

@@ -2812,6 +2812,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-doors"
+version = "0.0.1"
+dependencies = [
+ "rustix",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
@@ -2916,6 +2924,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-objects",
  "oleaph-query",
  "oleaph-shard",
@@ -3137,6 +3146,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
@@ -3185,6 +3195,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
@@ -3274,7 +3285,9 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-join",
  "oleaph-meta",
+ "oleaph-net",
  "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",
@@ -3283,6 +3296,7 @@ dependencies = [
  "oleaph-wasm",
  "openraft-rt-sim",
  "thiserror",
+ "tokio",
  "wasm-encoder 0.263.0",
 ]
 
@@ -3318,6 +3332,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "oleaph-client",
+ "oleaph-doors",
  "oleaph-meta",
  "oleaph-shard",
  "oleaph-storage",

@@ -26,6 +26,11 @@ ael.Component("metrics") {
     statement = "Lock-free latency histograms and the Prometheus text exposition."
 }
 
+ael.Component("doors") {
+    title = "Doors for clients"
+    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself."
+}
+
 ael.Component("hands") {
     title = "Threads to split work among"
     statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
@@ -345,6 +350,7 @@ impl.Bind(ref.component("crypto")) {
     ]
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
+impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }

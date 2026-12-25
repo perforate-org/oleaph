@@ -81,7 +81,7 @@ fn a_replica_moves_the_clock_on_only_up_to_the_moment_awaited() {
 fn a_replica_that_makes_no_blocks_pledges_no_further_than_it_is() {
     let cluster = Cluster::new();
     let replica = cluster.replica(1);
-    replica.halt(&mut replica.inner.lock());
+    replica.halt(&mut replica.inner.lock(), &full());
     let mut pledging: Pin<Box<dyn Future<Output = _>>> =
         Box::pin(replica.pledge(Deadline::ZERO.next()));
     assert_eq!(pledged(&mut pledging), Some(Deadline::ZERO));

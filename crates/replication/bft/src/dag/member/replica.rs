@@ -124,12 +124,12 @@ fn unwritten(error: io::Error) -> Error {
 }
 
 /// Whether a replica still runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Health {
     Running,
     /// Its journal failed to write: it might forget what it would send,
-    /// so it sends nothing until it is opened again.
-    Stopped,
+    /// so it sends nothing until it is opened again. Why it failed.
+    Stopped(Arc<str>),
 }
 
 #[derive(Debug)]
@@ -162,9 +162,9 @@ type Seen = (
 impl Inner {
     /// Why it takes no command, if it takes none.
     fn check(&self) -> Result<()> {
-        if self.health == Health::Stopped {
+        if let Health::Stopped(why) = &self.health {
             return Err(Error::Failed(
-                "the replica stopped: its journal failed to write".into(),
+                format!("the replica stopped: its journal failed to write: {why}").into(),
             ));
         }
         if let Some(epoch) = self.member.retired() {
@@ -349,7 +349,7 @@ impl<H: Host> Replica<H> {
     /// member holds, for them to send what it missed.
     pub fn beat(&self) {
         let inner = &mut self.inner.lock();
-        if inner.health == Health::Stopped {
+        if inner.health != Health::Running {
             return;
         }
         let done = inner.member.beat(self.host.now());
@@ -1216,7 +1216,7 @@ impl<H: Host> Replica<H> {
 
     /// Tells the member of `told`, and does what it is to.
     fn step(&self, inner: &mut Inner, told: Told) {
-        if inner.health == Health::Stopped {
+        if inner.health != Health::Running {
             return;
         }
         let done = inner.member.handle(self.host.now(), told);
@@ -1227,9 +1227,12 @@ impl<H: Host> Replica<H> {
     /// clients what ran; or stops and returns `None`, if the member
     /// could not write down what it did.
     fn act(&self, inner: &mut Inner, done: oleaph_wal::Result<Done>) -> Option<()> {
-        let Ok(done) = done else {
-            self.halt(inner);
-            return None;
+        let done = match done {
+            Ok(done) => done,
+            Err(error) => {
+                self.halt(inner, &error);
+                return None;
+            }
         };
         for (to, message) in done.sends() {
             self.host.send(*to, message);
@@ -1260,9 +1263,9 @@ impl<H: Host> Replica<H> {
         Some(())
     }
 
-    /// Stops: whoever waits learns of it.
-    fn halt(&self, inner: &mut Inner) {
-        inner.health = Health::Stopped;
+    /// Stops, as its journal failed with `error`: whoever waits learns of it.
+    fn halt(&self, inner: &mut Inner, error: &oleaph_wal::Error) {
+        inner.health = Health::Stopped(error.to_string().into());
         inner.moving.clear();
         self.listeners.close();
     }
