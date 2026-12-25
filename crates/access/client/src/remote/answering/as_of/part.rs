@@ -3,12 +3,14 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
+use oleaph_gql::{Page, Stretch};
 use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Deadline, Keys, Unsettled, Version};
+use oleaph_storage::{Deadline, End, KeyValue, Keys, Limit, Span, Unsettled, Version, Window};
 
-use crate::remote::{Sweep, Swept};
+use super::sweep::sweep;
+use crate::remote::Swept;
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -91,10 +93,70 @@ impl<'s, M: Keys> Part<'s, M> {
         Ok(value.map(Cow::into_owned))
     }
 
-    /// What `sweep` comes to; `None` when the shard does not hold its start.
-    pub(super) fn sweep(&self, sweep: &Sweep) -> Result<Option<Swept>, Unread<M::Error>> {
+    /// The entries where `page` is, all of which the shard holds.
+    pub(super) fn entries(&self, page: &Page) -> Result<Vec<KeyValue>, Unread<M::Error>> {
+        let Stretch { start, end, .. } = &page.stretch;
+        let Some(span) = Span::new(start.clone(), End::Before(end.clone())) else {
+            return Ok(Vec::new());
+        };
+        let window = Window::new(span, page.order, Limit::entries(page.most.into()));
         let view = self.state.as_of(self.moment)?;
-        let swept = sweep.among(self.state.shard().keys(), &view);
+        let entries = view.window(&window).map(|entry| {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            Ok((key.into_owned(), value.into_owned()))
+        });
+        entries.collect()
+    }
+
+    /// What `window` comes to; `None` when the shard does not hold what it
+    /// begins with.
+    pub(super) fn sweep(&self, window: &Window) -> Result<Option<Swept>, Unread<M::Error>> {
+        let view = self.state.as_of(self.moment)?;
+        let swept = sweep(window, self.state.shard().keys(), &view);
         swept.map_err(Unread::Medium)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use oleaph_gql::{Graph as _, Page, Stretch};
+    use oleaph_graph::Vgp;
+    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
+
+    use super::Part;
+
+    #[test]
+    fn the_entries_of_a_page_are_the_first_from_the_end_that_it_is_read_from() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let mut state = ShardState::new(whole, KvState::default());
+        let batch = ["a", "b", "c", "d"].into_iter();
+        let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
+        let now = Deadline::new(10);
+        for (at, moment, some) in [(1, now, batch), (2, Deadline::new(20), WriteBatch::new())] {
+            let command = Command::Kv(some);
+            let _put = state
+                .apply_noting(Version::new(at), moment, command, |_| {})
+                .sure();
+        }
+        let keys = |end: &str, order, most| {
+            let mut stretch = Stretch::default();
+            stretch.start = b"b".to_vec();
+            stretch.end = end.into();
+            let page = Page {
+                partition: Vgp::new(0),
+                stretch,
+                order,
+                most,
+            };
+            let part = Part::new((&state).into(), now);
+            let paged = part.paged(&[page]).now_or_never().unwrap().unwrap();
+            let entries = paged.into_iter().flat_map(|paged| paged.entries);
+            entries.flat_map(|(key, _)| key).collect::<Vec<_>>()
+        };
+        assert_eq!(keys("d", Order::Ascending, 9), b"bc");
+        assert_eq!(keys("d", Order::Descending, 1), b"c");
+        assert_eq!(keys("b", Order::Ascending, 9), b"", "it is empty");
     }
 }

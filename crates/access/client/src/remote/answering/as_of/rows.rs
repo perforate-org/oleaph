@@ -2,7 +2,9 @@
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
-use oleaph_gql::{Apart, Fragment, Going, Graph, Listing, RecordOf, Stage, Stretch};
+use oleaph_gql::{
+    Apart, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Stage, Stretch,
+};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use oleaph_storage::Keys;
 
@@ -58,6 +60,19 @@ impl<M: Keys> Graph for Part<'_, M> {
 
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Self::Error> {
         Err(Apart::Everywhere)
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Self::Error> {
+        let mut found = Vec::with_capacity(pages.len());
+        for page in pages {
+            self.apart(page.partition)?;
+            let mark = self.value(&Mark::key(page.partition))?;
+            found.push(Paged {
+                mark: Mark::decode(mark.as_deref()).map_err(|_| Unread::Unlike)?,
+                entries: self.entries(page)?,
+            });
+        }
+        Ok(found)
     }
 }
 

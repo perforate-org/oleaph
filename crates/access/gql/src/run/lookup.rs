@@ -1,4 +1,9 @@
-//! Vertices and edges found by what an index tells of them.
+//! Vertices and edges found by what an index tells of them, or by a look at
+//! all that there are.
+
+pub(super) mod near;
+pub(super) mod paged;
+pub(super) mod walk;
 
 use std::collections::BTreeSet;
 
@@ -7,19 +12,22 @@ use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
+use self::walk::by_edge;
 use super::facts::Facts;
 use super::function;
 use super::graph::Graph;
 use super::known::Known;
-use super::walk::by_edge;
 use super::{Broken, within_bounds};
-use crate::catalog::index::entry::{Sought, Stretch};
+use crate::catalog::index::entry::{Shelf, Sought, Stretch};
 use crate::plan::{Hop, Lookup, Slot, Taken};
 use crate::row::Row;
 use crate::row::element::Element;
 
-/// The entries of an index in one stretch.
-type Entries = [(Vec<u8>, Vec<u8>)];
+/// An entry of an index.
+type Entry = (Vec<u8>, Vec<u8>);
+
+/// Those in one stretch.
+type Entries = [Entry];
 
 /// Where what a row wants is looked for.
 enum Where {
@@ -32,8 +40,9 @@ enum Where {
 }
 
 impl Where {
-    /// Where `index` tells of what compares with `values` as `lookup` says.
-    fn of(lookup: &Lookup, values: Vec<Value>) -> Self {
+    /// Where `shelf`, which is of its index, tells of what compares with
+    /// `values` as `lookup` says.
+    fn of(shelf: &Shelf, lookup: &Lookup, values: Vec<Value>) -> Self {
         if values.contains(&Value::Null) {
             return Self::Nowhere;
         }
@@ -42,12 +51,30 @@ impl Where {
         let sought: Vec<_> = sought
             .map(|(op, value)| Sought::Compared(op, value))
             .collect();
-        match lookup.index.stretch(&sought) {
+        match shelf.both(&sought) {
             Some(stretch) if stretch.is_empty() => Self::Nowhere,
             Some(stretch) => Self::There(stretch),
             None => Self::Everywhere,
         }
     }
+}
+
+/// What `lookup` compares with, for each of `rows`.
+async fn compared<G: Graph>(
+    known: &mut Known<'_, G>,
+    lookup: &Lookup,
+    rows: &[Row],
+) -> Result<Vec<Vec<Value>>, Broken<G::Error>> {
+    let values = known.settle(|sight| {
+        let of = |row| {
+            let values = lookup.by.iter().map(|(_, value)| sight.eval(value, row));
+            let values: Vec<_> = values.collect::<Result<_, _>>()?;
+            function::known(&values)?;
+            Ok(values)
+        };
+        rows.iter().map(of).collect::<Result<Vec<_>, _>>()
+    });
+    values.await
 }
 
 /// What an index told of for each of some rows.
@@ -69,17 +96,11 @@ impl<T> Told<T> {
         rows: &[Row],
         read: impl Fn(&Facts, &Entries) -> Vec<T>,
     ) -> Result<Self, Broken<G::Error>> {
-        let values = known.settle(|sight| {
-            let of = |row| {
-                let values = lookup.by.iter().map(|(_, value)| sight.eval(value, row));
-                let values: Vec<_> = values.collect::<Result<_, _>>()?;
-                function::known(&values)?;
-                Ok(values)
-            };
-            rows.iter().map(of).collect::<Result<Vec<_>, _>>()
-        });
-        let values = values.await?.into_iter();
-        let mut wanted: Vec<_> = values.map(|values| Where::of(lookup, values)).collect();
+        let values = compared(known, lookup, rows).await?.into_iter();
+        let shelf = lookup.index.whole();
+        let mut wanted: Vec<_> = values
+            .map(|values| Where::of(&shelf, lookup, values))
+            .collect();
         let stretches: BTreeSet<_> = wanted
             .iter()
             .filter_map(|wanted| match wanted {
@@ -92,7 +113,7 @@ impl<T> Told<T> {
         if !stretches.is_empty() {
             let (graph, _) = known.parts();
             let listing = graph.listing(&stretches).await.map_err(Broken::Unread)?;
-            if known.facts_mut().trusts(&lookup.index, &listing) {
+            if known.facts_mut().trusts(&lookup.index, listing.mark) {
                 let entries = listing.entries.iter();
                 found.extend(entries.map(|entries| read(known.facts(), entries)));
             } else {

@@ -5,19 +5,23 @@
 //! one to a value:  0xFF 0xFF | 'X' | index u32 | value              -> vertex u64
 //! edges:           0xFF 0xFF | 'X' | index u32 | value | from u64 | number u64 -> to u64
 //! one to a value:  0xFF 0xFF | 'X' | index u32 | value -> from u64 | number u64 | to u64
+//! edges of a vertex, beside it:
+//!                  its slot  | 'X' | index u32 | vertex u32 | value | other u64 | number u64
 //! ```
 //!
 //! Integers are big-endian, and `value` sorts as GQL compares values. No
 //! slot begins with these bytes ([`Slot`](oleaph_graph::Vgp)s end long
-//! before), so a shard may split an index anywhere.
+//! before), so a shard may split such an index anywhere. One of the edges of
+//! each vertex has a run of entries for each, which the shard holds that holds
+//! the vertex: whatever is asked of one is one look at one shard.
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::CmpOp;
 use leaph_gql::{Value, range_bounds, text_prefix_range_bounds, value_to_index_key_bytes};
-use oleaph_data::Record;
-use oleaph_graph::{Ends, GlobalVertexId};
+use oleaph_data::{NodeId, Record, edge_index_partition, edge_index_prefix};
+use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-use super::{IndexId, Sharing};
+use super::{End, IndexId, Sharing};
 
 /// What the keys of every index begin with: past the last slot, where no
 /// name's key is.
@@ -26,6 +30,10 @@ const INDEXED: [u8; 3] = [0xFF, 0xFF, b'X'];
 /// How many bytes of a value an entry has: those of a longer one that begins
 /// alike lie together, told apart by a hash of the whole.
 const LONGEST: usize = 256;
+
+/// The value of an edge that has none, where such an edge has an entry: it
+/// comes before every other.
+const NULL: [u8; 1] = [0];
 
 /// What the hash is of.
 const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
@@ -37,42 +45,68 @@ const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
 #[non_exhaustive]
 pub struct Unordered;
 
+/// `vertex`, as what is kept beside it goes by it.
+pub(crate) const fn node_of(vertex: GlobalVertexId) -> NodeId {
+    let [_, _, high, low, number @ ..] = vertex.to_bits().to_be_bytes();
+    NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number))
+}
+
+/// How an index lays out its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Layout {
+    /// All of them by their values, so many to one.
+    Whole(Sharing),
+    /// Those of each vertex by themselves, of the edges that it is this end
+    /// of.
+    At(End),
+}
+
 /// Where an index has a value, whatever has it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Place {
-    key: Vec<u8>,
-    sharing: Sharing,
+    id: IndexId,
+    /// The value, as entries have it.
+    value: Vec<u8>,
+    layout: Layout,
 }
 
 impl Place {
-    /// That of the value that is kept as `kept`, in an index of such
-    /// `sharing` whose number is `id`; `None` for a null.
+    /// That of the value that is kept as `kept`, if there is one, in an index
+    /// of such a `layout` whose number is `id`. `None` for a null, unless
+    /// each vertex has entries of its own: those are to be of all its edges.
     pub(super) fn of(
         id: IndexId,
-        sharing: Sharing,
-        kept: &[u8],
+        layout: Layout,
+        kept: Option<&[u8]>,
     ) -> Result<Option<Self>, Unordered> {
-        let value = Value::from_binary_bytes(kept).map_err(|_| Unordered)?;
-        let value = value_to_index_key_bytes(&value).map_err(|_| Unordered)?;
-        Ok(value.map(|value| Self {
-            key: place(id, &cut(value)),
-            sharing,
-        }))
+        let value = kept.map(|kept| {
+            let value = Value::from_binary_bytes(kept).map_err(|_| Unordered)?;
+            value_to_index_key_bytes(&value).map_err(|_| Unordered)
+        });
+        let value = value.transpose()?.flatten().map(cut);
+        let null = match layout {
+            Layout::Whole(_) => None,
+            Layout::At(_) => Some(NULL.to_vec()),
+        };
+        Ok(value.or(null).map(|value| Self { id, value, layout }))
     }
 
     /// How many may have the value: with [`Sharing::One`], there
     /// must be nothing yet where an entry goes.
     #[must_use]
     pub const fn sharing(&self) -> Sharing {
-        self.sharing
+        match self.layout {
+            Layout::Whole(sharing) => sharing,
+            Layout::At(_) => Sharing::Many,
+        }
     }
 
     /// The entry there that tells of `vertex`: its key, and what it keeps.
     #[must_use]
     pub fn entry(&self, vertex: GlobalVertexId) -> (Vec<u8>, Vec<u8>) {
-        let mut key = self.key.clone();
+        let mut key = Shelf::whole(self.id).key(&self.value);
         let vertex = vertex.to_bits().to_be_bytes();
-        match self.sharing {
+        match self.sharing() {
             Sharing::Many => {
                 key.extend_from_slice(&vertex);
                 (key, Vec::new())
@@ -84,16 +118,108 @@ impl Place {
     /// The entry there that tells of `edge`.
     #[must_use]
     pub fn edge_entry(&self, edge: Numbered) -> (Vec<u8>, Vec<u8>) {
-        let (mut key, mut value) = (self.key.clone(), Vec::new());
-        let which = match self.sharing {
-            Sharing::Many => &mut key,
-            Sharing::One => &mut value,
+        let [from, to] = [edge.ends.from(), edge.ends.to()];
+        let [near, far] = match self.layout {
+            Layout::Whole(_) | Layout::At(End::From) => [from, to],
+            Layout::At(End::To) => [to, from],
         };
-        which.extend_from_slice(&edge.ends.from().to_bits().to_be_bytes());
-        which.extend_from_slice(&edge.number.to_be_bytes());
-        value.extend_from_slice(&edge.ends.to().to_bits().to_be_bytes());
-        (key, value)
+        let lies = match self.layout {
+            Layout::Whole(_) => Shelf::whole(self.id),
+            Layout::At(_) => Shelf::at(self.id, near),
+        };
+        let mut key = lies.key(&self.value);
+        let [near, far] = [near, far].map(|end| end.to_bits().to_be_bytes());
+        let number = edge.number.to_be_bytes();
+        match self.layout {
+            Layout::Whole(Sharing::Many) => {
+                key.extend([near, number].as_flattened());
+                (key, far.to_vec())
+            }
+            Layout::Whole(Sharing::One) => (key, [near, number, far].concat()),
+            Layout::At(_) => {
+                key.extend([far, number].as_flattened());
+                (key, Vec::new())
+            }
+        }
     }
+}
+
+/// Entries that lie together, in the order of their values: all of an index,
+/// or those of the edges of one vertex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shelf(
+    /// What their keys begin with.
+    Vec<u8>,
+);
+
+impl Shelf {
+    /// All of index `id`.
+    pub(super) fn whole(id: IndexId) -> Self {
+        Self([&INDEXED[..], &id.0.to_be_bytes()].concat())
+    }
+
+    /// What index `id` has of the edges of `vertex`.
+    pub(super) fn at(id: IndexId, vertex: GlobalVertexId) -> Self {
+        Self(edge_index_prefix(node_of(vertex), id.0))
+    }
+
+    /// The key of `value`.
+    fn key(&self, value: &[u8]) -> Vec<u8> {
+        [self.0.as_slice(), value].concat()
+    }
+
+    /// Where all of them lie.
+    pub(crate) fn all(&self) -> Option<Stretch> {
+        beginning(&self.0)
+    }
+
+    /// Where those lie that have a value.
+    pub(crate) fn valued(&self) -> Option<Stretch> {
+        Some(Stretch {
+            start: self.nulls()?.end,
+            end: self.all()?.end,
+        })
+    }
+
+    /// Where those lie that have none.
+    pub(crate) fn nulls(&self) -> Option<Stretch> {
+        beginning(&self.key(&NULL))
+    }
+
+    /// Where those of all that is `sought` at once lie; `None` when an index is
+    /// no help.
+    pub(crate) fn both(&self, sought: &[Sought]) -> Option<Stretch> {
+        let stretches = sought.iter().filter_map(|sought| self.sought(sought));
+        stretches.reduce(Stretch::and)
+    }
+
+    /// Where those of what is `sought` lie: none lies elsewhere. `None` when
+    /// an index is no help.
+    pub(crate) fn sought(&self, sought: &Sought) -> Option<Stretch> {
+        if let Sought::Compared(CmpOp::Eq, value) = sought {
+            let value = cut(value_to_index_key_bytes(value).ok()??);
+            return beginning(&self.key(&value));
+        }
+        let (low, high) = bounds(sought)?;
+        let low = low.get(..LONGEST).unwrap_or(&low);
+        let high = match high.get(..LONGEST) {
+            // Entries that begin so may be of values below it.
+            Some(begun) if high.len() > LONGEST => after(begun)?,
+            _ => high,
+        };
+        Some(Stretch {
+            start: self.key(low),
+            end: self.key(&high),
+        })
+    }
+}
+
+/// Where all keys lie that begin with `begun`, if one is past them.
+fn beginning(begun: &[u8]) -> Option<Stretch> {
+    Some(Stretch {
+        end: after(begun)?,
+        start: begun.to_vec(),
+    })
 }
 
 /// How the entries of a vertex or an edge change with it.
@@ -147,7 +273,7 @@ pub enum Sought {
 
 /// A stretch of the keys of an index, from the first through all before the
 /// other. It may hold a few that were not sought.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct Stretch {
     /// The first key.
@@ -172,26 +298,11 @@ impl Stretch {
 }
 
 impl Sought {
-    /// Where the entries of it lie in index `id`: none lies elsewhere.
-    /// `None` when an index is no help.
+    /// Where the entries of it lie in index `id`, all of whose entries lie by
+    /// their values: none lies elsewhere. `None` when an index is no help.
     #[must_use]
     pub fn stretch(&self, id: IndexId) -> Option<Stretch> {
-        if let Self::Compared(CmpOp::Eq, value) = self {
-            let start = place(id, &cut(value_to_index_key_bytes(value).ok()??));
-            let end = after(&start)?;
-            return Some(Stretch { start, end });
-        }
-        let (low, high) = bounds(self)?;
-        let low = low.get(..LONGEST).unwrap_or(&low);
-        let high = match high.get(..LONGEST) {
-            // Entries that begin so may be of values below it.
-            Some(begun) if high.len() > LONGEST => after(begun)?,
-            _ => high,
-        };
-        Some(Stretch {
-            start: place(id, low),
-            end: place(id, &high),
-        })
+        Shelf::whole(id).sought(self)
     }
 }
 
@@ -227,6 +338,45 @@ pub(super) fn edge(
     })
 }
 
+/// The edge, of those with properties of `label`, that the entry at `key` tells
+/// of among those of a vertex that is `end` of each.
+pub(super) fn near(label: EdgeLabel, end: End, key: &[u8]) -> Option<Numbered> {
+    let head = edge_index_prefix(NodeId::new(0, 0), 0).len();
+    let (head, rest) = key.split_at_checked(head)?;
+    let node = u32::from_be_bytes(*head.last_chunk::<4>()?);
+    let partition = u16::from_be_bytes(*head.get(1..)?.first_chunk::<2>()?);
+    let near = GlobalVertexId::new(Vgp::new(partition), lara_graph::NodeId::new(node));
+    let (rest, number) = rest.split_last_chunk::<8>()?;
+    let far = GlobalVertexId::from_bits(u64::from_be_bytes(*rest.last_chunk::<8>()?))?;
+    let [from, to] = match end {
+        End::From => [near, far],
+        End::To => [far, near],
+    };
+    Some(Numbered {
+        ends: Ends::new(from, label, to),
+        number: u64::from_be_bytes(*number),
+    })
+}
+
+/// The value that the entry at `key` has, which is of a vertex by itself.
+pub(crate) fn value_near(key: &[u8]) -> &[u8] {
+    let head = edge_index_prefix(NodeId::new(0, 0), 0).len();
+    let end = key.len().saturating_sub(16);
+    key.get(head..end).unwrap_or_default()
+}
+
+/// How far entries tell `value` from others; `None` for what has none.
+pub(crate) fn as_told(value: &Value) -> Option<Vec<u8>> {
+    let mut value = value_to_index_key_bytes(value).ok()??;
+    value.truncate(LONGEST);
+    Some(value)
+}
+
+/// Whether `told` is of a value that is longer than entries tell it.
+pub(crate) const fn is_cut(told: &[u8]) -> bool {
+    told.len() >= LONGEST
+}
+
 /// The values from and up to which something is `sought`; `None` for an
 /// inequality, which is no one stretch, and what has no order.
 fn bounds(sought: &Sought) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -235,15 +385,6 @@ fn bounds(sought: &Sought) -> Option<(Vec<u8>, Vec<u8>)> {
         Sought::Compared(op, value) => range_bounds(value, *op).ok(),
         Sought::Beginning(text) => text_prefix_range_bounds(text).ok(),
     }
-}
-
-/// The key of `value` in index `id`.
-fn place(id: IndexId, value: &[u8]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(value.len().saturating_add(15));
-    key.extend_from_slice(&INDEXED);
-    key.extend_from_slice(&id.0.to_be_bytes());
-    key.extend_from_slice(value);
-    key
 }
 
 /// As much of `value` as an entry has, and what tells it from the others
@@ -267,12 +408,22 @@ fn after(begun: &[u8]) -> Option<Vec<u8>> {
     Some(after)
 }
 
-/// All the keys of index `id`.
-#[must_use]
-pub fn all(id: IndexId) -> Option<Stretch> {
-    let start = place(id, &[]);
-    let end = after(&start)?;
-    Some(Stretch { start, end })
+/// Where the entries of index `id` with such a `layout` lie, each stretch
+/// with a partition whose shard holds what it begins with.
+pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
+    match layout {
+        Layout::Whole(_) => {
+            let last = Vgp::new(Vgp::COUNT.saturating_sub(1));
+            let whole = Shelf::whole(id).all();
+            whole.map(|whole| (last, whole)).into_iter().collect()
+        }
+        Layout::At(_) => (0..Vgp::COUNT)
+            .filter_map(|partition| {
+                let begun = edge_index_partition(partition, id.0);
+                Some((Vgp::new(partition), beginning(&begun)?))
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]
@@ -287,8 +438,11 @@ mod tests {
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
-    use super::{IndexId, Numbered, Place, Seen, Sharing, Sought, Unordered, Upkeep, all};
-    use crate::catalog::index::{Indexes, Phase};
+    use super::{
+        End, IndexId, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch, Unordered,
+        Upkeep, as_told, is_cut,
+    };
+    use crate::catalog::index::{Carriers, Indexes, Phase};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::with_properties;
 
@@ -338,6 +492,13 @@ mod tests {
         prop_oneof![Just(Sharing::Many), Just(Sharing::One)]
     }
 
+    #[test]
+    fn values_that_are_told_whole_are_told_apart() {
+        let is_cut = |value| is_cut(&as_told(&value).unwrap());
+        assert!(!is_cut(Value::Text("a".repeat(200))));
+        assert!(is_cut(Value::Text("a".repeat(400))));
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { max_shrink_time: 10_000, ..ProptestConfig::default() })]
 
@@ -353,7 +514,7 @@ mod tests {
             let (key, held) = entry(&indexes, of, &kept);
             let index = indexes.get(id).unwrap();
             prop_assert_eq!(index.vertex(&key, &held), Some(of));
-            let whole = all(id).unwrap();
+            let whole = Shelf::whole(id).all().unwrap();
             prop_assert!(whole.start <= key && key < whole.end);
             let lies = |sought: &Sought| {
                 let stretch = sought.stretch(id)?;
@@ -455,7 +616,7 @@ mod tests {
         let nothing = Record::default();
         let at = |value: &Value| -> Vec<Place> {
             let kept = value.to_binary_bytes().unwrap();
-            Place::of(id, Sharing::One, &kept)
+            Place::of(id, Layout::Whole(Sharing::One), Some(&kept))
                 .unwrap()
                 .into_iter()
                 .collect()
@@ -524,7 +685,8 @@ mod tests {
             let name = Name::new("i").unwrap();
             let of = (label.into(), PROPERTY);
             let (indexes, id) = Indexes::default().with(&name, of, sharing).unwrap();
-            let place = Place::of(id, sharing, &kept).unwrap().unwrap();
+            let place = Place::of(id, Layout::Whole(sharing), Some(&kept));
+            let place = place.unwrap().unwrap();
             let entries = [7, 1 << 40].map(|number| place.edge_entry(edge(number)));
             let index = indexes.get(id).unwrap();
             let told = entries
@@ -534,6 +696,63 @@ mod tests {
             let [first, second] = entries;
             assert_eq!(first.0 == second.0, sharing == Sharing::One);
             assert_eq!(index.edge(b"key", b"value"), None);
+        }
+    }
+
+    #[test]
+    fn a_vertex_has_all_its_edges_in_the_order_of_their_values() {
+        let label = EdgeLabel::new(0x8000);
+        let name = Name::new("i").unwrap();
+        let [ada, bob] = [1, u32::MAX].map(vertex);
+        let edge = |[from, to]: [_; 2], number| Numbered {
+            ends: Ends::new(from, with_properties(label).unwrap(), to),
+            number,
+        };
+        for (end, ends) in [(End::From, [ada, bob]), (End::To, [bob, ada])] {
+            let of = (Carriers::EdgesAt(end, label), PROPERTY);
+            let (indexes, id) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
+            let index = indexes.get(id).unwrap();
+            let building = indexes.building(id).unwrap().unwrap();
+            let entry = |between, number, has: Option<i64>| {
+                let kept = has.map(|has| record(&Value::Int64(has)));
+                let kept = kept.unwrap_or_default();
+                let place = building.place(Seen::Edge(label, &kept)).unwrap();
+                let place = place.unwrap();
+                assert_eq!(place.sharing(), Sharing::Many);
+                let edge = edge(between, number);
+                let (key, value) = place.edge_entry(edge);
+                assert_eq!(index.edge(&key, &value), Some(edge));
+                key
+            };
+            let keys = [(9, None), (8, Some(-1)), (3, Some(2)), (7, Some(2))]
+                .map(|(number, value)| entry(ends, number, value));
+            assert!(keys.is_sorted());
+            let of_other = entry([ends[1], ends[0]], 1, Some(1));
+            let shelf = Shelf::at(id, ada);
+            let lies = |stretch: Option<Stretch>| {
+                let stretch = stretch.unwrap();
+                let is_in = |key: &Vec<u8>| stretch.start <= *key && *key < stretch.end;
+                assert!(!is_in(&of_other), "of the other vertex");
+                keys.each_ref().map(is_in)
+            };
+            assert_eq!(lies(shelf.all()), [true; 4]);
+            assert_eq!(lies(shelf.nulls()), [true, false, false, false]);
+            assert_eq!(lies(shelf.valued()), [false, true, true, true]);
+            let sought = |op, value| Sought::Compared(op, Value::Int64(value));
+            let less = shelf.both(&[sought(CmpOp::Lt, 2)]);
+            assert_eq!(lies(less), [false, true, false, false], "no null is less");
+            let between = shelf.both(&[sought(CmpOp::Ge, 0), sought(CmpOp::Lt, 9)]);
+            assert_eq!(lies(between), [false, false, true, true]);
+            assert_eq!(shelf.both(&[]), None);
+            let stretches = index.stretches(id);
+            assert_eq!(stretches.len(), 16_384);
+            let holds = |key: &Vec<u8>| {
+                let mut held = stretches.iter();
+                let held = held.find(|(_, stretch)| stretch.start <= *key && *key < stretch.end);
+                held.map(|(partition, _)| *partition)
+            };
+            assert_eq!(holds(&keys[0]), Some(ada.vgp()));
+            assert_eq!(index.edge(&keys[0][..20], b""), None);
         }
     }
 

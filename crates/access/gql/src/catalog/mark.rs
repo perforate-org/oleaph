@@ -49,7 +49,7 @@ impl Mark {
     }
 
     /// Takes its bytes off the front of `reader`.
-    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         reader.read().map(Self)
     }
 

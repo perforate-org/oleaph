@@ -2,7 +2,7 @@
 
 use oleaph_graph::GlobalVertexId;
 
-use super::entry::{Numbered, Sought, Stretch};
+use super::entry::{Numbered, Shelf};
 use super::{Index, IndexId, Sharing};
 use crate::catalog::mark::Mark;
 
@@ -33,11 +33,14 @@ impl Readable {
         self.index.sharing()
     }
 
-    /// Where its entries of all that is `sought` at once lie; `None` when it
-    /// is no help.
-    pub(crate) fn stretch(&self, sought: &[Sought]) -> Option<Stretch> {
-        let stretches = sought.iter().filter_map(|sought| sought.stretch(self.id));
-        stretches.reduce(Stretch::and)
+    /// All of its entries.
+    pub(crate) fn whole(&self) -> Shelf {
+        Shelf::whole(self.id)
+    }
+
+    /// Those of the edges of `vertex`, where each has its own.
+    pub(crate) fn at(&self, vertex: GlobalVertexId) -> Shelf {
+        Shelf::at(self.id, vertex)
     }
 
     /// The vertices that `entries` of it tell of.

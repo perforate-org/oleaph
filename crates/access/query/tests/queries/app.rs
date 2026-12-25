@@ -97,7 +97,8 @@ fn refused(answered: Result<Interpreted, Error>) -> String {
     String::from_utf8(said).unwrap()
 }
 
-/// People and what they like, on both shards.
+/// People and what they like, on both shards, with indexes that an app does
+/// without.
 async fn market(cluster: &Cluster) {
     let queries = Queries::new(cluster);
     let none = BTreeMap::new();
@@ -109,6 +110,8 @@ async fn market(cluster: &Cluster) {
          INSERT (a)-[:FOLLOWS {since: a.name}]->(b)",
         "MATCH (a:Person), (i:Item) WHERE a.name <> 'ann' OR i.name = 'cup' \
          INSERT (a)-[:LIKES]->(i)",
+        "CREATE INDEX people FOR (p:Person) ON (p.name)",
+        "CREATE INDEX followed FOR (a)-[f:FOLLOWS]->() ON (a, f.since)",
     ] {
         let _made = queries.gql(HERE, text, &none).await.unwrap();
     }
@@ -130,6 +133,9 @@ fn an_app_answers_as_the_namespace_does() {
              ORDER BY i.name, name",
             "MATCH p = (a:Person)-[:FOLLOWS]->{1,3}(b) RETURN p, a.name AS name, b.name AS at \
              ORDER BY name, at, PATH_LENGTH(p) LIMIT 3",
+            "MATCH (a:Person {name: $name})-[f:FOLLOWS]->(b) RETURN f.since AS since, b.name AS at \
+             ORDER BY since DESC, at LIMIT 1",
+            "MATCH (a:Person)-[f:FOLLOWS {since: $name}]->(b) RETURN b.name AS name ORDER BY name",
         ] {
             let wanted = queries.read(HERE, text, &parameters).await.unwrap();
             let wanted = Interpreted::Replied(frame::answer(&wanted).unwrap());

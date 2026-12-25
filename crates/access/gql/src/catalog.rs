@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
+use oleaph_graph::Vgp;
 
+use self::index::entry::Stretch;
 use self::index::readable::Readable;
 use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::mark::Mark;
@@ -182,6 +184,14 @@ impl Catalog {
     #[must_use]
     pub const fn indexes(&self) -> &Indexes {
         &self.indexes
+    }
+
+    /// Where the entries of index `id` lie, each stretch with a partition whose
+    /// shard holds what it begins with; nowhere when there is no such index.
+    #[must_use]
+    pub fn stretches(&self, id: IndexId) -> Vec<(Vgp, Stretch)> {
+        let index = self.indexes.get(id);
+        index.map_or_else(Vec::new, |index| index.stretches(id))
     }
 
     /// The index that tells which of `carriers` have a value under

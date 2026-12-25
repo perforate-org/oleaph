@@ -10,7 +10,9 @@ use std::rc::Rc;
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
-use oleaph_gql::{Answered, Broken, Catalog, Graph, Listing, Mark, Parsed, RecordOf, Stretch};
+use oleaph_gql::{
+    Answered, Broken, Catalog, Graph, Listing, Mark, Page, Paged, Parsed, RecordOf, Stretch,
+};
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
 pub use oleaph_gql::{Answer, Fault, Refused, Unfit, Value};
@@ -156,5 +158,14 @@ impl Graph for Beside {
             mark: Mark::default(),
             entries: vec![Vec::new(); stretches.len()],
         })
+    }
+
+    /// Nothing either: such a mark has a query walk the edges instead.
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Refusal> {
+        let nothing = Paged {
+            mark: Mark::default(),
+            entries: Vec::new(),
+        };
+        Ok(vec![nothing; pages.len()])
     }
 }
