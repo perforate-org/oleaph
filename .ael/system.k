@@ -91,6 +91,11 @@ ael.Component("storage") {
     statement = "Memory-first state with WAL durability and snapshot recovery."
 }
 
+ael.Component("keeper") {
+    title = "Copies of buckets elsewhere"
+    statement = "Has places outside the cluster hold what buckets hold, sealed, each file put once under a name of its own, and brings buckets back from the places alone."
+}
+
 ael.Component("shard") {
     title = "Shards"
     statement = "Key spans, shard maps for routing, and the state of one shard with its splits."
@@ -388,6 +393,7 @@ impl.Bind(ref.component("driver")) { owns = [impl.glob("crates/access/driver/**"
 impl.Bind(ref.component("python")) { owns = [impl.glob("crates/access/python/**")] }
 impl.Bind(ref.component("napi")) { owns = [impl.glob("crates/access/napi/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
+impl.Bind(ref.component("keeper")) { owns = [impl.glob("crates/replication/keeper/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }

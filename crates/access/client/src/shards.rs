@@ -471,7 +471,7 @@ impl Error {
             | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
-            | Reply::Face(_)
+            | Reply::Face(..)
             | Reply::Readiness(_)
             | Reply::Ran(_)
             | Reply::Rehearsed(_)

@@ -31,6 +31,7 @@ oleaph-join.workspace = true
 oleaph-doors.workspace = true
 oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-keeper.workspace = true
 oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
@@ -71,6 +72,7 @@ wasm = ["dep:oleaph-wasm"]
 
 [dev-dependencies]
 hmac.workspace = true
+oleaph-objects = { workspace = true, features = ["memory"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
