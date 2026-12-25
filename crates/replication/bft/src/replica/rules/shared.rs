@@ -50,6 +50,12 @@ impl Tenancy {
         self.writers.iter().copied()
     }
 
+    /// Whether `writer` may write to it.
+    #[must_use]
+    pub fn admits(&self, writer: Principal) -> bool {
+        self.writers.contains(&writer)
+    }
+
     /// What it used of the shard.
     #[must_use]
     pub const fn usage(&self) -> Usage {
@@ -163,7 +169,7 @@ impl Rules for Shared {
             .ok_or_else(|| Disallowed::new("it is not of the keys of one namespace"))?;
         let tenancy = Tenancy::of(kv, tenant)?
             .ok_or_else(|| Disallowed::new(format_args!("{tenant} is not on the shard")))?;
-        if !tenancy.writers.contains(&sender) {
+        if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
         }
         Ok(command)
@@ -213,6 +219,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Errand, Quota, Shared, Tenancy, Tenant};
+    use crate::Docket;
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
@@ -370,7 +377,8 @@ mod tests {
             });
             let block = Tick::at(Time::new(second * SECOND), writes.collect());
             let copy = Rehearsing::of(&ledger).unwrap();
-            let ran = copy.run(block.time(), block.commands(), &vouchers());
+            let dockets: Vec<Docket> = block.commands().map(Docket::from).collect();
+            let ran = copy.run(block.time(), &dockets, &vouchers());
             let mut other = ledger.clone();
             let mut watching = ledger.clone().watching(Time::new(u64::MAX));
             let settled = ledger.apply(&block, &vouchers());

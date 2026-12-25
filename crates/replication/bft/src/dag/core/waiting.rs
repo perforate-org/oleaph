@@ -22,11 +22,6 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
-    /// How many wait.
-    pub(super) fn len(&self) -> usize {
-        self.by_id.len()
-    }
-
     /// Whether the block `id` waits.
     pub(super) fn contains(&self, id: BlockId) -> bool {
         self.by_id.contains_key(&id)

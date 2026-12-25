@@ -18,6 +18,10 @@ use crate::graph::{Held, Link, Node, name};
 pub(crate) const NODE_LABELS: [&str; 2] = ["A", "B"];
 pub(crate) const EDGE_LABELS: [&str; 2] = ["R", "S"];
 
+/// Queries that may match more often than this are not asked: a query has
+/// only so many rows at once.
+const MOST_MATCHES: usize = 1 << 18;
+
 pub(crate) fn drawings() -> impl Strategy<Value = Drawing> {
     let label = prop::sample::select(NODE_LABELS.to_vec());
     let spot = (btree_set(label, 0..=2), option::weighted(0.8, 0_i64..3));
@@ -160,7 +164,7 @@ pub(crate) fn held(drawing: &Drawing) -> Held {
     Held::new(&names, &nodes, &links)
 }
 
-/// Asks `asked` of `drawing`, one after another.
+/// Asks `all` of `drawing`, one after another.
 fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let plain = held(drawing);
     let indexed = NODE_LABELS.into_iter().fold(held(drawing), |held, label| {
@@ -168,7 +172,8 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     });
     let indexed = indexed.ready();
     let both = |asked| [(&plain, asked), (&indexed, asked)];
-    for (held, asked) in all.iter().flat_map(both) {
+    let few = |asked: &&Asked| asked.most_matches(drawing) <= MOST_MATCHES;
+    for (held, asked) in all.iter().filter(few).flat_map(both) {
         let text = asked.to_string();
         let answer = held.gql(&text, &BTreeMap::new());
         let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;

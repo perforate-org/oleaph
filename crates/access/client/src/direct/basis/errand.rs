@@ -1,12 +1,12 @@
 //! One run of a query at another node, which whoever sent it can settle.
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_gql::Carrying;
 use oleaph_graph::Vgp;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Deadline, Decided, Lock, Primary, Settling, TxnId};
 
-use super::drawn::Carrying;
 use super::tries::Tries;
 use crate::across::LOCK_TTL;
 use crate::across::resolve::end;

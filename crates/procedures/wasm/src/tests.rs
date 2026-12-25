@@ -1,3 +1,4 @@
+mod edits;
 mod engine;
 mod graph;
 

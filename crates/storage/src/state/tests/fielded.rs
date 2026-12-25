@@ -14,12 +14,11 @@ use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
-use crate::span::{End, Span};
+use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
     Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
-use crate::state::{Limit, Window};
 use crate::version::Version;
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;

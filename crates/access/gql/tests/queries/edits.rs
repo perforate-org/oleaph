@@ -8,7 +8,7 @@ use oleaph_gql::{
 use oleaph_graph::Refusal;
 
 use crate::graph::{Failed, Held};
-use crate::sought;
+use crate::lookups::sought;
 use crate::written::{people, shown};
 
 /// Edits with what they answer, and a query of the graph after each with
@@ -722,11 +722,12 @@ fn edges_that_have_properties_are_edited() {
             "-, new; 40, old",
             2,
         ),
-        // One without properties any more is like one that never had any.
+        // One without properties any more is like one that never had any, and
+        // keeps nothing.
         (
             "MATCH (a)-[e:KNOWS {kind: 'new'}]->(b) REMOVE e.kind",
             "-, -; 40, old",
-            2,
+            1,
         ),
         (
             "MATCH (a:Admin)-[e:KNOWS]->(b) FILTER e.kind IS NULL DELETE e",
@@ -740,6 +741,25 @@ fn edges_that_have_properties_are_edited() {
             assert_eq!(rows(&answer.unwrap(), &known), wanted, "{text}");
         }
         assert_eq!(held.revisions(), records, "{text}");
+    }
+}
+
+/// The first properties of an edge make it another, whose old one goes with
+/// those deleted, on either side of it.
+#[test]
+fn an_edge_is_deleted_as_another_gets_its_first_properties() {
+    let nothing = BTreeMap::new();
+    for (kept, gone) in [(25, 40), (40, 25)] {
+        let (mut held, known) = people();
+        let text = format!(
+            "MATCH (a:Admin)-[e:KNOWS]->({{age: {kept}}}), (a)-[f:KNOWS]->({{age: {gone}}})
+             SET e.since = 1 DELETE f"
+        );
+        let (_answer, changes) = held.edit(&text, &nothing).unwrap();
+        assert_eq!(changes.unlinked.len(), 2, "{text}");
+        let seen = "MATCH (:Admin)-[e:KNOWS]->(b) RETURN b.age, e.since";
+        let answer = held.gql(seen, &nothing).unwrap();
+        assert_eq!(rows(&answer, &known), format!("{kept}, 1"), "{text}");
     }
 }
 

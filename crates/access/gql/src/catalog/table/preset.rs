@@ -1,6 +1,9 @@
 //! What a row has in a column that it says nothing of.
 
+use std::time::Duration;
+
 use leaph_gql::ast::{Expr, ValueType};
+use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
@@ -11,6 +14,9 @@ use crate::catalog::mark::Mark;
 /// How many numbers are taken of a sequence at once, at most, while they are
 /// used up.
 const MOST_AHEAD: u32 = 1024;
+
+/// What the bytes that UUIDs are made of are derived for.
+const DRAWN: &str = "oleaph 2026-12 uuids of new rows";
 
 /// What a column has where a row says nothing of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +68,29 @@ pub enum Uuids {
     Random,
     /// Of version 7: later ones sort after those before.
     Timely,
+}
+
+impl Uuids {
+    /// `count` of them, made `since` the Unix epoch from a `seed` that nobody
+    /// else has or will have, in the order that rows get them.
+    #[must_use]
+    pub fn drawn(self, seed: &[u8; 32], since: Duration, count: usize) -> Vec<Uuid> {
+        let mut drawn = vec![[0; 16]; count];
+        blake3::Hasher::new_derive_key(DRAWN)
+            .update(seed)
+            .finalize_xof()
+            .fill(drawn.as_flattened_mut());
+        let made = drawn.into_iter();
+        match self {
+            Self::Random => made.map(Uuid::random).collect(),
+            Self::Timely => {
+                let mut made: Vec<_> = made.map(|random| Uuid::timely(since, random)).collect();
+                // Of one moment: the rows get them in their order.
+                made.sort_unstable();
+                made
+            }
+        }
+    }
 }
 
 /// Whether a row may say what is to be in a column.
@@ -186,5 +215,28 @@ impl Sequence {
         name.extend_from_slice(&self.property.get().to_be_bytes());
         name.extend_from_slice(&self.since.encode());
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use super::Uuids;
+
+    #[test]
+    fn uuids_are_told_apart_by_the_seed_and_sort_by_the_moment() {
+        let moment = Duration::from_millis(5);
+        for uuids in [Uuids::Random, Uuids::Timely] {
+            let made = [1, 2].map(|seed| uuids.drawn(&[seed; 32], moment, 100));
+            assert_eq!(made[0], uuids.drawn(&[1; 32], moment, 100), "{uuids:?}");
+            let each: BTreeSet<_> = made.iter().flatten().collect();
+            assert_eq!(each.len(), 200, "{uuids:?}");
+        }
+        let before = Uuids::Timely.drawn(&[1; 32], moment, 100);
+        assert!(before.is_sorted(), "as the rows are");
+        let after = Uuids::Timely.drawn(&[1; 32], Duration::from_millis(6), 1);
+        assert!(before[99] < after[0], "later ones");
     }
 }

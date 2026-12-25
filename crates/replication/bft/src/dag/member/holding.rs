@@ -20,7 +20,7 @@ use super::runner::{By, Due, Executed, Leap, Reached, Rehearsal, Rehearsing, Run
 use crate::checkpoint::Height;
 use crate::dag::Message;
 use crate::dag::sync::Taken;
-use crate::order::IngressId;
+use crate::order::{Asked, IngressId};
 use crate::rejection::Fault;
 use crate::replica::{
     Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
@@ -270,6 +270,8 @@ impl Holding {
     /// request it carries.
     pub(super) fn vouches(&self, call: &Call, now: Time) -> Result<(), Disallowed> {
         let ledger = self.ledger();
-        ledger.credence().vouches(ledger.kv(), call, moment(now))
+        ledger
+            .credence(&Asked::default())
+            .vouches(ledger.kv(), call, moment(now))
     }
 }

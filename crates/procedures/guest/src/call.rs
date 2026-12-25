@@ -186,9 +186,7 @@ impl Query<'_> {
     }
 
     /// The answer to the GQL query `text`, whose parameters `$name` are the
-    /// values of `parameters`: with what the call changed before in the graph
-    /// itself, but for the names and the properties a query sets, which it
-    /// sees as they were before the call.
+    /// values of `parameters`: with what the call changed before.
     ///
     /// # Errors
     ///
@@ -203,7 +201,21 @@ impl Query<'_> {
     ) -> Result<gql::Answer, gql::Error> {
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|(name, value)| (name.into(), value));
-        gql::read(gql::Text::gql(text), &parameters.collect())
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            parameters.collect(),
+        ))
+    }
+
+    /// The answer to `statement`, as [`Query::gql`] gives it: what may be asked
+    /// of the graph without a word of GQL, by the names that queries use.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    #[cfg(feature = "gql")]
+    pub fn ask(&self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::read(statement)
     }
 
     /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -283,6 +295,41 @@ impl Update<'_> {
             .__place()
             .add(&map.__map().key(key), by)
             .map_err(Refusal::from)?)
+    }
+
+    /// The answer to the GQL query `text`, as [`Query::gql`] gives it: one
+    /// that may change the graph. The next query sees what it changed, and it
+    /// applies with the call's other writes. One that fails changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`gql::Error`], as [`Query::gql`], notably with [`gql::Fault::Taken`]
+    /// when it gives a node or an edge a value that only one may have, and
+    /// another has.
+    #[cfg(feature = "gql")]
+    pub fn gql<K: Into<String>>(
+        &mut self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        let parameters = parameters.into_iter();
+        let parameters = parameters.map(|(name, value)| (name.into(), value));
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            parameters.collect(),
+        ))
+    }
+
+    /// The answer to `statement`, as [`Update::gql`] gives it: what may be asked
+    /// of the graph without a word of GQL, by the names that queries use.
+    ///
+    /// # Errors
+    ///
+    /// As [`Update::gql`], and [`gql::Error::Missing`] when it was to change a node that is
+    /// not there.
+    #[cfg(feature = "gql")]
+    pub fn ask(&mut self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::write(statement)
     }
 
     /// The namespace's graph, to read and to change.

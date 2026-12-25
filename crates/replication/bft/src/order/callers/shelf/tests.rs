@@ -82,7 +82,7 @@ fn a_chain_lasts_from_when_its_caller_was_last_written_down() {
     assert!(!lasts(&shelf, at(62).after(IDLE)));
     assert_ne!(shelf, first, "heard later");
     assert_eq!(shelf.next, first.next);
-    assert_eq!(shelf.chain(Number(0)), Some(&own[..]));
+    assert_eq!(shelf.chain(Number(0)), Some(&own[..].into()));
     assert_eq!(shelf.chain(Number(1)), None);
 }
 
@@ -167,7 +167,7 @@ proptest! {
             }
             lasting.retain(|(expiry, ..)| *expiry >= now);
             for (_, number, its) in &lasting {
-                prop_assert!(shelf.chain(*number) == Some(&chain(*its, len)[..]));
+                prop_assert!(shelf.chain(*number) == Some(&chain(*its, len).into()));
             }
             let expiry = now.saturating_add(lifetime);
             if let Some(number) = shelf.lasting(&chain(mark, len), at(expiry)) {

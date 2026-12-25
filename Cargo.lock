@@ -3475,6 +3475,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "criterion",
+ "futures-util",
  "http",
  "http-body-util",
  "hyper",

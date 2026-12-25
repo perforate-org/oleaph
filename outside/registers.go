@@ -40,15 +40,26 @@ func (t Touch) command() []string {
 }
 
 // Registers drives single keys: the promise is that each behaves as if one
-// copy of it existed, whichever node is asked.
+// copy of it existed, whichever door is asked. A door that is sure to show
+// only its own writes makes that good for keys it alone is asked for, and
+// for the others where the asker writes too.
 func Registers(clients []*Client, h *History[Touch], stop <-chan struct{}) {
 	each(clients, stop, func(c *Client, r *rand.Rand, turn int) {
+		if c.connected() == nil {
+			return
+		}
 		touch := Touch{
 			// Keys come and go, so that the check of each stays small and
 			// new ones meet every fault.
 			Key:     fmt.Sprintf("r%d-%d", turn/200, r.Intn(3)),
 			Verb:    Verb(r.Intn(3)),
 			Written: fmt.Sprintf("%d.%d", c.ID, turn),
+		}
+		switch {
+		case c.door.sight == Own && r.Intn(2) == 0:
+			touch.Key += "@" + c.door.addr
+		case c.door.sight != All && touch.Verb == Read:
+			touch.Verb = Swap
 		}
 		c.touch(h, touch)
 		time.Sleep(time.Duration(r.Intn(8)) * time.Millisecond)
@@ -74,13 +85,18 @@ func (c *Client) touch(h *History[Touch], touch Touch) Outcome {
 	return event.Outcome
 }
 
-// LastReads reads every key of the history once more.
+// LastReads reads every key of the history once more, and writes to it, so
+// that any door shows the newest.
 func LastReads(c *Client, h *History[Touch]) {
 	seen := map[string]bool{}
-	for _, e := range h.Events() {
+	for i, e := range h.Events() {
 		if key := e.Steps[0].Key; !seen[key] {
 			seen[key] = true
-			insist(func() Outcome { return c.touch(h, Touch{Key: key, Verb: Read}) })
+			tries := 0
+			insist(func() Outcome {
+				tries++
+				return c.touch(h, Touch{Key: key, Verb: Swap, Written: fmt.Sprintf("last.%d.%d", i, tries)})
+			})
 		}
 	}
 }

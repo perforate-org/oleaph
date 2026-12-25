@@ -159,7 +159,25 @@ impl From<&Fault> for State {
             Fault::NoMatch => Self::NullValue,
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
             Fault::Malformed(_) => Self::Internal,
+            Fault::Untold(why) => Self::from(why),
             _ => Self::Mistyped,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Untold> for State {
+    fn from(why: &Untold) -> Self {
+        match why {
+            Untold::Value(why) => Self::from(*why),
+            Untold::Missing(Missed::Relation, _) => Self::UndefinedTable,
+            Untold::Missing(Missed::Function, _) => Self::UndefinedFunction,
+            Untold::Missing(Missed::Schema, _) => Self::NoSchema,
+            Untold::Missing(Missed::Type | Missed::Setting, _) => Self::NoSetting,
+            _ => Self::Unsupported,
         }
     }
 }
@@ -181,6 +199,7 @@ impl From<ExprEvaluationError> for State {
     fn from(why: ExprEvaluationError) -> Self {
         match why {
             ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
+            ExprEvaluationError::MoreThanOne => Self::Twice,
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,

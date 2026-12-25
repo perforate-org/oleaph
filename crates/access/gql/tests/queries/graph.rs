@@ -14,8 +14,9 @@ use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes, End,
-    Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted,
-    Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Value,
+    Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed,
+    Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed,
+    Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -80,8 +81,8 @@ pub(crate) enum Failed {
 pub(crate) struct Held {
     partitions: Partitions<SharedMemory>,
     records: BTreeMap<RecordOf, Vec<u8>>,
-    /// The number the last edge with properties was given.
-    last: u64,
+    /// How many edits were made.
+    edits: u64,
     nodes: Vec<GlobalVertexId>,
     catalog: Catalog,
     /// The entries of the indexes in the catalog.
@@ -115,7 +116,7 @@ impl Held {
         let mut held = Self {
             partitions: Partitions::default(),
             records: BTreeMap::new(),
-            last: 0,
+            edits: 0,
             nodes: Vec::new(),
             catalog: Catalog::default().learn(names).unwrap(),
             entries: BTreeMap::new(),
@@ -328,6 +329,21 @@ impl Held {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
+    /// What `outline` comes to over this graph.
+    pub(crate) fn told(&self, outline: &Outline) -> Result<Changes, Broken<Infallible>> {
+        self.told_by(self, outline)
+    }
+
+    /// As [`Self::told`], to one who has the names that `other` has.
+    pub(crate) fn told_by(
+        &self,
+        other: &Self,
+        outline: &Outline,
+    ) -> Result<Changes, Broken<Infallible>> {
+        let changes = outline.changes(self, &other.catalog);
+        changes.now_or_never().unwrap()
+    }
+
     /// This graph with an index of the edges of `label`, or else of the
     /// vertices, by `property`.
     pub(crate) fn indexed(self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
@@ -434,9 +450,11 @@ impl Held {
         let [numbered, packed] = [1, 2].map(|more| read(EdgeLabel::new(label.id() + more)));
         let numbered = numbered.map(|(ends, carried)| {
             let number = carried.read::<u64>().unwrap();
-            let record = &self.records[&RecordOf::edge(vertex, number)];
-            let record = Record::from_bytes(record.clone()).unwrap();
-            (Bond::Numbered(Numbered { ends, number }), record)
+            // One left without properties has no record.
+            let record = self.records.get(&RecordOf::edge(vertex, number));
+            let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
+            let edge = Bond::Numbered(Numbered { ends, number });
+            (edge, record.unwrap_or_default())
         });
         let packed = packed.map(|(ends, carried)| {
             let record = self.catalog.carried(ends.label(), &carried).unwrap();

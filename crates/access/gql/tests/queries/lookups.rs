@@ -1,5 +1,8 @@
 //! Nodes that an index tells of.
 
+mod beside;
+pub(crate) mod sought;
+
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
@@ -489,5 +492,5 @@ fn a_merge_looks_for_each_row_in_an_index() {
 
 /// The names in the rows of `answer`, the rows in order.
 fn names(answer: &Answer) -> String {
-    crate::sought::rows(answer)
+    sought::rows(answer)
 }
