@@ -2663,6 +2663,7 @@ dependencies = [
  "futures-util",
  "lara-graph",
  "lz4_flex",
+ "memchr",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-cow",

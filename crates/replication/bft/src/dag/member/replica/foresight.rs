@@ -11,14 +11,11 @@
 //! decides is the same, only sooner.
 
 use std::collections::BTreeSet;
-use std::num::NonZero;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use parking_lot::Mutex;
 
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Lane, Member, Message};
@@ -107,20 +104,9 @@ impl Foresight {
     /// Checks the signatures `due`, on several threads when there are many,
     /// and counts the good ones.
     pub(super) fn check(&self, due: Vec<Due<'_>>) -> usize {
-        let threads = threads(due.len(), cores());
-        let due = Mutex::new(due.into_iter());
-        let good = AtomicUsize::new(0);
-        let work = || -> usize {
-            let next = || due.lock().next();
-            std::iter::from_fn(next).map(|one| self.one(&one)).sum()
-        };
-        thread::scope(|scope| {
-            for _ in 1..threads {
-                let _helping = scope.spawn(|| good.fetch_add(work(), Ordering::Relaxed));
-            }
-            let _own = good.fetch_add(work(), Ordering::Relaxed);
-        });
-        good.into_inner()
+        let hands = threads(due.len(), oleaph_hands::cores());
+        let good = oleaph_hands::check(due, hands, |one| self.one(&one));
+        good.into_iter().sum()
     }
 
     fn one(&self, due: &Due<'_>) -> usize {
@@ -209,22 +195,18 @@ impl Due<'_> {
     }
 }
 
-/// How many signatures are worth a thread: one takes about a tenth of a
-/// millisecond to check, and a thread a few hundredths to start.
+/// How many signatures are worth a thread: one takes a few hundredths of a
+/// millisecond to check, and a waiting thread about one to wake.
 const SHARE: usize = 4;
 
 /// How many threads check `due` signatures where `cores` run at once.
-fn threads(due: usize, cores: usize) -> usize {
-    due.div_ceil(SHARE).min(cores)
-}
-
-/// How many threads run at once here.
-fn cores() -> usize {
-    thread::available_parallelism().map_or(1, NonZero::get)
+fn threads(due: usize, cores: NonZeroUsize) -> NonZeroUsize {
+    NonZeroUsize::new(due.div_ceil(SHARE)).map_or(NonZeroUsize::MIN, |shares| shares.min(cores))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::time::Duration;
 
     use oleaph_consensus::NodeId;
@@ -236,7 +218,7 @@ mod tests {
     };
     use oleaph_wal::Options;
 
-    use super::{Foresight, SHARE, cores, threads};
+    use super::{Foresight, SHARE, threads};
     use crate::dag::{Config, Member, Voter};
     use crate::fixture::{caller, ingress, key, keyring, shard, vouchers};
     use crate::order::callers::Callers;
@@ -342,13 +324,9 @@ mod tests {
 
     #[test]
     fn as_many_threads_check_as_have_a_share_to_do() {
-        assert_eq!([0, 1, SHARE].map(|due| threads(due, 8)), [0, 1, 1]);
-        assert_eq!(threads(SHARE + 1, 8), 2);
-        assert_eq!(threads(SHARE * 100, 8), 8, "no more than there are cores");
-        assert_eq!(
-            cores(),
-            std::thread::available_parallelism().unwrap().get(),
-            "as the system says"
-        );
+        let threads = |due| threads(due, NonZeroUsize::new(8).unwrap()).get();
+        assert_eq!([0, 1, SHARE].map(threads), [1, 1, 1]);
+        assert_eq!(threads(SHARE + 1), 2);
+        assert_eq!(threads(SHARE * 100), 8, "no more than there are cores");
     }
 }
