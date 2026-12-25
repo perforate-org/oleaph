@@ -226,6 +226,17 @@ impl Seat {
         self.filled(reply)
     }
 
+    /// Notes that `from` sent it `blocks` in one message.
+    pub(super) fn burst(&mut self, from: NodeId, blocks: &[Block]) {
+        self.reach.sent(from, blocks);
+    }
+
+    /// The messages that ask for the next burst those members whose last
+    /// one it took in.
+    pub(super) fn onward(&mut self) -> Vec<(NodeId, Message)> {
+        self.reach.onward(&self.core)
+    }
+
     /// Where the member that sent it `asked` starts again, if that one
     /// says how far it holds blocks and lacks those this one let go: the
     /// ledger as of the state this one's node holds, which the

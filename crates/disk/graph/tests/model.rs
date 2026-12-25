@@ -10,8 +10,8 @@
 
 use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_graph::{
-    Applied, Change, Ends, Error, GHOST, GlobalVertexId, GraphRead, Neighbors, Partitions, Removed,
-    Vgp,
+    Applied, Change, EdgeValue, Ends, Error, GHOST, GlobalVertexId, GraphRead, Neighbors,
+    Partitions, Removed, Vgp,
 };
 use proptest::prelude::*;
 
@@ -261,6 +261,20 @@ fn a_change_holds_the_partitions_it_names() {
 /// here and elsewhere, and among them a ghost, one gone and one never there.
 #[test]
 fn many_read_together_find_what_each_does_alone() {
+    many_read_together(Change::AddEdge, GraphRead::Neighbors);
+    many_read_together(Change::AddEdge, GraphRead::Edges);
+    // What an edge carries tells of its ends.
+    let carrying = |ends: Ends| {
+        let bits = ends.from().to_bits().rotate_left(32) ^ ends.to().to_bits();
+        let value = EdgeValue::of(&bits).unwrap();
+        Change::AddEdgeWithValue { ends, value }
+    };
+    many_read_together(carrying, GraphRead::Edges);
+}
+
+/// Checks reads that `kind` makes together against each alone, where `link`
+/// adds the edges.
+fn many_read_together(link: impl Fn(Ends) -> Change, kind: fn(Neighbors) -> GraphRead) {
     let label = EdgeLabel::new(0);
     let mut graph: Partitions = Partitions::default();
     // A partition numbers its nodes from 0.
@@ -273,13 +287,13 @@ fn many_read_together_find_what_each_does_alone() {
             vgp: of.vgp(),
             labels,
         });
-        assert_eq!(added, Ok(Applied::Added(*of)));
+        assert_eq!(added, Ok(Applied::Added(*of)), "numbered in turn");
     }
     for (at, from) in near.iter().enumerate() {
         let degree = if at == 70 { 100 } else { at.rem_euclid(5) };
         let others = near.iter().cycle().skip(at).step_by(3).take(degree);
         for to in others.chain([&far]) {
-            let edge = Change::AddEdge(Ends::new(*from, label, *to));
+            let edge = link(Ends::new(*from, label, *to));
             let _linked = graph.apply(&edge).unwrap();
         }
     }
@@ -291,9 +305,10 @@ fn many_read_together_find_what_each_does_alone() {
     let of = of.chain([far, vertex(9, 0)]);
     let reads: Vec<_> = of
         .map(|of| Neighbors::new(of, label, Direction::Outgoing))
-        .map(GraphRead::Neighbors)
+        .map(kind)
         .collect();
     let alone: Vec<_> = reads.iter().map(|read| graph.read(read)).collect();
-    assert_eq!(alone.iter().filter(|found| found.is_err()).count(), 12);
-    assert_eq!(graph.read_each(&reads), alone);
+    let refused = alone.iter().filter(|found| found.is_err()).count();
+    assert_eq!(refused, 12, "those that are no vertices");
+    assert_eq!(graph.read_each(&reads), alone, "as each alone");
 }

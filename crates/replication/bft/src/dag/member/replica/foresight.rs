@@ -63,6 +63,7 @@ impl Foresight {
             | Message::Round(..)
             | Message::All(_)
             | Message::Holds(..)
+            | Message::More(..)
             | Message::Need(_)
             | Message::State(_)
             | Message::Part(..)
