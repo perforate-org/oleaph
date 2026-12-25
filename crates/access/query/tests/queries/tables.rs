@@ -97,8 +97,11 @@ fn the_shape_of_what_is_known_is_told_without_asking() {
         let _made = sql(&early, "CREATE TABLE t (k INT)").await;
         let known = shape(&early).await;
         let _gone = sql(&other, "DROP TABLE t").await;
-        let _made = sql(&other, "CREATE TABLE t (k TEXT)").await;
+        let _anew = sql(&other, "CREATE TABLE t (k TEXT)").await;
         assert_eq!(shape(&early).await, known, "it has no reason to ask");
-        assert_ne!(shape(&other).await, known);
+        let newest = shape(&other).await;
+        assert_ne!(newest, known);
+        let late = Queries::new(&cluster);
+        assert_eq!(shape(&late).await, newest, "it knew of no such table");
     });
 }
