@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use super::put;
 use super::threads::{Ask, ask, block, ledger};
 use crate::Annals;
+use crate::Docket;
 use crate::fixture::{Tick, vouchers};
 use crate::replica::ledger::{Rehearsed, Rehearsing};
 use crate::replica::{Ledger, Settled};
@@ -14,7 +15,8 @@ use crate::view::Time;
 
 /// What `copy` comes to with `tick`.
 fn rehearse(copy: Rehearsing, tick: &Tick) -> Rehearsed {
-    let ran = copy.run(tick.time(), tick.commands(), &vouchers());
+    let dockets: Vec<Docket> = tick.commands().map(Docket::from).collect();
+    let ran = copy.run(tick.time(), &dockets, &vouchers());
     ran.unwrap()
 }
 

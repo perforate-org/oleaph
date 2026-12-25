@@ -258,7 +258,8 @@ pub fn proven(
 /// by a shard's clock and with `trust`.
 ///
 /// The request has to ask for this very call of the namespace called
-/// `namespace`, whose app meets the web as `face`.
+/// `namespace`, whose app meets the web as `face`. It is what [`stands`] and
+/// [`asks`] check together.
 ///
 /// # Errors
 ///
@@ -268,35 +269,43 @@ pub fn vouched(
     (namespace, face): (&str, Face),
     (now, trust): (Deadline, &Trust),
 ) -> Result<(), Unproven> {
+    stands(call, now, trust)?;
+    asks(call, namespace, face)
+}
+
+/// Checks what of [`vouched`] depends on when it is: that the request `call`
+/// carries may be taken at `now`, and that its keys speak then.
+///
+/// # Errors
+///
+/// As [`Unproven`] says.
+pub fn stands(call: &Call, now: Deadline, trust: &Trust) -> Result<(), Unproven> {
+    let request = call.proof().ok_or(Unproven::Unsigned)?;
+    let stands = request.stands(Clock::Shard(now), trust);
+    stands.map_err(Unproven::Forged)
+}
+
+/// Checks the rest of what [`vouched`] does, which is the same whenever it
+/// is asked, and takes long: that the last key of the request `call` carries
+/// signed it, and that it asks for this very call.
+///
+/// # Errors
+///
+/// As [`Unproven`] says.
+pub fn asks(call: &Call, namespace: &str, face: Face) -> Result<(), Unproven> {
     let (Some(request), Some(app)) = (call.proof(), call.app_name()) else {
         return Err(Unproven::Unsigned);
     };
     let body = body_of(request, call, face).ok_or(Unproven::Another)?;
-    let _caller = request
-        .verify(&body, Clock::Shard(now), trust)
-        .map_err(Unproven::Forged)?;
+    if !request.is_signed(&body) {
+        return Err(Unproven::Forged(Forged::Signature));
+    }
     let asked = proven(request.clone(), &body, (namespace, app), face);
     if asked.as_ref() == Ok(call) {
         Ok(())
     } else {
         Err(Unproven::Another)
     }
-}
-
-/// Whether the request `call` carries, if any, is signed by its caller, at
-/// `now` by a shard's clock and with `trust`: the costly part of
-/// [`vouched`], for whoever is yet to call it to do sooner.
-#[must_use]
-pub fn is_signed(call: &Call, now: Deadline, trust: &Trust) -> bool {
-    let face = if call.is_web() {
-        Face::Handler
-    } else {
-        Face::Procedures
-    };
-    call.proof().is_some_and(|request| {
-        body_of(request, call, face)
-            .is_some_and(|body| request.verify(&body, Clock::Shard(now), trust).is_ok())
-    })
 }
 
 /// The body of `request`, as `call` holds it if the request asks for it:

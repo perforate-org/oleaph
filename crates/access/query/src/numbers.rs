@@ -18,8 +18,7 @@ use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::group::{self, Slot};
-use oleaph_storage::{Answer, Script};
+use oleaph_storage::{Answer, Script, group};
 
 use crate::unanswered::Unanswered;
 
@@ -125,9 +124,7 @@ pub(crate) async fn pass<S: Shards>(
 
 /// The key a namespace keeps under how many of `sequence` were taken.
 pub(crate) fn key(sequence: Sequence) -> Vec<u8> {
-    let mut name = b"numbers".to_vec();
-    name.extend_from_slice(&sequence.name());
-    group::reserved(Slot::of(&name), &name)
+    group::numbers(&sequence.name())
 }
 
 /// A graph that is changed, whose new rows get the next numbers.
@@ -185,22 +182,10 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
-        let mut drawn = vec![[0; 16]; count];
-        getrandom::fill(drawn.as_flattened_mut())
-            .map_err(|error| Error::Failed(error.to_string()))?;
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed).map_err(|error| Error::Failed(error.to_string()))?;
         let since = Duration::from_nanos(self.shards.now().nanos());
-        let mut made: Vec<_> = drawn
-            .into_iter()
-            .map(|random| match uuids {
-                Uuids::Random => Uuid::random(random),
-                Uuids::Timely => Uuid::timely(since, random),
-            })
-            .collect();
-        if uuids == Uuids::Timely {
-            // Of one moment: the rows get them in their order.
-            made.sort_unstable();
-        }
-        Ok(made)
+        Ok(uuids.drawn(&seed, since, count))
     }
 }
 

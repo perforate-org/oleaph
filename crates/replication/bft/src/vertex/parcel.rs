@@ -12,6 +12,8 @@ use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::Digest;
 
 use super::batch::Command;
+use crate::order::Docket;
+
 use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
@@ -42,11 +44,16 @@ impl Given {
     ///
     /// When the bytes are more than [`Parcel::LIMIT`].
     pub fn new(bytes: Vec<u8>) -> Result<Self, NoParcel> {
-        let len = bytes.len();
+        Self::of(Docket::new(bytes))
+    }
+
+    /// The command of `docket`, as [`Given::new`] of its bytes.
+    pub(crate) fn of(docket: Docket) -> Result<Self, NoParcel> {
+        let len = docket.as_bytes().len();
         if len > Command::LIMIT {
-            return Parcel::new(&bytes).map(Self::Long);
+            return Parcel::new(docket.as_bytes()).map(Self::Long);
         }
-        let short = Command::new(bytes).map_err(|_long| NoParcel(len))?;
+        let short = Command::of(docket).map_err(|_long| NoParcel(len))?;
         Ok(Self::Short(short))
     }
 }

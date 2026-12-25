@@ -37,6 +37,8 @@ pub(crate) struct Host {
     limits: StoreLimits,
     /// The engine the call's app carries, once the call asked it.
     engine: Option<Instance>,
+    /// How often an engine had something drawn.
+    draws: u64,
 }
 
 /// What a store holds while a component runs, whichever world it is of.
@@ -67,7 +69,16 @@ impl Host {
                 .memory_size(limits.memory())
                 .build(),
             engine: None,
+            draws: 0,
         }
+    }
+
+    /// Counts one more thing that an engine has drawn: how many there were
+    /// before.
+    const fn drawn(&mut self) -> u64 {
+        let before = self.draws;
+        self.draws = before.saturating_add(1);
+        before
     }
 
     /// The instance of the engine the call's app carries, once the call asked

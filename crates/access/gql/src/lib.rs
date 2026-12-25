@@ -42,6 +42,7 @@ pub use catalog::table::{
 };
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
+pub use leaph_gql::value::uuid::Uuid;
 pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, TableChange};
@@ -51,6 +52,7 @@ pub use parsed::{Parsed, Unfit};
 pub use plan::given::{NOW, USER};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
+pub use query::cause::Cause;
 pub use query::edit::{Draft, Edit, Edited, Written};
 pub use query::frame;
 #[cfg(feature = "json")]
@@ -60,6 +62,8 @@ pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
 pub use run::change::fill::{fill, fill_edges, numbered_edges};
+pub use run::change::outline::Outline;
+pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};

@@ -1,6 +1,6 @@
 //! An edge as a graph has it.
 
-use oleaph_graph::{EdgeIntent, EdgeValue, Ends};
+use oleaph_graph::{Change, EdgeIntent, EdgeValue, Ends};
 
 use crate::catalog::index::entry::Numbered;
 use crate::catalog::layout::packed;
@@ -43,29 +43,54 @@ impl Bond {
         }
     }
 
-    /// What adds it to the graph: `None` for one that no graph can have.
+    /// The change that adds it, whatever others there are: `None` for one that
+    /// no graph can have.
+    #[must_use]
+    pub fn added(&self) -> Option<Change> {
+        self.change(Change::AddEdge, |ends, value| Change::AddEdgeWithValue {
+            ends,
+            value,
+        })
+    }
+
+    /// The change that takes it away, likewise.
+    #[must_use]
+    pub fn removed(&self) -> Option<Change> {
+        self.change(Change::RemoveEdge, |ends, value| {
+            Change::RemoveEdgeWithValue { ends, value }
+        })
+    }
+
+    /// What adds it to a graph that has none like it where none may be,
+    /// likewise.
     #[must_use]
     pub fn link(&self) -> Option<EdgeIntent> {
-        match self {
-            Self::Bare(ends) => Some(EdgeIntent::link(*ends)),
-            Self::Numbered(Numbered { ends, number }) => {
-                let value = EdgeValue::of(number).ok()?;
-                Some(EdgeIntent::link_with_value(*ends, value))
-            }
-            Self::Packed(ends, value) => Some(EdgeIntent::link_with_value(*ends, *value).alone()),
-        }
+        let link = self.added()?.intent()?;
+        Some(match self {
+            Self::Bare(_) | Self::Numbered(_) => link,
+            Self::Packed(..) => link.alone(),
+        })
     }
 
     /// What takes it out of the graph, likewise.
     #[must_use]
     pub fn unlink(&self) -> Option<EdgeIntent> {
-        match self {
-            Self::Bare(ends) => Some(EdgeIntent::unlink(*ends)),
+        self.removed()?.intent()
+    }
+
+    /// The change to its ends that `bare` makes for one that carries nothing,
+    /// and `carrying` with what another carries.
+    fn change(
+        &self,
+        bare: fn(Ends) -> Change,
+        carrying: fn(Ends, EdgeValue) -> Change,
+    ) -> Option<Change> {
+        Some(match self {
+            Self::Bare(ends) => bare(*ends),
             Self::Numbered(Numbered { ends, number }) => {
-                let value = EdgeValue::of(number).ok()?;
-                Some(EdgeIntent::unlink_with_value(*ends, value))
+                carrying(*ends, EdgeValue::of(number).ok()?)
             }
-            Self::Packed(ends, value) => Some(EdgeIntent::unlink_with_value(*ends, *value)),
-        }
+            Self::Packed(ends, value) => carrying(*ends, *value),
+        })
     }
 }

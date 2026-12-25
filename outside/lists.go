@@ -148,14 +148,19 @@ func heard(acts []Act, answers []any) error {
 	return nil
 }
 
-// LastLists reads every list of the history once more.
+// LastLists reads every list of the history once more, and appends to it, so
+// that any door shows the newest.
 func LastLists(c *Client, h *History[Act]) {
-	seen := map[string]bool{}
+	seen, tries := map[string]bool{}, 0
 	for _, e := range h.Events() {
 		for _, act := range e.Steps {
 			if !seen[act.Key] {
 				seen[act.Key] = true
-				insist(func() Outcome { return c.appends(h, []Act{{Key: act.Key}}, false) })
+				insist(func() Outcome {
+					tries++
+					last := Act{Key: act.Key, Change: true, Number: c.number(tries, 9)}
+					return c.appends(h, []Act{last, {Key: act.Key}}, false)
+				})
 			}
 		}
 	}

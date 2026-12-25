@@ -7,7 +7,7 @@ use oleaph_storage::{
     Incoming, RequestHead, SignedRequest,
 };
 
-use super::{Unasked, Unproven, is_signed, proven, unescaped, vouched};
+use super::{Unasked, Unproven, asks, proven, stands, unescaped, vouched};
 
 /// The moment the tests' requests are taken in.
 const NOW: Deadline = Deadline::from_millis(1_800_000_000_000);
@@ -88,24 +88,33 @@ fn a_signed_request_proves_the_call_it_asks_for() {
 }
 
 #[test]
-fn a_call_s_signature_is_checked_whatever_namespace_it_is_for() {
-    let signed_at = |call: &Call, now| is_signed(call, now, &TRUST);
+fn what_a_request_asks_is_the_same_whenever_and_whether_it_stands_is_not() {
     let call = buying();
-    assert!(signed_at(&call, NOW));
-    assert!(
-        !signed_at(&call, Deadline::from_millis(1_800_000_060_001)),
-        "late"
+    let late = Deadline::from_millis(1_800_000_060_001);
+    let expired = Err(Unproven::Forged(Forged::Expiry));
+    assert_eq!(stands(&call, NOW, &TRUST), Ok(()));
+    assert_eq!(stands(&call, late, &TRUST), expired);
+    assert_eq!(asks(&call, "games", Face::Procedures), Ok(()));
+    assert_eq!(
+        asks(&call, "other", Face::Procedures),
+        Err(Unproven::Another)
     );
     let post = posting("node", "/games/site/new").unwrap();
-    assert!(signed_at(&post, NOW), "a handler's");
+    assert_eq!(asks(&post, "games", Face::Handler), Ok(()), "a handler's");
     let request = call.proof().unwrap().clone();
     let args = vec![b"7".to_vec(), b"[]".to_vec()];
     let other = Call::app(app("shop"), b"buy".to_vec(), Vec::new(), args);
-    assert!(
-        !signed_at(&other.clone().proven(request), NOW),
+    let forged = Err(Unproven::Forged(Forged::Signature));
+    let another = other.clone().proven(request);
+    assert_eq!(stands(&another, NOW, &TRUST), Ok(()), "its keys may speak");
+    assert_eq!(
+        asks(&another, "games", Face::Procedures),
+        forged,
         "another body"
     );
-    assert!(!signed_at(&other, NOW), "no one's");
+    let nobody = Err(Unproven::Unsigned);
+    assert_eq!(stands(&other, NOW, &TRUST), nobody, "no one's");
+    assert_eq!(asks(&other, "games", Face::Procedures), nobody);
 }
 
 #[test]

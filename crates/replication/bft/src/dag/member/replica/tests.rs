@@ -24,7 +24,9 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::intake::{Charge, Handed, Waiter};
+use super::usher::Usher;
 use super::{Host, LONGEST_WAIT, Replica};
+use crate::Docket;
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Tenure,
@@ -32,8 +34,8 @@ use crate::committee::{
 };
 use crate::dag::member::tests::When;
 use crate::dag::{
-    Applying, BlockId, Config, Depth, Given, Member, Message, Parcel, Parting, Passed, Round,
-    Trailed, Voter, Weight, Words,
+    Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
+    Round, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
@@ -458,7 +460,7 @@ fn commands_handed_in_during_a_step_travel_in_one_block() {
     let replica = cluster.replica(1);
     let handed = |nonce| {
         let command = Order::Command(put(nonce, "a", &[nonce])).encode();
-        let given = Given::new(command.clone()).unwrap();
+        let given = Laned::new(Lane::Node, Given::new(command.clone()).unwrap());
         let (sender, receiver) = oneshot::channel();
         (Handed::new(command, given, Waiter::One(sender)), receiver)
     };
@@ -611,7 +613,7 @@ fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
     let order = Order::Command(put(1, "a", b"1")).encode();
     let good = || {
         let foresight = there.intake.foresight();
-        foresight.check(foresight.carried(&order, Time::ZERO))
+        foresight.check(foresight.carried(&Docket::new(order.clone()), Time::ZERO))
     };
     assert_eq!(good(), 0, "for another shard");
     let here = &cluster.replica(1).inner.lock().member;
@@ -669,7 +671,7 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     use super::foresight::Foresight;
     let cluster = Cluster::new();
     let foresight = Foresight::of(&cluster.replica(1).inner.lock().member);
-    let good = |bytes: &[u8]| foresight.check(foresight.carried(bytes, Time::ZERO));
+    let good = |bytes: &[u8]| foresight.check(foresight.carried(&bytes.into(), Time::ZERO));
     let signed = put(1, "a", b"1");
     let order = |given: SignedIngress| Order::Command(given).encode();
     assert_eq!(good(&order(signed.clone())), 1);
@@ -753,13 +755,13 @@ fn a_block_names_a_caller_the_committee_heard_by_number() {
     let chain = put(2, "b", b"1").chain().len();
     let length = second.len().saturating_sub(chain).saturating_add(17);
     assert_eq!(short.len(), length);
-    assert_eq!(*known.whole(&short).unwrap(), *second);
+    assert_eq!(*known.whole(&short).unwrap().0, *second);
     // As is what a node issues itself, by the same key.
     let node = cluster.replica(3);
     let mut issued: Waited<'_> = Box::pin(node.issue(write("c", b"1")));
     assert!(poll(&mut issued).is_none());
     let own = waiting(node).remove(0);
-    assert!(known.whole(&own).unwrap().len() > own.len());
+    assert!(known.whole(&own).unwrap().0.len() > own.len());
     cluster.carry();
     assert!(applied(&mut issued));
     drop(issued);
@@ -775,7 +777,8 @@ fn a_number_that_stands_for_no_keys_makes_no_order() {
     cluster.run(1, put(1, "a", b"1"));
     let order = put(2, "b", b"1");
     let bytes = Order::Command(order.clone()).encode();
-    let mut short = cluster.callers(1).abridged(&Order::Command(order), bytes);
+    let short = Docket::abridged(Order::Command(order), bytes, &cluster.callers(1));
+    let mut short = short.as_bytes().to_vec();
     // The number follows the tag, the count and the place.
     short[9] = 9;
     let mut waited = cluster.give(2, short);
@@ -1722,5 +1725,6 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
 mod owed;
 mod pledges;
 mod renew;
+mod sharing;
 mod split;
 mod stolen;

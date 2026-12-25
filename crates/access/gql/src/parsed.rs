@@ -7,9 +7,11 @@ mod said;
 mod tables;
 pub(crate) mod text;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::iter;
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use leaph_gql::ast::{
     MergeBy, ResultStatement, SimpleQueryStatement, Statement, StatementBlock,
@@ -24,6 +26,7 @@ use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
+use crate::plan::given::NOW;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -146,10 +149,24 @@ impl Parsed {
     }
 
     /// Whether it may ask what time it is, also by the default of a column.
-    /// If so, it is to be given [`NOW`](crate::NOW).
-    #[must_use]
-    pub fn may_ask_the_time(&self) -> bool {
+    fn may_ask_the_time(&self) -> bool {
         self.is_edit() || said::asks_the_time(self.0.text.as_str())
+    }
+
+    /// `parameters`, and [what time it is](crate::NOW) if it may ask, also by
+    /// the default of a column: `now` says that, since the Unix epoch.
+    #[must_use]
+    pub fn timed<'a>(
+        &self,
+        parameters: &'a BTreeMap<String, Value>,
+        now: impl FnOnce() -> Duration,
+    ) -> Cow<'a, BTreeMap<String, Value>> {
+        if !self.may_ask_the_time() {
+            return Cow::Borrowed(parameters);
+        }
+        let mut timed = parameters.clone();
+        let _own = timed.insert(NOW.to_owned(), time(now()));
+        Cow::Owned(timed)
     }
 
     /// What it takes and gives, by what `catalog` declares: nothing is known
@@ -334,4 +351,11 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .next
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
+}
+
+/// The moment that is `since` the Unix epoch, as a query is told of it: in
+/// UTC.
+fn time(since: Duration) -> Value {
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }

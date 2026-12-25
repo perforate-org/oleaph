@@ -1,6 +1,5 @@
 //! Asking a namespace a query.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, NOW, Named,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
     Parsed, Query, Refused, Shape, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
@@ -130,7 +129,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
             parsed => parsed?,
         };
-        let parameters = &*timed(&parsed, parameters, || self.now());
+        let parameters = &*parsed.timed(parameters, || self.now());
         if parsed.is_edit() {
             let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
@@ -156,7 +155,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let now = self.now();
         for (text, parameters) in queries {
             let one = Parsed::of(text.clone())?;
-            given.push(timed(&one, parameters, || now.clone()));
+            given.push(one.timed(parameters, || now));
             parsed.push(one);
         }
         let asked = parsed.into_iter().zip(given.iter().map(|all| &**all));
@@ -164,9 +163,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Box::pin(self.edit(namespace, &asked)).await
     }
 
-    /// What time it is.
-    pub(crate) fn now(&self) -> Value {
-        time(self.shards.now())
+    /// What time it is, since the Unix epoch.
+    pub(crate) fn now(&self) -> Duration {
+        Duration::from_nanos(self.shards.now().nanos())
     }
 
     /// The same, for as long as the shards.
@@ -192,7 +191,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
-        let parameters = &*timed(&parsed, parameters, || self.now());
+        let parameters = &*parsed.timed(parameters, || self.now());
         Box::pin(self.look(namespace, &parsed, parameters)).await
     }
 
@@ -211,7 +210,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
-        let parameters = &*timed(&parsed, parameters, || time(moment));
+        let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
         let graph = || (namespace, Moment::at(self.shards, namespace, moment));
         let answered = Box::pin(self.run(graph(), &query, &catalog)).await;
@@ -730,25 +729,4 @@ const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
 /// Whether one of `edits` looks for a name that its catalog lacks.
 fn has_unknown(edits: &[Edit]) -> bool {
     edits.iter().any(|edit| !edit.unknown().is_empty())
-}
-
-/// `parameters` and what time it is, which `now` says, if `parsed` may ask.
-pub(crate) fn timed<'a>(
-    parsed: &Parsed,
-    parameters: &'a BTreeMap<String, Value>,
-    now: impl FnOnce() -> Value,
-) -> Cow<'a, BTreeMap<String, Value>> {
-    if !parsed.may_ask_the_time() {
-        return Cow::Borrowed(parameters);
-    }
-    let mut timed = parameters.clone();
-    let _own = timed.insert(NOW.to_owned(), now());
-    Cow::Owned(timed)
-}
-
-/// `moment` as a query is told of it, in UTC.
-fn time(moment: Deadline) -> Value {
-    let since = Duration::from_nanos(moment.nanos());
-    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
-    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }

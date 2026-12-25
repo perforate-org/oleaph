@@ -87,6 +87,9 @@ pub enum Fault {
     /// Something that does not keep to what is declared of its label.
     #[error("{0}")]
     Breach(Breach),
+    /// A label or a property by a number that is to have a name first.
+    #[error("no name goes by the number of a label or a property")]
+    Unnamed,
 }
 
 impl From<ExprEvaluationError> for Fault {

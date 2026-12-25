@@ -9,6 +9,12 @@
 //! member applied that version, so it is decided; and at least one honest
 //! member names that version or a lower one, so it is no older than the
 //! honest members' own.
+//!
+//! An honest member may be behind, though, and with one that lies make
+//! `f + 1` that name an old state. So no reply is of a state older than
+//! the newest this client saw, its floor: a member that reads an older one
+//! says nothing, and a transaction begins at the floor at the earliest,
+//! which is decided, as the client saw it.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -28,6 +34,8 @@ use crate::signed::STATUS_PAUSE;
 pub(crate) struct Tally {
     /// How many members may lie, and so how many must agree.
     tolerance: Tolerance,
+    /// The newest version of the shard this client saw.
+    floor: Version,
     /// Each reply given, with how many members gave it.
     alike: Vec<(Reply, usize)>,
     /// Each shard that members began on, with the versions they named.
@@ -40,9 +48,16 @@ impl Tally {
     pub(crate) fn new(members: usize) -> Option<Self> {
         Some(Self {
             tolerance: Tolerance::of(members)?,
+            floor: Version::ZERO,
             alike: Vec::new(),
             begun: Vec::new(),
         })
+    }
+
+    /// The same tally, for a client that saw the shard at `floor`.
+    pub(crate) const fn above(mut self, floor: Version) -> Self {
+        self.floor = floor;
+        self
     }
 
     /// How many members to ask at first: as many as must agree.
@@ -57,11 +72,12 @@ impl Tally {
     /// Counts `reply` from one more member: the reply the committee
     /// agrees on, once it does.
     ///
-    /// A member that is behind the version read, does not lead, or holds
+    /// A member that is behind the version read or the floor, does not lead, or holds
     /// no replica says nothing of the decided state, and is not counted.
     pub(crate) fn add(&mut self, reply: Reply) -> Option<Reply> {
         match reply {
             Reply::Begun { shard, at } => self.begin(shard, at),
+            Reply::Values(at, _) if at < self.floor => None,
             Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
@@ -139,14 +155,14 @@ impl Tally {
             self.begun.push((shard.clone(), Vec::new()));
             self.begun.len().saturating_sub(1)
         };
-        let (strong, faults) = (self.strong(), self.tolerance.faults());
+        let (strong, faults, floor) = (self.strong(), self.tolerance.faults(), self.floor);
         let versions = &mut self.begun.get_mut(index)?.1;
         versions.push(at);
         if versions.len() < strong {
             return None;
         }
         versions.sort_unstable_by(|one, other| other.cmp(one));
-        let reached = *versions.get(faults)?;
+        let reached = floor.max(*versions.get(faults)?);
         Some(Reply::Begun { shard, at: reached })
     }
 }
@@ -182,10 +198,11 @@ pub(super) struct Canvass {
 }
 
 impl Canvass {
-    /// Of a committee of `members`, none asked yet.
-    pub(super) fn new(members: usize) -> Option<Self> {
+    /// Of a committee of `members`, none asked yet, for a client that saw
+    /// the shard at `floor`.
+    pub(super) fn new(members: usize, floor: Version) -> Option<Self> {
         Some(Self {
-            tally: Tally::new(members)?,
+            tally: Tally::new(members)?.above(floor),
             waiting: BTreeSet::new(),
             lost: Lost::default(),
         })
@@ -234,15 +251,15 @@ impl Canvass {
 /// when they do not agree. It asks as many as must agree, and once
 /// they all answered without agreeing, or none did for a while, one more
 /// at a time: in place of one that was silent, behind, or answered
-/// otherwise.
+/// otherwise. The shard is one this client saw at the version beside it.
 pub(super) async fn agree(
     through: &(impl Asks + Sync),
     time: &impl Time,
     committee: &BTreeSet<NodeId>,
     call: Call,
-    shard: ShardId,
+    (shard, floor): (ShardId, Version),
 ) -> Option<Reply> {
-    let mut canvass = Canvass::new(committee.len())?;
+    let mut canvass = Canvass::new(committee.len(), floor)?;
     let wanted = canvass.wants(&call);
     let request = Request::Shard(shard, call);
     let mut members = through.in_turn(committee, shard).into_iter();
@@ -394,6 +411,26 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_older_than_what_the_client_saw_is_not_taken() {
+        let shard = Shard::first();
+        let saw = || committee_of(4).above(Version::new(5));
+        let latest = |at| Reply::Values(Version::new(at), vec![None]);
+        let mut read = saw();
+        assert_eq!(read.add(latest(4)), None, "one behind");
+        assert_eq!(read.add(latest(4)), None, "and a liar with it");
+        assert_eq!(read.add(latest(5)), None, "one");
+        assert_eq!(read.add(latest(5)), Some(latest(5)), "two");
+        let mut behind = saw();
+        assert_eq!(behind.add(begun(&shard, 3)), None, "one");
+        assert_eq!(behind.add(begun(&shard, 4)), None, "two");
+        assert_eq!(behind.add(begun(&shard, 5)), Some(begun(&shard, 5)));
+        let mut ahead = saw();
+        assert_eq!(ahead.add(begun(&shard, 6)), None, "one");
+        assert_eq!(ahead.add(begun(&shard, 7)), None, "two");
+        assert_eq!(ahead.add(begun(&shard, 8)), Some(begun(&shard, 7)));
+    }
+
+    #[test]
     fn a_begin_counts_each_shard_apart() {
         let shard = Shard::first();
         let forged = Shard::whole(NamespaceId::new(3), ShardId::new(4));
@@ -406,7 +443,7 @@ mod tests {
     }
     #[test]
     fn as_many_as_must_agree_are_asked_at_once_and_waited_for_until_they_answer() {
-        let mut canvass = Canvass::new(4).unwrap();
+        let mut canvass = Canvass::new(4, Version::ZERO).unwrap();
         let read = Call::Latest(vec![b"k".to_vec()]);
         assert_eq!(canvass.wants(&read), 2);
         assert_eq!(canvass.wants(&Call::Begin), 3);
