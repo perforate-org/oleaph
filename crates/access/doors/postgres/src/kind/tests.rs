@@ -1,6 +1,8 @@
 use std::slice;
 
 use leaph_gql::ast::Keyword;
+use leaph_gql::value::json::Json;
+use leaph_gql::value::uuid::Uuid;
 
 use super::{Kind, Scalar, Type, Value, ValueType, declared, written};
 
@@ -116,6 +118,8 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::Uint64(1), Scalar::Numeric),
         (Value::Float32(1.0), Scalar::Float4),
         (Value::Text(String::new()), Scalar::Text),
+        (Value::Uuid(Uuid::from_bytes([1; 16])), Scalar::Uuid),
+        (Value::Json(Json::null()), Scalar::Jsonb),
         (Value::Date(1), Scalar::Date),
         (Value::Time(1), Scalar::Time),
         (Value::LocalTime(1), Scalar::Time),

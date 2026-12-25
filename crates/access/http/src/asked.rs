@@ -2,14 +2,14 @@
 //! a search of its passages, a question, or a query.
 
 use hyper::{HeaderMap, Method, Uri};
-use oleaph_client::{Quality, Search};
+use oleaph_client::{Error, Quality, Search};
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
 use crate::signed::{Signing, Witness, target_of};
-use crate::{Apps, Hosting};
+use crate::{Apps, Hosting, Standing};
 
 /// What a request asks of the namespace it names.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,7 +120,7 @@ impl Asked {
 
 /// A request under an app's path, `/<namespace>/<app>/<rest>`, which the
 /// app's HTTP handler answers if it has one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Visit {
     namespace: String,
     app: AppName,
@@ -203,6 +203,29 @@ impl Visit {
             app,
             mounted: Mounted::hosted(target_of(uri)),
         }
+    }
+
+    /// What stands of the app it visits on `namespace`: the version
+    /// installed, and what `keys` of the app's space hold, as `apps` tells
+    /// now.
+    ///
+    /// # Errors
+    ///
+    /// As [`Apps::standing`].
+    pub(crate) async fn standing(
+        &self,
+        apps: &impl Apps,
+        namespace: NamespaceId,
+        keys: impl Iterator<Item = &[u8]> + Send,
+    ) -> Result<Standing, Error> {
+        let space = self.app.space();
+        let keys = keys.map(|key| [space.as_slice(), key].concat()).collect();
+        apps.standing(namespace, &self.app, keys).await
+    }
+
+    /// What it asks the app's handler for: a path and a query.
+    pub(crate) fn target(&self) -> &str {
+        self.mounted.target()
     }
 
     /// The channel `name` of the app it visits on `namespace`, which its

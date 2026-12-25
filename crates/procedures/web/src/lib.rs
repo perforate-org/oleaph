@@ -38,7 +38,7 @@ pub enum Unasked {
 }
 
 /// Where an app is mounted, and what a request asks for below it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Mounted {
     /// Where the app is mounted, `/<namespace>/<app>` as the path spells
     /// it: the handler is told in [`MOUNTED`].

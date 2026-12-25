@@ -22,6 +22,10 @@ pub enum Misnamed {
     /// `..`, or reads as an IPv4 address.
     #[error("not a bucket's name")]
     Bucket,
+    /// The name of a place holds something other than 1 to 63 lowercase
+    /// letters, digits and `-`.
+    #[error("not a place's name")]
+    Place,
     /// An object's key is empty or longer than [`MOST_KEY`] bytes.
     #[error("not an object's key")]
     Key,
@@ -76,6 +80,40 @@ impl FromStr for BucketName {
 }
 
 impl fmt::Display for BucketName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The name of a place that buckets are copied to: 1 to 63 lowercase letters,
+/// digits and `-`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlaceName(String);
+
+impl PlaceName {
+    /// The name's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PlaceName {
+    type Err = Misnamed;
+
+    fn from_str(name: &str) -> Result<Self, Misnamed> {
+        let spelled = name
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+        if spelled && (1..=MOST_BUCKET).contains(&name.len()) {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(Misnamed::Place)
+        }
+    }
+}
+
+impl fmt::Display for PlaceName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
