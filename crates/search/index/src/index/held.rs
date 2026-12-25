@@ -8,12 +8,14 @@ use std::sync::Arc;
 use blake3::Hash;
 use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, View, merge};
 
+use super::docids::Docids;
 use super::error::IndexError;
 use super::folder::{FileId, Folder, Listed};
 use super::key;
 use super::part::{Kept, Part, Passage};
 use super::stored::{Section, Stored};
 use super::tiers::Fill;
+use crate::filter::Filter;
 
 /// A part, its passages deleted since it was written, and the file it is
 /// in, when it is in one.
@@ -68,8 +70,18 @@ impl Held {
     }
 
     /// The part's words, less the deleted passages.
-    pub(super) fn words(&self) -> View<'_, Section> {
-        self.part.words(&self.deleted)
+    fn words(&self) -> View<'_, Section> {
+        self.part.words(&*self.deleted)
+    }
+
+    /// The live passages whose documents `filter` holds of.
+    pub(super) fn matching(&self, filter: &Filter) -> Result<Docids, IndexError> {
+        Ok(self.part.matching(filter)?.without(&self.deleted()))
+    }
+
+    /// The words of its live passages, or of those `among` them.
+    pub(super) fn words_among<'a>(&'a self, among: Option<&'a Docids>) -> View<'a, Section> {
+        among.map_or_else(|| self.words(), |among| self.part.words(among))
     }
 
     /// How many of its passages are live and how many deleted.
@@ -132,11 +144,15 @@ impl Held {
             .collect()
     }
 
-    /// The docid and embedding of each of its live passages that has one.
-    pub(super) fn vectors(&self) -> impl Iterator<Item = (u32, &[u8])> {
-        self.part
-            .vectors()
-            .filter(|&(docid, _)| self.is_live(docid))
+    /// The docid and embedding of each of its live passages that has one, or
+    /// of each of those `among` them.
+    pub(super) fn vectors_among<'a>(
+        &'a self,
+        among: Option<&'a Docids>,
+    ) -> impl Iterator<Item = (u32, &'a [u8])> {
+        self.part.vectors().filter(move |&(docid, _)| {
+            among.map_or_else(|| self.is_live(docid), |among| among.contains(docid))
+        })
     }
 
     /// The keys of the documents of its first `most` live passages that are
@@ -264,13 +280,14 @@ mod tests {
     use blake3::Hash;
 
     use super::Held;
+    use crate::facts::Facts;
     use crate::index::part::{Cut, Part};
 
     #[test]
     fn deleted_passages_are_told_as_runs() {
         let mut documents = Cut::default();
         for n in 0..8 {
-            let value = Hash::from_bytes([n; 32]);
+            let value = (Hash::from_bytes([n; 32]), Facts::default());
             documents.add(&[n], value, vec!["ship".to_owned()]).unwrap();
         }
         let held = Held::new(Part::of(documents).unwrap().unwrap());

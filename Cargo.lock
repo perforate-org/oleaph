@@ -2941,6 +2941,7 @@ dependencies = [
  "concorde-rank",
  "concorde-segment",
  "crc32c",
+ "leaph-gql",
  "oleaph-codec",
  "oleaph-infer",
  "oleaph-storage",

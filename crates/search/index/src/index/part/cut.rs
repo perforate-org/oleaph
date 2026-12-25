@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use blake3::Hash;
 
 use super::image::Record;
+use crate::facts::Facts;
 use crate::index::dense::{Dense, Encoder};
 use crate::index::error::IndexError;
 use crate::index::key;
@@ -19,18 +20,18 @@ pub(in crate::index) struct Cut {
 }
 
 impl Cut {
-    /// Adds the document at `key`, whose value hashes to `value` and whose
-    /// text is `passages`, none of them embedded.
+    /// Adds the document at `key`, whose value hashes to `value` and states
+    /// `facts`, and whose text is `passages`, none of them embedded.
     pub(in crate::index) fn add(
         &mut self,
         key: &[u8],
-        value: Hash,
+        (value, facts): (Hash, Facts),
         passages: Vec<String>,
     ) -> Result<(), IndexError> {
         let count = u16::try_from(passages.len()).map_err(|_| IndexError::TooManyPassages)?;
         let passages = (0..count).zip(passages);
         self.passages.extend(passages.map(|(number, text)| {
-            let record = Record::new(text, (count, value));
+            let record = Record::new(text, (count, value), facts.clone());
             (key::passage(key, number), record, None)
         }));
         Ok(())
@@ -103,14 +104,15 @@ mod tests {
     use blake3::Hash;
     use oleaph_infer::LateVectors;
 
-    use super::{Cut, Dense};
+    use super::{Cut, Dense, Facts};
 
     #[test]
     fn a_text_is_embedded_once_and_keeps_its_embedding() {
         let mut cut = Cut::default();
-        let value = Hash::from_bytes([1; 32]);
+        let value = (Hash::from_bytes([1; 32]), Facts::default());
         let texts = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
-        cut.add(b"a", value, texts(&["ship", "nerve"])).unwrap();
+        cut.add(b"a", value.clone(), texts(&["ship", "nerve"]))
+            .unwrap();
         cut.add(b"b", value, texts(&["ship"])).unwrap();
         assert_eq!(cut.unembedded(), ["nerve", "ship"], "each once");
         let made = |text: &str, row: u8| [(text.to_owned(), Dense::new(vec![row], None))].into();

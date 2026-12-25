@@ -16,13 +16,21 @@
 //! [`Index::embed`] adds later, as the model is slow. [`Index::search`] ranks
 //! by both, fuses the scores and reranks by late interaction.
 //!
+//! The numbers, booleans and short strings in the fields of a JSON object
+//! are its facts, kept by value beside the words, and a search may keep to
+//! the documents a [`Filter`] on them holds of ([`Index::search_where`]).
+//!
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder
 
 mod analyze;
+mod facts;
+mod filter;
 mod index;
 mod passage;
 mod text;
 
+pub use facts::MAX_FACT_BYTES;
+pub use filter::{Filter, Unordered};
 pub use index::{Applied, Embedded, Encoder, Hit, Index, IndexError};
 pub use passage::MAX_PASSAGE_CHARS;

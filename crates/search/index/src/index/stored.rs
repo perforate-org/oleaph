@@ -82,6 +82,11 @@ impl Section {
         })
     }
 
+    /// How many bytes it has.
+    pub(super) fn len(&self) -> u64 {
+        u64::try_from(self.len).unwrap_or(u64::MAX)
+    }
+
     /// The bytes of the section in `range`, all of them.
     pub(super) fn slice(&self, range: Range<u64>) -> io::Result<Cow<'_, [u8]>> {
         if usize::try_from(range.end).map_or(true, |end| end > self.len) {

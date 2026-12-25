@@ -11,6 +11,7 @@ use oleaph_storage::Version;
 use sextant_index::F32Row;
 
 use super::dense::Encoder;
+use super::docids::Docids;
 use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Held, Merged};
@@ -20,10 +21,15 @@ use super::stored::Section;
 use super::tiers::{Fill, pick};
 use super::{Hit, IndexError};
 use crate::analyze::terms;
+use crate::filter::Filter;
 
 /// The passages a search looks at in each ranking before fusing them, at
 /// least.
 const CANDIDATES: usize = 50;
+
+/// The passages of each part a search looks among: `None` for all that are
+/// live.
+type Among = Vec<Option<Docids>>;
 
 /// The parts of the index at a version. A document is live in one part at
 /// most.
@@ -186,15 +192,20 @@ impl Snapshot {
     pub(super) fn search(
         &self,
         encoder: &Encoder,
-        query: &str,
+        (query, filter): (&str, Option<&Filter>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
+        let among = self
+            .parts
+            .iter()
+            .map(|held| filter.map(|filter| held.matching(filter)).transpose())
+            .collect::<Result<Among, _>>()?;
         let wanted = CANDIDATES.max(k);
-        let lexical = self.lexical(query, wanted)?;
+        let lexical = self.lexical(query, &among, wanted)?;
         let probe = encoder.query(query)?;
         let nearest = probe
             .as_ref()
-            .map(|probe| self.nearest(probe.embedding(), wanted))
+            .map(|probe| self.nearest(probe.embedding(), &among, wanted))
             .transpose()?;
         let fused = fuse::hybrid(&lexical, nearest.as_deref(), wanted);
         let mut ranked = match &probe {
@@ -229,12 +240,20 @@ impl Snapshot {
         Ok(hits)
     }
 
-    /// The `wanted` live passages BM25 ranks highest for the words of
-    /// `query`, best first.
-    fn lexical(&self, query: &str, wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
+    /// The `wanted` passages `among` those of each part that BM25 ranks
+    /// highest for the words of `query`, best first.
+    fn lexical(
+        &self,
+        query: &str,
+        among: &Among,
+        wanted: usize,
+    ) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
         let terms = terms(query);
         let terms: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
-        let views: Vec<View<'_, Section>> = self.parts.iter().map(Held::words).collect();
+        let views: Vec<View<'_, Section>> = self
+            .each(among)
+            .map(|(held, among)| held.words_among(among))
+            .collect();
         let found = search(&views, TEXT, &terms, Bm25Params::default(), wanted)?;
         Ok(found
             .into_iter()
@@ -249,15 +268,19 @@ impl Snapshot {
             .collect())
     }
 
-    /// The `wanted` live passages whose embeddings lie nearest `query` by
-    /// dot product, nearest first.
-    fn nearest(&self, query: &[f32], wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
+    /// The `wanted` passages `among` those of each part whose embeddings lie
+    /// nearest `query` by dot product, nearest first.
+    fn nearest(
+        &self,
+        query: &[f32],
+        among: &Among,
+        wanted: usize,
+    ) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
         let all = self
-            .parts
-            .iter()
+            .each(among)
             .enumerate()
-            .flat_map(|(place, held)| {
-                held.vectors()
+            .flat_map(|(place, (held, among))| {
+                held.vectors_among(among)
                     .map(move |(docid, vector)| (F32Row::new(vector).dot(query), place, docid))
             })
             .collect();
@@ -277,6 +300,17 @@ impl Snapshot {
             }
         }
         Ok(spots)
+    }
+
+    /// Each part, with the passages of it to look among.
+    fn each<'a>(
+        &'a self,
+        among: &'a Among,
+    ) -> impl Iterator<Item = (&'a Held, Option<&'a Docids>)> {
+        self.parts
+            .iter()
+            .zip(among)
+            .map(|(held, among)| (held, among.as_ref()))
     }
 
     fn record(&self, spot: &Spot) -> Result<Option<Record>, IndexError> {
@@ -311,6 +345,7 @@ mod tests {
     use oleaph_storage::Version;
 
     use super::{Near, Snapshot, first};
+    use crate::facts::Facts;
     use crate::index::dense::Encoder;
     use crate::index::part::{Cut, Part};
 
@@ -321,8 +356,8 @@ mod tests {
         let mut cut = Cut::default();
         for (key, passages) in documents {
             let passages = passages.iter().map(|&text| text.to_owned()).collect();
-            cut.add(key.as_bytes(), blake3::hash(b"value"), passages)
-                .unwrap();
+            let value = (blake3::hash(b"value"), Facts::default());
+            cut.add(key.as_bytes(), value, passages).unwrap();
         }
         let part = Part::of(cut).unwrap();
         snapshot.after(Version::new(at), &changed, part).unwrap()
@@ -330,7 +365,7 @@ mod tests {
 
     fn found(snapshot: &Snapshot, query: &str) -> Vec<String> {
         let mut found: Vec<String> = snapshot
-            .search(&Encoder::Lexical, query, 100)
+            .search(&Encoder::Lexical, (query, None), 100)
             .unwrap()
             .iter()
             .map(|hit| {
