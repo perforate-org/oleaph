@@ -4,7 +4,7 @@ use std::process::Command;
 
 use oleaph_infer::{Digest, LoadError, ModelFile};
 
-use super::{Judge, Launch, Readiness};
+use super::{Judge, Launch, Readiness, free_port};
 use crate::{Misjudged, Passage};
 
 /// A server that takes llama-server's options, notes them in `options`,
@@ -60,6 +60,12 @@ fn starts(program: &Path) -> Vec<String> {
     fs::read_to_string(options)
         .map(|text| text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+#[test]
+fn a_free_port_is_found() {
+    // The first 1024 are the system's to give.
+    assert!(free_port().is_some_and(|port| port >= 1024));
 }
 
 #[tokio::test]
