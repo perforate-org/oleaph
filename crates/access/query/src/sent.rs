@@ -2,7 +2,7 @@
 //! them.
 //!
 //! ```text
-//! sent   = errand count u32 (bytes(text) count u32 (bytes(name) bytes(value))*)*
+//! sent   = errand count u32 (text count u32 (bytes(name) bytes(value))*)*
 //! report = 1 count u32 answer* | 2 outrun | 3 declined | 4 unknown
 //! ```
 
@@ -11,13 +11,13 @@ use std::io;
 
 use oleaph_client::Errand;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_gql::{Answer, Parsed, Value};
+use oleaph_gql::{Answer, Parsed, Text, Value};
 
 /// A query and its parameters.
 pub(crate) type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
 
-/// A query's text and its parameters.
-type Text = (String, BTreeMap<String, Value>);
+/// A query as it is written and its parameters.
+type Written = (Text, BTreeMap<String, Value>);
 
 const DONE: u8 = 1;
 const OUTRUN: u8 = 2;
@@ -30,7 +30,7 @@ pub(crate) fn encode(errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>
     errand.encode(&mut out);
     put_count(&mut out, asked.len())?;
     for (parsed, parameters) in asked {
-        put_bytes(&mut out, parsed.text().as_bytes())?;
+        parsed.text().encode(&mut out)?;
         put_count(&mut out, parameters.len())?;
         for (name, value) in *parameters {
             put_bytes(&mut out, name.as_bytes())?;
@@ -42,11 +42,11 @@ pub(crate) fn encode(errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>
 }
 
 /// Reads what [`encode`] wrote, all of `bytes`.
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Vec<Text>), DecodeError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Vec<Written>), DecodeError> {
     let mut reader = Reader::new(bytes);
     let errand = Errand::decode(&mut reader)?;
     let texts = (0..reader.read::<u32>()?).map(|_| {
-        let text = read_text(&mut reader)?;
+        let text = Text::decode(&mut reader)?;
         let parameters = (0..reader.read::<u32>()?).map(|_| {
             let name = read_text(&mut reader)?;
             let value = Value::from_binary_bytes(reader.bytes()?);

@@ -60,7 +60,7 @@ fn a_change_that_missed_a_node_is_not_made_once_there_is_one() {
         let id = BTreeMap::from([("id".to_owned(), Value::Uint64(missing.to_bits()))]);
         let text = "OPTIONAL MATCH (a) WHERE ELEMENT_ID(a) = $id \
                     FILTER a IS NULL INSERT (:Seen)";
-        let edit = Edit::new(&Parsed::of(text).unwrap(), &catalog, &id).unwrap();
+        let edit = Edit::new(&Parsed::gql(text).unwrap(), &catalog, &id).unwrap();
         let basis = Basis::now(&cluster, HERE);
         let changes = edit.run(Draft::of(&basis, &catalog)).await.unwrap();
         let changes = changes.changes().unwrap();

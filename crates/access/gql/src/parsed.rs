@@ -1,7 +1,9 @@
-//! The text of a query, and its plan before its names mean anything.
+//! A query as its text says it, before its names mean anything.
 
 pub(crate) mod indexing;
 mod kept;
+mod tables;
+pub(crate) mod text;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -12,9 +14,11 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
+use leaph_sql::{Effect, SqlError};
 
 use self::indexing::IndexChange;
 use self::kept::Kept;
+use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
@@ -25,6 +29,9 @@ pub enum Unfit {
     /// It is no GQL.
     #[error(transparent)]
     Invalid(#[from] GqlError),
+    /// It is no SQL, or SQL that means nothing over the tables there are.
+    #[error(transparent)]
+    Sql(#[from] SqlError),
     /// There is no plan for it.
     #[error(transparent)]
     Unplanned(#[from] PlannerError),
@@ -40,45 +47,73 @@ pub enum Unfit {
 /// The queries that were asked last. A panic leaves it whole.
 static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
 
-/// A query that has a plan, whose names may mean anything yet.
+/// A query that parsed, whose names may mean anything yet.
 #[derive(Debug, Clone)]
-pub struct Parsed(Arc<Planned>);
+pub struct Parsed(Arc<Read>);
 
 /// A text and what it comes to.
 #[derive(Debug)]
-struct Planned {
-    text: String,
-    plan: PhysicalPlan,
-    ending: Ending,
+struct Read {
+    text: Text,
+    body: Body,
+}
+
+/// What a query is, by its language.
+#[derive(Debug)]
+enum Body {
+    /// GQL, which is planned without knowing the names, and how it ends.
+    Planned(Box<PhysicalPlan>, Ending),
+    /// SQL. Whether a table's rows are vertices or edges is for a catalog
+    /// to say, and only then is there a plan.
+    Sql(Box<leaph_sql::Parsed>),
 }
 
 impl Parsed {
-    /// The query that `text` is. One asked before is likely at hand.
+    /// The query that `text` is.
     ///
     /// # Errors
     ///
     /// [`Unfit`].
-    pub fn of(text: &str) -> Result<Self, Unfit> {
+    pub fn of(text: Text) -> Result<Self, Unfit> {
         let old = {
             let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
-            if let Some(young) = kept.young(text) {
+            if let Some(young) = kept.young(&text) {
                 return Ok(young);
             }
-            kept.old(text)
+            kept.old(&text)
         };
-        let parsed = old.map_or_else(
-            || Planned::of(text).map(|planned| Self(Arc::new(planned))),
-            Ok,
-        )?;
+        let parsed = match old {
+            Some(parsed) => parsed,
+            None => Self(Arc::new(Read::of(text)?)),
+        };
         KEPT.write()
             .unwrap_or_else(PoisonError::into_inner)
-            .keep(text, parsed.clone());
+            .keep(parsed.text(), parsed.clone());
         Ok(parsed)
+    }
+
+    /// The query that `text`, which is GQL, is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub fn gql(text: &str) -> Result<Self, Unfit> {
+        Self::of(Text::gql(text))
+    }
+
+    /// The query that `text`, which is SQL, is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`]. What it says of a table or a column that is not there
+    /// comes later, by a catalog.
+    pub fn sql(text: &str) -> Result<Self, Unfit> {
+        Self::of(Text::sql(text))
     }
 
     /// The text.
     #[must_use]
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> &Text {
         &self.0.text
     }
 
@@ -86,12 +121,19 @@ impl Parsed {
     /// and no [`Query`](crate::Query).
     #[must_use]
     pub fn is_edit(&self) -> bool {
-        self.0.plan.has_dml()
+        match &self.0.body {
+            Body::Planned(plan, _) => plan.has_dml(),
+            Body::Sql(sql) => sql.effect() == Effect::Writes,
+        }
     }
 
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
-        self.0.ending
+        match &self.0.body {
+            Body::Planned(_, ending) => *ending,
+            Body::Sql(_) if self.is_edit() => Ending::Silent,
+            Body::Sql(_) => Ending::Result,
+        }
     }
 
     /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
@@ -101,14 +143,44 @@ impl Parsed {
         purpose: Purpose,
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
-    ) -> Result<Lowered, Refused> {
-        lower::lower(&self.0.plan, purpose, catalog, parameters)
+    ) -> Result<Lowered, Unfit> {
+        Ok(match &self.0.body {
+            Body::Planned(plan, _) => lower::lower(plan, purpose, catalog, parameters)?,
+            Body::Sql(sql) => {
+                let (plan, names) = tables::plan(sql, catalog)?;
+                let mut lowered = lower::lower(&plan, purpose, catalog, parameters)?;
+                for ((called, _), name) in lowered.plan.columns.iter_mut().zip(names) {
+                    *called = name;
+                }
+                lowered
+            }
+        })
     }
 }
 
-impl Planned {
+impl Read {
     /// What `text` comes to.
-    fn of(text: &str) -> Result<Self, Unfit> {
+    fn of(text: Text) -> Result<Self, Unfit> {
+        let body = match text.language() {
+            Language::Gql => Body::gql(text.as_str())?,
+            Language::Sql => Body::sql(text.as_str())?,
+        };
+        Ok(Self { text, body })
+    }
+}
+
+impl Body {
+    /// `text`, which is SQL.
+    fn sql(text: &str) -> Result<Self, Unfit> {
+        let parsed = leaph_sql::Parsed::of(text)?;
+        if parsed.effect() == Effect::Defines {
+            return Err(Refused::Unsupported("a change of the schema".to_owned()).into());
+        }
+        Ok(Self::Sql(Box::new(parsed)))
+    }
+
+    /// `text`, which is GQL.
+    fn gql(text: &str) -> Result<Self, Unfit> {
         let program = parser::parse(text).map_err(|error| match indexing::changes(text) {
             Some(Ok(changes)) => Unfit::Indexing(changes),
             Some(Err(unfit)) => unfit,
@@ -146,11 +218,7 @@ impl Planned {
         if is_read_only && plan.has_dml() {
             return Err(refuse("a change in a READ ONLY transaction").into());
         }
-        Ok(Self {
-            text: text.to_owned(),
-            plan,
-            ending: ending(&block),
-        })
+        Ok(Self::Planned(Box::new(plan), ending(&block)))
     }
 }
 

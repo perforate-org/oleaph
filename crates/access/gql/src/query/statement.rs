@@ -1,4 +1,5 @@
-//! What a program asks of a graph without a word of GQL, as the GQL it is.
+//! What a program asks of a graph, also without a word of GQL: that is then
+//! the GQL it is.
 //!
 //! So a program's graph and a query's are one, whichever changes it: what a
 //! label is, what a property keeps, which entries an index has.
@@ -13,16 +14,17 @@ use oleaph_graph::GlobalVertexId;
 
 pub use self::frame::Misread;
 use crate::catalog::name::Name;
+use crate::parsed::text::Text;
 use crate::query::answer::Answer;
 
-/// A GQL query and its parameters.
+/// A query and its parameters.
 ///
 /// The functions that make one say what it answers. Nodes go by their
 /// `ELEMENT_ID`s. A name that the namespace does not have finds nothing, and
 /// is given a number when it is written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Statement {
-    text: String,
+    text: Text,
     parameters: BTreeMap<String, Value>,
     none: Nothing,
 }
@@ -143,7 +145,7 @@ impl Parameters {
 
     /// `text` with these.
     fn of(self, text: String) -> Statement {
-        Statement::new(text, self.0)
+        Statement::new(Text::gql(text), self.0)
     }
 
     /// The statement that has `clause` do each of `items` to the node `n`,
@@ -174,10 +176,10 @@ const fn id(vertex: GlobalVertexId) -> Value {
 }
 
 impl Statement {
-    /// The GQL query `text`, whose parameters `$name` are the values of
+    /// The query `text`, whose parameters `$name` are the values of
     /// `parameters`.
     #[must_use]
-    pub const fn new(text: String, parameters: BTreeMap<String, Value>) -> Self {
+    pub const fn new(text: Text, parameters: BTreeMap<String, Value>) -> Self {
         Self {
             text,
             parameters,
@@ -193,13 +195,13 @@ impl Statement {
     /// not there: the one to change, or either end of the edge to add.
     pub async fn answered<'s, F, E>(
         &'s self,
-        ask: impl FnOnce(&'s str, &'s BTreeMap<String, Value>) -> F + Send,
+        ask: impl FnOnce(Text, &'s BTreeMap<String, Value>) -> F + Send,
     ) -> Result<Answer, E>
     where
         F: Future<Output = Result<Answer, E>> + Send,
         E: From<Missing>,
     {
-        let answer = ask(&self.text, &self.parameters).await?;
+        let answer = ask(self.text.clone(), &self.parameters).await?;
         let is_none = matches!(answer.rows(), [row] if *row == [Value::Int64(0)]);
         if self.none == Nothing::Gone && is_none {
             Err(Missing.into())
@@ -219,8 +221,8 @@ impl Statement {
 
     /// Its text and its parameters, as one query of a transaction of several.
     #[must_use]
-    pub fn query(&self) -> (&str, &BTreeMap<String, Value>) {
-        (&self.text, &self.parameters)
+    pub fn query(&self) -> (Text, &BTreeMap<String, Value>) {
+        (self.text.clone(), &self.parameters)
     }
 
     /// Adds a node with `labels` and `properties` on the shard of the most of

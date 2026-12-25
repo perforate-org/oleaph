@@ -211,15 +211,16 @@ impl Apps for Echo {
     }
 
     /// The query and its parameters, or why there is no answer.
-    async fn gql(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
-        match query.query() {
+    async fn query(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
+        match query.text().as_str() {
             "down" => Err(Broken::Unread(Error::Unanswered).into()),
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
             "fault" => Err(Broken::Fault(Fault::NotAList).into()),
             "large" => Err(Broken::TooMany.into()),
             "refused" => Err(Unfit::from(Refused::Unsupported("a change".to_owned())).into()),
             text => {
-                let (names, mut values): (Vec<_>, Vec<_>) = query.parameters().into_iter().unzip();
+                let (names, mut values): (Vec<_>, Vec<_>) =
+                    query.parameters().clone().into_iter().unzip();
                 values.push(Value::Text(text.to_owned()));
                 let columns = names.into_iter().chain(["query".to_owned()]).collect();
                 Ok(Answer::new(columns, vec![values]))
@@ -346,7 +347,7 @@ async fn a_post_to_ask_answers_the_question() {
 }
 
 #[tokio::test]
-async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
+async fn a_post_answers_the_query_of_an_open_namespace() {
     let apps = Arc::new(Echo::default());
     let body = r#"{"query": "RETURN $a", "parameters": {"a": 1}}"#;
     let response = exchange(&apps, &request("POST", "/open/_gql", body)).await;
@@ -355,7 +356,13 @@ async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
         response.ends_with(r#"{"columns":["a","query"],"rows":[[1,"RETURN $a"]]}"#),
         "{response}"
     );
-    let closed = exchange(&apps, &request("POST", "/games/_gql", body)).await;
+    let sql = r#"{"query": "SELECT $1", "parameters": [1]}"#;
+    let same = exchange(&apps, &request("POST", "/open/_sql", sql)).await;
+    assert!(
+        same.ends_with(r#"{"columns":["1","query"],"rows":[[1,"SELECT $1"]]}"#),
+        "{same}"
+    );
+    let closed = exchange(&apps, &request("POST", "/games/_sql", sql)).await;
     assert!(closed.starts_with("HTTP/1.1 403 "), "{closed}");
     assert!(
         closed.ends_with("games is not open to queries here"),
@@ -370,6 +377,9 @@ async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
         ("POST", "/open/_gql?most=3", "RETURN 1", "400"),
         ("POST", "/other/_gql", "RETURN 1", "404"),
         ("GET", "/open/_gql", "RETURN 1", "405"),
+        ("POST", "/open/_sql", "refused", "400"),
+        ("POST", "/open/_sql?most=3", "SELECT 1", "400"),
+        ("GET", "/open/_sql", "SELECT 1", "405"),
     ] {
         let asking = format!(r#"{{"query": "{query}"}}"#);
         let failed = exchange(&apps, &request(method, target, &asking)).await;

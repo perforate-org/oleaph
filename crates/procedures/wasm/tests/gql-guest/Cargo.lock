@@ -380,6 +380,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "leaph-sql"
+version = "0.0.1"
+source = "git+https://github.com/perforate-org/leaph?rev=cdf46ebd23a8585ebf985159549dfa416f7a09f6#cdf46ebd23a8585ebf985159549dfa416f7a09f6"
+dependencies = [
+ "leaph-gql",
+ "leaph-gql-planner",
+ "thiserror",
+]
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -468,6 +478,7 @@ dependencies = [
  "leaph-gql",
  "leaph-gql-eval",
  "leaph-gql-planner",
+ "leaph-sql",
  "oleaph-codec",
  "oleaph-data",
  "oleaph-graph",

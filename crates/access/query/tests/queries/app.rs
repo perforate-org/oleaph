@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use oleaph_client::{Direct, Error};
-use oleaph_query::{Queries, Value, frame};
+use oleaph_query::{Queries, Text, Value, frame};
 use oleaph_shard::ShardId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::{
@@ -137,7 +137,10 @@ fn an_app_answers_as_the_namespace_does() {
              ORDER BY since DESC, at LIMIT 1",
             "MATCH (a:Person)-[f:FOLLOWS {since: $name}]->(b) RETURN b.name AS name ORDER BY name",
         ] {
-            let wanted = queries.read(HERE, text, &parameters).await.unwrap();
+            let wanted = queries
+                .read(HERE, Text::gql(text), &parameters)
+                .await
+                .unwrap();
             let wanted = Interpreted::Replied(frame::answer(&wanted).unwrap());
             for engine in ENGINES {
                 let asked = asked(text, &parameters);

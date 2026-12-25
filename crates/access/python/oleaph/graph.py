@@ -213,3 +213,7 @@ class Snapshot(GraphReads):
         One that changes the graph fails as ``InvalidArgumentError``.
         """
         return await self._result(_ask.gql(query, parameters))
+
+    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
+        """What the graph as it was answers ``query``, as ``Namespace.sql`` does."""
+        return await self._result(_ask.sql(query, parameters))

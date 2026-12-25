@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use futures_util::future::{join, join_all};
 use oleaph_client::Direct;
-use oleaph_query::{Broken, Catalogs, Error, Fault, Known, Queries, Unanswered, Unindexed, Value};
+use oleaph_query::{
+    Broken, Catalogs, Error, Fault, Known, Queries, Text, Unanswered, Unindexed, Value,
+};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{End, Span};
@@ -550,9 +552,9 @@ fn a_change_with_nothing_to_do_says_so_or_holds() {
         ] {
             change(&cluster, text).await;
         }
-        let read = queries.read(HERE, DROP, &none).await;
+        let read = queries.read(HERE, Text::gql(DROP), &none).await;
         assert!(matches!(read, Err(Unanswered::Unfit(_))), "{read:?}");
-        let all = queries.all(HERE, &[(DROP, &none)]).await;
+        let all = queries.all(HERE, &[(Text::gql(DROP), &none)]).await;
         assert!(matches!(all, Err(Unanswered::Unfit(_))), "{all:?}");
         let catalog = Catalogs::new(&cluster).read(HERE).await.unwrap();
         assert_eq!(catalog.indexes().iter().count(), 1);

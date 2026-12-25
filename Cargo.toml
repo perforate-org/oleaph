@@ -94,6 +94,8 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed
 leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "cdf46ebd23a8585ebf985159549dfa416f7a09f6", default-features = false, features = ["cypher"] }
 leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "cdf46ebd23a8585ebf985159549dfa416f7a09f6", default-features = false, features = ["cypher"] }
 leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "cdf46ebd23a8585ebf985159549dfa416f7a09f6", default-features = false, features = ["cypher"] }
+# SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "cdf46ebd23a8585ebf985159549dfa416f7a09f6", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "d0975405f18c6ef49a0fccad200a14b5d6d96f28", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }

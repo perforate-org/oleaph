@@ -7,6 +7,7 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::catalog::Catalog;
+use crate::parsed::text::Text;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::row::{put_count, put_value, read_value};
@@ -16,7 +17,7 @@ use crate::row::{put_count, put_value, read_value};
 /// a plan is never sent.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Asked {
-    text: String,
+    text: Text,
     parameters: BTreeMap<String, Value>,
     names: Catalog,
 }
@@ -24,13 +25,13 @@ pub(crate) struct Asked {
 impl Asked {
     /// The query `text`, that `lowered` came of by `catalog`.
     pub(crate) fn new(
-        text: &str,
+        text: &Text,
         parameters: &BTreeMap<String, Value>,
         catalog: &Catalog,
         lowered: &Lowered,
     ) -> Self {
         Self {
-            text: text.to_owned(),
+            text: text.clone(),
             parameters: parameters.clone(),
             names: catalog.only(&lowered.known),
         }
@@ -38,12 +39,12 @@ impl Asked {
 
     /// Its plan.
     pub(crate) fn lowered(&self) -> Result<Lowered, Unfit> {
-        Ok(Parsed::of(&self.text)?.lowered(Purpose::Read, &self.names, &self.parameters)?)
+        Parsed::of(self.text.clone())?.lowered(Purpose::Read, &self.names, &self.parameters)
     }
 
     /// Appends it: `text | count u32 (name value)* | names`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        put_bytes(out, self.text.as_bytes())?;
+        self.text.encode(out)?;
         put_count(out, self.parameters.len())?;
         for (name, value) in &self.parameters {
             put_bytes(out, name.as_bytes())?;
@@ -54,7 +55,7 @@ impl Asked {
 
     /// Reads what [`Self::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let text = read_text(reader)?;
+        let text = Text::decode(reader)?;
         let parameters = (0..reader.read::<u32>()?)
             .map(|_| Ok((read_text(reader)?, read_value(reader)?)))
             .collect::<Result<_, DecodeError>>()?;

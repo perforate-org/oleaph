@@ -635,7 +635,7 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
 
 #[test]
 fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
-    let asked = |flags: &[&str], query: &str, wanted: &str| {
+    let asked = |flags: &[&str], (path, query): (&str, &str), wanted: &str| {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
         args.extend(["--http", "127.0.0.1:0", "--found"]);
@@ -649,7 +649,7 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
         let mut answer = String::new();
         assert!(
             console.rounds_until("keep", |_| {
-                answer = http(&addr, "POST", "/default/_gql", query);
+                answer = http(&addr, "POST", path, query);
                 answer.starts_with(wanted)
             }),
             "{answer}"
@@ -658,15 +658,22 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
         answer
     };
     let open = ["--http-gql", "default"];
+    let gql = "/default/_gql";
     let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
-    let answer = asked(&open, query, "HTTP/1.1 200 ");
+    let answer = asked(&open, (gql, query), "HTTP/1.1 200 ");
     assert!(
         answer.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
         "{answer}"
     );
-    let _closed = asked(&[], query, "HTTP/1.1 403 ");
+    let sql = r#"{"query": "SELECT count(*) + $1 AS n FROM person", "parameters": [1]}"#;
+    let same = asked(&open, ("/default/_sql", sql), "HTTP/1.1 200 ");
+    assert!(
+        same.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
+        "{same}"
+    );
+    let _closed = asked(&[], (gql, query), "HTTP/1.1 403 ");
     let change = r#"{"query": "INSERT (:Person)"}"#;
-    let _refused = asked(&open, change, "HTTP/1.1 400 ");
+    let _refused = asked(&open, (gql, change), "HTTP/1.1 400 ");
 }
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the

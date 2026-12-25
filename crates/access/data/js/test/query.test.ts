@@ -54,6 +54,7 @@ test("a value is read as it was laid out", () => {
 test("a query lies as its text, then a record of its parameters", () => {
   const { frame } = asks.gql("", {});
   assert.deepEqual([...frame], [0, 0, 0, 0, 0, 30, 0, 0, 0, 0]);
+  assert.deepEqual([...asks.sql("", []).frame], [14, 0, 0, 0, 0, 28, 0, 0, 0, 0]);
 });
 
 test("edges are taken one of three ways", () => {
