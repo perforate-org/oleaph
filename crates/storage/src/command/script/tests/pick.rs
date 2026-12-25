@@ -110,6 +110,17 @@ fn a_pick_of_more_than_there_are_takes_them_all() {
 }
 
 #[test]
+fn a_pick_draws_no_more_places_than_there_are_members_whatever_the_head_counts() {
+    let mut held = holding(&["a", "b"]);
+    let huge = i64::MAX.to_string().into_bytes();
+    let _counted = held.insert(fields().head().to_vec(), (huge, Lifetime::Lasting));
+    for many in [2, u64::MAX] {
+        let (_, answers) = run_at(&script([pick(1, many)]), &held, 0).unwrap();
+        assert_eq!(names(&answers[0]), [b"a", b"b"], "{many}");
+    }
+}
+
+#[test]
 fn a_pick_of_nothing_takes_nothing() {
     let (batch, answers) = run_at(&script([pick(1, 3)]), &Living::new(), 0).unwrap();
     assert_eq!(answers, vec![Answer::Values(Vec::new())]);

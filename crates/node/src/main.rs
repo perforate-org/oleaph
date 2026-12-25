@@ -68,6 +68,10 @@ async fn main() -> ExitCode {
             .await
             .map(Some)
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Namespace(lodger)) => oleaph_node::client::lodge(&lodger)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
         Ok(Invocation::Mcp(joining)) => oleaph_node::client::mcp(&joining)
             .await
             .map(|()| None)

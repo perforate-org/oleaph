@@ -46,10 +46,16 @@ impl Errand {
     ///
     /// When `kv` cannot be read, or holds something else in its place.
     pub fn ran(kv: &FieldedState) -> Result<u64, Undone<Disallowed>> {
-        let Some(count) = kv.get(ERRANDS_RAN).faulty()? else {
-            return Ok(0);
-        };
-        counted(&count).ok_or_else(|| Disallowed::new("the count of errands is garbled").into())
+        let count = kv.get(ERRANDS_RAN).faulty()?;
+        Self::ran_by(count.as_deref())
+            .ok_or_else(|| Disallowed::new("the count of errands is garbled").into())
+    }
+
+    /// How many errands a shard ran that holds `count` under
+    /// [`Errand::COUNT`]; `None` when that is no count.
+    #[must_use]
+    pub fn ran_by(count: Option<&[u8]>) -> Option<u64> {
+        count.map_or(Some(0), counted)
     }
 
     /// How many errands `proofs` show that `shard` ran at least; `None`

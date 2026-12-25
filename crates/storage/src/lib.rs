@@ -81,6 +81,7 @@ pub use command::outcall::{
 };
 pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
+pub use command::script::prefix::Prefix;
 pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, MOST_LISTED, Mark, Member,

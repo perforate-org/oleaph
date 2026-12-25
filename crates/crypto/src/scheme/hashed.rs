@@ -12,7 +12,7 @@
 use slh_dsa::signature::{Keypair as _, Verifier as _};
 use slh_dsa::{Sha2_128f, Sha2_128s};
 
-use crate::attempt::Attempt;
+use crate::scheme::attempt::Attempt;
 
 /// An SLH-DSA parameter set this crate signs with.
 pub(crate) trait Hashed: slh_dsa::ParameterSet {

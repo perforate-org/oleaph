@@ -28,7 +28,7 @@
 //! so a mistake in that frame would fail every check.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use libcrux_ml_dsa::{MLDSASignature, MLDSAVerificationKey};
 use ml_dsa::{MlDsa65, MlDsaParams};
@@ -40,7 +40,8 @@ use vstd::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::Algorithm;
-use crate::attempt::{Attempt, Maker};
+use crate::derived::Derived;
+use crate::scheme::attempt::{Attempt, Maker};
 
 /// The length of an ML-DSA-65 signature.
 const LATTICE_SIGNATURE_LEN: usize = Algorithm::MlDsa65.signature_len();
@@ -362,6 +363,7 @@ static CHECKED: Mutex<Checked> = Mutex::new(Checked {
 
 /// What the digests of [`Checked`] are derived in.
 const CHECKED_CONTEXT: &str = "oleaph 2026-12 checked signature";
+static CHECKED_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(CHECKED_CONTEXT));
 
 /// Good signatures, by the digest of what each signed with which key,
 /// oldest first in `order`.
@@ -376,14 +378,17 @@ impl Checked {
     fn digest(algorithm: Algorithm, key: &[u8], message: &[u8], signature: &[u8]) -> [u8; 32] {
         // BLAKE3: the key and the signature are kilobytes, and the
         // digest is taken for every signature checked, remembered or not.
-        let mut hash = blake3::Hasher::new_derive_key(CHECKED_CONTEXT);
-        let _algorithm = hash.update(&[algorithm.id()]);
-        for part in [key, message, signature] {
-            let length = u64::try_from(part.len()).unwrap_or(u64::MAX);
-            let _length = hash.update(&length.to_le_bytes());
-            let _part = hash.update(part);
-        }
-        hash.finalize().into()
+        let [of_key, of_message, of_signature] = [key, message, signature]
+            .map(|part| u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        CHECKED_KEY.hash([
+            &[algorithm.id()],
+            &of_key,
+            key,
+            &of_message,
+            message,
+            &of_signature,
+            signature,
+        ])
     }
 
     /// Keeps `digest`, and lets the oldest go once it keeps more than
@@ -662,7 +667,7 @@ mod tests {
         REMEMBERED, Recent, Swift, remembered, representative,
     };
     use crate::Algorithm;
-    use crate::attempt::{Attempt, Hedge};
+    use crate::scheme::attempt::{Attempt, Hedge};
     use zeroize::Zeroize as _;
 
     #[test]
