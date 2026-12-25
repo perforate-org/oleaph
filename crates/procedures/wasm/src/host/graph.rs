@@ -21,10 +21,10 @@ type Served<T> = Result<Result<T, Refusal>, Unread>;
 /// The most edges of a node one host call reads: as many as fit a small
 /// guest's memory, and a shard reads in well under a millisecond. Fewer in
 /// tests, which add them one by one.
-const MOST_READ: u32 = if cfg!(test) { 16 } else { 65_536 };
+pub(crate) const MOST_READ: usize = if cfg!(test) { 16 } else { 65_536 };
 
 /// The vertex a procedure names `node`.
-fn vertex(node: u64) -> Result<GlobalVertexId, Refusal> {
+pub(crate) fn vertex(node: u64) -> Result<GlobalVertexId, Refusal> {
     GlobalVertexId::from_bits(node).ok_or(Refusal::Missing)
 }
 
@@ -43,45 +43,24 @@ fn neighbors(a: u64, label: u16, direction: graph::Direction) -> Result<Neighbor
     Ok(Neighbors::new(vertex(a)?, EdgeLabel::new(label), direction))
 }
 
-/// Reads what `ask` asks for.
-fn ask<A: Ask>(session: &mut Calling<'_, '_>, ask: A) -> Served<A::Found> {
-    let found = session.read_graph(&ask.read())?;
-    Ok(found
-        .map_err(Refusal::from)
-        .and_then(|found| A::found(found).ok_or(Refusal::Declined)))
+/// What `finding` tells one who asked for an `A`.
+fn told<A: Ask>(finding: Finding) -> Result<A::Found, Refusal> {
+    A::found(finding?).ok_or(Refusal::Declined)
 }
 
-/// Reads what each of `asks` asks for.
+/// Reads what `ask` asks for, unless that is more edges than one call reads.
+fn ask<A: Ask>(session: &mut Calling<'_, '_>, ask: A) -> Served<A::Found> {
+    let found = ask_each(session, &[ask])?;
+    Ok(found.and_then(|mut found| found.pop().ok_or(Refusal::Declined)))
+}
+
+/// Reads what each of `asks` asks for, unless that is more edges between them
+/// than one call reads.
 fn ask_each<A: Ask>(session: &mut Calling<'_, '_>, asks: &[A]) -> Served<Vec<A::Found>> {
     let reads: Vec<_> = asks.iter().map(|ask| ask.read()).collect();
-    let found = session.read_graph_each(&reads)?;
-    let told = |finding: Finding| A::found(finding?).ok_or(Refusal::Declined);
-    Ok(found.into_iter().map(told).collect())
-}
-
-/// Reads all of the edges of `each`, unless there are more between them than
-/// one call reads.
-fn list_each(
-    session: &mut Calling<'_, '_>,
-    each: &[Neighbors],
-) -> Served<Vec<Vec<GlobalVertexId>>> {
-    let degrees: Vec<_> = each.iter().copied().map(Degree::new).collect();
-    let counts = ask_each(session, &degrees)?;
-    match counts.map(|counts| counts.into_iter().fold(0, u32::saturating_add)) {
-        Ok(..=MOST_READ) => ask_each(session, each),
-        Ok(_) => Ok(Err(Refusal::Crowded)),
-        Err(refusal) => Ok(Err(refusal)),
-    }
-}
-
-/// Reads the edges `of` with `ask`, unless there are more than one call
-/// reads.
-fn ask_all<A: Ask>(session: &mut Calling<'_, '_>, of: Neighbors, all: A) -> Served<A::Found> {
-    match ask(session, Degree::new(of))? {
-        Ok(..=MOST_READ) => ask(session, all),
-        Ok(_) => Ok(Err(Refusal::Crowded)),
-        Err(refusal) => Ok(Err(refusal)),
-    }
+    let found = session.read_graph_within(&reads, MOST_READ)?;
+    let found = found.ok_or(Refusal::Crowded);
+    Ok(found.and_then(|found| found.into_iter().map(told::<A>).collect()))
 }
 
 /// Makes `change`, unless `call` may not write: what `told` makes of what it
@@ -210,7 +189,7 @@ fn kept(value: PropertyValue) -> Value {
 
 /// Asks the session that serves `mailbox` for what `serve` makes of a change
 /// or a read; one a procedure misnames asks nothing.
-async fn on<T, F>(mailbox: &Mailbox, serve: F) -> Result<T, Refusal>
+pub(crate) async fn on<T, F>(mailbox: &Mailbox, serve: F) -> Result<T, Refusal>
 where
     T: Send + 'static,
     F: FnOnce(&mut Calling<'_, '_>, &Call) -> Served<T> + Send + 'static,
@@ -308,7 +287,7 @@ impl graph::Host for Host {
         direction: graph::Direction,
     ) -> Result<Vec<u64>, Refusal> {
         let of = neighbors(a, label, direction)?;
-        let found = on(self.mailbox(), move |session, _| ask_all(session, of, of)).await?;
+        let found = on(self.mailbox(), move |session, _| ask(session, of)).await?;
         Ok(found.into_iter().map(GlobalVertexId::to_bits).collect())
     }
 
@@ -320,7 +299,7 @@ impl graph::Host for Host {
     ) -> Result<Vec<Vec<u64>>, Refusal> {
         let each = nodes.into_iter().map(|a| neighbors(a, label, direction));
         let each = each.collect::<Result<Vec<_>, _>>()?;
-        let found = on(self.mailbox(), move |session, _| list_each(session, &each)).await?;
+        let found = on(self.mailbox(), move |session, _| ask_each(session, &each)).await?;
         let bits = |near: Vec<_>| near.into_iter().map(GlobalVertexId::to_bits).collect();
         Ok(found.into_iter().map(bits).collect())
     }
@@ -333,7 +312,7 @@ impl graph::Host for Host {
     ) -> Result<Vec<(u64, Option<Value>)>, Refusal> {
         let of = neighbors(a, label, direction)?;
         let found = on(self.mailbox(), move |session, _| {
-            ask_all(session, of, EdgesDirected::new(of))
+            ask(session, EdgesDirected::new(of))
         })
         .await?;
         let edge =

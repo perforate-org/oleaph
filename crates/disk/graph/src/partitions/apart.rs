@@ -32,7 +32,7 @@ use crate::partitions::gathered::Gathered;
 use crate::partitions::past::{Done, undone};
 use crate::partitions::removal::{MOST_EDGES, Side};
 use crate::partitions::{Applied, GHOST, Labeled, Removed};
-use crate::read::GraphRead;
+use crate::read::{GraphRead, Roster};
 use crate::refusal::{Failure, Refusal};
 use crate::removal::Removal;
 use crate::value::{AnyProperty, EdgeValue, PropertyType};
@@ -102,6 +102,39 @@ impl Apart {
             undone(read, found, changes.iter());
         }
         Ok(finding)
+    }
+
+    /// All that `roster` finds after the changes made, and what it leaves for
+    /// more of its kind, ascending: `None` when it found more than `limit`
+    /// before them.
+    ///
+    /// # Errors
+    ///
+    /// The roster to make first, which may end earlier.
+    pub fn list(
+        &self,
+        gathered: &Gathered,
+        roster: Roster,
+        limit: usize,
+    ) -> Result<Option<Vec<GlobalVertexId>>, Roster> {
+        let Some(before) = gathered.list(roster, limit)? else {
+            return Ok(None);
+        };
+        let mut listed: BTreeSet<_> = before.into_iter().collect();
+        if roster.label().is_none() {
+            listed.extend(&self.grown);
+        }
+        let label = roster.label().map(|label| What::Label(label.id()));
+        let labeled = self.owned.iter();
+        for ((vertex, _), change) in labeled.filter(|((_, what), _)| Some(*what) == label) {
+            let _known = if matches!(change, Change::AddNodeLabel { .. }) {
+                listed.insert(*vertex)
+            } else {
+                listed.remove(vertex)
+            };
+        }
+        listed.retain(|vertex| !self.gone.contains_key(vertex));
+        Ok(Some(listed.into_iter().collect()))
     }
 
     /// Makes `change`: what the graph would answer. A change the graph has no
@@ -494,7 +527,7 @@ mod tests {
     use crate::partitions::gathered::Gathered;
     use crate::partitions::removal::MOST_EDGES;
     use crate::partitions::{Applied, Partitions, Removed};
-    use crate::read::{GraphRead, Neighbors};
+    use crate::read::{GraphRead, Neighbors, Roster};
     use crate::refusal::{Failure, Refusal};
     use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
@@ -623,6 +656,40 @@ mod tests {
         reads
     }
 
+    /// Every vertex, and those of each label, a few to a page.
+    fn rosters() -> [Roster; 3] {
+        let all = Vgp::new(1)..=Vgp::new(2);
+        [None, Some(0), Some(1)].map(|label| Roster::new(label.map(NodeLabel::new), all.clone(), 2))
+    }
+
+    /// All that `roster` finds in `graph`.
+    fn listed(graph: &Partitions, roster: Roster) -> Vec<GlobalVertexId> {
+        let page = |asked: &_| Ok::<_, ()>(graph.list(asked, |_| true));
+        roster.whole(usize::MAX, page).unwrap().unwrap()
+    }
+
+    /// What `roster` finds after the changes of `apart` to `graph`, once
+    /// the pages it lacks are read.
+    fn listed_apart(
+        (graph, gathered): (&Partitions, &mut Gathered),
+        apart: &Apart,
+        roster: Roster,
+    ) -> Vec<GlobalVertexId> {
+        loop {
+            match apart.list(gathered, roster, usize::MAX) {
+                Ok(listed) => return listed.unwrap(),
+                Err(lacks) => {
+                    // Of one partition, as a shard that holds no other is
+                    // asked.
+                    let first = *lacks.partitions().start();
+                    let page = lacks.within(&(first..=first)).unwrap();
+                    assert!(!gathered.has_listed(&page), "read once");
+                    gathered.note_listed(page, graph.list(&page, |_| true));
+                }
+            }
+        }
+    }
+
     fn ends() -> impl Strategy<Value = Ends> {
         let one = || (0..40_usize).prop_map(|at| VERTICES.get(at % 9).map_or((1, 0), |of| *of));
         (one(), one())
@@ -707,6 +774,10 @@ mod tests {
             for read in reads() {
                 let finding = told(&base, &mut gathered, |gathered| apart.read(gathered, &read));
                 prop_assert_eq!(sorted(finding), sorted(beside.read(&read)), "{:?}", read);
+            }
+            for roster in rosters() {
+                let found = listed_apart((&base, &mut gathered), &apart, roster);
+                prop_assert_eq!(found, listed(&beside, roster), "{:?}", roster);
             }
             let whole = apart.into_intents(&gathered).unwrap();
             prop_assert!(base.bears_out(&whole), "what it read");

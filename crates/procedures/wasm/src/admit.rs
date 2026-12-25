@@ -6,6 +6,7 @@ use oleaph_storage::{Measure, Sizes, Unadmitted};
 use wasmparser::{Parser, Payload};
 
 use crate::Refused;
+use crate::components::carried;
 
 /// Whether `body` is a component within `sizes`, as far as reading it tells.
 ///
@@ -26,14 +27,16 @@ pub fn weigh(body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
     admitted(body, sizes)
 }
 
-/// Whether every module `body` holds is within `sizes`.
+/// Whether every module that `body` holds, and that the engine it carries
+/// holds, is within `sizes`.
 ///
 /// # Errors
 ///
 /// [`Unadmitted::Exceeds`] for the first size one is past, or
 /// [`Unadmitted::Unfit`] when `body` is not Wasm.
 pub(crate) fn admitted(body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
-    for payload in Parser::new(0).parse_all(body) {
+    let held = [Some(body), carried(body)].into_iter().flatten();
+    for payload in held.flat_map(|held| Parser::new(0).parse_all(held)) {
         let payload = payload.map_err(|_| Unadmitted::Unfit("the body is not Wasm".to_owned()))?;
         if let Some(measured) = measure(&payload) {
             sizes.admit(measured)?;
