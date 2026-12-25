@@ -96,6 +96,11 @@ impl Interpret for Lines {
                     .for_each(|word| reply.extend_from_slice(word));
                 continue;
             }
+            // Where the body it runs lies.
+            if line == b"where" {
+                reply.extend(format!("{:p}", body.bytes()).into_bytes());
+                continue;
+            }
             if line == b"later" && call.args().len() > 1 {
                 continue;
             }
