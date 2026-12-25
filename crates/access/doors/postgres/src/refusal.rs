@@ -235,7 +235,9 @@ impl From<Unfit> for Refusal {
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
+    use oleaph_client::Error as Failure;
     use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Unindexed};
+    use oleaph_shard::NamespaceId;
 
     use super::{Refusal, State};
 
@@ -246,6 +248,8 @@ mod tests {
         let bytes = Value::from_binary_bytes(&[]).unwrap_err();
         let fault = Unanswered::Broken(Broken::Fault(Fault::Malformed(bytes)));
         assert_eq!(State::from(&fault), State::Internal);
+        let nowhere = Unanswered::from(Broken::Unread(Failure::Unmapped(NamespaceId::DEFAULT)));
+        assert_eq!(State::from(&nowhere), State::NoDatabase);
     }
 
     #[test]

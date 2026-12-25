@@ -153,7 +153,6 @@ impl From<&Fault> for State {
             Fault::NotACount => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,
-            Fault::Breach(breach) => Self::from(breach.why()),
             Fault::Clash => Self::DuplicateColumn,
             Fault::Twice => Self::Twice,
             Fault::NoMatch => Self::NullValue,
