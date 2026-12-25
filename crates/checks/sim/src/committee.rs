@@ -794,7 +794,9 @@ mod tests {
             assert_eq!(written, spoken, "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
             let listed = client
-                .listed(SHARD, committee.members(), vec![Span::FULL], |_| true)
+                .listed(SHARD, committee.members(), vec![Span::FULL.into()], |_| {
+                    true
+                })
                 .await;
             assert!(listed.is_some(), "a member proves its keys for a follower");
         });

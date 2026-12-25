@@ -1013,15 +1013,15 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
         (4, Node::says(Reply::Listed(bytes))),
     ]);
     let members = || (1..=4).map(NodeId::new);
-    let spans = vec![Span::FULL];
+    let windows = vec![Span::FULL.into()];
     let taken = client
-        .listed(ledger().id(), members(), spans.clone(), |_| true)
+        .listed(ledger().id(), members(), windows.clone(), |_| true)
         .now_or_never()
         .unwrap();
     assert_eq!(taken, Some(empty), "the last member's");
     assert_eq!(client.reach.calls(), [1, 2, 3, 4], "each in turn");
     let refused = client
-        .listed(ledger().id(), members(), spans, |_| false)
+        .listed(ledger().id(), members(), windows, |_| false)
         .now_or_never()
         .unwrap();
     assert_eq!(refused, None, "none the shard would take");
@@ -1281,7 +1281,11 @@ fn proof() -> Vec<u8> {
     use crate::proved::fixture::{ATTESTED, certified, encoded};
     let key = Span::new("a", End::Before(b"a\0".to_vec())).unwrap();
     let kept = crate::proved::fixture::ledger(ledger());
-    encoded(&certified(&kept, &oleaph_bft::Claim::Keys(key), ATTESTED))
+    encoded(&certified(
+        &kept,
+        &oleaph_bft::Claim::Keys(key.into()),
+        ATTESTED,
+    ))
 }
 
 #[cfg(feature = "bft")]
@@ -1457,7 +1461,8 @@ fn a_proof_of_another_committee_makes_the_client_ask_how_the_shard_went_on() {
     let key = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]);
     let signers = [(NodeId::new(1), key)];
     let certificate = crate::proved::fixture::certificate(&kept, signers, other, ATTESTED);
-    let claim = oleaph_bft::Claim::Keys(Span::new("a", End::Before(b"a\0".to_vec())).unwrap());
+    let claim =
+        oleaph_bft::Claim::Keys(Span::new("a", End::Before(b"a\0".to_vec())).unwrap().into());
     let certified = oleaph_bft::Certified::new(kept.prove(&claim).unwrap(), certificate);
     let proves = Node::Proves(crate::proved::fixture::encoded(&certified));
     let client = committee(&[
