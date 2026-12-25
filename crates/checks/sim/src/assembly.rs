@@ -675,7 +675,7 @@ impl Assembly {
             }
             // One that says so from the epoch before takes the state
             // too, and goes on to this one.
-            if matches!(message, Message::Holds(_)) {
+            if matches!(message, Message::Holds(..)) {
                 self.cross(from, seat)?;
             }
             let found = self.seats.get_mut(seat);

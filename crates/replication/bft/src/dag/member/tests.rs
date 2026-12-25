@@ -877,7 +877,10 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     };
     assert_eq!(shown_to(abreast), 0);
     assert_eq!(
-        shown_to(Message::Holds(std::collections::BTreeMap::new())),
+        shown_to(Message::Holds(
+            Round::FIRST,
+            std::collections::BTreeMap::new()
+        )),
         1
     );
     let namers = [Namer::new(Epoch::FIRST, vouchers(), NodeId::new(1))];
