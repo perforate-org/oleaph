@@ -173,7 +173,7 @@ pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker
         .instance(INTERFACE)?
         .func_wrap(QUERY, |_, _asked: (Vec<u8>,)| {
-            let message = "the app carries no engine that answers GQL".to_owned();
+            let message = "the app carries no engine that answers GQL or SQL".to_owned();
             let code = Code::Internal;
             Ok::<Answered, _>((Err(Failure { code, message }),))
         })
