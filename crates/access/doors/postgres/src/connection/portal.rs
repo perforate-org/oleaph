@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use leaph_sql::Verb;
-use oleaph_gql::{Answer, numbered};
+use oleaph_gql::{Answer, ResultColumn, numbered};
 use oleaph_query::Value;
 
 use super::prepared::{Asked, Prepared};
@@ -73,7 +73,7 @@ impl Outcome {
     pub(super) fn setting(name: &str, value: &str) -> Self {
         let row = vec![Value::Text(value.to_owned())];
         Self {
-            answer: Answer::new(vec![name.to_owned()], vec![row]),
+            answer: Answer::new(vec![ResultColumn::new(name.to_owned())], vec![row]),
             ..Self::said("SHOW")
         }
     }
@@ -154,6 +154,7 @@ impl Portal {
         // A client that did not ask has to know them already, as those of
         // the statement.
         let columns = self.columns.get_or_insert_with(|| self.prepared.columns());
+        let answered = outcome.answer.columns();
         let rows = outcome.answer.rows();
         let rows = rows.get(outcome.sent..).unwrap_or_default();
         let count = if limit == 0 {
@@ -165,7 +166,8 @@ impl Portal {
             replies.row(columns.len(), |place, out| {
                 let given = row.get(place).unwrap_or(&Value::Null);
                 let kind = columns.get(place).map_or(Kind::TEXT, |column| column.kind);
-                value::write(kind, self.results.at(place), given, out)
+                let scale = answered.get(place).map_or(0, ResultColumn::scale);
+                value::write(kind, self.results.at(place), (given, scale), out)
             })?;
         }
         outcome.sent = outcome.sent.saturating_add(count);

@@ -505,7 +505,7 @@ pub async fn execute(
             format!("{shard} terms {}", replica.terms())
         }),
         Command::Vouchers => each_committee(committees, |shard, replica| {
-            peer_lines(shard, &replica.vouchers())
+            peer_lines((shard, replica.shard().namespace()), &replica.vouchers())
         }),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,

@@ -16,7 +16,7 @@ use crate::draft::Draft;
 use crate::lifetime::Lifetime;
 use crate::outcome::Outcome;
 use crate::span::NamespaceId;
-use crate::state::medium::{Fielded, Gathers as _, Housing as _, Lanes, Memory};
+use crate::state::medium::{Fielded, Gathers as _, Housing as _, Keys as _, Lanes, Memory};
 use crate::state::{KvState, KvStateOn, Noted, Notes, Versions};
 use crate::version::{HistoryLimit, Version};
 
@@ -252,6 +252,38 @@ impl Notes for Shares {
     }
 }
 
+/// The bytes keys were told to take, and those they took before, added up.
+#[derive(Debug, Default)]
+struct Taken {
+    now: u64,
+    before: u64,
+}
+
+impl Notes for Taken {
+    fn note(&mut self, noted: Noted<'_>) {
+        if let Noted::Took(_, before, now) = noted {
+            self.before = self.before.checked_add(before).unwrap();
+            self.now = self.now.checked_add(now).unwrap();
+        }
+    }
+
+    fn join(&mut self, later: Self) {
+        self.before = self.before.checked_add(later.before).unwrap();
+        self.now = self.now.checked_add(later.now).unwrap();
+    }
+}
+
+/// The bytes of the keys of `state`, each with its newest value.
+fn newest_bytes(state: &KvState) -> usize {
+    let keys = state.keys.range(Unbounded, Unbounded, state.version());
+    keys.map(|record| {
+        let (key, history) = record.unwrap();
+        let newest = history.at(history.newest());
+        newest.map_or(0, |value| key.len().checked_add(value.len()).unwrap())
+    })
+    .sum()
+}
+
 /// Many commands on keys of their own are shared out alike, and so are the
 /// versions they leave behind.
 #[test]
@@ -334,6 +366,30 @@ fn a_read_ahead_of_the_last_version_aborts() {
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    /// What each write says its key takes adds up to what the keys take,
+    /// however many threads tell it, and whoever else is told.
+    #[test]
+    fn what_keys_take_adds_up(
+        heights in proptest::collection::vec(proptest::collection::vec(draw(), 0..220), 1..5),
+        hands in 1..6_usize,
+    ) {
+        let hands = NonZeroUsize::new(hands).unwrap();
+        let mut state = KvState::new(retention(20));
+        let mut version = 0;
+        let mut told = (Taken::default(), Told::default());
+        for (now, draws) in (0..).zip(heights) {
+            let commands = stamped(draws, &mut version);
+            let _outcomes = state
+                .apply_apart(Deadline::from_millis(now), commands, hands, &mut told)
+                .unwrap();
+            state.forget_apart(hands, &mut told).unwrap();
+            let grown = told.0.now.checked_sub(told.0.before);
+            prop_assert_eq!(grown, u64::try_from(newest_bytes(&state)).ok());
+        }
+        let keys = told.1.keys.into_iter().filter(|(_, versions)| versions.is_some());
+        prop_assert_eq!(keys.count(), usize::try_from(state.keys.count()).unwrap());
+    }
 
     /// However many lanes there are, a state in memory, and one whose keys
     /// are in fields, comes to what it does without any.

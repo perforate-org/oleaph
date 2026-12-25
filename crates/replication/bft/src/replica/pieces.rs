@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use oleaph_crypto::merkle::{Digest, Path, Twig};
-use oleaph_storage::{PagedError, StateLeaves, Stock};
+use oleaph_storage::{Fielded, PagedError, StateLeaves, Stock};
 
 use crate::checkpoint::ChunkHash;
 
@@ -213,7 +213,10 @@ impl Larder {
         }
         let sizes = leaves.iter().map(|(_, content)| content.len());
         if leaves.len() > 1 && !(0..=LOAD).contains(&sizes.sum()) {
-            let each = leaves.chunks(1).filter_map(Twig::over).collect::<Vec<_>>();
+            let each = leaves
+                .chunks(1)
+                .filter_map(|leaf| Twig::over(leaf, Fielded::named));
+            let each = each.collect::<Vec<_>>();
             return Ok(Some(Helping::Twigs(Twig::bundle(&each, FAN))));
         }
         Ok(Some(Helping::Leaves(leaves.to_vec())))
@@ -245,7 +248,7 @@ mod tests {
         let all = stock.leaves(b"k", b"l").unwrap();
         let each: Vec<Twig> = all
             .chunks(1)
-            .map(|leaf| Twig::over(leaf).unwrap())
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
             .collect();
         Larder::new(Twig::bundle(&each, all.len().div_ceil(every)), stock)
     }
@@ -267,13 +270,13 @@ mod tests {
                     pending.extend(below.map(|(twig, on)| (at.then(on), Some(twig.hash()))));
                 }
                 Helping::Leaves(leaves) => {
-                    let made = Twig::over(&leaves).unwrap().hash();
+                    let made = Twig::over(&leaves, Fielded::named).unwrap().hash();
                     assert!(hash.is_none_or(|hash| hash == made), "the one asked for");
                     whole.extend(leaves);
                 }
             }
         }
-        (Twig::over(&whole).unwrap(), parts)
+        (Twig::over(&whole, Fielded::named).unwrap(), parts)
     }
 
     #[test]
@@ -309,7 +312,7 @@ mod tests {
         let leaves = larder.stock.leaves(b"k", b"l").unwrap();
         let each: Vec<Twig> = leaves
             .chunks(1)
-            .map(|leaf| Twig::over(leaf).unwrap())
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
             .collect();
         let (_, down) = Twig::unfold(&each).unwrap();
         assert_ne!(down[9], ways[2], "further down");

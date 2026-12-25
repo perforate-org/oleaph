@@ -12,6 +12,7 @@ use oleaph_wal::{disk, sync_dir};
 use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::field::{Field, FieldId, Leaf};
+use crate::naming::Naming;
 
 /// What the name of a field's file ends with.
 const SUFFIX: &str = ".field";
@@ -34,17 +35,28 @@ pub(crate) struct Nursery {
     dir: Arc<Path>,
     /// The number of the next field written.
     next: Arc<AtomicU32>,
+    naming: Naming,
 }
 
 impl Nursery {
-    /// The one in `dir`, whose fields are numbered after all in it.
-    pub(crate) fn open(dir: &Path) -> io::Result<Self> {
+    /// The one in `dir`, whose fields are numbered after all in it, and
+    /// their contents named by `naming`.
+    pub(crate) fn open(dir: &Path, naming: Naming) -> io::Result<Self> {
         let last = listed(dir)?.into_iter().map(FieldId::get).max();
         let next = last.map_or(0, |last| last.saturating_add(1));
         Ok(Self {
             dir: dir.into(),
             next: Arc::new(AtomicU32::new(next)),
+            naming,
         })
+    }
+
+    /// The same directory and numbers, for contents that `naming` names.
+    pub(crate) fn named(&self, naming: Naming) -> Self {
+        Self {
+            naming,
+            ..self.clone()
+        }
     }
 
     /// The file of field `id`.
@@ -59,7 +71,7 @@ impl Nursery {
         leaves: &[Leaf],
     ) -> Result<(Field, Vec<Plot>), FieldError> {
         let id = FieldId::new(self.next.fetch_add(1, Ordering::Relaxed));
-        Field::write(&self.path(id), id, bounds, leaves)
+        Field::write(&self.path(id), id, bounds, leaves, self.naming)
     }
 
     /// Links the file of field `id` of `from` here, under its number.
@@ -68,7 +80,12 @@ impl Nursery {
         disk::link(&from.path(id), &path)?;
         let next = id.get().saturating_add(1);
         let _before = self.next.fetch_max(next, Ordering::Relaxed);
-        Ok(Field::open(&path, id)?.0)
+        self.opened(id)
+    }
+
+    /// The field `id`, whose file is here.
+    pub(crate) fn opened(&self, id: FieldId) -> Result<Field, FieldError> {
+        Ok(Field::open(&self.path(id), id, self.naming)?.0)
     }
 
     /// Has the names of the files on the disk.

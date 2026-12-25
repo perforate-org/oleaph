@@ -159,6 +159,15 @@ jobs:
           uv run pyright
           uv run maturin develop --locked
           uv run pytest
+          uv run ruff format --check ../../../examples/python
+          uv run ruff check ../../../examples/python
+          uv run pyright --project ../../../examples/python
+      - name: The examples, in both languages
+        working-directory: examples
+        run: |
+          npm ci --no-audit --no-fund --prefix typescript
+          npm run --prefix typescript check
+          ./check.sh
       - name: The signer's types, and what it signs against the Rust signer's
         working-directory: crates/access/http/js
         run: |

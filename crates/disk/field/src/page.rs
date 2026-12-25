@@ -23,6 +23,7 @@ use oleaph_crypto::merkle::{Digest, Leaves, Stand, parting};
 use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::len::{put_len, read_len, width};
+use crate::naming::Naming;
 use crate::over::over;
 
 /// About how many bytes a page takes at most, unless it is of one leaf.
@@ -114,13 +115,18 @@ pub(crate) fn plots<'l>(leaves: &[Leaf<'l>], bounds: &Bounds) -> Vec<Vec<Leaf<'l
 }
 
 /// Writes `plot`, the leaves of one subtree in the order of their keys, as
-/// a page, and gives the subtree. The contents longer than [`SHORT`] are
+/// a page, and gives the subtree, with the contents as `naming` names them.
+/// Those longer than [`SHORT`] are
 /// for the caller to put after it.
-pub(crate) fn encode<'l>(plot: &[Leaf<'l>]) -> Result<(Vec<u8>, Stand<'l>), FieldError> {
-    let named: Vec<(Leaf<'l>, Digest)> = plot
+pub(crate) fn encode<'l>(
+    plot: &[Leaf<'l>],
+    naming: Naming,
+) -> Result<(Vec<u8>, Stand<'l>), FieldError> {
+    let named = plot
         .iter()
-        .map(|&(key, content)| ((key, content), Digest::of(content)))
-        .collect();
+        .map(|&(key, content)| Some(((key, content), naming.digest(content)?)))
+        .collect::<Option<Vec<(Leaf<'l>, Digest)>>>()
+        .ok_or(FieldError::Unnamed)?;
     let groups = cut(&named, |((key, _), _)| key, |run| run.len() <= GROUP);
     let mut page = Vec::with_capacity(PAGE);
     let count = u16::try_from(groups.len()).map_err(io::Error::other)?;
@@ -193,11 +199,11 @@ pub enum Held<'p> {
 }
 
 impl Held<'_> {
-    /// The digest of the content.
+    /// The digest of the content, as `naming` makes it.
     #[must_use]
-    pub fn digest(&self) -> Digest {
+    pub fn digest(&self, naming: Naming) -> Digest {
         match self {
-            Self::Short(content) => Digest::of(content),
+            Self::Short(content) => naming.of_held(content),
             Self::Long(long) => long.digest,
         }
     }
@@ -346,12 +352,13 @@ pub struct Page {
     keys: Vec<u8>,
     spots: Vec<Spot>,
     groups: Vec<Group>,
+    naming: Naming,
 }
 
 impl Page {
     /// Reads the page `bytes`, whose long contents start at `after` in
-    /// their file.
-    pub(crate) fn decode(bytes: Vec<u8>, after: u64) -> Result<Self, DecodeError> {
+    /// their file, and whose contents `naming` names.
+    pub(crate) fn decode(bytes: Vec<u8>, after: u64, naming: Naming) -> Result<Self, DecodeError> {
         let (mut cells, groups) = Cells::of(&bytes, after)?;
         // Most keys share some bytes, and take more here than there.
         let mut keys = Vec::with_capacity(bytes.len());
@@ -381,6 +388,7 @@ impl Page {
             keys,
             spots,
             groups,
+            naming,
         })
     }
 
@@ -487,7 +495,7 @@ impl Page {
     ) -> impl Iterator<Item = (&'p [u8], Named<'p>)> {
         let held = within
             .filter_map(|at| self.leaf(at))
-            .map(|(key, held)| (key, Some(Named::Held(held))));
+            .map(|(key, held)| (key, Some(Named::Held(held, self.naming))));
         let changes = changes.map(|(key, digest)| (key, digest.map(Named::Digest)));
         over(held, changes).filter_map(|(key, named)| Some((key, named?)))
     }
@@ -562,14 +570,14 @@ impl Known {
 #[derive(Clone, Copy)]
 enum Named<'p> {
     /// The digest of this, not made yet.
-    Held(Held<'p>),
+    Held(Held<'p>, Naming),
     Digest(Digest),
 }
 
 impl Named<'_> {
     fn digest(self) -> Digest {
         match self {
-            Self::Held(held) => held.digest(),
+            Self::Held(held, naming) => held.digest(naming),
             Self::Digest(digest) => digest,
         }
     }
@@ -585,7 +593,12 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_crypto::merkle::{Digest, Stand};
 
-    use super::{DIGEST, GROUP, Held, Known, Leaf, Page, SHORT, When, encode, find, size};
+    use super::{DIGEST, GROUP, Held, Known, Leaf, Naming, Page, SHORT, When, find, size};
+
+    /// The page of `leaves`, whose contents are bytes, and its subtree.
+    fn encode<'l>(leaves: &[Leaf<'l>]) -> Result<(Vec<u8>, Stand<'l>), crate::FieldError> {
+        super::encode(leaves, Naming::WHOLE)
+    }
 
     /// The page of `leaves`, with a checksum over what `damage` made of it.
     fn altered(leaves: &[Leaf<'_>], damage: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -660,7 +673,7 @@ mod tests {
     #[test]
     fn a_group_whose_changes_are_known_is_not_hashed_again() {
         let (page, _) = encode(&[(b"a", b"1"), (b"b", b"2")]).unwrap();
-        let page = Page::decode(page, 0).unwrap();
+        let page = Page::decode(page, 0, Naming::WHOLE).unwrap();
         let change = (&b"a"[..], Some(Digest::of(b"3")));
         let known = Known {
             group: 0,
@@ -682,20 +695,29 @@ mod tests {
     fn a_page_with_more_after_its_leaves_does_not_read() {
         let page = altered(&[(b"b", b"")], |page| page.push(0));
         assert_eq!(find(&page, 0, b"c"), Err(DecodeError::Trailing));
-        assert_eq!(Page::decode(page, 0).err(), Some(DecodeError::Trailing));
+        assert_eq!(
+            Page::decode(page, 0, Naming::WHOLE).err(),
+            Some(DecodeError::Trailing)
+        );
     }
 
     #[test]
     fn a_page_whose_keys_are_out_of_order_does_not_read() {
         let leaves: [Leaf<'_>; 2] = [(b"b", b""), (b"c", b"")];
         let whole = altered(&leaves, |_| {});
-        assert!(Page::decode(whole, 0).is_ok(), "as it was written");
+        assert!(
+            Page::decode(whole, 0, Naming::WHOLE).is_ok(),
+            "as it was written"
+        );
         for other in *b"ab" {
             let page = altered(&leaves, |page| {
                 let last = page.iter_mut().rfind(|byte| **byte == b'c').unwrap();
                 *last = other;
             });
-            assert_eq!(Page::decode(page, 0).err(), Some(DecodeError::Invalid));
+            assert_eq!(
+                Page::decode(page, 0, Naming::WHOLE).err(),
+                Some(DecodeError::Invalid)
+            );
         }
     }
 }

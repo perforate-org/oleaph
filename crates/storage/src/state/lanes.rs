@@ -55,6 +55,19 @@ pub trait Notes: Default + Send {
     fn join(&mut self, later: Self);
 }
 
+/// Both are told all.
+impl<A: Notes, B: Notes> Notes for (A, B) {
+    fn note(&mut self, noted: Noted<'_>) {
+        self.0.note(noted);
+        self.1.note(noted);
+    }
+
+    fn join(&mut self, later: Self) {
+        self.0.join(later.0);
+        self.1.join(later.1);
+    }
+}
+
 /// A command and its version, with its place among those given.
 type Placed = (usize, Version, Command);
 

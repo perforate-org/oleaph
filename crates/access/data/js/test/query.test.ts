@@ -76,7 +76,7 @@ test("edges are taken one of three ways", () => {
 });
 
 test("narrow numbers are read by their width", () => {
-  const column = [1, 0, 0, 0, 1, 0, 0, 0, 97];
+  const column = [1, 0, 0, 0, 1, 0, 0, 0, 97, 0];
   const read = (rows: number, ...values: number[]) =>
     readResult(new Reader(Uint8Array.of(...column, rows, 0, 0, 0, ...values)));
   const integers = [2, 255, 3, 254, 255, 4, 253, 255, 255, 255, 8, 255, 9, 254, 255];
@@ -93,6 +93,18 @@ test("narrow numbers are read by their width", () => {
     0.5,
   ]);
   assert.throws(() => read(1, 99), DecodeError);
+});
+
+test("a decimal has the digits of its column", () => {
+  const read = (scale: number, ...value: number[]) => {
+    const frame = Uint8Array.of(1, 0, 0, 0, 1, 0, 0, 0, 97, scale, 1, 0, 0, 0, ...value);
+    return String(readResult(new Reader(frame)).rows[0]?.["a"]);
+  };
+  assert.equal(read(2, ...laid(new Decimal(25n, 1))), "2.50");
+  assert.equal(read(2, ...laid(new Decimal(0n))), "0.00");
+  assert.equal(read(1, ...laid(new Decimal(-125n, 2))), "-1.25");
+  assert.equal(read(38, ...laid(new Decimal(10n ** 38n - 1n))), `${"9".repeat(38)}.${"0".repeat(38)}`);
+  assert.equal(read(2, ...laid(7)), "7");
 });
 
 test("a decimal is written as it is read", () => {
@@ -326,7 +338,7 @@ test("a column is read as the one type it is said to be of", () => {
 });
 
 test("a row is read as the shape it is given, or fails naming the column", () => {
-  const frame = new Writer().unsigned(1).text("name").unsigned(1);
+  const frame = new Writer().unsigned(1).text("name").byte(0).unsigned(1);
   const result = readResult(new Reader(frame.byte(18).text("Alice").frame));
   assert.deepEqual(result.as({ name: t.text }), [{ name: "Alice" }]);
   const wrong = (error: unknown) => error instanceof DecodeError && error.message.startsWith("name: ");

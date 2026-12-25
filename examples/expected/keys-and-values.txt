@@ -1,0 +1,6 @@
+Alice is at level 1
+now at level 2
+70 coins left
+not enough coins: out-of-range
+bob: 300
+carol: 210

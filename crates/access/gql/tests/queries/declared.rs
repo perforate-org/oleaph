@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use leaph_gql::value::uuid::Uuid;
-use oleaph_gql::{Broken, Fault, Text, Value};
+use oleaph_gql::{Answer, Broken, Fault, ResultColumn, Text, Value};
 
 use crate::graph::{Failed, Held};
 
@@ -744,5 +744,57 @@ fn an_index_has_no_place_for_a_document() {
     ] {
         let found = asked.gql(&format!("MATCH (i:item) WHERE i.{condition} RETURN i.name"));
         assert_eq!(found.len(), rows, "{condition}");
+    }
+}
+
+/// How many digits after the point each column of `answer` shows.
+fn scales(answer: &Answer) -> Vec<u8> {
+    answer.columns().iter().map(ResultColumn::scale).collect()
+}
+
+#[test]
+fn a_column_shows_the_digits_that_it_is_declared_with() {
+    let mut asked = Asked::default();
+    asked
+        .does("CREATE TABLE item (name TEXT, price DECIMAL(10, 2), rate DECIMAL(5, 3), n INTEGER)");
+    asked.changes("INSERT INTO item (name, price, rate, n) VALUES ('tea', 2.5, 0.1, 3)");
+    let three = BTreeMap::from([("1".to_owned(), Value::Int64(3))]);
+    for (text, wanted) in [
+        ("SELECT price, name, n FROM item", vec![2, 0, 0]),
+        ("SELECT price AS p, rate AS p FROM item", vec![2, 3]),
+        (
+            "SELECT sum(price), max(rate), avg(price) FROM item",
+            vec![2, 3, 0],
+        ),
+        (
+            "SELECT price + rate, price * rate, price * n FROM item",
+            vec![3, 5, 2],
+        ),
+        ("SELECT price * $1 FROM item", vec![2]),
+    ] {
+        let [answer, apart] = asked.0.sql(text, &three).unwrap();
+        assert_eq!(scales(&answer), wanted, "{text}");
+        assert_eq!(apart.columns(), answer.columns(), "{text}");
+    }
+    for (text, wanted) in [
+        ("MATCH (i:item) RETURN i.price, i.name AS name", vec![2, 0]),
+        (
+            "MATCH (i:item) LET a = i.rate, z = i.price RETURN z, a",
+            vec![2, 3],
+        ),
+        (
+            "MATCH (i:item) RETURN i.price AS z, i.rate AS a NEXT RETURN *",
+            vec![2, 3],
+        ),
+        ("MATCH (i:item) RETURN i.price / 3 AS third", vec![0]),
+        ("MATCH (i) RETURN i.price AS unknown", vec![0]),
+    ] {
+        let answer = asked.0.gql(text, &three).unwrap();
+        let columns: Vec<_> = answer
+            .columns()
+            .iter()
+            .map(|one| (one.name(), one.scale()))
+            .collect();
+        assert_eq!(scales(&answer), wanted, "{text}: {columns:?}");
     }
 }

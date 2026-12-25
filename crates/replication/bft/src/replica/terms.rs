@@ -66,13 +66,50 @@ const RELINQUISH: u8 = 7;
 const UNFOLLOWED: u8 = 0;
 const FOLLOWING: u8 = 1;
 
+const UNNAMED: u8 = 0;
+const NAMED: u8 = 1;
+
 const SETTLED: u8 = 0;
 const CONVEYING: u8 = 1;
 
 /// The committees of the other shards whose proofs a shard believes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Peers {
-    committees: BTreeMap<ShardId, Vouchers>,
+    committees: BTreeMap<ShardId, Peer>,
+}
+
+/// A shard whose proofs another believes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Peer {
+    /// Its committee and domain.
+    vouchers: Vouchers,
+    /// The namespace whose keys it holds, if the shard knows.
+    keeps: Option<NamespaceId>,
+}
+
+impl Peer {
+    /// Writes the vouchers, then 0, or 1 and the namespace, `u32`.
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.vouchers.encode(out)?;
+        match self.keeps {
+            None => out.write_all(&[UNNAMED]),
+            Some(namespace) => {
+                out.write_all(&[NAMED])?;
+                out.write_all(&namespace.get().to_le_bytes())
+            }
+        }
+    }
+
+    /// Reads what [`Peer::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let vouchers = Vouchers::decode(reader)?;
+        let keeps = match reader.read::<u8>()? {
+            UNNAMED => None,
+            NAMED => Some(NamespaceId::new(reader.read()?)),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { vouchers, keeps })
+    }
 }
 
 impl Peers {
@@ -85,25 +122,47 @@ impl Peers {
     }
 
     /// The same peers, and `shard`, whose committee and domain are
-    /// `vouchers`, in place of whichever it had.
+    /// `vouchers`, in place of whichever it had. Which namespace's keys it
+    /// holds is not known, unless [`Peers::keeping`] says.
     #[must_use]
     pub fn with(mut self, shard: ShardId, vouchers: Vouchers) -> Self {
-        drop(self.committees.insert(shard, vouchers));
+        let peer = Peer {
+            vouchers,
+            keeps: None,
+        };
+        drop(self.committees.insert(shard, peer));
         self
+    }
+
+    /// The same peers, of which `shard`, if it is one, holds keys of
+    /// `namespace`.
+    #[must_use]
+    pub fn keeping(mut self, shard: ShardId, namespace: NamespaceId) -> Self {
+        if let Some(peer) = self.committees.get_mut(&shard) {
+            peer.keeps = Some(namespace);
+        }
+        self
+    }
+
+    /// Whether one of them holds keys of `namespace`.
+    pub(crate) fn keep(&self, namespace: NamespaceId) -> bool {
+        self.committees
+            .values()
+            .any(|peer| peer.keeps == Some(namespace))
     }
 
     /// The committee and domain of `shard`, if it is a peer.
     pub(crate) fn of(&self, shard: ShardId) -> Option<&Vouchers> {
-        self.committees.get(&shard)
+        self.committees.get(&shard).map(|peer| &peer.vouchers)
     }
 
     /// Writes the count of peers, `u32`, then each shard's id, `u64`, and
-    /// vouchers, in id order.
+    /// what is known of it, in id order.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_count(out, self.committees.len())?;
-        self.committees.iter().try_for_each(|(shard, vouchers)| {
+        self.committees.iter().try_for_each(|(shard, peer)| {
             out.write_all(&shard.get().to_le_bytes())?;
-            vouchers.encode(out)
+            peer.encode(out)
         })
     }
 
@@ -118,7 +177,7 @@ impl Peers {
             {
                 return Err(DecodeError::Invalid);
             }
-            drop(committees.insert(shard, Vouchers::decode(reader)?));
+            drop(committees.insert(shard, Peer::decode(reader)?));
         }
         Ok(Self { committees })
     }
@@ -206,7 +265,7 @@ impl Terms {
     /// it, in id order.
     pub fn peers(&self) -> impl Iterator<Item = (ShardId, &Vouchers)> {
         let committees = self.peers.committees.iter();
-        committees.map(|(shard, vouchers)| (*shard, vouchers))
+        committees.map(|(shard, peer)| (*shard, &peer.vouchers))
     }
 
     /// The committee and domain the terms believe for `shard`, if it is
@@ -257,9 +316,13 @@ impl Terms {
             return;
         };
         if peers.of(following.registry).is_none()
-            && let Some(registry) = self.peers.of(following.registry)
+            && let Some(registry) = self.peers.committees.get(&following.registry)
         {
-            peers = peers.with(following.registry, registry.clone());
+            drop(
+                peers
+                    .committees
+                    .insert(following.registry, registry.clone()),
+            );
         }
         following.version = version;
         self.peers = peers;
@@ -288,8 +351,9 @@ impl Terms {
     fn set(&mut self, setting: Setting) {
         match setting {
             Setting::Prove => self.proving = Proving::Proven,
-            Setting::Peer(shard, vouchers) => {
-                drop(self.peers.committees.insert(shard, vouchers));
+            Setting::Peer(shard, namespace, vouchers) => {
+                let peers = std::mem::take(&mut self.peers);
+                self.peers = peers.with(shard, vouchers).keeping(shard, namespace);
             }
             Setting::Mix(namespace) => {
                 let _new = self.mixed.insert(namespace);
@@ -444,8 +508,8 @@ impl Terms {
 
 /// Shows the serial, how the shard decides, whom it believes and takes
 /// the word of, the registry it follows, who feeds it, who controls its
-/// apps, and what it hands over or takes: `2: proven, peer s41, mix ns0,
-/// follow s0 at 7, feed <operator> from ns3 into <span>, controller
+/// apps, and what it hands over or takes: `2: proven, peer s41 of ns8, mix
+/// ns0, follow s0 at 7, feed <operator> from ns3 into <span>, controller
 /// <principal>, convey <span> from s41 at e0 to s42 at e1 until <moment>`.
 impl fmt::Display for Terms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -454,10 +518,12 @@ impl fmt::Display for Terms {
             Proving::Proven => "proven",
         };
         write!(f, "{}: {proving}", self.serial)?;
-        self.peers
-            .committees
-            .keys()
-            .try_for_each(|shard| write!(f, ", peer {shard}"))?;
+        for (shard, peer) in &self.peers.committees {
+            write!(f, ", peer {shard}")?;
+            if let Some(namespace) = peer.keeps {
+                write!(f, " of {namespace}")?;
+            }
+        }
         self.mixed
             .iter()
             .try_for_each(|namespace| write!(f, ", mix {namespace}"))?;
@@ -516,9 +582,10 @@ impl Granted {
 pub enum Setting {
     /// Decide on proven grounds from now on.
     Prove,
-    /// Believe the proofs of this shard, whose committee and domain these
-    /// are, in place of any it believed of it.
-    Peer(ShardId, Vouchers),
+    /// Believe the proofs of this shard, which holds keys of this
+    /// namespace and whose committee and domain these are, in place of any
+    /// it believed of it.
+    Peer(ShardId, NamespaceId, Vouchers),
     /// Take the coordinator's word for transactions decided in this
     /// namespace, which the shard's namespace is let mix with.
     Mix(NamespaceId),
@@ -539,15 +606,16 @@ pub enum Setting {
 
 impl Setting {
     /// Writes a tag, then what it sets: 1 prove; 2 peer, the shard's id
-    /// `u64` and its vouchers; 3 mix, the namespace `u32`; 4 follow, the
-    /// registry's id `u64`; 5 feed, the [`Feed`]; 6 control and 7
-    /// relinquish, the principal.
+    /// `u64`, its namespace `u32` and its vouchers; 3 mix, the namespace
+    /// `u32`; 4 follow, the registry's id `u64`; 5 feed, the [`Feed`]; 6
+    /// control and 7 relinquish, the principal.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Prove => out.write_all(&[PROVE]),
-            Self::Peer(shard, vouchers) => {
+            Self::Peer(shard, namespace, vouchers) => {
                 out.write_all(&[PEER])?;
                 out.write_all(&shard.get().to_le_bytes())?;
+                out.write_all(&namespace.get().to_le_bytes())?;
                 vouchers.encode(out)
             }
             Self::Mix(namespace) => {
@@ -579,7 +647,8 @@ impl Setting {
             PROVE => Ok(Self::Prove),
             PEER => {
                 let shard = ShardId::new(reader.read()?);
-                Ok(Self::Peer(shard, Vouchers::decode(reader)?))
+                let namespace = NamespaceId::new(reader.read()?);
+                Ok(Self::Peer(shard, namespace, Vouchers::decode(reader)?))
             }
             MIX => Ok(Self::Mix(NamespaceId::new(reader.read()?))),
             FOLLOW => Ok(Self::Follow(ShardId::new(reader.read()?))),
@@ -757,6 +826,7 @@ mod tests {
     fn peer(shard: u64) -> Setting {
         Setting::Peer(
             ShardId::new(shard),
+            NamespaceId::DEFAULT,
             Vouchers::new(committee(), Domain::new([2; 32])),
         )
     }
@@ -766,10 +836,18 @@ mod tests {
         assert_eq!(Terms::first().to_string(), "0: on word", "first");
         let mut terms = Terms::first()
             .with(Setting::Prove)
-            .with(Setting::Peer(ShardId::new(41), vouchers()))
+            .with(Setting::Peer(
+                ShardId::new(41),
+                NamespaceId::DEFAULT,
+                vouchers(),
+            ))
             .with(Setting::Mix(NamespaceId::DEFAULT));
         terms.serial = 3;
-        assert_eq!(terms.to_string(), "3: proven, peer s41, mix ns0", "amended");
+        assert_eq!(
+            terms.to_string(),
+            "3: proven, peer s41 of ns0, mix ns0",
+            "amended"
+        );
         let believed: Vec<_> = terms.peers().collect();
         assert_eq!(believed, [(ShardId::new(41), &vouchers())]);
     }
@@ -829,6 +907,7 @@ mod tests {
     fn a_peer_takes_the_place_of_the_one_before() {
         let replaced = Terms::first().with(peer(2)).with(Setting::Peer(
             ShardId::new(2),
+            NamespaceId::DEFAULT,
             Vouchers::new(committee(), Domain::new([4; 32])),
         ));
         assert_eq!(
@@ -838,10 +917,12 @@ mod tests {
         );
         assert_eq!(
             replaced.peers,
-            Peers::none().with(
-                ShardId::new(2),
-                Vouchers::new(committee(), Domain::new([4; 32]))
-            )
+            Peers::none()
+                .with(
+                    ShardId::new(2),
+                    Vouchers::new(committee(), Domain::new([4; 32]))
+                )
+                .keeping(ShardId::new(2), NamespaceId::DEFAULT)
         );
     }
 

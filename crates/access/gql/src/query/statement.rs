@@ -399,13 +399,17 @@ mod tests {
 
     use super::{Missing, Statement};
     use crate::catalog::name::Name;
+    use crate::plan::column::ResultColumn;
     use crate::query::answer::Answer;
 
     #[test]
     fn a_statement_says_whether_it_missed_a_node() {
         let vertex = GlobalVertexId::from_bits(1).unwrap();
         let (person, none) = ("Person".parse::<Name>().unwrap(), BTreeMap::new());
-        let answer = |count| Answer::new(vec!["n".to_owned()], vec![vec![Value::Int64(count)]]);
+        let answer = |count| {
+            let columns = vec![ResultColumn::new("n".to_owned())];
+            Answer::new(columns, vec![vec![Value::Int64(count)]])
+        };
         for (statement, misses) in [
             (Statement::set(vertex, &none), true),
             (Statement::add_labels(vertex, from_ref(&person)), true),

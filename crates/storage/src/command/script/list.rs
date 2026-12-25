@@ -138,6 +138,17 @@ const EDIT_TRIM: u8 = 6;
 const EDIT_MOVE: u8 = 7;
 
 impl Edit {
+    /// Whether it gives no member a value.
+    pub(super) const fn only_removes(&self) -> bool {
+        match self {
+            Self::Pop { .. } | Self::Remove { .. } | Self::Trim { .. } => true,
+            Self::Push { .. }
+            | Self::Overwrite { .. }
+            | Self::Insert { .. }
+            | Self::Move { .. } => false,
+        }
+    }
+
     /// The other list it acts on: the one a move joins.
     pub(super) const fn other(&self) -> Option<&Members> {
         match self {
