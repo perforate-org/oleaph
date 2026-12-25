@@ -425,6 +425,8 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
         (WEST, Phase::Open)
     );
     assert!(refusal(&shift(&mut directory, EAST)).contains("t1 is still moving"));
+    let kept = refusal(&learn(&mut directory, &east));
+    assert!(kept.contains("no proof shows t1 moved"), "{kept}");
     run(&directory, &mut east, 2);
     run(&directory, &mut east, 2);
     assert_eq!(held(&east), []);
@@ -445,6 +447,7 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
     done(&land(&west, &mut east));
     assert_eq!(held(&east), holding);
     done(&learn(&mut directory, &east));
+    assert_eq!(listed(&directory).opened(), 3, "where it was expected");
     run(&directory, &mut west, 2);
     run(&directory, &mut west, 2);
     done(&learn(&mut directory, &west));
@@ -456,6 +459,11 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
 
     // What it gave the first time is not what it gives the next.
     done(&shift(&mut directory, WEST));
+    let phase = listed(&directory).phase();
+    assert!(
+        matches!(phase, Phase::Moving(to) if (to.given(), to.expected()) == (4, 3)),
+        "{phase:?}"
+    );
     run(&directory, &mut west, 3);
     assert!(refusal(&land(&once, &mut west)).contains(unshown));
     run(&directory, &mut east, 4);
