@@ -580,3 +580,21 @@ async fn a_damaged_bundle_of_a_copy_cut_short_is_passed_over() {
         assert_eq!(copied.is_err(), is_here, "{place}: {copied:?}");
     }
 }
+
+#[tokio::test]
+async fn a_place_gets_no_bundle_whose_chunks_it_has() {
+    let world = World::copied_to(&["here"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    let copying = Copying::of(&world.catalog);
+    let mut now = 10;
+    for places in [&["here"][..], &["there"], &["here", "there"]] {
+        let places = places.iter().map(|place| place.parse().unwrap()).collect();
+        copying.keep(&world.bucket, &places).await.unwrap();
+        for (place, copied) in round(&mut world.keeper(), now).await {
+            assert_eq!(copied.unwrap().objects, 1, "{place}");
+        }
+        now += 10;
+    }
+    let [here, there] = ["here", "there"].map(|place| world.files(place, "bundle"));
+    assert_eq!((here.len(), there.len()), (1, 1));
+}
