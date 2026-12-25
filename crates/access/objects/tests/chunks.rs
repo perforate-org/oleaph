@@ -56,6 +56,16 @@ struct Told {
     shards: BTreeMap<ShardId, KvState>,
     holders: BTreeMap<ShardId, BTreeSet<NodeId>>,
     down: BTreeSet<NodeId>,
+    /// What [`HIGH`] holds once a node is given a chunk of [`MOVED`].
+    late: Option<KvState>,
+}
+
+impl Told {
+    /// Notes that a node was given a chunk of `shard`.
+    fn given(&mut self, shard: ShardId) {
+        let late = self.late.take_if(|_| shard == MOVED);
+        self.shards.extend(late.map(|late| (HIGH, late)));
+    }
 }
 
 /// Six nodes, each with a depot, and the shards of two namespaces.
@@ -271,6 +281,7 @@ impl Shards for World {
         Some(match call {
             Call::Hold(chunk) => {
                 depot.hold(namespace, &chunk).unwrap();
+                self.told().given(shard);
                 Reply::Held(chunk.name())
             }
             Call::Chunk(name) => Reply::Chunk(depot.chunk(namespace, name).unwrap()),
@@ -388,6 +399,13 @@ async fn a_node_keeps_a_chunk_until_every_new_replica_has_it() {
 }
 
 #[tokio::test]
+async fn a_node_that_never_had_a_chunk_lets_go_of_none() {
+    let world = World::new();
+    let _names = world.put(NOTES, "a", &[1]).await;
+    assert_eq!(came(world.mend(4).await), [0, 0, 0, 0]);
+}
+
+#[tokio::test]
 async fn a_node_keeps_what_it_does_not_know_the_place_of() {
     let world = World::new();
     let names = world.put(NOTES, "a", &[1]).await;
@@ -445,6 +463,20 @@ async fn chunks_follow_keys_into_another_namespace() {
         let to: ObjectKey = key.parse().unwrap();
         assert_eq!(moved.get(&bucket(), &to).await.unwrap().size(), 2 << 20);
     }
+}
+
+#[tokio::test]
+async fn what_is_put_while_chunks_are_copied_is_copied_before_the_keys_move() {
+    let world = World::new();
+    let _first = world.put(NOTES, "a", &[1]).await;
+    let during = world.put(NOTES, "z", &[2]).await;
+    let fresh = KvState::new(Retention::DEFAULT);
+    let put = world.told().shards.insert(HIGH, fresh);
+    world.told().late = put;
+    let _following = Following::begin(&world, (NOTES, LEDGER), &all())
+        .await
+        .unwrap();
+    assert!(world.keep(LEDGER, during[0]).len() >= 2);
 }
 
 #[tokio::test]

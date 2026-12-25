@@ -913,16 +913,22 @@ mod tests {
 
     use super::{Asked, Region, flush, insisted, ripe};
 
+    /// Which call was the last of something that fails `fails` times, and
+    /// whether that one went well.
+    async fn insisting(fails: u64) -> Result<u64, u64> {
+        let mut calls = 1..;
+        let trying = async || {
+            let call = calls.next().unwrap_or(0);
+            (call > fails).then_some(call).ok_or(call)
+        };
+        insisted(trying).await
+    }
+
     #[tokio::test(start_paused = true)]
     async fn what_fails_is_tried_a_few_times() {
-        for (fails, came) in [(0, Ok(1)), (4, Ok(5)), (5, Err(5))] {
-            let mut tries = 0;
-            let tried = insisted(async || {
-                tries += 1;
-                if tries > fails { Ok(tries) } else { Err(tries) }
-            });
-            assert_eq!(tried.await, came, "{fails} fail");
-        }
+        assert_eq!(insisting(0).await, Ok(1), "once");
+        assert_eq!(insisting(4).await, Ok(5), "at last");
+        assert_eq!(insisting(5).await, Err(5), "not for ever");
     }
 
     #[test]

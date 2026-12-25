@@ -97,9 +97,8 @@ impl Depot {
     fn keep(&self, namespace: NamespaceId, chunk: &Chunk) -> io::Result<()> {
         let name = chunk.name();
         let path = self.path(namespace, name);
-        if self.renewed(namespace, name)? == Renewed::Kept
-            && fs::read(&path).is_ok_and(|kept| kept == chunk.as_bytes())
-        {
+        let _renewed = self.renewed(namespace, name)?;
+        if fs::read(&path).is_ok_and(|kept| kept == chunk.as_bytes()) {
             return Ok(());
         }
         let Some(dir) = path.parent() else {

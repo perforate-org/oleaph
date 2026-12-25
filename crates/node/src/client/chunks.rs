@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(chunks.affirm(NOTES, name).unwrap(), Some(name));
         assert_eq!(chunks.chunk(NOTES, name).unwrap(), Some(chunk));
         let hex = name.to_string();
-        let shelf = dir.path().join("7").join(&hex[..2]);
+        let shelf = dir.path().join("7").join(hex.get(..2).unwrap());
         std::fs::write(shelf.join(&hex), b"rot").unwrap();
         let cycle = tokio::time::timeout(SCRUB_EVERY * 256, chunks.scrub());
         assert!(cycle.await.is_err(), "it goes on");
