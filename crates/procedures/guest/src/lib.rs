@@ -74,6 +74,19 @@
 //! timer, a message and an outcall's answer start calls that stay on their
 //! shard, and write nothing once they reach for a node of another.
 //!
+//! With the feature `gql`, a procedure also asks the graph a query of the
+//! language GQL, by the names the namespace gave its labels and properties:
+//!
+//! ```ignore
+//! let answer = call.query().gql(
+//!     "MATCH (p:Player {name: $name})-[:FRIEND]->(f) RETURN f.name AS name",
+//!     [("name", "ann".into())],
+//! )?;
+//! ```
+//!
+//! It sees the nodes, the edges and the labels that the call changed before,
+//! and the names and the properties as they were before the call.
+//!
 //! # An HTTP handler
 //!
 //! An app may answer HTTP requests instead, with any framework that
@@ -119,6 +132,8 @@ mod caller;
 mod card;
 mod error;
 mod every;
+#[cfg(feature = "gql")]
+pub mod gql;
 mod graph;
 mod objects;
 mod outcall;

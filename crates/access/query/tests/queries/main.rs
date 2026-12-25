@@ -9,6 +9,8 @@
     reason = "test code: a failure should panic with context"
 )]
 
+#[cfg(feature = "gql-guest")]
+mod app;
 mod edits;
 mod graph;
 mod indexes;

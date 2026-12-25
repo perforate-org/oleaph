@@ -1,6 +1,6 @@
 """The results of queries.
 
-One comes as its columns and its rows. ``driver/src/query.rs`` is the other
+One comes as its columns and its rows. ``gql/src/query/frame.rs`` is the other
 side.
 """
 

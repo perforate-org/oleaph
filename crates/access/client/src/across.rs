@@ -43,7 +43,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, try_join_all};
-use oleaph_graph::{EdgeIntent, EdgeIntents, Finding, GraphRead, Removal, Vgp};
+use oleaph_graph::{
+    EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Removal, Roster, Vgp,
+};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
@@ -57,7 +59,7 @@ use self::ahead::too_many;
 use self::glance::glance;
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
-use crate::remote::{Call, Progress, Reply, bounds};
+use crate::remote::{AsOf, Call, Look, Progress, Reply, Sight, bounds};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -553,18 +555,10 @@ impl<S: Shards> Across<'_, S> {
         if let Some(written) = part.draft.written(key) {
             return Ok(written.map(<[u8]>::to_vec));
         }
-        let call = Call::Get {
-            at: part.draft.read_at(),
-            key: key.to_vec(),
-        };
-        match shards.call(part.shard.id(), call).await {
-            Some(Reply::Value(value)) => {
-                part.draft.note_read(key);
-                Ok(value)
-            }
-            Some(other) => Err(Error::of(other)),
-            None => Err(Error::Unanswered),
-        }
+        let from = (part.shard.id(), part.draft.read_at());
+        let (key, value) = value_at(shards, from, key.to_vec()).await?;
+        part.draft.note_read(&key);
+        Ok(value)
     }
 
     /// Sets `key` of `namespace` to `value` when the transaction commits.
@@ -716,9 +710,10 @@ impl<S: Shards> Across<'_, S> {
         (read, missing): (&mut Scout, Missing),
     ) -> Result<(), Error> {
         match missing {
-            Missing::Key(key) => {
-                let value = self.get_in(namespace, &key).await?;
-                read.read(key, value);
+            Missing::Keys(keys) => {
+                for (key, value) in self.get_each(namespace, keys).await? {
+                    read.read(key, value);
+                }
             }
             Missing::Span(span) => {
                 let entries = self.scan_in(namespace, &span).await?;
@@ -729,8 +724,71 @@ impl<S: Shards> Across<'_, S> {
                     read.looked(asked, finding);
                 }
             }
+            Missing::Listed(roster) => {
+                let runs = self.coordinator.shards.partitions(namespace);
+                let pages = runs.iter().filter_map(|(run, _)| roster.within(run));
+                let unread = pages.filter(|page| !read.has_listed(page)).collect();
+                for (page, listed) in self.list_each(namespace, unread).await? {
+                    read.listed(page, listed);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The vertices each of `pages`, all of one shard's partitions, finds of
+    /// the graph of `namespace` now, all asked for at once.
+    async fn list_each(
+        &mut self,
+        namespace: NamespaceId,
+        pages: Vec<Roster>,
+    ) -> Result<Vec<(Roster, Vec<GlobalVertexId>)>, Error> {
+        let shards = self.coordinator.shards;
+        let mut held = Vec::with_capacity(pages.len());
+        for page in pages {
+            held.push((
+                self.holder(namespace, *page.partitions().start()).await?,
+                page,
+            ));
+        }
+        let asked = held.into_iter().map(|(shard, page)| async move {
+            let look = AsOf::new(shards.now(), vec![Look::Vertices(page)]);
+            let reply = shards.call(shard, Call::AsOf(look)).await;
+            let reply = reply.ok_or(Error::Unanswered)?;
+            let Reply::AsOf(mut sights) = reply else {
+                return Err(Error::of(reply));
+            };
+            if let Some(Sight::Vertices(listed)) = sights.pop() {
+                Ok((page, listed))
+            } else {
+                Err(Error::Failed("a page of vertices is not one".to_owned()))
+            }
+        });
+        try_join_all(asked).await
+    }
+
+    /// What each of `keys` of `namespace` holds, as [`Across::get_in`] finds
+    /// it, all asked for at once.
+    async fn get_each(
+        &mut self,
+        namespace: NamespaceId,
+        keys: Vec<Vec<u8>>,
+    ) -> Result<Vec<Valued>, Error> {
+        let shards = self.coordinator.shards;
+        let (mut found, mut asked) = (Vec::with_capacity(keys.len()), Vec::new());
+        for key in keys {
+            let part = self.part(namespace, &key).await?;
+            if let Some(written) = part.draft.written(&key) {
+                let value = written.map(<[u8]>::to_vec);
+                found.push((key, value));
+            } else {
+                part.draft.note_read(&key);
+                let from = (part.shard.id(), part.draft.read_at());
+                asked.push(value_at(shards, from, key));
+            }
+        }
+        found.extend(try_join_all(asked).await?);
+        Ok(found)
     }
 
     /// What each of `reads` finds of the graph of `namespace` now, all asked
@@ -1009,6 +1067,26 @@ impl<S: Shards> Across<'_, S> {
             (mixes && !self.mixes.contains(&mix)).then_some(mix)
         });
         unmixed.map_or(Ok(()), |mix| Err(Error::Unmixed(mix)))
+    }
+}
+
+/// A key, and the value it holds.
+type Valued = (Vec<u8>, Option<Vec<u8>>);
+
+/// `key` and what `shard` holds under it as of `at`.
+async fn value_at(
+    shards: &impl Shards,
+    (shard, at): (ShardId, Version),
+    key: Vec<u8>,
+) -> Result<Valued, Error> {
+    let get = Call::Get {
+        at,
+        key: key.clone(),
+    };
+    match shards.call(shard, get).await {
+        Some(Reply::Value(value)) => Ok((key, value)),
+        Some(other) => Err(Error::of(other)),
+        None => Err(Error::Unanswered),
     }
 }
 

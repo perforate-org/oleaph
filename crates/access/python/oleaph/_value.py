@@ -11,7 +11,7 @@ from dataclasses import astuple
 from decimal import Decimal
 from enum import IntEnum
 from struct import Struct
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from . import temporal
 from ._frame import BYTE, UNSIGNED, Reader, sized
@@ -76,13 +76,16 @@ class _Tag(IntEnum):
     DATE = 20
     TIME = 21
     LOCAL_TIME = 22
-    DATETIME = 23
-    LOCAL_DATETIME = 24
-    ZONED_DATETIME = 25
+    FAR_DATETIME = 23
+    FAR_LOCAL_DATETIME = 24
+    FAR_ZONED_DATETIME = 25
     ZONED_TIME = 26
     DURATION = 27
     LIST = 28
     RECORD = 30
+    DATETIME = 35
+    LOCAL_DATETIME = 36
+    ZONED_DATETIME = 37
 
 
 _FLOAT = Struct("<d")
@@ -117,13 +120,55 @@ _TEMPORAL: dict[type[Any], tuple[_Tag, Struct]] = {
     temporal.Date: (_Tag.DATE, Struct("<i")),
     temporal.Time: (_Tag.TIME, Struct("<Q")),
     temporal.LocalTime: (_Tag.LOCAL_TIME, Struct("<Q")),
-    temporal.DateTime: (_Tag.DATETIME, Struct("<qI")),
-    temporal.LocalDateTime: (_Tag.LOCAL_DATETIME, Struct("<qI")),
-    temporal.ZonedDateTime: (_Tag.ZONED_DATETIME, Struct("<qIi")),
     temporal.ZonedTime: (_Tag.ZONED_TIME, Struct("<Qi")),
     temporal.Duration: (_Tag.DURATION, Struct("<iq")),
 }
-"""How the fields of each date and time lie, in their order."""
+"""How the fields of each date and time but a datetime lie, in their order."""
+
+
+_NANOS = 1_000_000_000
+_REACH = 1 << 63
+
+
+class _Datetime(NamedTuple):
+    """How a datetime of one type lies: its nanoseconds since 1970 in 8 bytes,
+    ``near``, or, where those do not reach, its seconds and nanoseconds in 12,
+    ``far``; then the fields past those two.
+    """
+
+    near: tuple[_Tag, Struct]
+    far: tuple[_Tag, Struct]
+
+    def encode(self, seconds: int, nanos: int, *rest: int) -> bytes:
+        """The one of the two that a shard takes: ``near`` where it reaches."""
+        if not 0 <= nanos < _NANOS:
+            raise OverflowError(f"{nanos} nanoseconds are not less than a second")
+        whole = seconds * _NANOS + nanos
+        if -_REACH <= whole < _REACH:
+            tag, layout = self.near
+            return BYTE.pack(tag) + layout.pack(whole, *rest)
+        tag, layout = self.far
+        return BYTE.pack(tag) + layout.pack(seconds, nanos, *rest)
+
+    def decode_near(self, read: Reader) -> tuple[int, ...]:
+        whole, *rest = read.all(self.near[1])
+        return (*divmod(whole, _NANOS), *rest)
+
+    def decode_far(self, read: Reader) -> tuple[int, ...]:
+        return read.all(self.far[1])
+
+
+_DATETIMES: dict[type[Any], _Datetime] = {
+    temporal.DateTime: _Datetime(
+        (_Tag.DATETIME, Struct("<q")), (_Tag.FAR_DATETIME, Struct("<qI"))
+    ),
+    temporal.LocalDateTime: _Datetime(
+        (_Tag.LOCAL_DATETIME, Struct("<q")), (_Tag.FAR_LOCAL_DATETIME, Struct("<qI"))
+    ),
+    temporal.ZonedDateTime: _Datetime(
+        (_Tag.ZONED_DATETIME, Struct("<qi")), (_Tag.FAR_ZONED_DATETIME, Struct("<qIi"))
+    ),
+}
 
 _DECIMAL = Struct("<I12s")
 _NEGATIVE = 1 << 31
@@ -193,14 +238,23 @@ def _encode_decimal(value: Decimal) -> bytes:
 
 
 def _encode_temporal(value: object) -> bytes:
-    kind = _TEMPORAL.get(type(value))
-    if kind is None:
+    encode = _ENCODE_TEMPORAL.get(type(value))
+    if encode is None:
         raise TypeError(f"a query takes no {type(value).__name__}")
-    tag, layout = kind
     try:
-        return BYTE.pack(tag) + layout.pack(*astuple(cast("Any", value)))
+        return encode(*astuple(cast("Any", value)))
     except struct.error as error:
         raise OverflowError(f"{value} is out of range") from error
+
+
+def _encoder(tag: _Tag, layout: Struct) -> Callable[..., bytes]:
+    return lambda *fields: BYTE.pack(tag) + layout.pack(*fields)
+
+
+_ENCODE_TEMPORAL: dict[type[Any], Callable[..., bytes]] = {
+    **{kind: _encoder(tag, layout) for kind, (tag, layout) in _TEMPORAL.items()},
+    **{kind: lies.encode for kind, lies in _DATETIMES.items()},
+}
 
 
 def decode_value(read: Reader) -> QueryValue:
@@ -237,6 +291,12 @@ def _decode_temporal(kind: type[Any], layout: Struct) -> Callable[[Reader], Temp
     return lambda read: kind(*read.all(layout))
 
 
+def _decode_datetime(
+    kind: type[Any], fields: Callable[[Reader], tuple[int, ...]]
+) -> Callable[[Reader], Temporal]:
+    return lambda read: kind(*fields(read))
+
+
 _DECODE: dict[int, Callable[[Reader], QueryValue]] = {
     _Tag.NULL: lambda _: None,
     _Tag.BOOL: lambda read: read.one(BYTE) != 0,
@@ -249,5 +309,13 @@ _DECODE: dict[int, Callable[[Reader], QueryValue]] = {
     **{tag: _decode_number(layout) for tag, layout in _NUMBERS.items()},
     **{
         tag: _decode_temporal(kind, layout) for kind, (tag, layout) in _TEMPORAL.items()
+    },
+    **{
+        lies.near[0]: _decode_datetime(kind, lies.decode_near)
+        for kind, lies in _DATETIMES.items()
+    },
+    **{
+        lies.far[0]: _decode_datetime(kind, lies.decode_far)
+        for kind, lies in _DATETIMES.items()
     },
 }

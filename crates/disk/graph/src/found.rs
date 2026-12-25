@@ -76,6 +76,18 @@ pub enum Found {
 }
 
 impl Found {
+    /// How many edges it tells of, one by one.
+    #[must_use]
+    pub const fn edges(&self) -> usize {
+        match self {
+            Self::Neighbors(vertices) => vertices.len(),
+            Self::Edges(edges) => edges.len(),
+            Self::Between(values) => values.len(),
+            Self::Incident(edges) => edges.len(),
+            Self::Degree(_) | Self::Property(_) | Self::Labels(_) | Self::Room { .. } => 0,
+        }
+    }
+
     /// What `read` finds of a vertex that has nothing.
     pub(crate) const fn nothing(read: &GraphRead) -> Self {
         match read {
@@ -299,6 +311,25 @@ mod tests {
         #[test]
         fn any_bytes_decode_or_fail_without_panicking(bytes in vec(any::<u8>(), 0..64)) {
             let _finding = decode(&mut Reader::new(&bytes));
+        }
+    }
+
+    #[test]
+    fn edges_told_one_by_one_are_counted() {
+        let ends = Ends::new(
+            GlobalVertexId::new(Vgp::new(1), NodeId::new(1)),
+            EdgeLabel::new(1),
+            GlobalVertexId::new(Vgp::new(1), NodeId::new(2)),
+        );
+        for (found, count) in [
+            (Found::Neighbors(vec![ends.to(); 2]), 2),
+            (Found::Edges(vec![(ends.to(), None); 3]), 3),
+            (Found::Between(vec![None; 4]), 4),
+            (Found::Incident(vec![ends; 5]), 5),
+            (Found::Degree(7), 0),
+            (Found::Labels(vec![NodeLabel::new(1)]), 0),
+        ] {
+            assert_eq!(found.edges(), count, "{found:?}");
         }
     }
 

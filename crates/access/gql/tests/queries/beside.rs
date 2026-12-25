@@ -157,6 +157,19 @@ const ANSWERS: &[(&str, &[i64], [usize; 2])] = &[
         &[31, 30],
         [3, 0],
     ),
+    // One without a value comes once, before all pages or after them.
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND (b.n < 36 OR b.n = 41) \
+         RETURN b.n ORDER BY e.at DESC NULLS FIRST LIMIT 3",
+        &[41, 35, 34],
+        [3, 1],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND (b.n < 2 OR b.n = 41) \
+         RETURN b.n ORDER BY e.at DESC NULLS LAST LIMIT 2",
+        &[1, 41],
+        [6, 1],
+    ),
     // By a name that it has in between.
     (
         "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id LET t = e.at \

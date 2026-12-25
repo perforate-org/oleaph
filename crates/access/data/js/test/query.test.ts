@@ -132,6 +132,32 @@ test("a date, a time or a duration is written as ISO 8601 has it", () => {
   assert.equal(String(TemporalValue.from(moment)), "1969-12-31T23:59:58.5Z");
 });
 
+test("a datetime is laid in 8 bytes, or in 12 where they do not reach it", () => {
+  for (const [seconds, nanos, bytes] of [
+    [0n, 0, 8],
+    [-1n, 999_999_999, 8],
+    [9_223_372_036n, 854_775_807, 8],
+    [9_223_372_036n, 854_775_808, 12],
+    [-9_223_372_037n, 145_224_192, 8],
+    [-9_223_372_037n, 145_224_191, 12],
+    [253_402_300_799n, 999_999_999, 12],
+  ] as const) {
+    for (const [parts, near, far, zone] of [
+      [{ kind: "datetime", seconds, nanos }, 35, 23, 0],
+      [{ kind: "local-datetime", seconds, nanos }, 36, 24, 0],
+      [{ kind: "zoned-datetime", seconds, nanos, offset: -3600 }, 37, 25, 4],
+    ] satisfies Array<[TemporalParts, number, number, number]>) {
+      const value = new TemporalValue(parts);
+      // Past the record's tag, count and one name.
+      const laid = putRecord(new Writer(), { t: value }).frame.subarray(10);
+      assert.deepEqual([laid[0], laid.length], [bytes === 8 ? near : far, 1 + bytes + zone]);
+      assert.deepEqual(readValue(new Reader(laid)), value);
+    }
+  }
+  const whole = new TemporalValue({ kind: "datetime", seconds: 0n, nanos: 1_000_000_000 });
+  assert.throws(() => putRecord(new Writer(), { t: whole }), RangeError);
+});
+
 test("a row is read as the shape it is given, or fails naming the column", () => {
   const frame = new Writer().unsigned(1).text("name").unsigned(1);
   const result = readResult(new Reader(frame.byte(18).text("Alice").frame));

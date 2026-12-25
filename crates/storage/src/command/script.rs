@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-pub use self::graphing::Graphing;
+pub use self::graphing::{Graphing, MOST_LISTED};
 pub(crate) use self::holding::Held;
 use self::holding::Overlay;
 pub use self::holding::{Holding, Unread};

@@ -27,7 +27,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-oleaph-graph.workspace = true
+oleaph-graph = { workspace = true, features = ["replica"] }
 openraft-rt-sim.workspace = true
 openraft-rt-tokio.workspace = true
 proptest.workspace = true
