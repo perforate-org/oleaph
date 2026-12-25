@@ -2,21 +2,25 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_codec::Reader;
+use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
     Body, Call, Callee, Calling, Digest, Fuel, Incoming, Interpret, Interpreted, Kept, Language,
-    Readiness, Response, Unadmitted, admit, interpret_with,
+    Ran, Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
+use crate::command::ahead::run_apart;
 use crate::command::install::Sizes;
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, Recipient};
-use crate::command::script::asked::{Published, Said};
+use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::library::{Library, Registered, Writes};
+use crate::command::script::scout::Scout;
 use crate::command::script::{Lives, Op, When};
+use crate::command::txn::WriteBatch;
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::{End, Span, Spans};
@@ -40,7 +44,7 @@ fn prepared(digest: Digest) -> bool {
 /// moment: the same lines run on as its handler, given more. `after PREFIX`
 /// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
 /// the app a message, whose reply goes to such a handler; `say TEXT`
-/// publishes on `room`.
+/// publishes on `room`, and `node` adds a vertex to the partition 1.
 struct Lines;
 
 /// The values of every key of the space of the app `call` asks, one after
@@ -57,6 +61,13 @@ fn everything(call: &Call, session: &mut Calling<'_, '_>) -> Vec<u8> {
 /// then does.
 fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
     let (to, prefix) = match words {
+        [b"node"] => {
+            let vgp = Vgp::new(1);
+            let labels = Vec::new();
+            return session
+                .change_graph(Change::AddNode { vgp, labels })
+                .is_ok();
+        }
         [b"say", text] => {
             let text = String::from_utf8_lossy(text).into_owned();
             session.publish(Published::new("room", Said::Text(text.into())));
@@ -782,4 +793,50 @@ fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
     assert_ne!(none, reads);
     assert_ne!(reads, writes);
     assert_eq!(writes.reaching(None), none);
+}
+
+/// A transaction that holds what it read beside the graph holds it back.
+#[test]
+fn what_a_call_read_beside_the_graph_is_among_its_reads() {
+    let ran = Ran {
+        reply: Interpreted::Replied(Vec::new()),
+        writes: WriteBatch::new(),
+        keeps: None,
+        stopped: None,
+        asked: Asked::default(),
+        burned: 0,
+        beside: [b"b".to_vec(), b"c".to_vec()].into(),
+    };
+    let declared = call(&["a"], None).reads();
+    let mut reads = declared.clone();
+    ran.add_reads(&mut reads);
+    let found: Vec<_> = reads.keys().difference(declared.keys()).collect();
+    assert_eq!(found, [b"b", b"c"]);
+    assert_eq!(reads.ranges(), declared.ranges());
+}
+
+/// Run away from its shards, a call that fails leaves the graph as it was.
+#[test]
+fn a_call_away_that_fails_changes_no_graph() {
+    interpreting();
+    let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+    let changes = |lines: &str| {
+        let body = Some(Arc::from(lines.as_bytes()));
+        let kept = Kept::installed(body, Fuel::DEFAULT, digest(7)).reaching(Some(Access::Write));
+        let near = &mut |read: &GraphRead| {
+            let has_room = matches!(read, GraphRead::Room(_));
+            let empty = has_room.then_some(Ok(Found::Room { next: 0, bytes: 0 }));
+            empty.ok_or(Abort::Ungraphed)
+        };
+        let ran = run_apart(
+            &call,
+            Deadline::new(0),
+            (&mut Scout::default(), near),
+            &kept,
+        );
+        let (ran, intents) = ran.unwrap().unwrap();
+        (ran.is_done(), intents.additions().count())
+    };
+    assert_eq!(changes("node"), (true, 1));
+    assert_eq!(changes("node\nnonsense"), (false, 0));
 }

@@ -30,10 +30,11 @@
 //! message it took before. So it is with what else a call leaves besides its
 //! writes ([`Leaving`]): each shard finds what of it is its own to keep.
 
+use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
     Answer, Apart, Change, EdgeIntents, Finding, Gathered, GlobalVertexId, GraphRead, Place,
-    Touched, Vgp,
+    Roster, Touched, Vgp,
 };
 
 use crate::across::{Deadline, Primary, TxnId};
@@ -41,13 +42,13 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::kept::leaving::Leaving;
 use crate::command::script::Holding;
-use crate::command::script::graphing::Graphing;
+use crate::command::script::graphing::{Graphing, MOST_LISTED};
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
 use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, OutlineDigest, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
-use crate::group::{Slot, holds_partition, holds_reached};
-use crate::outcome::{Abort, Interpreted};
+use crate::group::{Slot, holds_partition, holds_reached, roster};
+use crate::outcome::Abort;
 use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
 
@@ -81,6 +82,8 @@ struct Afar<'near> {
     /// The reads it could not answer when it stopped: the first, or as many
     /// as the call named with it.
     lacks: Vec<GraphRead>,
+    /// The roster it stopped at, if it did.
+    unlisted: Option<Roster>,
 }
 
 /// The most reads a call away from its shards is told of at once: its client
@@ -122,6 +125,21 @@ impl Graphing for Afar<'_> {
         }
     }
 
+    /// It is told of no more than it holds: a run for each number of edges
+    /// would cost what reading them all at once saves.
+    fn degree(&mut self, read: &GraphRead) -> Result<Option<Finding>, Abort> {
+        loop {
+            match self.apart.read(&self.gathered, read) {
+                Ok(finding) => return Ok(Some(finding)),
+                Err(lacks) => match (self.near)(&lacks) {
+                    Ok(found) => self.gathered.note(lacks, found),
+                    Err(Abort::Ungraphed) => return Ok(None),
+                    Err(abort) => return Err(abort),
+                },
+            }
+        }
+    }
+
     /// Goes on past a read it lacks, to name the others too.
     fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
         let mut found = Vec::with_capacity(reads.len());
@@ -143,6 +161,16 @@ impl Graphing for Afar<'_> {
         } else {
             Err(Abort::Ungraphed)
         }
+    }
+
+    /// Whoever runs it asks all the shards for what is lacking of the list:
+    /// where some of it is held, the rest is not.
+    fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        let listed = self.apart.list(&self.gathered, roster(label), MOST_LISTED);
+        listed.map_err(|lacks| {
+            self.unlisted = Some(lacks);
+            Abort::Ungraphed
+        })
     }
 
     fn make(&mut self, change: Change) -> Result<Answer, Abort> {
@@ -216,17 +244,19 @@ where
         apart: Apart::default(),
         near,
         lacks: Vec::new(),
+        unlisted: None,
     };
     let ran = call.run_beside(now, (holding, &mut afar), kept);
     let Afar {
         gathered,
         apart,
         lacks,
+        unlisted,
         ..
     } = afar;
     let changed = match &ran {
-        Ok(Ok(ran)) if matches!(ran.reply(), Interpreted::Replied(_)) => apart,
-        // One that failed changes nothing, but read what it did.
+        Ok(Ok(ran)) if ran.is_done() => apart,
+        // It changes nothing, but read what it did.
         _ => Apart::default(),
     };
     let changed = changed.into_intents(&gathered);
@@ -234,6 +264,9 @@ where
     let ran = ran?;
     if !lacks.is_empty() {
         return Err(Missing::Graph(lacks).into());
+    }
+    if let Some(roster) = unlisted {
+        return Err(Missing::Listed(roster).into());
     }
     // What is too much to tell of cannot be sent to a shard either.
     Ok(ran.and_then(|ran| Ok((ran, changed.map_err(|_too_many| Abort::Ungraphed)?))))
@@ -316,7 +349,9 @@ impl Claim {
         };
         let all = self.keys();
         let reaches = holds_reached(&all, drawn);
-        if !self.read.lies_in(&all) || !writes.fits(&all) || !reaches || !left.fits(&all) {
+        let shards: Vec<_> = self.shards.iter().map(|(keys, _)| keys).collect();
+        let read = self.read.lies_in(&all) && self.read.lists_in_one(&shards);
+        if !read || !writes.fits(&all) || !reaches || !left.fits(&all) {
             return Ok(None);
         }
         let claim = self.claimed()?;
@@ -563,12 +598,13 @@ impl Founded {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends, Found};
+    use lara_graph::{Direction, EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Found, Neighbors};
 
     use super::*;
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
+    use crate::outcome::Interpreted;
     use crate::span::{End, Span};
 
     /// What the call names at once and lacks, it is told of at once, each
@@ -594,6 +630,7 @@ mod tests {
                 apart: Apart::default(),
                 near,
                 lacks: Vec::new(),
+                unlisted: None,
             };
             let reads: Vec<_> = nodes.iter().copied().map(read).collect();
             let found = afar.read_each(&reads).map(|found| found.len());
@@ -610,6 +647,53 @@ mod tests {
         let many: Vec<u32> = (1..=1025).collect();
         let (_, told) = lacking(&many, 0);
         assert_eq!(told, lacks(&many[..1024]));
+    }
+
+    /// A call away counts the edges it is told of, and asks for their number
+    /// only where that is known at once: then it does not read them.
+    #[test]
+    fn a_call_away_reads_no_more_edges_than_it_may() {
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        let vertex = |node| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let edges = |node| Neighbors::new(vertex(node), EdgeLabel::new(2), Direction::Outgoing);
+        // The first is held here, the second told of.
+        let reading = |most, degree: Result<Finding, Abort>| {
+            let held = [
+                (GraphRead::Degree(edges(0)), degree),
+                (
+                    GraphRead::Neighbors(edges(0)),
+                    Ok(Ok(Found::Neighbors(vec![vertex(9); 2]))),
+                ),
+            ];
+            let near = &mut |asked: &GraphRead| {
+                let found = held.iter().find(|(read, _)| read == asked);
+                found.map_or(Err(Abort::Ungraphed), |(_, found)| found.clone())
+            };
+            let mut gathered = Gathered::default();
+            gathered.note(
+                GraphRead::Neighbors(edges(1)),
+                Ok(Found::Neighbors(vec![vertex(9); 3])),
+            );
+            let mut afar = Afar {
+                call: &call,
+                now: Deadline::new(0),
+                settling: Settling::Beside,
+                gathered,
+                apart: Apart::default(),
+                near,
+                lacks: Vec::new(),
+                unlisted: None,
+            };
+            let reads = [0, 1].map(|node| GraphRead::Neighbors(edges(node)));
+            let found = afar.read_within(&reads, most);
+            assert!(afar.lacks.is_empty(), "no number is asked for");
+            found.map(|found| found.map(|found| found.len()))
+        };
+        let two = || Ok(Ok(Found::Degree(2)));
+        assert_eq!(reading(5, two()), Ok(Some(2)));
+        assert_eq!(reading(6, Err(Abort::Ungraphed)), Ok(Some(2)), "not known");
+        assert_eq!(reading(1, two()), Ok(None), "its number alone is too large");
+        assert_eq!(reading(5, Err(Abort::Exhausted)), Err(Abort::Exhausted));
     }
 
     #[test]

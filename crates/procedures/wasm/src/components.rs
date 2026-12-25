@@ -1,6 +1,7 @@
 //! Components compiled once, kept by their digest.
 
 mod cache;
+mod carried;
 mod compiler;
 mod parted;
 
@@ -17,6 +18,8 @@ use wasmtime_wasi_http::p2::bindings::ProxyPre;
 use crate::host::{Host, Procedures, ProceduresPre};
 use crate::web::{self, Visitor};
 use cache::Named;
+use carried::Carried;
+pub(crate) use carried::carried;
 use compiler::Compiler;
 use parted::Parted;
 
@@ -140,15 +143,85 @@ impl Linked {
     }
 }
 
+/// What links a component to the host, as each world it may be.
+#[derive(Clone)]
+struct Linkers {
+    procedures: Linker<Host>,
+    visitors: Linker<Visitor>,
+}
+
+impl Linkers {
+    /// Links to what the host has for every component.
+    fn new(engine: &Engine) -> Self {
+        let mut procedures = Linker::new(engine);
+        // Adding the world's imports to an empty linker defines each once.
+        let defined =
+            Procedures::add_to_linker::<Host, HasSelf<Host>>(&mut procedures, |host| host);
+        debug_assert!(defined.is_ok(), "the world's imports are defined once");
+        Self {
+            procedures,
+            visitors: web::linker(engine),
+        }
+    }
+
+    /// Links to `engine` too, which the component carries.
+    fn carrying(mut self, engine: &Carried) -> Result<Self, wasmtime::Error> {
+        engine.give(&mut self.procedures, &mut self.visitors)?;
+        Ok(self)
+    }
+
+    /// Links a component that carries no engine: it is told so when it asks.
+    fn carrying_none(mut self) -> Result<Self, wasmtime::Error> {
+        carried::none(&mut self.procedures)?;
+        carried::none(&mut self.visitors)?;
+        Ok(self)
+    }
+
+    /// Links to `code` too, which the component imports as `name`.
+    fn coding(mut self, name: &str, code: &Module) -> Result<Self, wasmtime::Error> {
+        self.procedures.root().module(name, code)?;
+        self.visitors.root().module(name, code)?;
+        Ok(self)
+    }
+
+    /// `component` linked as each world it may be.
+    fn link(&self, component: &Component) -> Result<Linked, wasmtime::Error> {
+        let procedures = self
+            .procedures
+            .instantiate_pre(component)
+            .and_then(ProceduresPre::new)
+            .map(Procedural::Plain)
+            .or_else(|_| {
+                self.visitors
+                    .instantiate_pre(component)
+                    .and_then(ProceduresPre::new)
+                    .map(Procedural::Visited)
+            });
+        let web = self
+            .visitors
+            .instantiate_pre(component)
+            .and_then(ProxyPre::new);
+        match (procedures, web) {
+            (Err(error), Err(_)) => Err(error),
+            (procedures, web) => Ok(Linked {
+                procedures: procedures.ok(),
+                web: web.ok(),
+                image: bytes(component.image_range()),
+            }),
+        }
+    }
+}
+
 /// The components calls ran, compiled and linked to the host.
 pub(crate) struct Components {
     compiler: Compiler,
-    linker: Linker<Host>,
-    visitors: Linker<Visitor>,
+    linkers: Linkers,
     kept: Mutex<Kept<Digest, Linked>>,
     most: usize,
     /// The code of parted components, by the name they import it as.
     codes: Mutex<Kept<String, Module>>,
+    /// The engines that components carry, by digest.
+    engines: Mutex<Kept<Digest, Carried>>,
     /// The components compiled apart from any call, by digest.
     apart: Mutex<Apart>,
     /// Woken as each of them is done.
@@ -162,17 +235,13 @@ impl Components {
     ///
     /// When the process may not start the threads that compile them.
     pub(crate) fn new(engine: &Engine) -> Result<Self, wasmtime::Error> {
-        let mut linker = Linker::new(engine);
-        // Adding the world's imports to an empty linker defines each once.
-        let defined = Procedures::add_to_linker::<Host, HasSelf<Host>>(&mut linker, |host| host);
-        debug_assert!(defined.is_ok(), "the world's imports are defined once");
         Ok(Self {
             compiler: Compiler::new(engine)?,
-            linker,
-            visitors: web::linker(engine),
+            linkers: Linkers::new(engine),
             kept: Mutex::new(Kept::default()),
             most: KEPT,
             codes: Mutex::new(Kept::default()),
+            engines: Mutex::new(Kept::default()),
             apart: Mutex::default(),
             compiled: Condvar::new(),
         })
@@ -259,29 +328,53 @@ impl Components {
     /// `body`, of `digest`, compiled, linked and kept: parted from its
     /// code when it parts, or whole.
     fn compile(&self, digest: Digest, body: &[u8]) -> Result<Linked, wasmtime::Error> {
-        let parted = Parted::of(body).and_then(|parted| self.compile_parted(digest, &parted).ok());
+        let linkers = self.linkers.clone();
+        let linkers = match carried(body) {
+            Some(engine) => linkers.carrying(&self.engine(engine)?)?,
+            None => linkers.carrying_none()?,
+        };
+        let parted = Parted::of(body)
+            .and_then(|parted| self.compile_parted(digest, &parted, linkers.clone()).ok());
         let linked = if let Some(linked) = parted {
             linked
         } else {
-            let component = self.compiler.component(Named::Whole(digest), body)?;
-            link(&component, &self.linker, &self.visitors)?
+            linkers.link(&self.compiler.component(Named::Whole(digest), body)?)?
         };
         self.kept()
             .keep(&digest, linked.clone(), linked.image, self.most);
         Ok(linked)
     }
 
-    /// `parted`, of `digest`, compiled and linked to its code.
-    fn compile_parted(&self, digest: Digest, parted: &Parted) -> Result<Linked, wasmtime::Error> {
+    /// `parted`, of `digest`, compiled and linked by `linkers` and to its
+    /// code.
+    fn compile_parted(
+        &self,
+        digest: Digest,
+        parted: &Parted,
+        linkers: Linkers,
+    ) -> Result<Linked, wasmtime::Error> {
         let code = self.code(parted)?;
         let component = self
             .compiler
             .component(Named::Parted(digest), parted.component())?;
-        let mut linker = self.linker.clone();
-        linker.root().module(parted.name(), &code)?;
-        let mut visitors = self.visitors.clone();
-        visitors.root().module(parted.name(), &code)?;
-        link(&component, &linker, &visitors)
+        linkers.coding(parted.name(), &code)?.link(&component)
+    }
+
+    /// The engine `body`, which a component carries: kept, or compiled once
+    /// and kept, one at a time as [`Self::code`] does.
+    fn engine(&self, body: &[u8]) -> Result<Carried, wasmtime::Error> {
+        let digest = Digest::component(body);
+        let mut engines = self.engines.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(engine) = engines.get(&digest) {
+            return Ok(engine);
+        }
+        let component = self.compiler.component(Named::Whole(digest), body)?;
+        let linkers = &self.linkers;
+        let engine = Carried::link(&component, &linkers.procedures, &linkers.visitors)?;
+        let bytes = bytes(component.image_range());
+        engines.keep(&digest, engine.clone(), bytes, self.most);
+        drop(engines);
+        Ok(engine)
     }
 
     /// The code of `parted`: kept, or compiled once and kept. Codes are
@@ -322,34 +415,6 @@ impl Components {
 
     fn codes(&self) -> MutexGuard<'_, Kept<String, Module>> {
         self.codes.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// `component` linked by `linker` and `visitors`, as each world it may
-/// be.
-fn link(
-    component: &Component,
-    linker: &Linker<Host>,
-    visitors: &Linker<Visitor>,
-) -> Result<Linked, wasmtime::Error> {
-    let procedures = linker
-        .instantiate_pre(component)
-        .and_then(ProceduresPre::new)
-        .map(Procedural::Plain)
-        .or_else(|_| {
-            visitors
-                .instantiate_pre(component)
-                .and_then(ProceduresPre::new)
-                .map(Procedural::Visited)
-        });
-    let web = visitors.instantiate_pre(component).and_then(ProxyPre::new);
-    match (procedures, web) {
-        (Err(error), Err(_)) => Err(error),
-        (procedures, web) => Ok(Linked {
-            procedures: procedures.ok(),
-            web: web.ok(),
-            image: bytes(component.image_range()),
-        }),
     }
 }
 

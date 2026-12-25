@@ -68,11 +68,12 @@ mod fixture {
 
     use lara_graph::{Direction, EdgeLabel, NodeLabel};
     use oleaph_graph::{
-        Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
+        Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
     };
+    use oleaph_storage::group::{Slot, reserved};
     use oleaph_storage::{
         AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
-        Language, Library, Outcall, Published, Readiness, Recipient, Said, WriteBatch,
+        Language, Library, Outcall, Published, Readiness, Recipient, Said, Unread, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
@@ -85,7 +86,8 @@ mod fixture {
     /// the vertex its first argument names to the one the second does, and
     /// replies what the first leads to; `join` adds a vertex that those its
     /// arguments name lead to, and replies it; `reach` replies what those lead to
-    /// that the vertex its argument names leads to; `later` sets a timer for each
+    /// that the vertex its argument names leads to; `shelve` replies every
+    /// vertex with what the key beside it holds; `later` sets a timer for each
     /// of its arguments, whose handler declares the prefix it is, and replies
     /// `ok`; `both` sets one
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
@@ -152,6 +154,7 @@ mod fixture {
                 Some(b"there") => return there(call, session),
                 Some(b"link") => return link(call, session),
                 Some(b"reach") => return reach(call, session),
+                Some(b"shelve") => return shelve(session),
                 Some(b"tag") => return tag(call, session),
                 Some(b"join") => return join(call, session),
                 _ => session.publish(Published::new("news", Said::Text("hi".into()))),
@@ -303,6 +306,30 @@ mod fixture {
         let near = follow_each(session, &[vertex(call, 0)]);
         let far = near.and_then(|near| follow_each(session, &near));
         far.map_or_else(|stopped| stopped, |found| told(&found))
+    }
+
+    /// Replies every vertex, each with what the key beside it holds.
+    fn shelve(session: &mut Calling<'_, '_>) -> Interpreted {
+        let failed = |unread: Unread| Interpreted::Failed(unread.to_string().into_bytes());
+        let listed = match session.list_graph(None) {
+            Ok(listed) => listed.unwrap(),
+            Err(unread) => return failed(unread),
+        };
+        let keys: Vec<_> = listed.iter().map(|vertex| beside(vertex.vgp())).collect();
+        let values = match session.read_beside(&keys) {
+            Ok(values) => values,
+            Err(unread) => return failed(unread),
+        };
+        let shelved = listed.iter().zip(values).map(|(vertex, value)| {
+            let value = String::from_utf8(value.unwrap_or_default()).unwrap();
+            format!("{}={value}", vertex.to_bits())
+        });
+        Interpreted::Replied(shelved.collect::<Vec<_>>().join(" ").into_bytes())
+    }
+
+    /// A key beside the vertices of the partition `vgp`.
+    pub(crate) fn beside(vgp: Vgp) -> Vec<u8> {
+        reserved(Slot::new(vgp.get()).unwrap(), b"R")
     }
 
     /// The app's name.

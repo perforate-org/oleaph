@@ -4,5 +4,8 @@ package oleaph:app@0.1.0;
 /// HTTP handler that takes every request to the app's mount.
 world app {
   include oleaph:db/procedures@0.1.0;
+  /// Answered by the engine the app carries, if it asks: every app imports
+  /// this, so that they share the code of the JS engine.
+  import oleaph:db/gql@0.1.0;
   export wasi:http/incoming-handler@0.2.6;
 }

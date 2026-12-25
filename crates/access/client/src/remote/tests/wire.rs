@@ -177,7 +177,8 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
         });
     prop_oneof![
         ran,
-        bytes().prop_map(|key| Rehearsed::Lacks(oleaph_storage::Missing::Key(key))),
+        proptest::collection::vec(bytes(), 1..3)
+            .prop_map(|keys| Rehearsed::Lacks(oleaph_storage::Missing::Keys(keys))),
         (1..4_u32).prop_map(|nodes| {
             let labels = |node| {
                 oleaph_graph::GraphRead::Labels(oleaph_graph::GlobalVertexId::new(
@@ -187,6 +188,10 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
             };
             let reads = (0..nodes).map(labels).collect();
             Rehearsed::Lacks(oleaph_storage::Missing::Graph(reads))
+        }),
+        any::<Option<u16>>().prop_map(|label| {
+            let roster = oleaph_storage::group::roster(label.map(lara_graph::NodeLabel::new));
+            Rehearsed::Lacks(oleaph_storage::Missing::Listed(roster))
         }),
         Just(Rehearsed::Lacks(oleaph_storage::Missing::Span(
             left().keys().iter().next().unwrap()

@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use lara_graph::{Direction, NodeLabel};
 use oleaph_graph::{
     Answer, AnyProperty, Applied as GraphApplied, Change, EdgeIntents, Ends, Finding, Found,
-    GlobalVertexId, GraphRead, Labeled, Neighbors, PropertyValue, Vgp,
+    GlobalVertexId, GraphRead, Labeled, Neighbors, PropertyValue, Roster, Vgp,
 };
 use oleaph_shard::{Applied, Reading, ShardId, Split};
-use oleaph_storage::group::{Slot, holds_partition};
+use oleaph_storage::group::{Slot, Slots, holds_partition, reserved, roster};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
     Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcall,
-    Outcalled, Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version, run_apart,
+    Outcalled, Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version, WriteBatch,
+    run_apart,
 };
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
@@ -106,12 +107,10 @@ impl Two {
             let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
             let ran = match run_apart(call, Deadline::new(0), (&mut scout, nowhere), &kept) {
                 Ok(ran) => ran,
-                Err(Missing::Graph(reads)) => {
-                    let found = reads.iter().map(|read| (*read, self.finds(read)));
-                    found.for_each(|(read, finding)| scout.looked(read, finding));
+                Err(missing) => {
+                    self.tell(missing, &mut scout);
                     continue;
                 }
-                Err(missing) => panic!("{missing:?}: no call here reads a key"),
             };
             let ran = ran.and_then(|(ran, drawn)| {
                 let (reply, _writes, _asked, stopped) = ran.into_parts();
@@ -120,6 +119,57 @@ impl Two {
             return Apart { ran, read: scout };
         }
         panic!("a run reads what the one before read");
+    }
+
+    /// Has `read` told what it lacks.
+    fn tell(&self, missing: Missing, read: &mut Scout) {
+        match missing {
+            Missing::Graph(reads) => {
+                let found = reads.iter().map(|asked| (*asked, self.finds(asked)));
+                found.for_each(|(asked, finding)| read.looked(asked, finding));
+            }
+            Missing::Keys(keys) => {
+                let values = keys.iter().map(|key| self.value(key)).collect::<Vec<_>>();
+                let found = keys.into_iter().zip(values);
+                found.for_each(|(key, value)| read.read(key, value));
+            }
+            Missing::Listed(roster) => self.list(roster, read),
+            missing @ Missing::Span(_) => panic!("{missing:?}: no call here scans keys"),
+        }
+    }
+
+    /// What `key` holds on its shard.
+    fn value(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let mut sides = self.sides.iter();
+        let holder = sides.find(|side| side.state.shard().keys().contains(key));
+        let read = holder.map(|side| side.state.kv().get(key).ok().flatten());
+        read.flatten().map(Into::into)
+    }
+
+    /// Has the moment of the last command pass on each shard.
+    fn pass(&mut self) {
+        for side in &mut self.sides {
+            let passed = side.apply(Command::Kv(WriteBatch::new()));
+            assert!(matches!(passed, Outcome::Committed(_)), "{passed:?}");
+        }
+    }
+
+    /// Has `read` told what `roster` finds on each shard, whose last command
+    /// was [`Two::pass`].
+    fn list(&self, roster: Roster, read: &mut Scout) {
+        for side in &self.sides {
+            let spans = side.state.shard().keys().iter();
+            let pages = spans.filter_map(|span| Slots::of(&span)).map(|slots| {
+                let ends = [slots.first(), slots.last()].map(|slot| Vgp::new(slot.get()));
+                roster.within(&(ends[0]..=ends[1]))
+            });
+            for page in pages.flatten() {
+                // Before the last, for that moment is not over yet.
+                let now = Deadline::new(side.clock.checked_sub(1).unwrap());
+                let listed = Reading::from(&side.state).vertices_as_of(now, &page);
+                read.listed(page, listed.unwrap());
+            }
+        }
     }
 
     fn holder(&self, vgp: Vgp) -> &Side {
@@ -409,6 +459,117 @@ fn a_call_labels_vertices_and_sets_their_values_across_shards() {
     let mut then = Reading::from(&two.sides[0].state).look(before);
     assert_eq!(then.read(&labels), Ok(Ok(Found::Labels(Vec::new()))));
     assert_eq!(then.read(&value), Ok(Ok(Found::Property(None))));
+}
+
+/// A call that lists the labeled vertices, `before`, labels `vertex` and
+/// lists them again.
+fn tagging(before: Vec<GlobalVertexId>, vertex: GlobalVertexId) -> Call {
+    calling(move |session| {
+        let listed = session.list_graph(Some(TAG))?;
+        assert_eq!(listed, Some(before.clone()), "before");
+        let labeled = change(session, Change::AddNodeLabel { vertex, label: TAG })?;
+        let new = Answer::Applied(GraphApplied::Labeled(Labeled::New));
+        assert_eq!(labeled, new, "it was not");
+        let mut after = before.clone();
+        after.push(vertex);
+        after.sort();
+        assert_eq!(session.list_graph(Some(TAG))?, Some(after), "its own");
+        Ok(done())
+    })
+}
+
+/// The vertices of a label are found on all shards, and each sees to it that
+/// its own are the same still.
+#[test]
+fn a_call_lists_the_vertices_of_all_shards() {
+    let mut two = Two::new("write-graph");
+    let [a, b, c, d] = two.vertices;
+    let tag = |vertex| Command::Graph(Change::AddNodeLabel { vertex, label: TAG });
+    let tagged = [(0, b), (1, c)].map(|(side, vertex)| two.sides[side].apply(tag(vertex)));
+    for outcome in tagged {
+        assert!(matches!(outcome, Outcome::Graphed { .. }), "{outcome:?}");
+    }
+    two.pass();
+    let call = tagging(vec![b, c], a);
+    let read = two.run(&call).read;
+    let claim = two.claim(&call, read.clone());
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    let held = two.sides[1].apply(tag(d));
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Held { .. })),
+        "{held:?}"
+    );
+    two.commit(1);
+    let late = two.sides[1].apply(tag(d));
+    assert!(matches!(late, Outcome::Graphed { .. }), "{late:?}");
+    two.pass();
+    let everything = calling(move |session| {
+        assert_eq!(session.list_graph(None)?, Some(vec![a, b, c, d]));
+        assert_eq!(session.list_graph(Some(TAG))?, Some(vec![a, b, c, d]));
+        Ok(done())
+    });
+    assert_eq!(two.run(&everything).ran.unwrap().0, done());
+    // As it was before the others were labeled.
+    let stale = two.claim(&call, read);
+    let refused = two.prepare(2, &stale);
+    assert_eq!(refused, [(); 2].map(|()| Outcome::Aborted(Abort::Redrawn)));
+}
+
+/// No shard could tell whether vertices past its own are the same still.
+#[test]
+fn a_list_that_runs_on_past_a_shard_is_none_to_prepare() {
+    let mut two = Two::new("read-graph");
+    let all = two.vertices.to_vec();
+    let call = calling(|session| {
+        let _listed = session.list_graph(None)?;
+        Ok(done())
+    });
+    two.pass();
+    let cut = two.run(&call).read;
+    let claim = two.claim(&call, cut);
+    assert!(is_prepared(&two.prepare(1, &claim)));
+    let mut whole = Scout::default();
+    whole.listed(roster(None), all);
+    let uncut = two.claim(&call, whole);
+    let prepared = two.prepare(2, &uncut);
+    let refused = prepared.iter().all(|of| matches!(of, Outcome::Aborted(_)));
+    assert!(refused, "{prepared:?}");
+}
+
+/// What lies beside the vertices is read with their graph, and is the same
+/// still when the shards prepare.
+#[test]
+fn a_call_reads_what_lies_beside_vertices_across_shards() {
+    let mut two = Two::new("read-graph");
+    let keys = [1, 2, 9000].map(|vgp| reserved(Slot::new(vgp).unwrap(), b"R"));
+    let put = |key: &[u8], value: &str| Command::Kv(WriteBatch::new().put(key, value));
+    for (side, key) in [(0, &keys[0]), (1, &keys[2])] {
+        let written = two.sides[side].apply(put(key, "old"));
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    }
+    let asked = keys.to_vec();
+    let call = calling(move |session| {
+        let old = || Some(b"old".to_vec());
+        assert_eq!(session.read_beside(&asked)?, [old(), None, old()]);
+        Ok(done())
+    });
+    let run = two.run(&call);
+    assert_eq!(run.ran.unwrap().0, done());
+    let claim = two.claim(&call, run.read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    let held = two.sides[0].apply(put(&keys[1], "new"));
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Locked { .. })),
+        "{held:?}"
+    );
+    two.commit(1);
+    let written = two.sides[0].apply(put(&keys[1], "new"));
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let [stale, fresh] = two.prepare(2, &claim);
+    assert!(matches!(stale, Outcome::Aborted(_)), "{stale:?}");
+    assert!(matches!(fresh, Outcome::Prepared(_)), "{fresh:?}");
 }
 
 /// A call that adds a labeled vertex near `near`, which `from` leads to, and

@@ -22,7 +22,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
-use oleaph_graph::{Finding, GraphRead, Vgp, found};
+use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
@@ -42,10 +42,11 @@ const MOST_READ: usize = 2 << 20;
 /// The most bytes that what it finds in the graph there takes, beside.
 const MOST_DRAWN: usize = 1 << 20;
 
-const LACKS_KEY: u8 = 0;
+const LACKS_KEYS: u8 = 0;
 const LACKS_SPAN: u8 = 1;
 const RAN: u8 = 2;
 const LACKS_GRAPH: u8 = 3;
+const LACKS_LISTED: u8 = 4;
 
 /// A call of an app to run ahead at a version of the shard and at a moment
 /// its client names, on what the client read from other shards.
@@ -263,9 +264,10 @@ impl Rehearsed {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(REHEARSED);
         match self {
-            Self::Lacks(Missing::Key(key)) => {
-                out.push(LACKS_KEY);
-                put_bytes(out, key)
+            Self::Lacks(Missing::Keys(keys)) => {
+                out.push(LACKS_KEYS);
+                put_count(out, keys.len())?;
+                keys.iter().try_for_each(|key| put_bytes(out, key))
             }
             Self::Lacks(Missing::Span(span)) => {
                 out.push(LACKS_SPAN);
@@ -277,6 +279,11 @@ impl Rehearsed {
                 for read in reads {
                     read.encode(out);
                 }
+                Ok(())
+            }
+            Self::Lacks(Missing::Listed(roster)) => {
+                out.push(LACKS_LISTED);
+                roster.encode(out);
                 Ok(())
             }
             Self::Ran(rehearsal) => {
@@ -300,7 +307,16 @@ impl Rehearsed {
     /// Reads what [`Rehearsed::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
-            LACKS_KEY => Self::Lacks(Missing::Key(reader.bytes()?.to_vec())),
+            LACKS_KEYS => {
+                let mut keys = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    keys.push(reader.bytes()?.to_vec());
+                }
+                if keys.is_empty() {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Lacks(Missing::Keys(keys))
+            }
             LACKS_SPAN => Self::Lacks(Missing::Span(Span::decode(reader)?)),
             LACKS_GRAPH => {
                 let mut reads = Vec::new();
@@ -312,6 +328,7 @@ impl Rehearsed {
                 }
                 Self::Lacks(Missing::Graph(reads))
             }
+            LACKS_LISTED => Self::Lacks(Missing::Listed(Roster::decode(reader)?)),
             RAN => {
                 let digest = Digest::decode(reader)?;
                 let Outcome::Called { reply, .. } = Outcome::decode(reader)? else {
@@ -388,12 +405,20 @@ impl<'state, M: Medium> Home<'state, M> {
     /// its first key on that it holds.
     fn fill(&mut self, missing: Missing) -> Result<(), Stopped<M::Error>> {
         match missing {
-            Missing::Key(key) if self.keys.contains(&key) => {
-                let value = self.view.get(&key).map_err(Stopped::Medium)?;
-                let value = value.map(std::borrow::Cow::into_owned);
-                self.spend((&key, value.as_deref().unwrap_or_default()))?;
-                self.read.read(key, value);
-                Ok(())
+            Missing::Keys(keys) => {
+                let (held, others): (Vec<_>, _) =
+                    keys.into_iter().partition(|key| self.keys.contains(key));
+                for key in held {
+                    let value = self.view.get(&key).map_err(Stopped::Medium)?;
+                    let value = value.map(std::borrow::Cow::into_owned);
+                    self.spend((&key, value.as_deref().unwrap_or_default()))?;
+                    self.read.read(key, value);
+                }
+                if others.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Stopped::Lacks(Missing::Keys(others)))
+                }
             }
             Missing::Span(asked) => {
                 let Some((own, _rest)) = self.keys.head(&asked) else {
@@ -409,7 +434,7 @@ impl<'state, M: Medium> Home<'state, M> {
                 self.read.scanned(&own, entries);
                 Ok(())
             }
-            missing @ (Missing::Key(_) | Missing::Graph(_)) => Err(Stopped::Lacks(missing)),
+            missing @ (Missing::Graph(_) | Missing::Listed(_)) => Err(Stopped::Lacks(missing)),
         }
     }
 
@@ -454,6 +479,13 @@ impl<M: Medium> Holding for Home<'_, M> {
 
     fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Self::Error> {
         self.answered(|read| read.held(key))
+    }
+
+    fn beside(
+        &mut self,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Self::Error> {
+        self.answered(|read| read.beside(keys))
     }
 
     fn keys_between(
@@ -553,7 +585,7 @@ mod tests {
         let back = ("copy", ["app/shop/z", "app/shop/a"].as_slice());
         assert_eq!(
             rehearsed(&replica, back, Scout::default()),
-            lacks(Missing::Key(b"app/shop/z".to_vec())),
+            lacks(Missing::Keys(vec![b"app/shop/z".to_vec()])),
             "another shard's key"
         );
         let mut others = Scout::default();

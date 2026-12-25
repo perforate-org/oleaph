@@ -427,8 +427,10 @@ impl<M: Medium> KvStateOn<M> {
         };
         let burned = ran.burned();
         noted(Noted::Burned(burned));
+        let mut reads = call.reads();
+        ran.add_reads(&mut reads);
         let (reply, writes, asked, stopped) = ran.into_parts();
-        if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
+        if let Some(abort) = self.locks.conflict(&reads, &writes) {
             return Ok(Outcome::Aborted(abort));
         }
         // What it leaves for its first key, besides its writes, stays there.
