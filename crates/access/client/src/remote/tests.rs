@@ -1187,6 +1187,7 @@ fn a_replica_alone_keeps_no_chunks() {
     let replica = Fake::new(Route::Here);
     let chunk = Chunk::new(b"abc".to_vec()).unwrap();
     assert_eq!(ask(&replica, Call::Chunk(chunk.name())), Reply::NoReplica);
+    assert_eq!(ask(&replica, Call::Affirm(chunk.name())), Reply::NoReplica);
     assert_eq!(ask(&replica, Call::Hold(chunk)), Reply::NoReplica);
 }
 

@@ -21,7 +21,20 @@ use oleaph_storage::{
 };
 
 use self::untold::Untold;
-use crate::remote::{Call, Judging, Placed, Reply};
+use crate::remote::{Call, Chunk, ChunkName, Judging, Placed, Reply};
+
+/// What came of looking for a chunk at the nodes that hold no replica of
+/// its shard: see [`Shards::elsewhere`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sought {
+    /// One has it.
+    Found(Chunk),
+    /// None has it.
+    Nowhere,
+    /// None that answered has it, but one did not answer.
+    Unanswered,
+}
 
 /// The shards, as a client reaches them. [`Client`](crate::Client)
 /// reaches them over the network; a simulation reaches its replicas
@@ -119,6 +132,18 @@ pub trait Shards: Sync {
         _call: Call,
     ) -> impl Future<Output = Option<Reply>> + Send {
         async { None }
+    }
+
+    /// The chunk of `namespace` named `name`, from any node this client
+    /// knows but those of `asked`: one whose replica left may be the only
+    /// one that has it still.
+    fn elsewhere(
+        &self,
+        _namespace: NamespaceId,
+        _name: ChunkName,
+        _asked: &BTreeSet<NodeId>,
+    ) -> impl Future<Output = Sought> + Send {
+        async { Sought::Nowhere }
     }
 
     /// The shard `shard` and the newest version of it that the replica beside
@@ -220,6 +245,15 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         call: Call,
     ) -> impl Future<Output = Option<Reply>> + Send {
         S::call_on(self, shard, node, call)
+    }
+
+    fn elsewhere(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        asked: &BTreeSet<NodeId>,
+    ) -> impl Future<Output = Sought> + Send {
+        S::elsewhere(self, namespace, name, asked)
     }
 
     fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
@@ -478,8 +512,8 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::untold::Untold;
-    use super::{Ended, Error, Shards, Witnesses};
-    use crate::remote::{Call, Reply};
+    use super::{Ended, Error, Shards, Sought, Witnesses};
+    use crate::remote::{Call, ChunkName, Reply};
 
     #[test]
     fn only_what_a_watch_says_changed_is_outdated() {
@@ -571,6 +605,16 @@ mod tests {
             Some(Reply::NoReplica)
         }
 
+        async fn elsewhere(
+            &self,
+            _namespace: NamespaceId,
+            _name: ChunkName,
+            _asked: &BTreeSet<NodeId>,
+        ) -> Sought {
+            self.note("elsewhere");
+            Sought::Unanswered
+        }
+
         fn finished(&self, _write: &Witnesses, _end: Ended) {
             self.note("finished");
         }
@@ -606,6 +650,9 @@ mod tests {
         assert_eq!(noted.holders(shard).map(|nodes| nodes.len()), Some(1));
         let on = noted.call_on(shard, NodeId::new(2), call()).now_or_never();
         assert_eq!(on, Some(Some(Reply::NoReplica)));
+        let (name, asked) = (ChunkName::of(b"c"), BTreeSet::new());
+        let sought = noted.elsewhere(namespace, name, &asked).now_or_never();
+        assert_eq!(sought, Some(Sought::Unanswered));
         noted.finished(&witnesses(), Ended::Applied);
         assert!(noted.untold().is_some());
         let told = noted.shared().map(|shards| shards.now());
@@ -625,6 +672,7 @@ mod tests {
                 "fast",
                 "holders",
                 "call_on",
+                "elsewhere",
                 "finished",
                 "untold",
                 "now",

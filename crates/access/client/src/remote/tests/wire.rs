@@ -348,8 +348,17 @@ fn call() -> impl Strategy<Value = Call> {
             id: FastId::new(gate, seq),
             batch: WriteBatch::new().delete(key),
         }),
+        keeping(),
+    ]
+}
+
+/// Asks of what a node keeps in chunks.
+fn keeping() -> impl Strategy<Value = Call> {
+    let name = any::<[u8; 32]>().prop_map(ChunkName::from_bytes);
+    prop_oneof![
         chunk().prop_map(Call::Hold),
-        any::<[u8; 32]>().prop_map(|hash| Call::Chunk(ChunkName::from_bytes(hash))),
+        name.clone().prop_map(Call::Chunk),
+        name.prop_map(Call::Affirm),
     ]
 }
 

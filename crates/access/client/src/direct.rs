@@ -33,6 +33,7 @@ use oleaph_storage::{
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::Sent;
+pub use self::held::Lacking;
 pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
 pub use self::snapshot::Snapshot;
