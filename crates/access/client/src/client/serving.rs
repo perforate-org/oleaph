@@ -1,0 +1,150 @@
+//! What the client does for those that carry keys through it, and that find
+//! and open namespaces through it.
+
+use std::collections::BTreeSet;
+
+use oleaph_bft::{Grounds, Listed};
+use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::Principal;
+use oleaph_meta::NamespaceName;
+use oleaph_shard::{NamespaceId, ShardId, ShardMap};
+use oleaph_storage::{Span, Version};
+
+use super::agree::Asks;
+use super::carry::{Carries, Lands};
+use super::tenant::{At, Home, Lodges, Unresolved};
+use super::{Client, Missed, Time};
+use crate::remote::{Call, Reach, Reply, Request};
+use crate::signed::Signer;
+
+impl<R: Reach, T: Time> Lands for Client<R, T> {
+    async fn settle(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        [submit, ask]: [Call; 2],
+    ) -> Option<Reply> {
+        self.settle_each(committee, shard, submit, vec![ask])
+            .await
+            .into_iter()
+            .next()
+            .flatten()
+    }
+}
+
+impl<R: Reach, T: Time> Carries for Client<R, T> {
+    fn signer(&self) -> Option<&Signer> {
+        self.signer.as_ref()
+    }
+
+    fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
+        self.known.lock().maps.get(&namespace).cloned()
+    }
+
+    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        self.committee(shard)
+    }
+}
+
+impl<R: Reach, T: Time> Lodges for Client<R, T> {
+    fn directory(&self) -> Option<ShardId> {
+        self.directory
+    }
+
+    fn writer(&self) -> Option<Principal> {
+        self.signer.as_ref().map(Signer::sender)
+    }
+
+    async fn begun(&self, shard: ShardId, at: Option<Version>) -> Result<At, Unresolved> {
+        let anchor = self.sitting(shard).await.ok_or(Unresolved::Unanchored)?;
+        let committee = anchor.committee();
+        if let Some(at) = at {
+            return Ok((committee, at));
+        }
+        let now = self.version(shard, &committee).await;
+        Ok((committee, now.ok_or(Unresolved::Unanswered)?))
+    }
+
+    async fn value(
+        &self,
+        shard: ShardId,
+        (committee, at): &At,
+        key: Vec<u8>,
+    ) -> Option<Option<Vec<u8>>> {
+        self.held((shard, committee), *at, key).await
+    }
+
+    async fn proof(&self, shard: ShardId, span: Span) -> Option<Grounds> {
+        let anchor = self.sitting(shard).await?;
+        let spans = [span];
+        let shows = |listed: &Listed| {
+            let entries = listed.entries(shard, anchor.vouchers(), &spans);
+            entries.is_ok_and(|entries| !entries.is_empty())
+        };
+        let members = anchor.committee();
+        let listed = self.listed(shard, members, spans.to_vec(), shows);
+        listed.await?.into_grounds()
+    }
+
+    async fn submit(
+        &self,
+        shard: ShardId,
+        command: Vec<u8>,
+        grounds: Option<&Grounds>,
+    ) -> Option<Reply> {
+        let committee = self.sitting(shard).await?.committee();
+        let target = self.target(shard)?;
+        let signer = self.signer.as_ref()?;
+        let reply = match grounds {
+            None => self.batched(&committee, &target, signer, command).await,
+            Some(grounds) => {
+                let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
+                self.settle(&committee, shard, calls).await
+            }
+        }?;
+        self.provers.lock().wrote(shard, &reply);
+        Some(reply)
+    }
+
+    fn house(&self, name: &NamespaceName, home: Home) -> Result<NamespaceId, Unresolved> {
+        let mut known = self.known.lock();
+        if !known.anchors.contains_key(&home.shard()) {
+            return Err(Unresolved::Unanchored);
+        }
+        let housed = known.house(name, home);
+        drop(known);
+        housed.ok_or(Unresolved::Unnamed)
+    }
+}
+
+impl<R: Reach, T: Time> Asks for Client<R, T> {
+    /// From the node this client runs in on, if it sits there, and else from
+    /// the first on, with those that went away last.
+    fn in_turn(&self, committee: &BTreeSet<NodeId>, shard: ShardId) -> Vec<(NodeId, Peer)> {
+        let first = self.beside.filter(|me| committee.contains(me));
+        let first = first.or_else(|| committee.first().copied());
+        let present = self.present(committee);
+        let mut members: Vec<_> = committee
+            .iter()
+            .map(|id| (!present(id), Some(*id) < first, *id))
+            .collect();
+        members.sort_unstable();
+        members
+            .into_iter()
+            .filter_map(|(.., id)| self.keeper(shard, id))
+            .collect()
+    }
+
+    async fn answer(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
+        let answer = self.ask_once(id, peer, request).await;
+        self.note(id, &answer);
+        answer
+    }
+
+    fn missed(&self, members: &BTreeSet<NodeId>) {
+        let now = self.time.now();
+        for id in members {
+            self.absent.missed(*id, now);
+        }
+    }
+}

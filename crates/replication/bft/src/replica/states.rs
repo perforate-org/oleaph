@@ -826,9 +826,54 @@ pub(crate) struct Depot {
     writing: Option<Writing<Written>>,
     /// The keys being written into files.
     gathering: Option<Writing<Gathered>>,
-    /// The height of the newest state it knows written, and its keys to
-    /// hand over.
-    written: Option<(Height, Larder)>,
+    /// The newest state it knows written.
+    written: Option<Whole>,
+}
+
+/// The last state a depot holds whole, to show others while the member goes
+/// on: once the depot lets it go, what is asked of it is no longer there.
+#[derive(Debug, Clone)]
+pub(crate) struct Whole {
+    height: Height,
+    states: States,
+    larder: Larder,
+}
+
+impl Whole {
+    /// The height it was kept at.
+    pub(crate) const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// What the subtree `way` leads to is made of, in the tree over its
+    /// keys, if it is the state kept at `height`.
+    pub(crate) fn help(&self, height: Height, way: &Way) -> Option<Helping> {
+        let helping = (self.height == height).then(|| self.larder.help(way))?;
+        helping.ok().flatten()
+    }
+
+    /// Its manifest, if it is the state kept at `height`.
+    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
+        let own = self.height == height;
+        own.then(|| self.states.manifest(height).ok()).flatten()
+    }
+
+    /// Its chunk of `index`, if it is the state kept at `height`.
+    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
+        let manifest = self.manifest(height)?;
+        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
+        self.held(hash)
+    }
+
+    /// The chunk of the name `hash`, if a state the depot keeps holds it.
+    pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.states.held(hash).ok().flatten()
+    }
+
+    /// All of it: its manifest, where its chunks are, and its keys.
+    pub(crate) fn parts(self) -> Option<(Manifest, States, Larder)> {
+        Some((self.manifest(self.height)?, self.states, self.larder))
+    }
 }
 
 impl Depot {
@@ -863,7 +908,7 @@ impl Depot {
             return Ok(None);
         };
         let height = stored.milestone.height();
-        self.written = Some((height, larder));
+        self.written = Some(self.whole(height, larder));
         self.forget(height)?;
         Ok(Some(stored))
     }
@@ -886,7 +931,7 @@ impl Depot {
 
     /// Goes by `written` alone.
     fn goes_by(&mut self, written: &Written) -> io::Result<()> {
-        self.written = Some((written.height(), written.larder()));
+        self.written = Some(self.whole(written.height(), written.larder()));
         self.forget(written.height())
     }
 
@@ -948,47 +993,18 @@ impl Depot {
         }
     }
 
-    /// The height of the last state it holds whole.
-    pub(crate) fn written(&self) -> Option<Height> {
-        self.written.as_ref().map(|(height, _)| *height)
+    /// The last state it holds whole.
+    pub(crate) const fn written(&self) -> Option<&Whole> {
+        self.written.as_ref()
     }
 
-    /// What the subtree `way` leads to is made of, in the tree over the
-    /// keys of the state kept at `height`, if that is the last it holds
-    /// whole.
-    pub(crate) fn help(&self, height: Height, way: &Way) -> Option<Helping> {
-        let (written, larder) = self.written.as_ref()?;
-        let helping = (*written == height).then(|| larder.help(way))?;
-        helping.ok().flatten()
-    }
-
-    /// The manifest of the state kept at `height`, if that is the last
-    /// it holds whole.
-    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
-        let whole = self.written() == Some(height);
-        whole.then(|| self.states.manifest(height).ok()).flatten()
-    }
-
-    /// The chunk of `index` of the state kept at `height`, if that is
-    /// the last it holds whole.
-    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
-        let manifest = self.manifest(height)?;
-        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
-        self.held(hash)
-    }
-
-    /// The chunk of the name `hash`, if a state it keeps holds it.
-    pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
-        self.states.held(hash).ok().flatten()
-    }
-
-    /// The state kept at `height`, if that is the last it holds whole, to
-    /// read while the member goes on: its manifest, where its chunks are,
-    /// and its keys.
-    pub(crate) fn whole(&self, height: Height) -> Option<(Manifest, States, Larder)> {
-        let manifest = self.manifest(height)?;
-        let (_, larder) = self.written.as_ref()?;
-        Some((manifest, self.states.clone(), larder.clone()))
+    fn whole(&self, height: Height, larder: Larder) -> Whole {
+        let states = self.states.clone();
+        Whole {
+            height,
+            states,
+            larder,
+        }
     }
 
     /// Keeps `snapshot` as the last state it holds whole, and returns it
@@ -1028,7 +1044,7 @@ mod tests {
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{
-        Depot, Height, Keeps, Piece, Snapshot, States, Writing, leading, leaves, name, parse,
+        Depot, Height, Keeps, Piece, Snapshot, States, Whole, Writing, leading, leaves, name, parse,
     };
     use crate::checkpoint::{ChunkHash, Milestone, cut};
     use crate::order::callers::Callers;
@@ -1125,32 +1141,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut depot = Depot::open(dir.path().join("states")).unwrap();
         assert!(depot.newest().unwrap().is_none());
-        assert_eq!(depot.written(), None);
+        assert_eq!(depot.written().map(Whole::height), None);
         let [two, four, six] = [2, 4, 6].map(Height::new);
         let mut held = state(10, &depot.keys());
         assert!(depot.finish().unwrap().is_none(), "none on its way");
         depot.keep(snapshot(2, &mut held)).unwrap();
-        assert_eq!(depot.written(), None, "it may not be whole yet");
+        assert_eq!(
+            depot.written().map(Whole::height),
+            None,
+            "it may not be whole yet"
+        );
         let first = depot.finish().unwrap().unwrap();
-        assert_eq!((first.height(), depot.written()), (two, Some(two)));
+        assert_eq!(
+            (first.height(), depot.written().map(Whole::height)),
+            (two, Some(two))
+        );
         held.shelved(first.shelved());
         held.tidy(first.shelved().shelf()).unwrap();
         let before = Helping::Leaves(leaves(&held));
         write(&mut held, 2, "new");
         depot.keep(snapshot(4, &mut held)).unwrap();
         // That at four may not be whole yet: it gives no part of it.
-        assert_eq!(depot.manifest(four), None);
-        assert_eq!(depot.chunk(four, 0), None);
-        assert_eq!(depot.help(four, &Way::TOP), None);
-        assert_eq!(depot.help(two, &Way::TOP), Some(before), "as it was");
-        let manifest = depot.manifest(two).unwrap();
+        let whole = depot.written().unwrap();
+        assert_eq!(whole.manifest(four), None);
+        assert_eq!(whole.chunk(four, 0), None);
+        assert_eq!(whole.help(four, &Way::TOP), None);
+        assert_eq!(whole.help(two, &Way::TOP), Some(before), "as it was");
+        let manifest = whole.manifest(two).unwrap();
         for index in 0..u32::try_from(manifest.count()).unwrap() {
-            let chunk = depot.chunk(two, index).unwrap();
+            let chunk = whole.chunk(two, index).unwrap();
             assert!(manifest.holds(index, &chunk), "{index}");
-            assert_eq!(depot.held(&ChunkHash::of(&chunk)), Some(chunk));
+            assert_eq!(whole.held(&ChunkHash::of(&chunk)), Some(chunk));
         }
-        assert_eq!(depot.chunk(two, u32::MAX), None, "no such chunk");
-        assert_eq!(depot.held(&ChunkHash::of(b"none")), None);
+        assert_eq!(whole.chunk(two, u32::MAX), None, "no such chunk");
+        assert_eq!(whole.held(&ChunkHash::of(b"none")), None);
         let second = depot.finish().unwrap().unwrap();
         held.shelved(second.shelved());
         // A state taken from the others is the last it holds whole.
@@ -1158,20 +1182,25 @@ mod tests {
         let taken = snapshot(6, &mut held);
         let root = taken.milestone().root();
         let _written = depot.take(taken).unwrap();
-        assert_eq!(depot.written(), Some(six));
-        assert_eq!(depot.manifest(six).unwrap().root(), root);
-        assert_eq!(depot.manifest(two), None, "let go");
+        assert_eq!(depot.written().map(Whole::height), Some(six));
+        let later = depot.written().unwrap();
+        assert_eq!(later.manifest(six).unwrap().root(), root);
+        assert_eq!(later.manifest(two), None, "let go");
         assert_eq!(depot.start().unwrap(), Some(Vec::new()));
         // One that opens again finds it.
         drop(depot);
         let mut again = Depot::open(dir.path().join("states")).unwrap();
         let newest = again.newest().unwrap().unwrap();
         assert_eq!(newest.milestone(), Milestone::new(six, root));
-        assert_eq!(again.written(), Some(six));
+        assert_eq!(again.written().map(Whole::height), Some(six));
         let ((loaded, ..), _, _) = newest.decode().unwrap();
         assert_eq!(leaves(&loaded), leaves(&held), "with its keys");
         let now = Helping::Leaves(leaves(&held));
-        assert_eq!(again.help(six, &Way::TOP), Some(now), "to hand over");
+        assert_eq!(
+            again.written().unwrap().help(six, &Way::TOP),
+            Some(now),
+            "to hand over"
+        );
     }
 
     /// How many chunks the store holds.

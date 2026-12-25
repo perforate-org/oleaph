@@ -487,3 +487,31 @@ fn a_node_that_is_there_becomes_a_row_of_another_table() {
         asked.writes("OPTIONAL MATCH (n:nobody) SET n:worker").await;
     });
 }
+
+/// Beside a name that nothing has, before and after.
+#[test]
+fn whoever_knew_a_label_before_reads_it_as_it_is_declared_now() {
+    over(125, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .writes("INSERT (:item {id: 5})-[:near]->(:item {id: 6}), (:other {no: 1})")
+            .await;
+        let queries = Queries::new(cluster);
+        let none = BTreeMap::new();
+        let read = async || {
+            let text =
+                Text::sql("SELECT near.src, other.nothing FROM near JOIN other ON other.no = 1");
+            let answer = queries.ask(HERE, text, &none).await.unwrap();
+            answer.rows().to_vec()
+        };
+        let own = asked.sql("SELECT _src, NULL FROM near").await;
+        assert_eq!(read().await, own);
+        asked
+            .does("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+            .await;
+        asked
+            .does("CREATE EDGE TABLE near (FROM item TO item)")
+            .await;
+        assert_eq!(read().await, [[Value::Int32(5), Value::Null]]);
+    });
+}

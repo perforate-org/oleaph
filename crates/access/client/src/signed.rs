@@ -111,6 +111,12 @@ impl Signer {
         }
     }
 
+    /// Who it writes as.
+    #[must_use]
+    pub const fn sender(&self) -> Principal {
+        self.sender
+    }
+
     /// Numbers its ingress from `origin` on, instead of at random, and signs
     /// it alike in every run, as a deterministic simulation needs. No other
     /// signer for the same sender may count from the same origin, or a
@@ -138,11 +144,24 @@ impl Signer {
         grounds: Option<&Grounds>,
     ) -> Option<[Call; 2]> {
         let bytes = command.encode().ok()?.payload().to_vec();
+        if let Some(grounds) = grounds {
+            return self.sign_grounded(shard, bytes, now, grounds);
+        }
         let (signed, status) = self.ingress(shard, bytes, now);
-        let order = match grounds {
-            Some(grounds) => grounds.order(signed).ok()?,
-            None => Order::Command(signed),
-        };
+        Some([Call::Submit(Order::Command(signed).encode()), status])
+    }
+
+    /// `command`, the bytes of a command that a shard's own rules read, on
+    /// `grounds`, as [`Signer::sign`] signs one.
+    pub(crate) fn sign_grounded(
+        &self,
+        shard: &Shard,
+        command: Vec<u8>,
+        now: Deadline,
+        grounds: &Grounds,
+    ) -> Option<[Call; 2]> {
+        let (signed, status) = self.ingress(shard, command, now);
+        let order = grounds.order(signed).ok()?;
         Some([Call::Submit(order.encode()), status])
     }
 

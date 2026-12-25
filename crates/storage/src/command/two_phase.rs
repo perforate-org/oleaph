@@ -285,6 +285,22 @@ impl Whole {
         self.0
     }
 
+    /// What it reads and writes, when that is keys alone, and no app wrote
+    /// it: as one the shard decides without keeping the decision.
+    pub(crate) fn into_transaction(self) -> Option<Transaction> {
+        let Part {
+            transaction,
+            by: None,
+            edges,
+            handing: None,
+            ..
+        } = self.0.part
+        else {
+            return None;
+        };
+        edges.is_empty().then_some(transaction)
+    }
+
     /// Whether all of it, and the key its decision is kept with, is in
     /// `held` of `namespace`.
     pub(crate) fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {

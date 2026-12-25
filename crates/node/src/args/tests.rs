@@ -17,8 +17,8 @@ use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 
 use super::{
-    Ceilings, Gateway, Heat, Invocation, Numbered, Op, Redis, S3, Start, UsageError, key, parse,
-    span,
+    Ceilings, Gateway, Heat, Invocation, Lodges, Numbered, Op, Redis, S3, Start, UsageError, key,
+    parse, span,
 };
 
 fn ceiling(bytes: u64) -> Ceiling {
@@ -454,6 +454,38 @@ fn an_mcp_line_parses() {
         parse(args("mcp --charter r")),
         Err(UsageError::Missing("--dir"))
     );
+}
+
+#[test]
+fn a_line_opens_or_erases_a_namespace_that_shares_a_shard() {
+    for (verb, lodges) in [("open", Lodges::Open), ("erase", Lodges::Erase)] {
+        let line = format!("namespace --dir c --charter d {verb} shop --charter s");
+        let Ok(Invocation::Namespace(lodger)) = parse(args(&line)) else {
+            panic!("parses");
+        };
+        assert_eq!(lodger.lodges(), lodges, "{verb}");
+        assert_eq!(lodger.joining().namespace().as_str(), "shop", "{verb}");
+        assert_eq!(lodger.joining().entry().charters().len(), 2, "{verb}");
+    }
+    let extra = |line: &str| UsageError::Option(line.to_owned());
+    for (bad, error) in [
+        ("", UsageError::Missing("namespace (open | erase)")),
+        ("open", UsageError::Missing("open")),
+        ("erase", UsageError::Missing("erase")),
+        ("close shop", extra("close")),
+        ("open shop open game", extra("open game")),
+        ("--namespace shop erase shop", extra("erase shop")),
+        (
+            "open Shop",
+            UsageError::Value {
+                option: "open",
+                value: "Shop".to_owned(),
+            },
+        ),
+    ] {
+        let line = format!("namespace --dir c --charter d {bad}");
+        assert_eq!(parse(args(&line)), Err(error), "{bad}");
+    }
 }
 
 #[test]

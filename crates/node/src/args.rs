@@ -11,6 +11,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
@@ -32,6 +33,12 @@
 //! change is a line of the [console](crate::console)'s without the
 //! namespace, such as `install <app> <file>`, `uninstall <app>` or
 //! `writers apps`. A CFT namespace's are told at the console instead.
+//!
+//! `oleaph namespace` opens a namespace that shares its shard with others,
+//! or erases one with all it holds, as whoever owns it: it signs with its
+//! caller key, and only the same key reads and writes the namespace. It
+//! takes the charters of the directory that lists such namespaces and of
+//! the shards they are on, as does whoever uses one after.
 //!
 //! `oleaph redis` joins the cluster as a client does, and serves the keys
 //! of `--namespace`, or else of `default`, to Redis clients at
@@ -244,6 +251,8 @@ pub enum Invocation {
     Client(Session),
     /// Change what a BFT namespace installs, as one of its controllers.
     Apps(Installing),
+    /// Open or erase a namespace that shares its shard with others.
+    Namespace(Lodger),
     /// Serve a namespace of a cluster to Redis clients.
     Redis(Gateway),
     /// Serve a namespace of a cluster to an AI as an MCP server, over
@@ -403,6 +412,38 @@ impl Installing {
     pub fn into_parts(self) -> (Joining, Installation) {
         (self.joining, self.installation)
     }
+}
+
+/// Who opens or erases a namespace that shares its shard with others: how
+/// it joins the cluster, to work in that namespace, and which of the two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lodger {
+    joining: Joining,
+    lodges: Lodges,
+}
+
+impl Lodger {
+    /// How it joins its cluster, and the namespace it opens or erases.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
+    }
+
+    /// What it does with the namespace.
+    #[must_use]
+    pub const fn lodges(&self) -> Lodges {
+        self.lodges
+    }
+}
+
+/// What becomes of a namespace that shares its shard with others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Lodges {
+    /// It is opened.
+    Open,
+    /// It is erased, with all it holds.
+    Erase,
 }
 
 /// A gateway that serves one namespace of a cluster to Redis clients:
@@ -726,7 +767,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open | erase) <name>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -809,6 +850,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
+        Some("namespace") => lodger(args).map(Invocation::Namespace),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
         Some("worker") => worker(args).map(Invocation::Worker),
@@ -1060,6 +1102,32 @@ fn apps(mut args: impl Iterator<Item = String>) -> Result<Installing, UsageError
         });
     }
     Err(UsageError::Missing("apps <change>"))
+}
+
+fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> {
+    let mut joins = Joins::default();
+    let mut told = None;
+    while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? == Taken::Taken {
+            continue;
+        }
+        let (verb, lodges) = match arg.as_str() {
+            "open" => ("open", Lodges::Open),
+            "erase" => ("erase", Lodges::Erase),
+            _ => return Err(UsageError::Option(arg)),
+        };
+        let name = args.next().ok_or(UsageError::Missing(verb))?;
+        // One namespace at a time, which only this names.
+        let named = joins.namespace.replace(namespace(verb, &name)?);
+        if named.is_some() {
+            return Err(UsageError::Option(format!("{verb} {name}")));
+        }
+        told = Some(lodges);
+    }
+    Ok(Lodger {
+        lodges: told.ok_or(UsageError::Missing("namespace (open | erase)"))?,
+        joining: joins.joining()?,
+    })
 }
 
 fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> {
