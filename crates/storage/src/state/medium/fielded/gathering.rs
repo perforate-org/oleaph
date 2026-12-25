@@ -3,10 +3,10 @@
 
 use std::ops::Bound;
 
+use oleaph_cow::{CowMap, Keep};
 use oleaph_field::{Fields, Merged, Merging};
 
 use super::label::{keys, label};
-use crate::state::medium::cow::{CowMap, Keep};
 use crate::state::medium::paged::encode;
 use crate::state::medium::{History, PagedError};
 use crate::state::{Footprint, Versions};

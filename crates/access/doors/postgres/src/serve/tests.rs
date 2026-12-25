@@ -343,6 +343,15 @@ fn statements_that_come_together_are_done_together() {
         assert_eq!(client.told(asks).await, failed);
         let done = "parsed, bound, INSERT 0 1, parsed, bound, (3), SELECT 1, idle";
         assert_eq!(client.until(b'Z').await, done);
+        // One that comes alone is done before anything is told of it, but
+        // several are only done at the end.
+        let again = [Some("5"), Some("again")];
+        let alone = Asks::default().run(add, &again).sync();
+        let refused = "parsed, bound, error 23505, idle";
+        assert_eq!(client.told(alone).await, refused);
+        let several = Asks::default().run("SELECT 1", &[]).run(add, &again);
+        let late = "parsed, bound, (1), SELECT 1, parsed, bound, INSERT 0 1, error 23505, idle";
+        assert_eq!(client.told(several.sync()).await, late);
     });
 }
 
@@ -373,6 +382,31 @@ fn a_connection_begins_as_it_is_asked_to() {
         let mut old = Client::dialed(server);
         old.first(2 << 16, &[]).await;
         assert_eq!(old.until(b'Z').await, "error 08P01, left");
+    });
+}
+
+#[test]
+fn what_is_set_is_told_of() {
+    over(18, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "SET application_name = 'here'",
+                "application_name = here, SET, idle",
+            ),
+            ("SET search_path = public", "SET, idle"),
+            ("SET nothing.known = 1", "note 00000, SET, idle"),
+            (
+                "SHOW search_path",
+                "gives [search_path:25], (public), SHOW, idle",
+            ),
+            ("RESET application_name", "application_name = , RESET, idle"),
+            ("SET datestyle = 'German'", "error 22023, idle"),
+            ("BEGIN; SELECT 1 / 0", "BEGIN, error 22012, failed"),
+            ("SET search_path = other", "error 25P02, failed"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+        ];
+        follow(&mut client, &script).await;
     });
 }
 

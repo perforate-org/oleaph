@@ -1277,6 +1277,7 @@ fn starting(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_shard::ShardId;
 
@@ -1287,7 +1288,7 @@ mod tests {
         let [ledger, directory, east] = [40, 90, 91].map(ShardId::new);
         let shared = BTreeMap::from([
             (directory, Keeps::Directory(BTreeSet::new())),
-            (east, Keeps::Shared(directory)),
+            (east, Keeps::Shared(Shared::new(directory))),
         ]);
         let divided = divisible([ledger, directory, east].iter(), &shared);
         assert_eq!(divided, BTreeSet::from([ledger]));

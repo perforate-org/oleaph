@@ -22,13 +22,8 @@ pub(crate) struct Entry {
 }
 
 impl Running {
-    /// Adds a connection, under a key of `random`.
-    pub(crate) fn enter(self: &Arc<Self>, random: u64) -> Entry {
-        let half = |shift: u32| u32::try_from((random >> shift) & 0xFFFF_FFFF).unwrap_or(0);
-        let mut key = Key {
-            process: half(32),
-            secret: half(0),
-        };
+    /// Adds a connection, under `key`, or one near it if another has that.
+    pub(crate) fn enter(self: &Arc<Self>, mut key: Key) -> Entry {
         let stop = Arc::new(Notify::new());
         let mut running = self.0.lock();
         while running.contains_key(&key) {
@@ -102,8 +97,13 @@ mod tests {
     #[test]
     fn a_connection_is_stopped_by_its_key_alone() {
         let running = Arc::new(Running::default());
-        let one = running.enter(7);
-        let two = running.enter(7);
+        let key = Key {
+            process: 7,
+            secret: 7,
+        };
+        let one = running.enter(key);
+        assert_eq!(one.key(), key);
+        let two = running.enter(key);
         assert_ne!(one.key(), two.key());
         let mut waits = Box::pin(one.unless_stopped(pending::<Result<(), Refusal>>()));
         assert!(waits.as_mut().now_or_never().is_none());
