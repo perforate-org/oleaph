@@ -122,7 +122,8 @@ impl Tenancy {
 /// signature covers which tenant it is for, and it does nothing to another.
 ///
 /// What the namespaces use counts against a [`Quota`], so that a busy one
-/// leaves the others their shares: a command past it changes nothing.
+/// leaves the others their shares, and one that holds much leaves them
+/// room: a command past it changes nothing.
 ///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
 /// as the directory of namespaces holds it, runs a step of that errand.

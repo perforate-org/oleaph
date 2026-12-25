@@ -8,7 +8,7 @@ use oleaph_codec::DecodeError;
 use oleaph_join::Error as JoinError;
 use oleaph_query::{Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Unindexed};
 use oleaph_sdk::Error as SdkError;
-use oleaph_storage::{Abort, Failure as Held};
+use oleaph_storage::{Abort, Barred, Failure as Held};
 
 /// Declares [`Code`] and how each is spelled, once.
 macro_rules! codes {
@@ -67,7 +67,8 @@ codes! {
     NodeNotFound = "node-not-found",
     /// A property, or the edges of a label, hold values of another type.
     TypeMismatch = "type-mismatch",
-    /// The part of the graph a node lies in, or the node, holds no more.
+    /// The part of the graph a node lies in, the node, or the namespace
+    /// holds no more.
     LimitExceeded = "limit-exceeded",
     /// A shard no longer knows what it held at a snapshot's moment: a new
     /// snapshot may do.
@@ -128,6 +129,7 @@ impl From<ClientError> for Failure {
                 Held::Overflow(_) | Held::OutOfBounds(_) => Code::OutOfRange,
                 Held::NotANumber(_) | _ => Code::Rejected,
             },
+            ClientError::Refused(Abort::Full | Abort::Barred(Barred::Full)) => Code::LimitExceeded,
             ClientError::Refused(_) => Code::Rejected,
             ClientError::Uncertain => Code::UnknownResult,
             ClientError::Scattered => Code::CrossShard,
@@ -253,7 +255,7 @@ mod tests {
         Unnamed,
     };
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Abort, Failure as Held, Unsettled};
+    use oleaph_storage::{Abort, Barred, Failure as Held, Unsettled};
 
     use super::{Code, Failure};
 
@@ -355,6 +357,12 @@ mod tests {
             ),
             (ClientError::Failed("why".to_owned()), Code::Internal),
             (ClientError::Refused(Abort::Crowded), Code::Rejected),
+            (ClientError::Refused(Barred::Spent.into()), Code::Rejected),
+            (
+                ClientError::Refused(Barred::Full.into()),
+                Code::LimitExceeded,
+            ),
+            (ClientError::Refused(Abort::Full), Code::LimitExceeded),
             (failed(Held::Taken(key.clone())), Code::AlreadyExists),
             (failed(Held::NotInteger(key.clone())), Code::NotAnInteger),
             (failed(Held::Overflow(key.clone())), Code::OutOfRange),

@@ -109,7 +109,7 @@ class TypeMismatchError(OleaphError):
 
 
 class LimitExceededError(OleaphError):
-    """The part of the graph a node lies in, or the node, holds no more."""
+    """The part of the graph a node lies in, the node, or the namespace is full."""
 
     code = "limit-exceeded"
 

@@ -327,7 +327,7 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Guarded | Abort::Ungranted | Abort::Barred(Barred::Unallowed) => {
             StatusCode::FORBIDDEN
         }
-        Abort::Full => StatusCode::INSUFFICIENT_STORAGE,
+        Abort::Full | Abort::Barred(Barred::Full) => StatusCode::INSUFFICIENT_STORAGE,
         Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
@@ -413,6 +413,10 @@ mod tests {
             (Error::Refused(Abort::Ungranted), StatusCode::FORBIDDEN),
             (
                 Error::Refused(Abort::Full),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
+                Error::Refused(Barred::Full.into()),
                 StatusCode::INSUFFICIENT_STORAGE,
             ),
             (

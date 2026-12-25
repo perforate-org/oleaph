@@ -8,7 +8,8 @@
 //!
 //! What a namespace holds is counted too: the bytes of each of its keys with
 //! its newest value, and for how long it held them, which it is billed by as
-//! well.
+//! well. One that holds as much as it may still reads and removes, so that
+//! it can make room, and writes nothing else until it did.
 //!
 //! The counts are part of the shard's state, so that every replica refuses
 //! the same commands. A [`Meter`] judges the commands of one height in their
@@ -33,24 +34,39 @@ fn units(bytes: usize) -> u64 {
     u64::try_from(whole).map_or(u64::MAX, |whole| whole.saturating_add(1))
 }
 
-/// How many units the namespaces of a shard may use in a second.
+/// How many units the namespaces of a shard may use in a second, and how
+/// much each may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quota {
     each: u64,
     past: u64,
+    most: u64,
 }
 
 impl Quota {
     /// A hundred units each, and a thousand past those for all of them
     /// together: about what a committee of four decides in a second of
-    /// commands that as many clients sign, each its own.
+    /// commands that as many clients sign, each its own. And 32 MiB each: a
+    /// quarter of what a shard holds that splits, which this one does not.
     pub const DEFAULT: Self = Self::new(100, 1000);
 
     /// `each` units for each namespace, its share, and `past` those for all
-    /// of them together.
+    /// of them together; each may hold what it may by [`Quota::DEFAULT`].
     #[must_use]
     pub const fn new(each: u64, past: u64) -> Self {
-        Self { each, past }
+        Self {
+            each,
+            past,
+            most: 32 << 20,
+        }
+    }
+
+    /// The same, where each namespace may hold `most` bytes, as
+    /// [`Stored::bytes`] counts them. What a height writes counts at its
+    /// end: the last one to write may go past that by what it used.
+    #[must_use]
+    pub const fn holding(self, most: u64) -> Self {
+        Self { most, ..self }
     }
 }
 
@@ -271,8 +287,9 @@ impl Meter {
     ///
     /// # Errors
     ///
-    /// When neither its share nor the allowance for all pays for it: then
-    /// it counts for nothing. Also when `kv` cannot be read, or the
+    /// When it writes and its namespace held as much as it may before the
+    /// height, or neither its share nor the allowance for all pays for it:
+    /// then it counts for nothing. Also when `kv` cannot be read, or the
     /// namespace's record does not read.
     pub fn charge(
         &mut self,
@@ -283,11 +300,15 @@ impl Meter {
         let Some(tenant) = Tenant::of(command) else {
             return Ok(());
         };
-        let units = units(bytes);
         let usage = match self.used.get(&tenant) {
             Some(usage) => *usage,
             None => Tenancy::of(kv, tenant)?.unwrap_or_default().usage(),
         };
+        if usage.stored.bytes >= self.quota.most && !command.only_removes() {
+            let why = format_args!("{tenant} holds as much as the shard lets it");
+            return Err(Disallowed::full(why).into());
+        }
+        let units = units(bytes);
         let spent = usage.spent.at(self.second);
         let own = units.min(spent.left(self.quota.each));
         let past = units.saturating_sub(own);
@@ -346,10 +367,13 @@ impl Meter {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Command, FieldedState, Noted, Notes as _, Version, WriteBatch};
+    use oleaph_storage::{
+        Barred, Command, FieldedState, Noted, Notes as _, Outcome, Version, WriteBatch,
+    };
     use proptest::prelude::*;
 
     use super::{Grown, Meter, Quota, SPARE_USED, Stored, Tenancy, Tenant, UNIT_BYTES, units};
+    use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
@@ -493,6 +517,30 @@ mod tests {
         assert_eq!(stored(&kv, SHOP).held(20), 420);
         assert_eq!(stored(&kv, SHOP).held(21), 433);
         assert_eq!(stored(&kv, GAME).held(20), 50);
+    }
+
+    #[test]
+    fn a_full_namespace_only_removes_until_it_made_room() {
+        let quota = QUOTA.holding(9);
+        let remove = Command::Kv(WriteBatch::new().delete(SHOP.key(b"1")));
+        let judged = |held: &FieldedState, command: &Command| {
+            let mut meter = Meter::new(held, 1, quota).unwrap();
+            match meter.charge(held, command, 0) {
+                Ok(()) => None,
+                Err(Undone::Refused(why)) => Some(why.outcome()),
+                Err(Undone::Fault(fault)) => panic!("{fault}"),
+            }
+        };
+        let full = Some(Outcome::Aborted(Barred::Full.into()));
+        for (held, wanted) in [(8, None), (9, full.clone()), (10, full)] {
+            let mut kv = shard();
+            hold(&mut kv, 1, &[(SHOP.key(b"1"), (0, held))]);
+            assert_eq!(judged(&kv, &write(SHOP)), wanted, "{held}");
+            assert_eq!(judged(&kv, &remove), None, "{held}");
+            assert_eq!(judged(&kv, &write(GAME)), None, "another, {held}");
+            hold(&mut kv, 1, &[(SHOP.key(b"1"), (held, 0))]);
+            assert_eq!(judged(&kv, &write(SHOP)), None, "made room");
+        }
     }
 
     #[test]

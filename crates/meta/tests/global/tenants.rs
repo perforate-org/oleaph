@@ -230,6 +230,47 @@ fn a_namespace_past_its_share_writes_again_the_next_second() {
 }
 
 #[test]
+fn a_full_namespace_writes_again_once_it_made_room() {
+    let (mut directory, mut east) = sides();
+    let shared = Shared::new(DIRECTORY).on(Quota::DEFAULT.holding(20));
+    east.ledger = east.ledger.ruled(Arc::new(shared));
+    done(&ask(
+        &mut directory,
+        &Ask::Open("shop".parse().unwrap()),
+        None,
+    ));
+    run(&directory, &mut east, 0);
+
+    let mut height = |batches: Vec<WriteBatch>| {
+        let orders = batches.into_iter().map(|batch| {
+            let command = Command::Kv(batch).encode().unwrap().payload().to_vec();
+            east.order(&owner(), command, None)
+        });
+        let orders: Vec<_> = orders.collect();
+        let settled = east.height(Time::ZERO, &orders);
+        settled
+            .iter()
+            .map(|one| match one {
+                Settled::Disallowed(why) => why.to_string(),
+                other @ (Settled::Applied(_) | _) => {
+                    done(other);
+                    String::new()
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let put = |key: &str| WriteBatch::new().put(SHOP.key(key.as_bytes()), "0123456789");
+    let remove = |key: &str| WriteBatch::new().delete(SHOP.key(key.as_bytes()));
+    let (taken, full) = ("", "t1 holds as much as the shard lets it");
+    // What a height writes counts at its end.
+    assert_eq!(height(vec![put("a"), put("b")]), [taken, taken]);
+    let both = height(vec![put("c"), remove("a"), put("c")]);
+    assert_eq!(both, [full, taken, full]);
+    assert_eq!(height(vec![remove("b")]), [taken]);
+    assert_eq!(height(vec![put("c")]), [taken]);
+}
+
+#[test]
 fn only_a_burial_is_asked_on_proofs() {
     let (mut directory, east) = sides();
     let open = Ask::Open("shop".parse().unwrap());

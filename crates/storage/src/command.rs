@@ -23,7 +23,7 @@ use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
 use crate::command::outcall::message::Delivery;
-use crate::command::script::Script;
+use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
@@ -173,6 +173,19 @@ impl Command {
     #[must_use]
     pub const fn is_of_keys(&self) -> bool {
         self.of_keys().is_some()
+    }
+
+    /// Whether it is [of keys alone](Self::is_of_keys) and gives none of them
+    /// a value or a lifetime: it reads, removes, or both, so that what the
+    /// keys take only shrinks.
+    #[must_use]
+    pub fn only_removes(&self) -> bool {
+        match self.of_keys() {
+            Some(OfKeys::Writes(batch)) => batch.only_removes(),
+            Some(OfKeys::Txn(transaction)) => transaction.writes().only_removes(),
+            Some(OfKeys::Script(script)) => script.ops().iter().all(Op::only_removes),
+            None => false,
+        }
     }
 
     /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
@@ -498,6 +511,19 @@ mod tests {
             Decision::Abort,
         );
         assert!(!Command::Decide(decide).is_of_keys());
+    }
+
+    #[test]
+    fn only_removes_what_sets_no_key() {
+        let removes = WriteBatch::new().delete("a");
+        let sets = removes.clone().put("b", "v");
+        for (batch, wanted) in [(removes, true), (sets, false)] {
+            let reads = ReadSet::new(BTreeSet::from([b"c".to_vec()]), vec![]);
+            let transaction = Transaction::new(Version::new(1), reads, batch.clone());
+            assert_eq!(Command::Kv(batch).only_removes(), wanted);
+            assert_eq!(Command::Txn(transaction).only_removes(), wanted);
+        }
+        assert!(!Command::Tick.only_removes(), "of no key");
     }
 
     #[test]
