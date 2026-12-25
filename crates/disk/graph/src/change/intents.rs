@@ -197,6 +197,12 @@ impl EdgeIntents {
         self.edges.iter()
     }
 
+    /// The changes to edges, those with the same ends together, the removals
+    /// first.
+    pub(crate) fn alike(&self) -> impl Iterator<Item = &[EdgeIntent]> {
+        self.edges.chunk_by(|one, next| one.ends() == next.ends())
+    }
+
     /// Each removal of a vertex.
     pub fn removals(&self) -> impl Iterator<Item = &Removal> {
         self.removals.iter()

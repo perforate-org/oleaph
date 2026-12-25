@@ -127,7 +127,7 @@ fn an_edge_of_another_type_is_refused_whole() {
 /// none yet.
 #[test]
 fn promises_of_one_label_are_of_one_type() {
-    let (partitions, [a, b, c]) = vertices([1, 2, 3]);
+    let (partitions, [a, b, c, beside]) = vertices([1, 2, 3, 1]);
     let promise = |to, value| EdgeIntent::link_with_value(Ends::new(a, WEIGHT, to), value);
     let promised = promise(b, value(&1_u32));
     let check = |intent: EdgeIntent| {
@@ -138,6 +138,7 @@ fn promises_of_one_label_are_of_one_type() {
     let refused = [
         promise(c, value(&2_i32)),
         EdgeIntent::link(Ends::new(a, WEIGHT, c)),
+        EdgeIntent::link(Ends::new(beside, WEIGHT, c)),
     ];
     for intent in refused {
         let checked = check(intent).map(|()| Applied::Linked);

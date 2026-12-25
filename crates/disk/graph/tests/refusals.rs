@@ -7,11 +7,12 @@
 
 use std::cell::Cell;
 
-use lara_graph::EdgeLabel;
 use lara_graph::memory::{GrowFailed, Memory};
+use lara_graph::{Direction, EdgeLabel};
 
 use oleaph_graph::{
-    Applied, Change, Ends, Error, GHOST, GlobalVertexId, Partitions, Place, SharedMemory, Vgp,
+    Applied, Change, EdgeIntent, EdgeIntents, Ends, Error, GHOST, GlobalVertexId, Partitions,
+    Place, SharedMemory, Vgp,
 };
 
 thread_local! {
@@ -117,6 +118,87 @@ fn an_edge_that_fails_leaves_no_ghost() {
             "the hub's ghost"
         );
     }
+}
+
+/// Many edges added at once until a memory is full: each is at both its ends
+/// or at neither, only those that are made are told of, and no ghost is left
+/// of the others.
+#[test]
+fn edges_added_together_that_fail_are_at_neither_end() {
+    for (from, to) in [(0, 1), (1, 0)] {
+        GROWS.set(true);
+        let mut partitions = Partitions::<Capped>::default();
+        let hub = add(&mut partitions, from);
+        let others: Vec<GlobalVertexId> = (0..4096).map(|_| add(&mut partitions, to)).collect();
+        GROWS.set(false);
+        let follows = EdgeLabel::new(0);
+        let link = |&other| EdgeIntent::link(Ends::new(hub, follows, other));
+        let part: EdgeIntents = others.iter().map(link).collect();
+        let mut made = Vec::new();
+        partitions.carry_out_edges(&part, |edge, effect| {
+            assert_eq!(effect.applied(), Applied::Linked);
+            made.push(edge.ends().to());
+        });
+        assert!(made.len() < others.len(), "a memory fills");
+        let mut found = partitions
+            .neighbors(hub, follows, Direction::Outgoing)
+            .unwrap();
+        found.sort_unstable();
+        made.sort_unstable();
+        assert_eq!(found, made, "at the hub");
+        let entered = |other: &&GlobalVertexId| {
+            let entering = partitions.degree(**other, follows, Direction::Incoming);
+            entering == Ok(1)
+        };
+        let entered: Vec<GlobalVertexId> = others.iter().filter(entered).copied().collect();
+        assert_eq!(entered, made, "at the others");
+        assert_eq!(ghosts(&partitions, from), made.len(), "one for each made");
+        assert_eq!(ghosts(&partitions, to), usize::from(!made.is_empty()));
+    }
+}
+
+/// As many edges between two vertices as fit: one that fails takes none of
+/// those like it along, at either end.
+#[test]
+fn edges_alike_that_fail_leave_the_others() {
+    const BATCHES: u32 = 5;
+    for vgps in [[0, 1], [1, 0]] {
+        GROWS.set(true);
+        let mut partitions = Partitions::<Capped>::default();
+        let [a, b] = vgps.map(|vgp| add(&mut partitions, vgp));
+        let ends = Ends::new(a, EdgeLabel::new(0), b);
+        let mut made = 0_u32;
+        for batch in 0..BATCHES {
+            GROWS.set(batch == 0);
+            let part: EdgeIntents = (0..16_384).map(|_| EdgeIntent::link(ends)).collect();
+            partitions.carry_out_edges(&part, |_, _| made = made.saturating_add(1));
+        }
+        assert!(
+            (16_384..BATCHES * 16_384).contains(&made),
+            "a memory fills: {made}"
+        );
+        let degree = |vertex, direction| partitions.degree(vertex, ends.label(), direction);
+        assert_eq!(degree(a, Direction::Outgoing), Ok(made));
+        assert_eq!(degree(b, Direction::Incoming), Ok(made));
+    }
+}
+
+/// The edges to a partition not held are not made, nor kept at the end that
+/// is held.
+#[test]
+fn edges_added_together_to_a_partition_not_held_are_not_made() {
+    let mut partitions: Partitions = Partitions::default();
+    let [a, b] = [0, 0].map(|vgp| add(&mut partitions, vgp));
+    let far = GlobalVertexId::new(Vgp::new(9), b.node());
+    let follows = EdgeLabel::new(0);
+    let link = |to| EdgeIntent::link(Ends::new(a, follows, to));
+    let part: EdgeIntents = [far, b, far].map(link).into_iter().collect();
+    let mut made = Vec::new();
+    partitions.carry_out_edges(&part, |edge, _| made.push(*edge));
+    assert_eq!(made, [link(b)]);
+    let found = partitions.neighbors(a, follows, Direction::Outgoing);
+    assert_eq!(found, Ok(vec![b]));
+    assert_eq!(ghosts(&partitions, 0), 0);
 }
 
 #[test]

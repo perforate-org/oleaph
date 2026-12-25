@@ -204,6 +204,61 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
 }
 
+/// Many changes go in one transaction, each to the shards that hold its
+/// ends, which is tried again until it is made or the graph refuses one.
+#[test]
+fn many_changes_to_edges_are_one_transaction() {
+    use oleaph_graph::{EdgeIntent, EdgeIntents, Refusal};
+    let (ends, _) = edge_across();
+    let within = EdgeIntent::link(oleaph_graph::Ends::new(
+        ends.from(),
+        ends.label(),
+        ends.from(),
+    ));
+    let between = EdgeIntent::link(ends);
+    let changes: EdgeIntents = [between, within, between].into_iter().collect();
+    let change = |replies: Vec<Reply>| {
+        let shards = two([]);
+        *shards.replies.lock() = Scripted::new(replies).replies.into_inner();
+        let changing = Direct::new(&shards).change_edges(NamespaceId::DEFAULT, &changes);
+        (changing.now_or_never().unwrap(), shards)
+    };
+
+    let (made, shards) = change(transacted(None));
+    assert_eq!(made, Ok(Ok(())));
+    let [leaving, entering] = between.halves();
+    let parts = [vec![within, leaving, leaving], vec![entering, entering]];
+    assert_eq!(edges_prepared(&shards), parts);
+
+    let missing = Refusal::ReservedLabel;
+    let (refused, _) = change(transacted(Some(missing)));
+    assert_eq!(refused, Ok(Err(missing)), "not tried again");
+
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
+    let locked = Abort::Locked {
+        key: b"a".to_vec(),
+        by: TxnId::new(7),
+        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        deadline: Deadline::from_millis(1_000),
+    };
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+    let begun = transacted(None).into_iter().take(2);
+    let in_the_way = begun.chain([
+        applied(Outcome::Aborted(locked)),
+        applied(Outcome::Prepared(stamp)),
+        rolled_back.clone(),
+        rolled_back,
+        Reply::Fate(oleaph_storage::Fate::Open),
+    ]);
+    let (late, waited) = change(in_the_way.chain(transacted(None)).collect());
+    assert_eq!(late, Ok(Ok(())));
+    assert_eq!(waited.pauses.lock().len(), 1, "after a while");
+    assert_eq!(edges_prepared(&waited).len(), 4, "both parts, twice");
+
+    let (unknown, _) = change(transacted(None).into_iter().take(4).collect());
+    assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
+}
+
 #[test]
 fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
     use oleaph_graph::EdgeIntent;
