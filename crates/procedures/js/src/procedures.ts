@@ -7,6 +7,7 @@
  * ```
  */
 
+import { begin } from "./begin.ts";
 import { Call, Failed } from "./call.ts";
 import type { Card, Said } from "./cards.ts";
 
@@ -56,6 +57,7 @@ function failure(error: unknown): Uint8Array {
 export function procedures(table: Record<string, Procedure>, cards: Card[] = []): Exports {
   return {
     call(name, prefixes, args) {
+      begin();
       const procedure = Object.hasOwn(table, name) ? table[name] : undefined;
       try {
         const own = answered(name, args);

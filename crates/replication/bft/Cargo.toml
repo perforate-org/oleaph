@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-bft"
-description = "Byzantine fault tolerant consensus for OleaphDB's shards: a committee that orders commands on an uncertified DAG, as a deterministic state machine"
+description = "Byzantine fault tolerant consensus for Oleaph DB's shards: a committee that orders commands on an uncertified DAG, as a deterministic state machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

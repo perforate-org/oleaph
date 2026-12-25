@@ -9,10 +9,10 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, Deadline, Ends, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
-use crate::names::{Names, WorkerName};
+use crate::names::{DaemonName, Names};
 use crate::reached::Reached;
 
-/// Where the runners of a worker leave what its Plot missed, among all that
+/// Where the runners of a daemon leave what its Plot missed, among all that
 /// reach the cluster.
 ///
 /// An offer lives until nobody may keep its event any more. The keys lie in
@@ -24,18 +24,18 @@ pub struct OleaphBoard<S> {
 }
 
 impl<S: Shards + Send + 'static> OleaphBoard<S> {
-    /// The board of `worker` in `namespace`, reached as
+    /// The board of `daemon` in `namespace`, reached as
     /// [`OleaphPlot::new`](crate::OleaphPlot::new) says.
     #[must_use]
     pub fn new(
         shards: Arc<S>,
         namespace: NamespaceId,
-        worker: &WorkerName,
+        daemon: &DaemonName,
         runtime: Handle,
     ) -> Self {
         Self {
             reached: Reached::new(shards, namespace, runtime),
-            names: Names::of(worker),
+            names: Names::of(daemon),
         }
     }
 

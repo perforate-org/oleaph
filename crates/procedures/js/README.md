@@ -43,7 +43,12 @@ npx oleaph-js build app.ts app.wasm
   moment and stands still, `Math.random()` and `crypto` are seeded from
   the call, `fetch` is refused (send an outcall with `db.callOut`), and a
   timer waits forever (set one with `db.schedule`).
+- While the app is built there is no call and no host to ask:
+  `Math.random()` draws from a fixed sequence, `performance.now()` stands at
+  0, and `crypto` and timers throw. Make secrets and ids in a call.
 - A `GET` or `HEAD` is a query: a write refuses.
+- A response may be a stream: it is read to its end within the call, and
+  answered whole.
 - `every(name, period, job)` declares a job run every `period`
   milliseconds once `start`ed (from an update), until `stop`ped: what
   `setInterval` or node-cron do on one server. Each run is a call of its
@@ -55,6 +60,33 @@ npx oleaph-js build app.ts app.wasm
   changes it without (see below).
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
+
+## Languages: `Intl`
+
+The engine has no `Intl`, so the build adds one to an app that uses it, or
+says a number or a date with `toLocaleString`. It formats in the languages
+the build names, each about 100 kB, as the Node that builds the app does:
+
+```sh
+oleaph-js build app.ts app.wasm --locales ja,en
+```
+
+The first is the one for a language that none of them is, and for no language
+named; English unless given. The app has:
+
+- `NumberFormat`: decimals, percents, currencies (by symbol or code) and
+  `notation: "compact"`, with the options for digits, signs and grouping.
+- `DateTimeFormat`: `dateStyle` and `timeStyle`, or the fields one by one, of
+  the Gregorian calendar in UTC or at an offset such as
+  `timeZone: "+09:00"`. Without `timeZone` it is in UTC.
+- `PluralRules`.
+
+What it has not (units, names of currencies, time zones by name, eras, other
+calendars, `Collator` and the rest) it does not guess: an option throws a
+`RangeError` that names it, and a class is not there.
+
+`String.prototype.normalize` is added likewise, about 140 kB, to an app that
+calls it.
 
 ## The graph, in GQL and SQL
 
