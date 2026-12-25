@@ -58,6 +58,8 @@ use oleaph_join::secret;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
 const REPLICAS: &str = "bft";
+/// Where in its directory a node saves its search indexes.
+const INDEXES: &str = "index";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -444,12 +446,13 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder);
+    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
     server.search_with(&indexes);
     server.judge_with(judge(&settings).await?);
     server.route_with(router);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
+    let mut tidying = index::Tidying::new(indexes.clone());
     // The console reads no line while it waits for a chore's round.
     let mut awaited = Awaited::Nothing;
     loop {
@@ -556,6 +559,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
                     awaited.began(Chore::Index);
                 }
+                // Merging takes longer still, so the rounds go on beside it.
+                tidying.next();
                 continue;
             }
             _ = records.tick(), if !unrecorded.is_empty() => {
@@ -593,6 +598,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         }
     }
     drop(sends);
+    tidying.end().await;
     store.shutdown()?;
     Ok(())
 }
