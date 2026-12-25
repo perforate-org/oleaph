@@ -16,8 +16,10 @@ use oleaph_seal::Keyring;
 use oleaph_vault::{Directory, Vault as _};
 use tempfile::TempDir;
 
-use crate::page::{Laid, Object};
-use crate::{Brought, Copies, Keeper, Kept, Mended, Place, Trouble};
+use crate::format::page::{Laid, Object};
+use crate::{Brought, Copies, Files, Keeper, Kept, Mended, Place, Trouble};
+
+mod tending;
 
 const MIB: usize = 1 << 20;
 
@@ -73,7 +75,7 @@ impl World {
 
     fn place(&self, name: &str, ring: &Arc<Keyring>) -> Place {
         let vault = Arc::new(Directory::new(self.path(name)));
-        Place::new(name.parse().unwrap(), vault, Arc::clone(ring))
+        Place::new(Files::new(name.parse().unwrap(), vault), Arc::clone(ring))
     }
 
     fn places(&self) -> Vec<Place> {

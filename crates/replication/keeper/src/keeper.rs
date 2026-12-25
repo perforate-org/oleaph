@@ -9,12 +9,12 @@ use oleaph_objects::{
     Bucket, BucketName, Catalog, Copied, Copying, Moment, PlaceName, Refused, Store,
 };
 
-use crate::audit::{Drawn, Finding};
+use crate::format::page::Identity;
 use crate::gathering::Gathering;
 use crate::head::Head;
 use crate::line::{Ended, Lines};
-use crate::page::Identity;
 use crate::place::Place;
+use crate::place::audit::{Drawn, Finding};
 use crate::trouble::Trouble;
 
 /// How the copying of a bucket went at each of its places.

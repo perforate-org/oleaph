@@ -78,7 +78,7 @@ mod tests {
         // `ipfs block put --cid-codec raw` names it so.
         let named = "0155122\
             02cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert_eq!(crate::name::hex(&root), named);
+        assert_eq!(crate::format::name::hex(&root), named);
         assert_eq!(out[0], 41, "what follows is a CID and five bytes");
         let header = header(&root);
         assert_eq!(header.len(), HEADER);

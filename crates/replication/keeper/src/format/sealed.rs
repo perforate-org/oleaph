@@ -15,7 +15,7 @@ use std::ops::Range;
 
 use oleaph_seal::{Keyring, OVERHEAD};
 
-use crate::name::{FileName, hex};
+use crate::format::name::{FileName, hex};
 use car::HEADER;
 
 mod car;

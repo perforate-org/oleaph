@@ -10,7 +10,7 @@ use oleaph_client::ChunkName;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_objects::{BucketName, ETag, Entry, Moment, ObjectKey};
 
-use crate::name::{FileName, PageName, hex};
+use crate::format::name::{FileName, PageName, hex};
 
 /// The byte a page starts with: the version of its format.
 const FORMAT: u8 = 1;
@@ -330,7 +330,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Identity, Laid, Object, Page, Placement};
-    use crate::name::{FileName, PageName};
+    use crate::format::name::{FileName, PageName};
 
     fn chunk() -> impl Strategy<Value = ChunkName> {
         any::<[u8; 32]>().prop_map(ChunkName::from_bytes)

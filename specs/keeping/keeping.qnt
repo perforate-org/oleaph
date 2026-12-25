@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 
 /// Copying a bucket to places elsewhere, such as buckets of S3 servers, for
-/// it to last there whatever becomes of its cluster (`crates/access/keeper`).
+/// it to last there whatever becomes of its cluster (`crates/replication/keeper`).
 ///
 /// A keeper reads the bucket's catalog and puts two kinds of files at each
 /// place: bundles, which hold the chunks of bodies, and pages, which say what
@@ -34,6 +34,11 @@
 /// after it looked relies on nothing that was lost before: neither on a bundle,
 /// nor on any page of the chain that a change goes back to. It puts what was
 /// lost again, as another place has it.
+///
+/// Whoever moves files between places has no key to open them, so it does not
+/// know what a page needs. It puts all that is at the one place at the other,
+/// bundles first and pages from the oldest on. So what a page there lacks is
+/// what the first place had lost.
 ///
 /// The model has one clock. The code leaves room between `Round` and what a
 /// keeper allows itself, for clocks that differ.
@@ -266,15 +271,16 @@ module keeping {
     val own = keepers.get(k)
     own.looks.keys().contains(place) and now < own.looks.get(place).at + Round
 
-  /// It puts `file`, which is `what`, at `place`.
-  action puts(k: str, place: str, file: int, what: File): bool =
+  /// It puts `file`, which is `what`, at `place`, though it may need what is
+  /// `lacking` elsewhere already: `place` has lost that too.
+  action puts(k: str, place: str, file: int, what: File, lacking: Set[int]): bool =
     val own = keepers.get(k)
     val look = own.looks.get(place)
     all {
       may(k, place),
       files' = files.put(file, what),
       there' = there.set(place, there.get(place).union(Set(file))),
-      lost' = lost.set(place, lost.get(place).exclude(Set(file))),
+      lost' = lost.set(place, lost.get(place).union(lacking).exclude(Set(file))),
       becomes(k, { ...own,
         looks: own.looks.put(place, { ...look,
           files: look.files.union(Set(file)),
@@ -285,7 +291,7 @@ module keeping {
 
   /// It puts a new bundle of `chunks` it read.
   action bundles(k: str, place: str, chunks: Set[int]): bool = all {
-    puts(k, place, fresh, Bundle(chunks)),
+    puts(k, place, fresh, Bundle(chunks), Set()),
     once' = once,
     careless' = careless,
   }
@@ -294,7 +300,7 @@ module keeping {
   action carries(k: str, from: str, place: str, file: int): bool = all {
     there.get(from).contains(file),
     not(isPage(file)),
-    puts(k, place, file, files.get(file)),
+    puts(k, place, file, files.get(file), Set()),
     once' = once,
     careless' = careless,
   }
@@ -322,7 +328,7 @@ module keeping {
       own.looks.keys().contains(place),
       chain.subseteq(own.looks.get(place).files),
       lies.keys().forall(chunk => own.looks.get(place).files.contains(lies.get(chunk))),
-      puts(k, place, fresh, Page(page)),
+      puts(k, place, fresh, Page(page), Set()),
       once' = once.set(place, once.get(place).union(Set(fresh))),
       careless' =
         if (chain.union(lies.keys().map(chunk => lies.get(chunk)))
@@ -331,13 +337,14 @@ module keeping {
     }
 
   /// It copies a page of another place as it is, for `place` to have the
-  /// moments that one has.
+  /// moments that one has, after all it needs that is there.
   action moves(k: str, from: str, place: str, file: int): bool = all {
     there.get(from).contains(file),
     isPage(file),
     may(k, place),
-    reach(file).subseteq(keepers.get(k).looks.get(place).files),
-    puts(k, place, file, files.get(file)),
+    reach(file).intersect(there.get(from)).subseteq(keepers.get(k).looks.get(place).files),
+    puts(k, place, file, files.get(file),
+      reach(file).exclude(there.get(from)).exclude(there.get(place))),
     once' = once.set(place, once.get(place).union(Set(file))),
     careless' = careless,
   }
@@ -684,6 +691,12 @@ module two {
     .then(carries("l", "here", "far", 1))
     .then(moves("l", "here", "far", 2))
     .expect(there.get("far") == Set(1, 2) and safety)
+
+  run whatAPlaceLostDoesNotHoldUpAMoveTest = copied
+    .then(loses("here", 1))
+    .then(looks("l", "far"))
+    .then(moves("l", "here", "far", 2))
+    .expect(there.get("far") == Set(2) and lost.get("far") == Set(1) and safety)
 
   /// What a place lost comes from the other, and is relied on again.
   run whatWasLostComesFromTheOtherPlaceTest = copied

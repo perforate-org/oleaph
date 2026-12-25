@@ -6,8 +6,8 @@ use std::sync::Arc;
 use oleaph_client::ChunkName;
 use oleaph_objects::{Moment, ObjectKey};
 
-use crate::name::PageName;
-use crate::page::{Identity, Object, Page, Placement};
+use crate::format::name::PageName;
+use crate::format::page::{Identity, Object, Page, Placement};
 
 /// The objects of a bucket, by key.
 pub(crate) type Objects = BTreeMap<ObjectKey, Arc<Object>>;

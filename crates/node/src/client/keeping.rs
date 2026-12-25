@@ -5,7 +5,7 @@ use std::io::{self, Write as _};
 use std::time::SystemTime;
 
 use oleaph_join::resolve;
-use oleaph_keeper::{Brought, Copies, Finding, Keeper, Kept, Report};
+use oleaph_keeper::{Brought, Copies, Keeper, Kept, Report};
 use oleaph_objects::{Catalog, Copied, Copying, Keys, ObjectKey, PlaceName, Refused};
 use oleaph_raft::Deadline;
 use tokio::time::MissedTickBehavior;
@@ -150,7 +150,7 @@ fn told(reports: &[Report]) -> Result<String, String> {
     });
     let found = reports.iter().flat_map(|report| {
         let found = report.found.iter();
-        found.map(|finding| format!("{} at {}", report.bucket, Told(finding)))
+        found.map(|finding| format!("{} at {}", report.bucket, finding))
     });
     let shown = lines.chain(found).collect::<Vec<_>>().join("\n");
     if fared().any(|(_, (_, fared))| fared.is_err()) {
@@ -180,18 +180,6 @@ impl fmt::Display for Told<'_, Copied> {
             write!(f, ", without {lacking} whose bodies could not be read")?;
         }
         Ok(())
-    }
-}
-
-impl fmt::Display for Told<'_, Finding> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Finding {
-            place,
-            file,
-            mended,
-            ..
-        } = self.0;
-        write!(f, "{place}: {file} was lost or damaged: {mended}")
     }
 }
 
@@ -270,7 +258,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use oleaph_client::ChunkName;
-    use oleaph_keeper::{Copies, Keeper, Place};
+    use oleaph_keeper::{Copies, Files, Keeper, Place};
     use oleaph_objects::{BucketName, Catalog, Copying, Memory, Upload, When};
 
     use super::{Told, objects_moment, told};
@@ -299,7 +287,7 @@ mod tests {
     fn here(dir: &std::path::Path) -> Vec<Place> {
         let vault = Arc::new(oleaph_vault::Directory::new(dir.to_owned()));
         let ring = Arc::new("01".repeat(32).parse().unwrap());
-        vec![Place::new("here".parse().unwrap(), vault, ring)]
+        vec![Place::new(Files::new("here".parse().unwrap(), vault), ring)]
     }
 
     #[tokio::test]

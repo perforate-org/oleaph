@@ -14,9 +14,8 @@ use std::ops::Range;
 
 use oleaph_objects::{Moment, PlaceName};
 
-use crate::name::{FileName, PageName};
-use crate::place::Kind;
-use crate::sealed::frames;
+use crate::format::name::Sheet;
+use crate::format::sealed::frames;
 
 /// How long it takes to read back something of all stretches: 30 days, in
 /// milliseconds.
@@ -24,42 +23,6 @@ const PERIOD: u64 = 2_592_000_000;
 
 /// How many frames of a copy are read back in a [`PERIOD`] at most: 16 a day.
 const MOST: u64 = 480;
-
-/// A file of a copy that says something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Sheet {
-    /// Chunks.
-    Bundle(FileName),
-    /// What the bucket held.
-    Page(PageName),
-}
-
-impl Sheet {
-    /// What kind of file it is.
-    pub(crate) const fn kind(&self) -> Kind {
-        match self {
-            Self::Bundle(_) => Kind::Bundle,
-            Self::Page(_) => Kind::Page,
-        }
-    }
-
-    /// The name of its file, but for a page's moment.
-    pub(crate) const fn file(&self) -> FileName {
-        match self {
-            Self::Bundle(name) => *name,
-            Self::Page(name) => name.file(),
-        }
-    }
-}
-
-impl fmt::Display for Sheet {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Bundle(name) => name.fmt(f),
-            Self::Page(name) => name.fmt(f),
-        }
-    }
-}
 
 /// A file that a place lost or damaged, found out by reading it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +45,19 @@ pub enum Mended {
     /// No other place has it whole. What the bucket holds now is copied anew;
     /// what it held before may be lost there.
     Anew,
+    /// It stays as it is.
+    Not,
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            place,
+            file,
+            mended,
+        } = self;
+        write!(f, "{place}: {file} was lost or damaged: {mended}")
+    }
 }
 
 impl fmt::Display for Mended {
@@ -92,6 +68,7 @@ impl fmt::Display for Mended {
                 "no other place has it whole; what the bucket holds now is copied anew, \
                  but moments before may be lost there"
             }
+            Self::Not => "it was not put again",
         })
     }
 }
@@ -167,8 +144,8 @@ mod tests {
     use oleaph_objects::Moment;
     use proptest::prelude::*;
 
-    use super::{Drawn, MOST, PERIOD, Sheet, draw};
-    use crate::name::{FileName, PageName};
+    use super::{Drawn, MOST, PERIOD, draw};
+    use crate::format::name::{FileName, PageName, Sheet};
 
     /// A moment of 2027, `millis` after its start.
     fn at(millis: u64) -> Moment {

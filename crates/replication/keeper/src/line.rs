@@ -3,64 +3,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Instant;
 
 use futures_util::future::join_all;
 use oleaph_client::ChunkName;
 use oleaph_objects::{ObjectKey, PlaceName};
 
-use crate::audit::{Drawn, Finding, Mended, Sheet};
-use crate::bundle::listed;
+use crate::format::bundle::listed;
+use crate::format::name::{FileName, Kind, PageName, Sheet, hex};
+use crate::format::page::{Object, Placement};
+use crate::format::sealed::Writing;
 use crate::head::Head;
-use crate::name::{FileName, PageName, hex};
-use crate::page::{Object, Placement};
-use crate::place::{Kind, Place, Shelf, aside};
-use crate::sealed::Writing;
+use crate::place::audit::{Drawn, Finding, Mended};
+use crate::place::visit::Visit;
+use crate::place::{Place, Shelf, aside};
 use crate::state::State;
 use crate::trouble::Trouble;
-
-/// How long after it looked at a place a keeper puts files there: whoever
-/// removes files waits as long after it marked the place, and sees them.
-pub(crate) const ROUND: Duration = Duration::from_secs(7_200);
-
-/// How long after it looked it looks again before it puts more, to leave time
-/// for the longest file to arrive.
-const FRESH: Duration = Duration::from_secs(3_600);
-
-/// How long a mark holds off those who put files: whoever put it stops
-/// removing before.
-const LIMIT: Duration = Duration::from_secs(86_400);
-
-/// Whether what a keeper saw at a place still holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    /// It does.
-    Holds,
-    /// It does if no one marked the place since.
-    Asks,
-    /// It may not.
-    Over,
-}
-
-impl Standing {
-    /// That of what was seen `age` ago.
-    fn after(age: Duration) -> Self {
-        if age < FRESH {
-            Self::Holds
-        } else if age < ROUND {
-            Self::Asks
-        } else {
-            Self::Over
-        }
-    }
-}
 
 /// The copy of a bucket at one place.
 #[derive(Debug)]
 struct Line {
     shelf: Shelf,
-    /// When it looked at the place last.
-    looked: Instant,
+    visit: Visit,
     /// What the copy holds, if there is one.
     head: Option<Arc<Head>>,
     /// The files that were read back, and are not as they were put.
@@ -72,16 +36,13 @@ impl Line {
     /// The copy in `folder` of `place`, of which what was `drawn` is read
     /// back: what it holds is not known before it is [mended](Self::mend).
     fn open(place: Place, folder: String, drawn: Option<&Drawn>) -> Result<Self, Trouble> {
-        // Before the first of the places is asked: what is gone by then is
-        // not seen.
-        let looked = Instant::now();
-        unmarked(&place, &folder)?;
-        place.ring().leave_copies(place.vault())?;
+        let visit = Visit::begin(place.files(), folder.clone())?;
+        place.ring().leave_copies(place.files().vault())?;
         let mut shelf = Shelf::list(place, folder)?;
         let bad = drawn.map(|drawn| shelf.audit(drawn)).transpose()?;
         Ok(Self {
             shelf,
-            looked,
+            visit,
             head: None,
             bad: bad.unwrap_or_default(),
             found: Vec::new(),
@@ -119,27 +80,17 @@ impl Line {
         self.shelf.place.name()
     }
 
-    /// Looks whether files may still be put `now`.
-    fn stand(&mut self, now: Instant) -> Result<(), Trouble> {
-        match Standing::after(now.saturating_duration_since(self.looked)) {
-            Standing::Holds => Ok(()),
-            Standing::Asks => {
-                unmarked(&self.shelf.place, &self.shelf.folder)?;
-                self.looked = now;
-                Ok(())
-            }
-            Standing::Over => Err(Trouble::Slow),
-        }
-    }
-
     /// Puts `bytes`, the bundle `name`, unless it is there.
     fn put_bundle(&mut self, name: FileName, bytes: &[u8]) -> Result<(), Trouble> {
         if self.shelf.bundles.contains(&name) {
             return Ok(());
         }
-        self.stand(Instant::now())?;
+        self.visit.stand(self.shelf.place.files(), Instant::now())?;
         let folder = Kind::Bundle.within(&self.shelf.folder);
-        self.shelf.place.put(&folder, &name.to_string(), bytes)?;
+        self.shelf
+            .place
+            .files()
+            .put(&folder, &name.to_string(), bytes)?;
         self.shelf.bundles.extend([name]);
         Ok(())
     }
@@ -150,7 +101,7 @@ impl Line {
         let Some(page) = Head::next(self.head.as_deref(), state) else {
             return Ok(());
         };
-        self.stand(Instant::now())?;
+        self.visit.stand(self.shelf.place.files(), Instant::now())?;
         let folder = Kind::Page.within(&self.shelf.folder);
         let mut writing = Writing::new(&folder)?;
         writing.push(self.shelf.place.ring(), &page.encode()?)?;
@@ -158,6 +109,7 @@ impl Line {
         let name = PageName::new(page.through, file.name);
         self.shelf
             .place
+            .files()
             .put(&folder, &name.to_string(), &file.bytes)?;
         self.shelf.pages.extend([name]);
         let before = self.head.take().map(Arc::unwrap_or_clone);
@@ -233,23 +185,6 @@ impl Line {
 fn donated(donors: &[Shelf], name: &FileName) -> Option<Vec<u8>> {
     let mut having = donors.iter().filter(|donor| donor.bundles.contains(name));
     having.find_map(|donor| donor.file(name).ok().flatten())
-}
-
-/// Fails when someone marked the copy in `folder` of `place`, to remove files
-/// there.
-fn unmarked(place: &Place, folder: &str) -> Result<(), Trouble> {
-    let now = SystemTime::now();
-    let marks = place.vault().dated(&Kind::Mark.within(folder))?;
-    if marks.into_iter().any(|(_, put)| holds_off(put, now)) {
-        return Err(Trouble::Marked);
-    }
-    Ok(())
-}
-
-/// Whether a mark `put` then holds off those who put files `now`.
-fn holds_off(put: SystemTime, now: SystemTime) -> bool {
-    // One of a clock that runs ahead was put a moment ago.
-    now.duration_since(put).map_or(true, |age| age < LIMIT)
 }
 
 /// The copies of a bucket once it was read.
@@ -395,67 +330,5 @@ impl Lines {
         let donors = Line::shelves(&self.going);
         self.each(move |line| line.hold(held.clone(), &donors))
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::time::{Duration, SystemTime};
-
-    use oleaph_vault::{Directory, Vault as _};
-
-    use super::{FRESH, LIMIT, Line, ROUND, Standing, holds_off};
-    use crate::place::Place;
-    use crate::trouble::Trouble;
-
-    fn before(age: Duration) -> Duration {
-        age.saturating_sub(Duration::from_nanos(1))
-    }
-
-    #[test]
-    fn what_was_seen_holds_for_a_while() {
-        for (age, standing) in [
-            (Duration::ZERO, Standing::Holds),
-            (before(FRESH), Standing::Holds),
-            (FRESH, Standing::Asks),
-            (before(ROUND), Standing::Asks),
-            (ROUND, Standing::Over),
-        ] {
-            assert_eq!(Standing::after(age), standing, "{age:?}");
-        }
-    }
-
-    #[test]
-    fn a_mark_holds_off_for_a_day() {
-        let put = SystemTime::UNIX_EPOCH + LIMIT;
-        for (now, holds) in [
-            (SystemTime::UNIX_EPOCH, true),
-            (put, true),
-            (put + before(LIMIT), true),
-            (put + LIMIT, false),
-        ] {
-            assert_eq!(holds_off(put, now), holds, "{now:?}");
-        }
-    }
-
-    #[test]
-    fn who_took_long_looks_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Directory::new(dir.path().to_owned());
-        let ring = Arc::new("01".repeat(32).parse().unwrap());
-        let place = Place::new("here".parse().unwrap(), Arc::new(vault.clone()), ring);
-        let mut line = Line::open(place, "bucket/copy".to_owned(), None).unwrap();
-        let opened = line.looked;
-        line.stand(opened + before(FRESH)).unwrap();
-        assert_eq!(line.looked, opened, "there was no need");
-        line.stand(opened + FRESH).unwrap();
-        assert_eq!(line.looked, opened + FRESH);
-        let marked = opened + (FRESH + FRESH);
-        vault.put("bucket/copy/mark", "00", &[]).unwrap();
-        let refused = line.stand(marked);
-        assert!(matches!(refused, Err(Trouble::Marked)), "{refused:?}");
-        let late = line.stand(opened + (FRESH + ROUND));
-        assert!(matches!(late, Err(Trouble::Slow)), "{late:?}");
     }
 }

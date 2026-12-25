@@ -9,10 +9,11 @@ use oleaph_client::{Chunk, ChunkName};
 use oleaph_objects::{Body, Copying, Entry, Moment, ObjectKey, Refused, Store};
 use oleaph_seal::Keyring;
 
-use crate::bundle::Bundling;
+use crate::format::bundle::Bundling;
+use crate::format::name::Kind;
+use crate::format::page::{Identity, Laid, Object};
 use crate::line::Lines;
-use crate::page::{Identity, Laid, Object};
-use crate::place::{Kind, aside};
+use crate::place::aside;
 use crate::state::{Objects, State};
 use crate::trouble::Trouble;
 

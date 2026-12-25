@@ -17,7 +17,7 @@ if runs mutants; then
   mutants=(
     "a page before its bundles|s/      lies.keys\(\).forall\(chunk => own.looks.get\(place\).files.contains\(lies.get\(chunk\)\)\),\n//"
     "a change before what it changes|s/      chain.subseteq\(own.looks.get\(place\).files\),\n//"
-    "a page moved before what it needs|s/    reach\(file\).subseteq\(keepers.get\(k\).looks.get\(place\).files\),\n//"
+    "a page moved before what it needs|s/    reach\(file\).intersect\(there.get\(from\)\).subseteq\(keepers.get\(k\).looks.get\(place\).files\),\n//"
     "a change that looks at its parent alone|s/before.chain.union\(Set\(parent\)\)/Set(parent)/"
     "a page of the moment its reading ended|s/seen: own.seen,/seen: log.length() - 1,/"
     "a keeper that never looks again|s/ and now < own.looks.get\(place\).at \+ Round//"

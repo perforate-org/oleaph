@@ -12,10 +12,10 @@ use oleaph_objects::{
     Upload, Uploads, When,
 };
 
-use crate::bundle::Stretch;
+use crate::format::bundle::Stretch;
+use crate::format::name::PageName;
+use crate::format::page::{COPIES, Laid, Object, Placement, folder_of};
 use crate::head::{Head, Holds};
-use crate::name::PageName;
-use crate::page::{COPIES, Laid, Object, Placement, folder_of};
 use crate::place::{Place, Shelf, aside};
 use crate::trouble::Trouble;
 
@@ -149,7 +149,7 @@ impl Copies {
 /// The copies at `place`, each as it was last until `until`.
 fn kept(place: &Place, until: Option<Moment>) -> io::Result<Vec<Kept>> {
     let mut kept = Vec::new();
-    for copy in place.vault().names(COPIES)? {
+    for copy in place.files().vault().names(COPIES)? {
         let there = Shelf::list(place.clone(), folder_of(&copy))?;
         if let Some(holds) = holds(&there, until).transpose() {
             let place = place.name().clone();
