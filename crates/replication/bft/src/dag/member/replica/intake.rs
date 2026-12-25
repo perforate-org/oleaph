@@ -13,7 +13,7 @@ use futures_channel::oneshot;
 use parking_lot::Mutex;
 
 use super::foresight::Foresight;
-use crate::dag::{Given, Member};
+use crate::dag::{Laned, Member};
 use crate::replica::Settled;
 
 /// Whoever waits for a command to run.
@@ -53,13 +53,13 @@ impl Waiter {
 pub(super) struct Handed {
     /// Its bytes.
     command: Vec<u8>,
-    given: Given,
+    given: Laned,
     waiter: Waiter,
 }
 
 impl Handed {
     /// The command of the bytes `command`, `given` as the member takes it.
-    pub(super) const fn new(command: Vec<u8>, given: Given, waiter: Waiter) -> Self {
+    pub(super) const fn new(command: Vec<u8>, given: Laned, waiter: Waiter) -> Self {
         Self {
             command,
             given,
@@ -67,7 +67,7 @@ impl Handed {
         }
     }
 
-    pub(super) fn into_parts(self) -> (Vec<u8>, Given, Waiter) {
+    pub(super) fn into_parts(self) -> (Vec<u8>, Laned, Waiter) {
         (self.command, self.given, self.waiter)
     }
 }

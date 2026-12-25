@@ -111,6 +111,26 @@ impl Order {
         bytes.first() == Some(&CHANGE)
     }
 
+    /// The first of the commands it brings that change the shard by their
+    /// sender's word alone, with that sender, if it brings any.
+    pub(crate) fn leading(&self) -> Option<(Principal, &[u8])> {
+        match self {
+            Self::Command(signed) => Some(signed.asked()),
+            Self::Batch(batch) => batch.leading(),
+            Self::Grounded(..)
+            | Self::Import(..)
+            | Self::Change(_)
+            | Self::Amend(_)
+            | Self::List(_)
+            | Self::Endorse(..)
+            | Self::Reshape(..)
+            | Self::Answer(..)
+            | Self::Carry(_)
+            | Self::Next(_)
+            | Self::Tick => None,
+        }
+    }
+
     /// The calls it carries that a signed request came with, in order: not
     /// those with grounds, whose requests are checked as they apply.
     pub(crate) fn requests(&self) -> Vec<Call> {
@@ -550,6 +570,11 @@ impl SignedIngress {
         self.ingress.expiry()
     }
 
+    /// Who asks for which command.
+    fn asked(&self) -> (Principal, &[u8]) {
+        (self.ingress.sender(), self.ingress.command())
+    }
+
     /// The call it carries, if a signed request came with it.
     fn request(&self) -> Option<Call> {
         self.ingress.request()
@@ -728,6 +753,12 @@ impl SignedBatch {
     /// When the last of its ingresses expires.
     fn expiry(&self) -> Option<Time> {
         self.ingresses.iter().map(Ingress::expiry).max()
+    }
+
+    /// Its first command, with who signed them all.
+    fn leading(&self) -> Option<(Principal, &[u8])> {
+        let first = self.ingresses.first()?;
+        Some((first.sender(), first.command()))
     }
 
     /// The calls it carries that a signed request came with, in order.
