@@ -14,7 +14,7 @@ use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span};
 
 use super::domain_of;
-use super::fixture::{certificate, committee, key};
+use super::fixture::{attested, committee, key, voting};
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
@@ -84,7 +84,7 @@ impl Side {
         let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
         Certified::new(
             self.ledger.prove_keys(&alone).unwrap(),
-            certificate(applied, &[11, 12], domain),
+            attested(applied, voting(&committee(&MEMBERS), &[11, 12, 13]), domain),
         )
     }
 }

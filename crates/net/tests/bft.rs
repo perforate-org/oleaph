@@ -11,17 +11,17 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Member};
+use oleaph_bft::dag::{Config, Keyring, Member, Voter};
 use oleaph_bft::{
-    Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Endorsement,
-    Epoch, Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting,
-    SignedIngress, Terms, Vouchers,
+    Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
+    Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting, SignedIngress, Tenure,
+    Terms, Vouchers,
 };
 use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Status, Time as _};
 use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
-use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_net::{
     BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wall, Wiring,
 };
@@ -43,6 +43,23 @@ const CLIENT: u64 = 9;
 
 fn secret(id: u64) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id).unwrap(); 32])
+}
+
+/// The `nth` secret that node `id` draws to vote with.
+fn drawn(id: u64, nth: u8) -> [u8; VoteSecret::LEN] {
+    let mut bytes = [nth; VoteSecret::LEN];
+    bytes[0] = u8::try_from(id).unwrap();
+    bytes
+}
+
+/// The key node `id` votes with in the first epoch it sits in.
+fn vote(id: u64) -> SigningKey {
+    VoteSecret::draw(|bytes| {
+        *bytes = drawn(id, 0);
+        Ok::<_, io::Error>(())
+    })
+    .unwrap()
+    .signing_key()
 }
 
 /// One node: its BFT replica, the Raft store it serves beside it, and its
@@ -110,10 +127,7 @@ fn bind(last: u64) -> (BTreeMap<u64, Endpoint>, BTreeMap<NodeId, Peer>) {
 fn committee_of(ids: &[u64]) -> Committee {
     let voters = ids
         .iter()
-        .map(|id| {
-            let key = secret(*id).public_key(KeyPurpose::Consensus);
-            (NodeId::new(*id), key)
-        })
+        .map(|id| (NodeId::new(*id), vote(*id).verifying_key()))
         .collect();
     Committee::new(voters).unwrap()
 }
@@ -140,9 +154,16 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         Shard::whole(NamespaceId::DEFAULT, SHARD),
         KvState::default(),
     );
-    let key = secret(id).signing_key(KeyPurpose::Consensus);
+    let mut next = 0;
+    let mut keyring = Keyring::open(&home.join("votes"), move |bytes| {
+        *bytes = drawn(id, next);
+        next = next.wrapping_add(1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(keyring.upcoming().unwrap(), vote(id), "the first it draws");
     let vouchers = Vouchers::new(committee, domain);
-    let config = Config::new(node, key, vouchers.clone(), Epoch::FIRST);
+    let config = Config::follower(node, vouchers.clone(), Epoch::FIRST);
     // The shard follows itself as its registry, so that it splits as
     // its own keys say.
     let terms = Terms::first()
@@ -153,7 +174,15 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         .on(terms)
         .listed(Arc::new(Itself));
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, ledger, PACE.rank()).unwrap();
+    let bft = home.join("bft");
+    let member = Member::open(
+        bft,
+        options,
+        Voter::new(config, keyring),
+        ledger,
+        PACE.rank(),
+    )
+    .unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
     let replica = Wiring::new(endpoint.transport(), SHARD, caller, Tidings::new(births))
@@ -553,12 +582,23 @@ async fn joins() {
             .collect(),
     )
     .unwrap();
-    let domain = Domain::of(SHARD, &committee_of(&FIRST));
+    // Those that stay go on under other keys, which they post first: one
+    // that does has the others do so.
+    let first = &nodes[&1].replica;
+    first.renew(Tenure::Next).await.unwrap();
+    let posted = || async {
+        let changes: Vec<_> = (1..=3)
+            .map(|id| nodes[&id].replica.renewed(&change).unwrap())
+            .collect();
+        let fresh = (1..=3).all(|id| {
+            changes[0].committee().key(NodeId::new(id)) != Some(&vote(id).verifying_key())
+        });
+        fresh && changes.iter().all(|one| *one == changes[0])
+    };
+    until(first, posted).await;
+    let change = first.renewed(&change).unwrap();
     let endorsements: Vec<_> = (1..=3)
-        .map(|id| {
-            let key = secret(id).signing_key(KeyPurpose::Consensus);
-            Endorsement::sign(&key, domain, NodeId::new(id), &change)
-        })
+        .map(|id| nodes[&id].replica.endorse(&change).unwrap())
         .collect();
     let certificate = ChangeCertificate::new(change, endorsements);
     let epoch = nodes[&1].replica.change(certificate).await.unwrap();

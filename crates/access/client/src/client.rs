@@ -17,7 +17,7 @@ use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 #[cfg(feature = "bft")]
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_graph::Vgp;
 use oleaph_meta::{
     Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
@@ -30,19 +30,16 @@ use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::absent::Absent;
-#[cfg(feature = "bft")]
 use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Taken, Turn, yielded};
 #[cfg(feature = "bft")]
-use self::budget::Budget;
-#[cfg(feature = "bft")]
 use self::carry::Lands as _;
+use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Hearing, Write, handed_on};
+use self::hand::{Absent, Budget, Hearing, Write, handed_on};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Lodging};
 use crate::across::Mixed;
@@ -58,14 +55,12 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched};
+use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched, dag::Weight};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_storage::MessageId;
 
-#[cfg(feature = "bft")]
-mod absent;
 #[cfg(feature = "bft")]
 mod agree;
 #[cfg(feature = "bft")]
@@ -73,11 +68,10 @@ mod anchor;
 #[cfg(feature = "bft")]
 mod batch;
 #[cfg(feature = "bft")]
-mod budget;
-#[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
 pub use self::carry::{Carriage, Carried, Uncarried};
+mod fast;
 #[cfg(feature = "bft")]
 mod hand;
 #[cfg(feature = "bft")]
@@ -119,14 +113,10 @@ pub struct Client<R, T> {
     origin: u64,
     /// The low half of the last transaction id.
     txns: AtomicU64,
-    /// The number of the last write on the fast path: the gateway each
-    /// goes from is `origin`.
-    fasts: AtomicU64,
+    /// Its writes on the fast path.
+    fasts: Fasts,
     /// How many judged searches this client sent a judge.
     judged: AtomicU64,
-    /// The writes on the fast path this client gave up on, by number, that
-    /// no write of it that applied since named.
-    given_up: Mutex<BTreeSet<u64>>,
     /// The shards it has yet to tell of transactions it committed.
     untold: Untold,
     /// Who this client writes to Byzantine fault tolerant shards as, if
@@ -392,9 +382,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             beside: None,
             origin,
             txns: AtomicU64::new(0),
-            fasts: AtomicU64::new(0),
+            fasts: Fasts::of(origin),
             judged: AtomicU64::new(0),
-            given_up: Mutex::new(BTreeSet::new()),
             untold: Untold::new(T::apart),
             #[cfg(feature = "bft")]
             signer: None,
@@ -985,6 +974,28 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
+    /// Has `registry`, which `members` keep, apply `command`, the bytes of
+    /// a change of what it records, signed as [`Client::signing`] says:
+    /// whether enough of them say it did.
+    #[cfg(feature = "bft")]
+    pub async fn enter(
+        &self,
+        registry: ShardId,
+        members: &BTreeSet<NodeId>,
+        command: Vec<u8>,
+    ) -> bool {
+        let Some(signer) = self.signer.as_ref() else {
+            return false;
+        };
+        // A registry never splits, and is no namespace's.
+        let target = Shard::whole(NamespaceId::DEFAULT, registry);
+        let told = self.batched(members, &target, signer, command).await;
+        matches!(
+            told,
+            Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
+        )
+    }
+
     /// How `shard`, which `standing` says where it stands, went on past
     /// that epoch: the successions one of its members there tells, each
     /// checked against the committee before it. It asks one member after
@@ -1054,7 +1065,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 continue;
             };
             let proof = proved::decode(&bytes).filter(|proof| {
-                proof.claimed() == shard && proof.open(standing.vouchers()).is_ok()
+                proof.claimed() == shard && proof.open(standing.vouchers(), Weight::Quorum).is_ok()
             });
             if proof.is_some() {
                 return proof;
@@ -1232,25 +1243,30 @@ impl<R: Reach, T: Time> Client<R, T> {
         answer
     }
 
-    /// What `certified` shows, if its certificate is one that whoever vouches
-    /// for `shard` signed: the committee this client followed the shard to,
+    /// What `certified` shows, if its certificate is one of `weight` that
+    /// whoever vouches for `shard` signed: the committee this client followed the shard to,
     /// if a quorum of it said lately that it sits still, or, when that one
     /// did not sign it, the one its members then lead on to.
     #[cfg(feature = "bft")]
-    async fn vouched<'c>(&self, shard: ShardId, certified: &'c Certified) -> Option<Vouched<'c>> {
+    async fn vouched<'c>(
+        &self,
+        shard: ShardId,
+        certified: &'c Certified,
+        weight: Weight,
+    ) -> Option<Vouched<'c>> {
         let known = self.anchor(shard)?.checked(moment(self.time.now()));
-        let vouched = known.and_then(|anchor| certified.open(anchor.vouchers()).ok());
+        let vouched = known.and_then(|anchor| certified.open(anchor.vouchers(), weight).ok());
         if vouched.is_some() {
             return vouched;
         }
         let newer = self.follow(shard).await?;
-        certified.open(newer.vouchers()).ok()
+        certified.open(newer.vouchers(), weight).ok()
     }
 
     /// The answer to `call` that `certified` proves, if it is [vouched for](Client::vouched).
     #[cfg(feature = "bft")]
     async fn check(&self, shard: ShardId, call: &Call, certified: &Certified) -> Option<Reply> {
-        let vouched = self.vouched(shard, certified).await?;
+        let vouched = self.vouched(shard, certified, proved::weight(call)).await?;
         // The proof is the answer, for the shard that acts on it to check
         // again.
         let shows = if let Call::Txn(id, progress) = call {
@@ -1885,14 +1901,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             return None;
         }
         let replicas = self.known.lock().fast.get(&shard)?.clone();
-        let seq = self.fasts.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let given_up = {
-            let mut given_up = self.given_up.lock();
-            // A shard holds what lies a window below this write once it applied.
-            given_up.retain(|&gave_up| gave_up.saturating_add(FastId::WINDOW) > seq);
-            given_up.iter().copied().collect::<GivenUp>()
-        };
-        Some(Witnesses::new(FastId::new(self.origin, seq), replicas).giving_up(given_up))
+        Some(self.fasts.next(replicas))
     }
 
     /// Nothing, unless the replica shows that its committee attested its
@@ -1904,7 +1913,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
         let reply = self.ask_member(id, peer.clone(), &attested).await?;
         let certified = proved::shown(reply)?;
-        let vouched = self.vouched(shard, &certified).await?;
+        let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
         if !proved::is_fresh(&vouched, moment(self.time.now())) {
             return None;
         }
@@ -1916,18 +1925,8 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         (at >= self.provers.lock().floor(shard)).then_some((held, at))
     }
 
-    /// Names a write given up on in every write after, until one of them
-    /// applied.
     fn finished(&self, write: &Witnesses, end: Ended) {
-        let mut given_up = self.given_up.lock();
-        match end {
-            Ended::GaveUp => drop(given_up.insert(write.id().seq())),
-            Ended::Applied => {
-                for seq in write.given_up().clone() {
-                    let _named = given_up.remove(&seq);
-                }
-            }
-        }
+        self.fasts.finished(write, end);
     }
 
     fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {

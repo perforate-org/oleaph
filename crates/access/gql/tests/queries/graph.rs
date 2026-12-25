@@ -14,7 +14,7 @@ use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
     Graph, Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase, Query,
-    RecordOf, Seen, Sharing, Stretch, Unfit, Value,
+    RecordOf, Seen, Sharing, Stretch, Text, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -261,8 +261,24 @@ impl Held {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
-        let query = Query::new(&Parsed::of(text)?, &self.catalog, parameters)?;
+        let query = Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?;
         named(self.shown_by(&self.catalog, &query)?)
+    }
+
+    /// The answer to the SQL `text`, and that of two shards.
+    pub(crate) fn sql(
+        &self,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<[Answer; 2], Failed> {
+        let query = Query::new(&Parsed::sql(text)?, &self.catalog, parameters)?;
+        let answer = named(self.shown_by(&self.catalog, &query)?)?;
+        Ok([answer, self.asked_apart(&query)?])
+    }
+
+    /// Carries out the SQL `text`. When it fails, the graph is as it was.
+    pub(crate) fn sql_edit(&mut self, text: &str) -> Result<Changes, Failed> {
+        Ok(edited::edit(self, &[Text::sql(text)], &BTreeMap::new())?.1)
     }
 
     /// Carries out the edit `text`, and says what it answers and what it
@@ -272,13 +288,19 @@ impl Held {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Answer, Changes), Failed> {
-        let (mut answers, changes) = edited::edit(self, &[text], parameters)?;
+        let (mut answers, changes) = edited::edit(self, &[Text::gql(text)], parameters)?;
         Ok((answers.remove(0), changes))
     }
 
     /// Carries out the edits `texts` at once: what each answers. When one
     /// fails, the graph is as it was.
     pub(crate) fn edits(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
+        let texts: Vec<_> = texts.iter().copied().map(Text::gql).collect();
+        self.edits_of(&texts)
+    }
+
+    /// As [`Self::edits`], each in its own language.
+    pub(crate) fn edits_of(&mut self, texts: &[Text]) -> Result<Vec<Answer>, Failed> {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
@@ -397,7 +419,11 @@ impl Held {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
-        let query = Query::new(&Parsed::of(text)?, &self.catalog, parameters)?;
+        self.asked_apart(&Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?)
+    }
+
+    /// The answer to `query`, made by two shards.
+    fn asked_apart(&self, query: &Query) -> Result<Answer, Failed> {
         let answered = async { query.spread(self).await?.answer(&self.catalog).await };
         named(answered.now_or_never().unwrap()?)
     }

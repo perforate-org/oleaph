@@ -5,7 +5,7 @@
 //! # a comment
 //! shard <id>
 //! epoch <n>
-//! member <id> <addr> <transport key> <consensus key> <operator>
+//! member <id> <addr> <transport key> <vote key> <operator>
 //! endorsement <id> <signature>
 //! ```
 //!
@@ -13,6 +13,13 @@
 //! epoch `<n>` on, as a [charter](oleaph_charter)'s do, every member
 //! afresh: one left out leaves. The epoch is the one after the epoch the
 //! shard decides in now, which `committees` shows.
+//!
+//! A member goes on under a new vote key: `renew <id>` on any member's
+//! console has all of them post theirs through the shard's blocks, and
+//! prints the `shard`, `epoch` and `member` lines under them, but for the
+//! operators. Asked again, it shows those posted since. At most as many
+//! members as may be faulty keep the key they vote with. A new member's is
+//! the one `oleaph key <dir> --vote standby` prints on its node.
 //!
 //! Each member of the committee of today checks the proposal and endorses
 //! it with `endorse <file>` on its node's console, which prints an
@@ -27,6 +34,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Unfit};
+use oleaph_consensus::Replicated as _;
 use oleaph_crypto::Signature;
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
@@ -161,6 +169,36 @@ impl Proposal {
     }
 }
 
+/// The proposal that hands the shard of `replica` on to the same members.
+///
+/// They go on under the keys they posted for the epoch after so far, and
+/// the others under those they vote with. Its `member` lines lack the operators, whom
+/// the shard does not know. `None` if two members would share a key.
+#[must_use]
+pub fn renewing(replica: &BftReplica) -> Option<String> {
+    let (shard, epoch) = (replica.shard(), replica.epoch().next()?);
+    let vouchers = replica.vouchers();
+    let peers = replica.members();
+    let peers = peers.peers().map(|(node, peer)| (node, peer.clone()));
+    let same = Change::new(epoch, vouchers.committee().clone(), peers.collect())?;
+    let next = replica.renewed(&same)?;
+    let members = next.peers().iter().filter_map(|(node, peer)| {
+        let vote = next.committee().key(*node)?;
+        let (node, at, transport) = (node.get(), peer.addr(), peer.key());
+        Some(format!("member {node} {at} {transport} {vote} <operator>"))
+    });
+    let head = [
+        format!("shard {}", shard.id().get()),
+        format!("epoch {}", epoch.get()),
+    ];
+    Some(
+        head.into_iter()
+            .chain(members)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 /// The line that adds `endorsement` to a proposal.
 fn line(endorsement: &Endorsement) -> String {
     super::endorsement(endorsement.signer(), endorsement.signature())
@@ -183,7 +221,7 @@ mod tests {
     /// The member line of node `id`, run by `operator`.
     fn member(id: u8, operator: &str) -> String {
         let transport = secret(id).public_key(KeyPurpose::Transport);
-        let consensus = secret(id).public_key(KeyPurpose::Consensus);
+        let consensus = secret(id).public_key(KeyPurpose::Enrolment);
         format!("member {id} 127.0.0.1:700{id} {transport} {consensus} {operator}")
     }
 
@@ -210,7 +248,7 @@ mod tests {
             "none yet"
         );
 
-        let key = secret(1).signing_key(KeyPurpose::Consensus);
+        let key = secret(1).signing_key(KeyPurpose::Enrolment);
         let domain = oleaph_bft::Domain::new([3; 32]);
         let endorsement = Endorsement::sign(&key, domain, NodeId::new(1), proposal.change());
         let endorsed = Proposal::parse(&format!("{base}{}\n", line(&endorsement))).unwrap();
@@ -226,7 +264,7 @@ mod tests {
     fn a_bad_proposal_says_what_is_wrong() {
         let line = |line, problem| Err(ProposalError::Line { line, problem });
         let signature = secret(1)
-            .signing_key(KeyPurpose::Consensus)
+            .signing_key(KeyPurpose::Enrolment)
             .sign(b"message");
         let endorsement = format!("endorsement 1 {signature}");
         let cases = [

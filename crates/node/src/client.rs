@@ -663,13 +663,13 @@ impl oleaph_http::Apps for Apps {
         open.any(|name| self.client.namespace(name) == Some(namespace))
     }
 
-    async fn gql(
+    async fn query(
         &self,
         namespace: NamespaceId,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .read(namespace, query.query(), &query.parameters())
+            .read(namespace, query.text().clone(), query.parameters())
             .await
     }
 }

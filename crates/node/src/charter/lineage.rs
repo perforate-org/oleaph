@@ -478,7 +478,7 @@ mod tests {
     /// Who vouches for a shard of node `node`'s alone.
     fn vouchers(node: u64) -> Vouchers {
         let seed = u8::try_from(node).unwrap();
-        let key = NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Consensus);
+        let key = NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Enrolment);
         let committee = Committee::new(BTreeMap::from([(NodeId::new(node), key)])).unwrap();
         Vouchers::new(committee, Domain::new([seed; 32]))
     }

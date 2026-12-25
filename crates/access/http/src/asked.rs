@@ -39,8 +39,8 @@ pub(crate) enum Asked {
         /// How a search for it ranks what it finds.
         quality: Quality,
     },
-    /// A query in GQL.
-    Gql {
+    /// A query of its graph.
+    Query {
         /// The namespace's name.
         namespace: String,
         /// The query and its parameters.
@@ -57,6 +57,8 @@ enum Named {
     Ask,
     /// `/<namespace>/_gql`: a query in GQL, by POST, the body.
     Gql,
+    /// `/<namespace>/_sql`: a query in SQL, by POST, the body.
+    Sql,
 }
 
 /// The path's last part that asks for a search: no app is so named, as
@@ -68,6 +70,9 @@ const ASK: &str = "_ask";
 
 /// The path's last part that asks a query in GQL, as [`SEARCH`].
 const GQL: &str = "_gql";
+
+/// The path's last part that asks a query in SQL, as [`SEARCH`].
+const SQL: &str = "_sql";
 
 /// How many hits a search asks for unless its query says.
 const MOST: u16 = 10;
@@ -98,13 +103,13 @@ impl Asked {
                         .ok_or(Unasked::Malformed)?,
                     quality: ranked(uri.query().unwrap_or_default())?,
                 }),
-                Named::Gql if method == Method::POST => Ok(Self::Gql {
-                    namespace,
-                    request: Request::read(&body)
-                        .filter(|_| uri.query().is_none())
-                        .ok_or(Unasked::Malformed)?,
-                }),
-                Named::Search | Named::Ask | Named::Gql => Err(Unasked::Method),
+                Named::Gql if method == Method::POST => {
+                    queried(namespace, uri, Request::gql(&body))
+                }
+                Named::Sql if method == Method::POST => {
+                    queried(namespace, uri, Request::sql(&body))
+                }
+                Named::Search | Named::Ask | Named::Gql | Named::Sql => Err(Unasked::Method),
             };
         }
         let target = target_of(uri);
@@ -262,14 +267,23 @@ impl Visit {
     }
 }
 
+/// What a request to `uri` whose body holds `request`, if it does, asks of
+/// the graph of `namespace`.
+fn queried(namespace: String, uri: &Uri, request: Option<Request>) -> Result<Asked, Unasked> {
+    let request = request.filter(|_| uri.query().is_none());
+    let request = request.ok_or(Unasked::Malformed)?;
+    Ok(Asked::Query { namespace, request })
+}
+
 /// The namespace `path` names and what it asks of it, if `path` is
-/// `/<namespace>/_search`, `/<namespace>/_ask` or `/<namespace>/_gql`.
+/// `/<namespace>/_search`, or `_ask`, `_gql` or `_sql` in its place.
 fn named(path: &str) -> Option<(&str, Named)> {
     let mut parts = path.split('/');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(""), Some(namespace), Some(SEARCH), None) => Some((namespace, Named::Search)),
         (Some(""), Some(namespace), Some(ASK), None) => Some((namespace, Named::Ask)),
         (Some(""), Some(namespace), Some(GQL), None) => Some((namespace, Named::Gql)),
+        (Some(""), Some(namespace), Some(SQL), None) => Some((namespace, Named::Sql)),
         _ => None,
     }
 }

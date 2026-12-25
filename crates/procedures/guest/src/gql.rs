@@ -15,7 +15,7 @@ use oleaph_gql::{
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
-pub use oleaph_gql::{Answer, Fault, Refused, Unfit, Value};
+pub use oleaph_gql::{Answer, Fault, Refused, Text, Unfit, Value};
 
 use crate::__bindings::oleaph::db::engine as host;
 use crate::error::{Failed, Refusal};
@@ -52,7 +52,7 @@ impl From<Error> for Failed {
 /// # Errors
 ///
 /// As [`Query::gql`](crate::Query::gql).
-pub fn read(text: &str, parameters: &BTreeMap<String, Value>) -> Result<Answer, Error> {
+pub fn read(text: Text, parameters: &BTreeMap<String, Value>) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
     let catalog = names()?;
     let query = oleaph_gql::Query::new(&parsed, &catalog, parameters)?;

@@ -43,13 +43,13 @@ use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::core::{
     Cadence, Closing, Config, Core, Event, Handover, Journal, Kept, Onward, Patience, Presence,
-    Proposer, Standing, Step, Unfit, Wait,
+    Proposer, Standing, Step, Unfit, Wait, Words,
 };
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{
-    Applying, Attesting, Consent, Done, Holding, Host, Member, OWN_TURNS, Parting, Ran, Replica,
-    Settling, Told, Track, Txn,
+    Applying, Attesting, Consent, Course, Done, Holding, Host, Keyring, Member, OWN_TURNS, Parting,
+    Ran, Replica, Settling, Told, Track, Txn, Voter,
 };
 pub use self::past::{Lineage, Passed, Replay, Rewind, Stretch, Trailed, Unfounded};
 pub use self::picture::{Inventory, Picture};
@@ -57,6 +57,7 @@ pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
 pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Waits, answer, asks};
+pub use crate::committee::Weight;
 pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use crate::vertex::attest::Certificate;
 pub use crate::vertex::{

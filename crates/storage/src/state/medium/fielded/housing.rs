@@ -38,12 +38,12 @@ pub trait Housing {
     /// another was started or the keys split since.
     fn shelved(&mut self, shelved: &Shelved);
 
-    /// Takes the files out of the directory that neither it needs nor
-    /// `last`, what it was last kept as: none while a layer is being
-    /// written, which may need others.
+    /// Takes the files out of the directory that neither it needs nor any
+    /// of `kept`, what it was kept as and may be opened as again: none
+    /// while a layer is being written, which may need others.
     ///
     /// # Errors
     ///
     /// When a file cannot be taken out.
-    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError>;
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError>;
 }

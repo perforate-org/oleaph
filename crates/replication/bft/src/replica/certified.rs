@@ -66,7 +66,7 @@ pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
 use crate::checkpoint::Milestone;
-use crate::committee::{Conveyance, Vouchers};
+use crate::committee::{Conveyance, Vouchers, Weight};
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt};
@@ -1006,14 +1006,14 @@ impl Certified {
         Self { proof, certificate }
     }
 
-    /// The proof, once its certificate checks against `vouchers`.
+    /// The proof, once its certificate checks against `vouchers` as the
+    /// word of as many members as `weight` asks for.
     ///
     /// # Errors
     ///
     /// As [`Certificate::verify`].
-    pub fn open(&self, vouchers: &Vouchers) -> Result<Vouched<'_>, Rejection> {
-        self.certificate
-            .verify(vouchers.committee(), vouchers.domain())?;
+    pub fn open(&self, vouchers: &Vouchers, weight: Weight) -> Result<Vouched<'_>, Rejection> {
+        self.certificate.verify(vouchers, weight)?;
         Ok(Vouched {
             proof: &self.proof,
             root: self.certificate.applied().root(),
