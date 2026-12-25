@@ -22,6 +22,7 @@ md5.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 rustls.workspace = true

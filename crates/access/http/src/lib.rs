@@ -243,7 +243,7 @@ mod socket;
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -276,10 +276,6 @@ pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
 /// The most bytes a request's body may hold.
 pub const MOST_BODY: usize = 1 << 20;
-
-/// How long [`serve`] pauses after it fails to accept a connection, so a
-/// listener out of file descriptors does not spin.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// What a server trusts to check the chains of the callers that sign
 /// requests with, unless its [`Apps`] says otherwise.
@@ -381,10 +377,7 @@ pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
 /// publishing on `channels`.
 pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: Arc<Channels>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            tokio::time::sleep(ACCEPT_PAUSE).await;
-            continue;
-        };
+        let stream = oleaph_doors::next(&listener).await;
         let apps = Arc::clone(&apps);
         let channels = Arc::clone(&channels);
         let service =

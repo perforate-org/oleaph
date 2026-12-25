@@ -35,7 +35,7 @@ mod uploading;
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use http_body_util::BodyExt as _;
 use hyper::body::{Body, Bytes, Incoming};
@@ -60,9 +60,6 @@ use crate::s3::uploading::{MOST_COMPLETION, Uploading, completion};
 /// it is sent; an object's body is taken as it comes, up to
 /// [`MOST_BODY`](crate::MOST_BODY).
 const MOST_ASIDE: usize = 64 << 10;
-
-/// How long the entry point pauses after it fails to accept a connection.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// What an access key opens: the namespace whose buckets it reaches,
 /// and the secret it signs with.
@@ -103,10 +100,7 @@ pub trait Gate: Send + Sync + 'static {
 /// `gate`, until the task that runs it is dropped.
 pub async fn serve<G: Gate>(listener: TcpListener, gate: Arc<G>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            tokio::time::sleep(ACCEPT_PAUSE).await;
-            continue;
-        };
+        let stream = oleaph_doors::next(&listener).await;
         let gate = Arc::clone(&gate);
         let service = service_fn(move |request| {
             let gate = Arc::clone(&gate);
