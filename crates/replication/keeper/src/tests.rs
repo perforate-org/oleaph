@@ -9,13 +9,14 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Chunk, ChunkName};
 use oleaph_objects::{
-    BucketName, Catalog, Copied, Copying, Entry, Failed, Found, LEAST_PART, Memory, Moment,
+    BucketName, Catalog, Copied, Copying, ETag, Entry, Failed, Found, LEAST_PART, Memory, Moment,
     ObjectKey, PlaceName, Put, Store, Upload, Uploads, When,
 };
 use oleaph_seal::Keyring;
 use oleaph_vault::{Directory, Vault as _};
 use tempfile::TempDir;
 
+use crate::page::{Laid, Object};
 use crate::{Brought, Copies, Keeper, Kept, Place, Trouble};
 
 const MIB: usize = 1 << 20;
@@ -168,34 +169,52 @@ impl World {
     }
 }
 
-/// Keys in memory, and how often one of them was read.
+/// Keys in memory, and how often a key, and a chunk, of them was read.
 #[derive(Debug, Default, Clone)]
-struct Counting(Memory, Arc<AtomicUsize>);
+struct Counting {
+    store: Memory,
+    keys: Arc<AtomicUsize>,
+    chunks: Arc<AtomicUsize>,
+}
+
+impl Counting {
+    /// A keeper of the buckets of `world`, whose reads this counts.
+    fn keeper(world: &World) -> (Self, Keeper<Self>) {
+        let counting = Self {
+            store: world.store.clone(),
+            ..Self::default()
+        };
+        let catalog = Catalog::new(counting.clone());
+        let keeper = Keeper::new(catalog, "app".to_owned(), world.places());
+        (counting, keeper)
+    }
+}
 
 impl Store for Counting {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
-        let _before = self.1.fetch_add(1, Ordering::Relaxed);
-        self.0.get(key).await
+        let _before = self.keys.fetch_add(1, Ordering::Relaxed);
+        self.store.get(key).await
     }
 
     async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
-        self.0.scan(start, end, most).await
+        self.store.scan(start, end, most).await
     }
 
     async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
-        self.0.put(key, value, when).await
+        self.store.put(key, value, when).await
     }
 
     async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
-        self.0.delete(key).await
+        self.store.delete(key).await
     }
 
     async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
-        self.0.hold(key, chunk).await
+        self.store.hold(key, chunk).await
     }
 
     async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
-        self.0.chunk(key, name).await
+        let _before = self.chunks.fetch_add(1, Ordering::Relaxed);
+        self.store.chunk(key, name).await
     }
 }
 
@@ -411,7 +430,9 @@ async fn a_place_that_fails_holds_up_no_other() {
     fs::create_dir_all(&mark).unwrap();
     fs::write(mark.join("00"), []).unwrap();
     world.put("b", body(2, 10), 11).await;
-    for (place, copied) in round(&mut world.keeper(), 20).await {
+    let places = round(&mut world.keeper(), 20).await;
+    assert_eq!(places.len(), 3);
+    for (place, copied) in places {
         match place.to_string().as_str() {
             "here" => assert!(matches!(copied, Err(Trouble::Marked)), "{copied:?}"),
             "there" => assert_eq!(copied.unwrap().objects, 2),
@@ -469,13 +490,11 @@ async fn the_parts_of_an_object_are_read_once() {
             let parts = [(1, body(1, least)), (2, body(2, 9))];
             world.put_parts(name, parts).await;
         }
-        let counting = Counting(world.store.clone(), Arc::default());
-        let catalog = Catalog::new(counting.clone());
-        let mut keeper = Keeper::new(catalog, "app".to_owned(), world.places());
+        let (counting, mut keeper) = Counting::keeper(&world);
         let _first = keeper.round(at(10)).await.unwrap();
-        let _before = counting.1.swap(0, Ordering::Relaxed);
+        let _before = counting.keys.swap(0, Ordering::Relaxed);
         let _second = keeper.round(at(20)).await.unwrap();
-        reads.push(counting.1.load(Ordering::Relaxed));
+        reads.push(counting.keys.load(Ordering::Relaxed));
     }
     assert_eq!(reads[0], reads[1], "a round that finds nothing new");
 }
@@ -597,4 +616,50 @@ async fn a_place_gets_no_bundle_whose_chunks_it_has() {
     }
     let [here, there] = ["here", "there"].map(|place| world.files(place, "bundle"));
     assert_eq!((here.len(), there.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_bucket_that_no_place_takes_is_not_read() {
+    let world = World::copied_to(&["here"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    fs::write(world.path("here"), b"no folder").unwrap();
+    let (counting, mut keeper) = Counting::keeper(&world);
+    let reports = keeper.round(at(10)).await.unwrap();
+    assert!(reports[0].places[0].1.is_err(), "{reports:?}");
+    assert_eq!(counting.chunks.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_page_under_another_name_is_none() {
+    let world = World::copied_to(&["here"]).await;
+    world.put("a", body(1, 10), 1).await;
+    let _copied = round(&mut world.keeper(), 10).await;
+    let page = world.files("here", "page").remove(0);
+    let name = page.file_name().unwrap().to_str().unwrap();
+    let (_, file) = name.split_once('-').unwrap();
+    let later = page.with_file_name(format!("{:016x}-{file}", Moment::of(at(11)).millis()));
+    fs::rename(&page, later).unwrap();
+    let error = world.list(None).await.remove(0).holds.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[tokio::test]
+async fn an_object_is_that_of_its_entry_alone() {
+    let world = World::copied_to(&[]).await;
+    world.put("a", body(1, 10), 1).await;
+    let entry = objects(&world.catalog, &world.bucket).await.remove(0).1;
+    let object = Object::of(&entry, Laid::Whole(vec![]));
+    assert!(object.is_of(&entry));
+    let changes: [fn(&mut Object); 5] = [
+        |it| it.size += 1,
+        |it| it.etag = ETag::of(b"another"),
+        |it| it.created = Moment::of(at(2)),
+        |it| it.content_type.clear(),
+        |it| it.metadata.clear(),
+    ];
+    for (at, change) in changes.iter().enumerate() {
+        let mut other = object.clone();
+        change(&mut other);
+        assert!(!other.is_of(&entry), "{at}");
+    }
 }

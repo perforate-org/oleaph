@@ -135,12 +135,7 @@ impl Shelf {
         let reading = Reading::open(&self.place.ring, at, &part)?
             .ok_or_else(|| damaged("the page is cut short"))?;
         let page = Page::decode(&reading.read(0..reading.len())?).map_err(damaged)?;
-        let is_its = page.through == name.through()
-            && page.of.folder()? == self.folder
-            && page
-                .parent
-                .is_none_or(|parent| parent.through() < page.through);
-        if is_its {
+        if page.through == name.through() && page.of.folder()? == self.folder {
             Ok(Some(page))
         } else {
             Err(damaged("the page says another moment or bucket"))
@@ -183,4 +178,80 @@ pub(crate) async fn aside<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use oleaph_vault::{Directory, Ranged, Vault};
+
+    use super::{CHECKED, Place};
+
+    /// A place whose disk changes the byte at `.1` of every file.
+    #[derive(Debug)]
+    struct Failing(Directory, usize);
+
+    impl Vault for Failing {
+        fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+            let mut there = bytes.to_vec();
+            if let Some(byte) = there.get_mut(self.1) {
+                *byte ^= 1;
+            }
+            self.0.put(folder, name, &there)
+        }
+
+        fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+            self.0.get(folder, name)
+        }
+
+        fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+            self.0.holds(folder, name)
+        }
+
+        fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+            self.0.names(folder)
+        }
+
+        fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+            self.0.dated(folder)
+        }
+
+        fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+            self.0.remove(folder, name)
+        }
+
+        fn place(&self, folder: &str, name: &str) -> String {
+            self.0.place(folder, name)
+        }
+    }
+
+    impl Ranged for Failing {
+        fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+            self.0.part(folder, name, range)
+        }
+    }
+
+    #[test]
+    fn what_is_put_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |at: usize, len: usize| {
+            let vault = Failing(Directory::new(dir.path().to_owned()), at);
+            let ring = Arc::new("01".repeat(32).parse().unwrap());
+            let place = Place::new("here".parse().unwrap(), Arc::new(vault), ring);
+            place.put("bucket", "file", &vec![0; len])
+        };
+        let checked = usize::try_from(CHECKED).unwrap();
+        for len in [0, 1, checked, checked + 1, 3 * checked] {
+            put(len, len).unwrap();
+        }
+        for (at, len) in [(0, 1), (0, checked), (checked, checked + 1)] {
+            let error = put(at, len).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{at} of {len}");
+        }
+        let error = put(2 * checked, 3 * checked).unwrap_err();
+        assert!(error.to_string().contains("file"), "{error}");
+    }
 }
