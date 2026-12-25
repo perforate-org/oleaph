@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-python"
-description = "The native half of OleaphDB's client for Python: the Rust client, as an extension module that takes and answers bytes"
+description = "The native half of Oleaph DB's client for Python: the Rust client, as an extension module that takes and answers bytes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

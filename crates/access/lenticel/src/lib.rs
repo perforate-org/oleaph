@@ -1,4 +1,4 @@
-//! Keeps the Plot of a daemon, a program of Oleaph Daemons, in `OleaphDB`.
+//! Keeps the Plot of a daemon, a program of Oleaph Daemons, in Oleaph DB.
 //!
 //! [Lenticel](https://github.com/wiyota/lenticel) runs it, and calls it a
 //! worker.

@@ -1,4 +1,4 @@
-# OleaphDB's crates as components, and the decisions that span them.
+# Oleaph DB's crates as components, and the decisions that span them.
 #
 # This is a trial of AEL (https://ael.sh): it binds design decisions to the
 # code they govern so that `ael check` and `ael contract <file>` surface them

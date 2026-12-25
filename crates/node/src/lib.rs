@@ -1,4 +1,4 @@
-//! An OleaphDB node as a process: [`run`] opens the node's store in a
+//! An Oleaph DB node as a process: [`run`] opens the node's store in a
 //! directory, serves it over QUIC, and takes commands from a console.
 //!
 //! ```text

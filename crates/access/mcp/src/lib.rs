@@ -1,4 +1,4 @@
-//! OleaphDB as an MCP server, so that a person's AI (an MCP client)
+//! Oleaph DB as an MCP server, so that a person's AI (an MCP client)
 //! can keep and find things in one namespace of theirs.
 //!
 //! [`serve`] speaks the Model Context Protocol as newline-delimited

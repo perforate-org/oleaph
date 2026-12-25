@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-sdk"
-description = "Typed data structures over OleaphDB: maps of typed keys and values, read and written in as few round trips as the operation allows"
+description = "Typed data structures over Oleaph DB: maps of typed keys and values, read and written in as few round trips as the operation allows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

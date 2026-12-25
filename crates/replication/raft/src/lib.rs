@@ -1,4 +1,4 @@
-//! Raft replication for OleaphDB, on `oleaph-cft`, its own Raft core.
+//! Raft replication for Oleaph DB, on `oleaph-cft`, its own Raft core.
 //!
 //! A cluster is one shard replicated on a few [`Replica`]s, usually three.
 //! Each replica keeps:

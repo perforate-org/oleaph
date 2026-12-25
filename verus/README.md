@@ -2,7 +2,7 @@
 
 [Verus](https://github.com/verus-lang/verus) proves that a function meets
 its specification for every input, by deductive verification with an SMT
-solver. OleaphDB uses it for a small core of pure functions that call nothing
+solver. Oleaph DB uses it for a small core of pure functions that call nothing
 else, where a fact must hold for every size and a bounded check cannot
 reach them all. Each sits in a module of the crate whose layer it belongs
 to, in a `verus!` block; the rest of the crate is not verified.
