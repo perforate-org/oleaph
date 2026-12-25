@@ -159,6 +159,7 @@ impl Shards for Two {
             | Call::Rehearse(_)
             | Call::Hold(_)
             | Call::Chunk(_)
+            | Call::Affirm(_)
             | Call::Await { .. }
             | Call::Scan { .. }
             | Call::Propose(_)
@@ -683,6 +684,7 @@ impl Shards for Spaces {
             | Call::Rehearse(_)
             | Call::Hold(_)
             | Call::Chunk(_)
+            | Call::Affirm(_)
             | Call::Await { .. }
             | Call::Propose(_)
             | Call::Txn(..)

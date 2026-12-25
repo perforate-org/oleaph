@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
@@ -18,15 +18,26 @@ async fn visitor(door: &TcpListener) -> TcpStream {
         .unwrap()
 }
 
+/// The next guest that `room` takes in by `door`.
+async fn guest(room: &Room, door: &TcpListener) -> Guest {
+    timeout(SOON, room.next(door)).await.expect("there is room")
+}
+
+/// Reads as many bytes as `heard` holds from `from`.
+async fn hear(from: &mut (impl AsyncRead + Unpin), heard: &mut [u8]) {
+    let read = timeout(SOON, from.read_exact(heard)).await;
+    let _length = read.expect("it was said").unwrap();
+}
+
 /// What `guest` says arrives at `visitor`, and the other way round.
 async fn talk(guest: &mut Guest, visitor: &mut TcpStream) {
     let mut heard = [0; 5];
     visitor.write_all(b"hello").await.unwrap();
-    assert_eq!(guest.read_exact(&mut heard).await.unwrap(), heard.len());
+    hear(guest, &mut heard).await;
     assert_eq!(&heard, b"hello");
     guest.write_all(b"there").await.unwrap();
     guest.flush().await.unwrap();
-    assert_eq!(visitor.read_exact(&mut heard).await.unwrap(), heard.len());
+    hear(visitor, &mut heard).await;
     assert_eq!(&heard, b"there");
 }
 
@@ -34,9 +45,9 @@ async fn talk(guest: &mut Guest, visitor: &mut TcpStream) {
 async fn one_client_too_many_is_turned_away_until_another_leaves() {
     let (room, front, back) = (Room::of(2), door().await, door().await);
     let mut first = visitor(&front).await;
-    let mut one = room.next(&front).await;
+    let mut one = guest(&room, &front).await;
     let mut second = visitor(&back).await;
-    let mut two = room.next(&back).await;
+    let mut two = guest(&room, &back).await;
 
     let mut third = visitor(&front).await;
     let waiting = room.next(&front);
@@ -56,9 +67,7 @@ async fn one_client_too_many_is_turned_away_until_another_leaves() {
 
     drop(one);
     let mut fourth = visitor(&front).await;
-    let mut four = timeout(SOON, room.next(&front))
-        .await
-        .expect("the one that left made room");
+    let mut four = guest(&room, &front).await;
     talk(&mut four, &mut fourth).await;
 }
 
@@ -74,9 +83,9 @@ async fn a_guest_that_ends_what_it_says_is_heard_to_the_end() {
     ];
     assert_eq!(guest.write_vectored(&said).await.unwrap(), 7);
     guest.shutdown().await.unwrap();
-    drop(guest);
     let mut heard = Vec::new();
-    let _length = visitor.read_to_end(&mut heard).await.unwrap();
+    let ended = timeout(SOON, visitor.read_to_end(&mut heard)).await;
+    let _length = ended.expect("it is told of the end").unwrap();
     assert_eq!(heard, b"goodbye");
 }
 
