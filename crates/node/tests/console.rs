@@ -16,6 +16,8 @@ mod apps;
 mod archive;
 #[path = "console/kept.rs"]
 mod kept;
+#[path = "console/daemon.rs"]
+mod daemon;
 #[path = "console/ledger.rs"]
 mod ledger;
 #[path = "console/objects.rs"]
@@ -26,8 +28,6 @@ mod redis;
 mod search;
 #[path = "console/tenants.rs"]
 mod tenants;
-#[path = "console/worker.rs"]
-mod worker;
 
 use ledger::{hand_ledger_over, renew_ledger, split_ledger};
 use redis::talk;
@@ -699,7 +699,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(!refused, "a stranger is not served");
     assert_eq!(said, "oleaph: no node answered", "and is told so");
     redis_clients_read_and_write(dir, &peer);
-    worker::a_program_lives_as_long_as_its_runner(dir, &peer);
+    daemon::a_program_lives_as_long_as_its_runner(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);
     search::an_ai_remembers_and_asks_over_mcp(&mut console, dir, &peer);
     apps::an_ai_calls_a_procedure_over_mcp(&mut console, dir, &peer);
@@ -1739,7 +1739,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = chartered"), "{shown}");
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
-    worker::no_worker_in(&common, dir.path());
+    daemon::no_daemon_in(&common, dir.path());
     assert_eq!(
         console.ask("namespaces", 2),
         "default ns0 cft sync checksummed\nledger ns7 bft sync signed",

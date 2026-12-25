@@ -580,7 +580,7 @@ fn a_sealed_archive_restores_with_its_key_alone_even_once_lost() {
 
     let wrong = ["archive", place, "--archive-seal", other.to_str().unwrap()];
     for (args, why) in [
-        (&["archive", place][..], "not an OleaphDB file"),
+        (&["archive", place][..], "not an Oleaph DB file"),
         (&wrong, "another key"),
     ] {
         let (is_shown, told) = oleaph(args);

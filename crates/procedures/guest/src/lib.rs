@@ -1,4 +1,4 @@
-//! OleaphDB procedures in Rust.
+//! Oleaph DB procedures in Rust.
 //!
 //! A procedure runs inside the database, as a shard applies a call: on
 //! every replica alike, on the keys under the prefixes the call declares,

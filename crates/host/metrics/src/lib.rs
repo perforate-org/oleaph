@@ -1,4 +1,4 @@
-//! Metrics for OleaphDB: [`Histogram`]s of latencies that the hot paths
+//! Metrics for Oleaph DB: [`Histogram`]s of latencies that the hot paths
 //! record into without locking, and an [`Exposition`] that writes them,
 //! and plain values, in the Prometheus text format (version 0.0.4).
 //!

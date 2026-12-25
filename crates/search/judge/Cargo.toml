@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-judge"
-description = "The judge an OleaphDB node may run beside it: a decision model that reads a question's best passages together and orders them, as DecisionRAG's judge-flat does"
+description = "The judge an Oleaph DB node may run beside it: a decision model that reads a question's best passages together and orders them, as DecisionRAG's judge-flat does"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
