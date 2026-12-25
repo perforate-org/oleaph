@@ -335,6 +335,51 @@ fn a_value_that_only_one_may_have_is_given_once() {
     });
 }
 
+/// Datetimes from 1677 to 2262 lie in 8 bytes, and the others in 12.
+#[test]
+fn an_index_has_near_and_far_datetimes_in_the_order_of_time() {
+    const TIMES: [&str; 7] = [
+        "0001-01-01T00:00:00",
+        "1677-09-21T00:12:43.145224191",
+        "1677-09-21T00:12:43.145224192",
+        "1969-12-31T23:59:59.999999999",
+        "2262-04-11T23:47:16.854775807",
+        "2262-04-11T23:47:16.854775808",
+        "9999-12-31T23:59:59.999999999",
+    ];
+    SimRuntime::with_seed(77).block_on(async {
+        let cluster = cluster(77).await;
+        let make = "CREATE INDEX born FOR (n:Person) ON (n.born)";
+        for (at, time) in TIMES.iter().enumerate().rev() {
+            let text = format!("INSERT (:Person {{at: {at}, born: CAST('{time}' AS TIMESTAMP)}})");
+            change(&cluster, &text).await;
+            if at == 3 {
+                change(&cluster, make).await;
+            }
+        }
+        assert_whole(&cluster, "born", "born", "in the order of time").await;
+        for (bound, time) in TIMES.iter().enumerate() {
+            for (op, than) in [
+                ("<", 0..bound),
+                ("<=", 0..bound + 1),
+                ("=", bound..bound + 1),
+                (">=", bound..TIMES.len()),
+                (">", bound + 1..TIMES.len()),
+            ] {
+                let text = format!(
+                    "MATCH (n:Person) WHERE n.born {op} CAST('{time}' AS TIMESTAMP) \
+                     RETURN n.at AS at ORDER BY n.born"
+                );
+                let told = ask(&cluster, &text).await;
+                let wanted: Vec<_> = than
+                    .map(|at| vec![Value::Int64(at.try_into().unwrap())])
+                    .collect();
+                assert_eq!(told, wanted, "{op} {time}");
+            }
+        }
+    });
+}
+
 #[test]
 fn a_change_with_nothing_to_do_says_so_or_holds() {
     SimRuntime::with_seed(76).block_on(async {
