@@ -2,9 +2,10 @@
 
 use oleaph_graph::GlobalVertexId;
 
-use super::by::By;
-use super::entry::{Numbered, Shelf};
+use super::entry::Shelf;
 use super::{Index, IndexId, Sharing};
+use crate::catalog::bond::Numbered;
+use crate::catalog::by::By;
 use crate::catalog::mark::Mark;
 
 /// An index that is ready, as the [`Indexes`](super::Indexes) of a query say
@@ -39,14 +40,11 @@ impl Readable {
         self.index.sharing()
     }
 
-    /// All of its entries.
-    pub(crate) fn whole(&self) -> Shelf {
-        Shelf::whole(self.id)
-    }
-
-    /// Those of the edges of `vertex`, where each has its own.
-    pub(crate) fn at(&self, vertex: GlobalVertexId) -> Shelf {
-        Shelf::at(self.id, vertex)
+    /// All of its entries, or those of the edges of the vertex they are
+    /// `beside`, where each has its own.
+    pub(crate) fn shelf(&self, beside: Option<GlobalVertexId>) -> Shelf {
+        let whole = || Shelf::whole(self.id);
+        beside.map_or_else(whole, |vertex| Shelf::at(self.id, vertex))
     }
 
     /// The vertices that `entries` of it tell of.

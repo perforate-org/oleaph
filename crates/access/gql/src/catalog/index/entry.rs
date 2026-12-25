@@ -32,6 +32,8 @@
 //! each vertex has a run of entries for each, which the shard holds that holds
 //! the vertex: whatever is asked of one is one look at one shard.
 
+use std::cmp::Ordering;
+
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::CmpOp;
 use leaph_gql::{Value, range_bounds, text_prefix_range_bounds, value_to_index_key_bytes};
@@ -39,6 +41,7 @@ use oleaph_data::{NodeId, Record, edge_index_partition, edge_index_prefix};
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use super::{End, IndexId, Sharing};
+use crate::catalog::bond::{Numbered, node_of};
 use crate::catalog::numbers::Form;
 
 /// What the keys of every index begin with: past the last slot, where no
@@ -66,12 +69,6 @@ const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
 #[error("an index cannot order the value")]
 #[non_exhaustive]
 pub struct Unordered;
-
-/// `vertex`, as what is kept beside it goes by it.
-pub(crate) const fn node_of(vertex: GlobalVertexId) -> NodeId {
-    let [_, _, high, low, number @ ..] = vertex.to_bits().to_be_bytes();
-    NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number))
-}
 
 /// How an index lays out its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -253,7 +250,7 @@ impl Shelf {
 
     /// Where those of what is `sought` lie: none lies elsewhere. `None` when
     /// an index is no help.
-    pub(crate) fn sought(&self, sought: &Sought) -> Option<Stretch> {
+    fn sought(&self, sought: &Sought) -> Option<Stretch> {
         if let Sought::Compared(CmpOp::Eq, value) = sought {
             let value = cut(value_to_index_key_bytes(value).ok()??);
             return beginning(&self.key(&value));
@@ -318,19 +315,6 @@ impl<'v> Seen<'v> {
     }
 }
 
-/// An edge that has properties: its ends, with the label of such edges, and
-/// the number that it carries. That says what it has, or where the graph keeps
-/// that; the label tells which.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[expect(clippy::exhaustive_structs, reason = "that says which it is")]
-pub struct Numbered {
-    /// Its ends.
-    pub ends: Ends,
-    /// Its number, which no other edge alike has, nor any that leaves the same
-    /// vertex where it does not say what the edge has.
-    pub number: u64,
-}
-
 /// What a query looks for in an index.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -375,7 +359,7 @@ impl Stretch {
     }
 
     /// What is in both, which may be nothing.
-    pub(crate) fn and(self, other: Self) -> Self {
+    fn and(self, other: Self) -> Self {
         Self {
             start: self.start.max(other.start),
             end: self.end.min(other.end),
@@ -461,16 +445,18 @@ pub(super) fn near(label: EdgeLabel, end: End, (key, value): (&[u8], &[u8])) -> 
     })
 }
 
-/// How far entries tell `value` from others; `None` for what has none.
-pub(crate) fn as_told(value: &Value) -> Option<Vec<u8>> {
+/// Whether an entry that goes on with `begun` comes before those of `value`,
+/// among them or after; `None` where entries do not tell, as `value` is too
+/// long or has none.
+pub(crate) fn against(begun: &[u8], value: &Value) -> Option<Ordering> {
     let mut value = value_to_index_key_bytes(value).ok()??;
+    let is_whole = value.len() < LONGEST;
     value.truncate(LONGEST);
-    Some(value)
-}
-
-/// Whether `told` is of a value that is longer than entries tell it.
-pub(crate) const fn is_cut(told: &[u8]) -> bool {
-    told.len() >= LONGEST
+    if begun.starts_with(&value) {
+        is_whole.then_some(Ordering::Equal)
+    } else {
+        Some(begun.cmp(&value))
+    }
 }
 
 /// The values from and up to which something is `sought`; `None` for an
@@ -536,7 +522,7 @@ mod tests {
 
     use super::{
         End, IndexId, LONGEST, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch,
-        Unordered, Upkeep, after, as_told, is_cut,
+        Unordered, Upkeep, after, against, value_to_index_key_bytes,
     };
     use crate::catalog::index::{Carriers, Indexes, Phase};
     use crate::catalog::mark::Mark;
@@ -635,11 +621,18 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_told_whole_unless_it_is_too_long() {
-        let told = |length| as_told(&Value::Text("a".repeat(length))).unwrap();
-        assert!(!is_cut(&told(9)));
-        assert!(is_cut(&told(LONGEST)));
-        assert_eq!(told(LONGEST), told(LONGEST + 1));
+    fn what_an_entry_begins_with_is_told_from_a_value_unless_that_is_too_long() {
+        let text = |length| Value::Text("b".repeat(length));
+        let begun = |value: &Value| value_to_index_key_bytes(value).unwrap().unwrap();
+        let of = |entry: &[u8], value: &Value| against(entry, value);
+        assert_eq!(of(&begun(&text(9)), &text(9)), Some(Ordering::Equal));
+        assert_eq!(of(&begun(&text(8)), &text(9)), Some(Ordering::Less));
+        assert_eq!(of(&begun(&text(9)), &text(8)), Some(Ordering::Greater));
+        let long = begun(&text(LONGEST));
+        assert_eq!(of(&long, &text(LONGEST)), None);
+        assert_eq!(of(&long, &text(LONGEST + 1)), None);
+        assert_eq!(of(&long, &text(8)), Some(Ordering::Greater));
+        assert_eq!(of(&long, &Value::Null), None);
     }
 
     proptest! {

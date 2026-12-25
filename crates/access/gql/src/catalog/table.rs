@@ -23,8 +23,8 @@ use oleaph_data::PropertyId;
 use self::key::{Key, Rank};
 use self::preset::{Filling, Giving, Mint, Preset, Sequence};
 use self::source::Source;
+use super::by::By;
 use super::index::Carriers;
-use super::index::by::By;
 use super::layout::{Fixed, Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
@@ -933,7 +933,7 @@ pub(crate) mod tests {
 
     use super::{Orphan, Rows, Stage, Table, Tables, Undeclared};
     use crate::catalog::Catalog;
-    use crate::catalog::index::by::By;
+    use crate::catalog::by::By;
     use crate::catalog::index::{IndexId, Phase, Sharing};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;

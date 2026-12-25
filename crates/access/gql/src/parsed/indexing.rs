@@ -5,7 +5,7 @@ use leaph_gql::parser;
 use leaph_gql::types::EdgeDirection;
 
 use super::Unfit;
-use crate::catalog::index::by::{Direction, Nulls, Sorted};
+use crate::catalog::by::{Direction, Nulls, Sorted};
 use crate::catalog::index::{Carriers, End, Sharing};
 use crate::catalog::name::{BadName, Name};
 use crate::catalog::{Catalog, Named};

@@ -2,7 +2,7 @@
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::catalog::index::by::By;
+use crate::catalog::by::By;
 use crate::catalog::name::Name;
 
 /// What a key is to its table.

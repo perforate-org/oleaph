@@ -207,12 +207,12 @@ impl<'c> Source<'c> {
         let sorted = self.along(index.by())?.into_iter().zip(index.by().sorted());
         let sorted = sorted.map(|(column, of)| (column, of.direction, of.nulls));
         let columns: Vec<_> = end.into_iter().chain(sorted).collect();
-        let mut keys = self.table.keys().iter();
-        let key = keys.find(|key| self.keeper(key).is_some_and(|(kept, _)| kept == id));
-        let role = key.map_or(Role::Finds, |key| match key.rank() {
-            Rank::Primary => Role::Primary,
-            Rank::Unique => Role::Unique,
-        });
+        let kept = self.table.primary().and_then(|key| self.keeper(key));
+        let role = if kept == Some(id) {
+            Role::Primary
+        } else {
+            Role::Other
+        };
         let own = (1..).zip(&columns);
         let own = own.map(|(nth, (one, ..))| Column::new(nth, one.name().to_owned(), one.kind()));
         let own = own.collect();
@@ -223,12 +223,13 @@ impl<'c> Source<'c> {
 
     /// The index that sees to `key`: the one of its name, unless someone had
     /// made another before.
-    fn keeper(&self, key: &Key) -> Option<(IndexId, &'c Indexed)> {
+    fn keeper(&self, key: &Key) -> Option<IndexId> {
         let indexes = self.catalog.each_index().filter(|(_, index)| {
             let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
             is_one && index.carriers() == self.rows.carriers() && index.by().is_as(key.by())
         });
-        indexes.min_by_key(|(_, index)| index.name() != key.name())
+        let kept = indexes.min_by_key(|(_, index)| index.name() != key.name());
+        kept.map(|(id, _)| id)
     }
 
     /// What numbers its rows.
@@ -263,7 +264,7 @@ impl<'c> Source<'c> {
                 Oid::of(Sort::Constraint, self.rows, nth)?,
                 key.name().as_str().to_owned(),
             );
-            let index = Oid::of_index(self.keeper(key)?.0)?;
+            let index = Oid::of_index(self.keeper(key)?)?;
             let columns = self.along(key.by())?;
             Some(Constraint::new(
                 known,
@@ -281,7 +282,7 @@ impl<'c> Source<'c> {
         let columns = self.linking().into_iter();
         ends.zip(columns).filter_map(|((nth, end), column)| {
             let (by, key) = end.key()?;
-            let index = Oid::of_index(end.keeper(by)?.0)?;
+            let index = Oid::of_index(end.keeper(by)?)?;
             let known = (
                 Oid::of(Sort::Reference, self.rows, nth)?,
                 format!("{}_{}_fkey", self.name(), column.name()),

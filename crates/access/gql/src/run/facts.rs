@@ -18,8 +18,9 @@ use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
 use crate::catalog::Catalog;
+use crate::catalog::bond::Numbered;
 use crate::catalog::index::Indexes;
-use crate::catalog::index::entry::{Numbered, Seen};
+use crate::catalog::index::entry::Seen;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
@@ -357,10 +358,10 @@ impl Facts {
     /// is written.
     pub(super) fn is_indexed(&self, owner: Owner) -> bool {
         match owner {
-            Owner::Node(_) => self.indexes.are_of_nodes() || self.tables.are_of_nodes(),
+            Owner::Node(_) => self.indexes.are_of(None) || self.tables.are_of_nodes(),
             Owner::Edge(edge) => {
                 let label = edge.label();
-                self.indexes.are_of_edges(label) || self.tables.are_of_edges(label)
+                self.indexes.are_of(Some(label)) || self.tables.are_of_edges(label)
             }
         }
     }

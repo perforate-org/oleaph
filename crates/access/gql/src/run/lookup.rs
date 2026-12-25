@@ -110,7 +110,7 @@ impl<T> Told<T> {
     ) -> Result<Self, Broken<G::Error>> {
         let values = compared(known, lookup, rows).await?.into_iter();
         let mut wanted: Vec<_> = values
-            .map(|values| Where::of(lookup.index.whole(), lookup, values))
+            .map(|values| Where::of(lookup.index.shelf(None), lookup, values))
             .collect();
         let stretches: BTreeSet<_> = wanted
             .iter()

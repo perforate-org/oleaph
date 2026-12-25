@@ -13,7 +13,6 @@
 //! transaction that changes one reads and raises. `specs/indexes` has the
 //! rules, and checks that an index is trusted only while it is whole.
 
-pub(crate) mod by;
 pub(crate) mod entry;
 pub(crate) mod readable;
 
@@ -25,11 +24,12 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_data::Record;
 use oleaph_graph::{GlobalVertexId, Vgp};
 
-use self::by::By;
-use self::entry::{Layout, Numbered, Place, Seen, Stretch, Unordered, Upkeep};
+use self::entry::{Layout, Place, Seen, Stretch, Unordered, Upkeep};
 use self::readable::Readable;
+use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
+use crate::catalog::bond::Numbered;
 
 /// The number of an index: none has it again, for the entries of one that
 /// is gone may still be there.
@@ -387,16 +387,10 @@ impl Indexes {
         ready.map(|(id, index)| Readable::new(id, index.clone(), self.mark))
     }
 
-    /// Whether whoever changes a vertex is to know all of it, to keep the
-    /// entries of some index.
-    pub(crate) fn are_of_nodes(&self) -> bool {
-        self.kept().any(|of| matches!(of, Carriers::Nodes(_)))
-    }
-
-    /// Whether whoever changes an edge of `label` is to know all of it, as
-    /// for a vertex.
-    pub(crate) fn are_of_edges(&self, label: EdgeLabel) -> bool {
-        self.kept().any(|of| of.edges() == Some(label))
+    /// Whether whoever changes an edge of `edges`, or a vertex where that is
+    /// none, is to know all of it, to keep the entries of some index.
+    pub(crate) fn are_of(&self, edges: Option<EdgeLabel>) -> bool {
+        self.kept().any(|of| of.edges() == edges)
     }
 
     /// What those are of that writers keep.
@@ -641,8 +635,8 @@ mod tests {
             assert_eq!(at.without(id).is_ok(), phase == Phase::Gone);
             assert_eq!(at.advanced(id, phase), untimely, "it is there");
             assert_eq!(phase.is_kept(), phase != Phase::Gone);
-            assert_eq!(at.are_of_nodes(), phase != Phase::Gone);
-            assert!(!at.are_of_edges(EdgeLabel::new(LABEL.id())));
+            assert_eq!(at.are_of(None), phase != Phase::Gone);
+            assert!(!at.are_of(Some(EdgeLabel::new(LABEL.id()))));
         }
         let [.., last] = &life;
         assert_eq!(last.iter().count(), 0);
@@ -691,9 +685,9 @@ mod tests {
         assert!(has(Seen::Edge(label, &record)));
         assert!(!has(Seen::Edge(EdgeLabel::new(0x8002), &record)));
         assert!(!has(Seen::Node(&[LABEL], &record)));
-        assert!(!edges.are_of_nodes());
-        assert!(edges.are_of_edges(label));
-        assert!(!edges.are_of_edges(EdgeLabel::new(0x8002)));
+        assert!(!edges.are_of(None));
+        assert!(edges.are_of(Some(label)));
+        assert!(!edges.are_of(Some(EdgeLabel::new(0x8002))));
         let (vertices, [building, ..]) = life();
         assert_eq!(
             building
@@ -705,7 +699,7 @@ mod tests {
         );
         assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
         let (both, _) = edges.with(&name("j"), OF, Sharing::Many).unwrap();
-        assert!(both.are_of_nodes(), "a number of each kind");
+        assert!(both.are_of(None), "a number of each kind");
     }
 
     #[test]

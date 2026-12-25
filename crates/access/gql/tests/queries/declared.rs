@@ -3,6 +3,9 @@
 //! That two rows do not have the same is for the shards to see to, once an
 //! index is there.
 
+mod inline;
+mod keys;
+
 use std::collections::BTreeMap;
 
 use leaph_gql::value::uuid::Uuid;

@@ -27,9 +27,9 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::bond::Bond;
-pub use catalog::index::by::{By, Direction, Nulls, Sorted, Unsorted};
-pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
+pub use catalog::bond::{Bond, Numbered};
+pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
+pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
     Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
 };

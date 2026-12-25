@@ -168,13 +168,7 @@ impl Told {
             input: ARRAY_INPUT.1,
             ..one
         };
-        Some([
-            Self {
-                name: relation.name().to_owned(),
-                ..one
-            },
-            many,
-        ])
+        Some([one, many])
     }
 
     /// The row of `pg_type`.

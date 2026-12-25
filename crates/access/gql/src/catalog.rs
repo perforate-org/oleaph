@@ -1,6 +1,7 @@
 //! The names of a graph's labels and properties.
 
 pub(crate) mod bond;
+pub(crate) mod by;
 pub(crate) mod index;
 pub(crate) mod layout;
 pub(crate) mod mark;
@@ -16,7 +17,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{EdgeValue, Vgp};
 
-use self::index::by::By;
+use self::by::By;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};

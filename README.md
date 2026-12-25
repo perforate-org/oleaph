@@ -476,6 +476,13 @@ DROP TABLE knows;
   書く文は失敗し、何も変わらない。確かめるのは文の終わりなので、文の途中では値がなくてもよい。
 - 宣言のない列(プロパティ)は、これまで通り自由に書ける。断るには表の最後に `STRICT` と書く。
 - `PRIMARY KEY` と `UNIQUE` は一意な索引(`person_pkey`、`person_name_key`)になる。
+  `UNIQUE (book, nth)` のように複数の列の組でもよく、`CONSTRAINT 名前` で名前を付けられる。
+  組のどれかが NULL の行は、何行あってもよい。
+- 制約は `ALTER TABLE … ADD CONSTRAINT … UNIQUE (…)` と `DROP CONSTRAINT` で後から足し引きできる。
+  `ADD PRIMARY KEY` の列は、前もって `NOT NULL` でなければならない。
+- `CREATE INDEX ON person (kind, at DESC)` は、先頭から等号で決まる列と、その次の列の範囲や
+  並び順(`WHERE kind = 1 ORDER BY at DESC LIMIT 10`)を索引だけで引く。辺の表では、
+  `src` か `dst` で始まる索引が、頂点ごとの辺の索引になる。`DROP INDEX` で消す。
 - 前からある頂点と辺も宣言に合わせる。値の型を直し、既定値を埋める。合わせられないものが
   1 つでもあれば、宣言は取り消され、値は何も変わらない。その間も、ほかの問い合わせは読み書きできる。
 - 辺の端になっている頂点は、辺が残っていると消せない。`ON DELETE CASCADE` なら辺も一緒に消える。

@@ -39,7 +39,8 @@ fn part(text: &str) -> Option<(String, &str)> {
     let Some(mut rest) = text.strip_prefix('"') else {
         let (part, _) = text.split_once('.').unwrap_or((text, ""));
         let after = text.strip_prefix(part)?;
-        return (!part.is_empty()).then(|| (part.to_lowercase(), after));
+        let is_one = !part.is_empty() && !part.contains(char::is_whitespace);
+        return is_one.then(|| (part.to_lowercase(), after));
     };
     let mut part = String::new();
     loop {

@@ -8,7 +8,7 @@ use leaph_sql::schema::{
 
 use super::{has_documents, name, refused};
 use crate::catalog::Catalog;
-use crate::catalog::index::by::{By, Direction, Nulls, Sorted};
+use crate::catalog::by::{By, Direction, Nulls, Sorted};
 use crate::catalog::index::{End, Index, Sharing};
 use crate::catalog::name::Name;
 use crate::catalog::table::key::{Key, Rank};

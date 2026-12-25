@@ -15,7 +15,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::near::{held, page};
 use super::{Entries, compared, sought};
-use crate::catalog::index::entry::{Shelf, Stretch, as_told, is_cut};
+use crate::catalog::index::entry::{Shelf, Stretch, against};
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Hop, Lookup, Paging, Slot};
 use crate::row::Row;
@@ -73,22 +73,15 @@ impl Cursor {
         if *last == Value::Null {
             return nulls == Nulls::Last;
         }
-        let Some(last) = as_told(last) else {
-            return true;
-        };
-        let ordering = if self.value.starts_with(&last) {
-            Ordering::Equal
-        } else {
-            match way {
-                Way::Ascending => self.value.cmp(&last),
-                Way::Descending => last.cmp(&self.value),
-            }
-        };
-        match ordering {
-            Ordering::Less => true,
-            // The rest of the order, or of the value, may tell them apart.
-            Ordering::Equal => by.len() > 1 || is_cut(&last),
-            Ordering::Greater => false,
+        match (against(&self.value, last), way) {
+            (Some(Ordering::Less), Way::Ascending)
+            | (Some(Ordering::Greater), Way::Descending)
+            // The rest of the value may tell them apart.
+            | (None, _) => true,
+            // So may the rest of the order.
+            (Some(Ordering::Equal), _) => by.len() > 1,
+            (Some(Ordering::Greater), Way::Ascending)
+            | (Some(Ordering::Less), Way::Descending) => false,
         }
     }
 }
@@ -150,7 +143,7 @@ fn turn(
     }
     let others = values.split_off(lookup.alike.len().min(values.len()));
     // Nothing that has an entry is like what can have none.
-    let shelf = lookup.index.at(vertex).alike(&values)?;
+    let shelf = lookup.index.shelf(Some(vertex)).alike(&values)?;
     let (way, nulls) = direction(paging.order);
     let whole = shelf.valued()?;
     let (mut stretch, mut nulls) = if lookup.by.is_empty() {

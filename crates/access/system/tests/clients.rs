@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Carriers, Catalog, End, Name, Parsed, Phase, Query, Rows, Sharing, TableChange, Text, Unfit,
-    Value, tell,
+    By, Carriers, Catalog, Column, Direction, End, Name, Nulls, Parsed, Phase, Query, Rows,
+    Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Told};
 
@@ -230,6 +230,127 @@ fn an_index_is_told_of_with_its_table_alone() {
     let kept = client.ask("SELECT conname FROM pg_constraint WHERE contype <> 'f' ORDER BY 1");
     let kept: Vec<_> = kept.unwrap().iter().map(|row| said(&row[0])).collect();
     assert_eq!(kept, ["knows_no_key", "person_email_key", "person_pkey"]);
+}
+
+/// The rows that answer `text`, the cells of each apart by bars.
+fn rows(client: &Client, text: &str) -> Vec<String> {
+    let rows = client.ask(text);
+    let rows = rows.unwrap_or_else(|why| panic!("{text}: {why}"));
+    let told = rows
+        .iter()
+        .map(|row| row.iter().map(said).collect::<Vec<_>>());
+    told.map(|row| row.join(" | ")).collect()
+}
+
+#[test]
+fn keys_and_indexes_of_several_columns_are_told_whole() {
+    let line = "CREATE TABLE line (says text, nth integer, book integer, \
+                PRIMARY KEY (book, nth), CONSTRAINT \"its Own\" UNIQUE (says, nth))";
+    let mut catalog = declared(&Catalog::default(), line);
+    let (rows_of, table) = catalog.standing().next().unwrap();
+    let columns = table.columns().iter().map(Column::property);
+    let [says, nth, book] = columns.collect::<Vec<_>>().try_into().unwrap();
+    let sorted = |property, direction, nulls| Sorted {
+        property,
+        direction,
+        nulls,
+    };
+    let (up, down) = (Direction::Ascending, Direction::Descending);
+    let by = [
+        sorted(nth, down, Nulls::First),
+        sorted(says, up, Nulls::First),
+        sorted(book, down, Nulls::Last),
+    ];
+    // One that someone made besides is not the one of the key.
+    let made = [
+        ("mixed", By::new(by).unwrap()),
+        ("besides", By::new([book.into(), nth.into()]).unwrap()),
+    ];
+    for (name, going) in made {
+        let of = (rows_of.carriers(), going);
+        let index = catalog.index(&Name::new(name).unwrap(), of, Sharing::Many);
+        let (indexed, id) = index.unwrap();
+        catalog = indexed.advance(id, Phase::Ready).unwrap();
+    }
+    let client = Client::of(catalog);
+    for (text, wanted) in [
+        (
+            "SELECT indexdef FROM pg_indexes ORDER BY indexname",
+            &[
+                "CREATE INDEX besides ON public.line USING btree (book, nth)",
+                "CREATE UNIQUE INDEX \"its Own\" ON public.line USING btree (says, nth)",
+                "CREATE UNIQUE INDEX line_pkey ON public.line USING btree (book, nth)",
+                "CREATE INDEX mixed ON public.line USING btree \
+                 (nth DESC, says NULLS FIRST, book DESC NULLS LAST)",
+            ][..],
+        ),
+        (
+            "SELECT c.relname, i.indkey, i.indoption, i.indisprimary FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indexrelid ORDER BY c.relname",
+            &[
+                "besides | {3,2} | {0,0} | false",
+                "its Own | {1,2} | {0,0} | false",
+                "line_pkey | {3,2} | {0,0} | true",
+                "mixed | {2,1,3} | {3,2,1} | false",
+            ],
+        ),
+        (
+            "SELECT k.conname, k.conkey, pg_get_constraintdef(k.oid), c.relname \
+             FROM pg_constraint k JOIN pg_class c ON c.oid = k.conindid ORDER BY k.conname",
+            &[
+                "its Own | {1,2} | UNIQUE (says, nth) | its Own",
+                "line_pkey | {3,2} | PRIMARY KEY (book, nth) | line_pkey",
+            ],
+        ),
+        (
+            "SELECT constraint_name, column_name, ordinal_position \
+             FROM information_schema.key_column_usage ORDER BY 1, 3",
+            &[
+                "its Own | says | 1",
+                "its Own | nth | 2",
+                "line_pkey | book | 1",
+                "line_pkey | nth | 2",
+            ],
+        ),
+        (
+            "SELECT constraint_name, column_name \
+             FROM information_schema.constraint_column_usage ORDER BY 1, 2",
+            &[
+                "its Own | nth",
+                "its Own | says",
+                "line_pkey | book",
+                "line_pkey | nth",
+            ],
+        ),
+        (
+            "SELECT constraint_name FROM information_schema.constraint_table_usage ORDER BY 1",
+            &["its Own", "line_pkey"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
+}
+
+#[test]
+fn small_questions_have_their_answers() {
+    let table = "CREATE TABLE \"two words\" (id integer PRIMARY KEY)";
+    let client = Client::of(declared(&shop(), table));
+    for (text, wanted) in [
+        ("SELECT pg_size_pretty(5::smallint)", "5 bytes"),
+        ("SELECT to_regtype('double precision')", "double precision"),
+        ("SELECT to_regclass('two words')", "-"),
+        ("SELECT to_regclass(' person ')", "person"),
+        ("SELECT to_regclass('\"two words\"')", "\"two words\""),
+        (
+            "SELECT hasindexes, hasrules, hastriggers FROM pg_tables WHERE tablename = 'person'",
+            "true | false | true",
+        ),
+    ] {
+        let told = rows(&client, text).join("; ");
+        assert_eq!(told.to_lowercase(), wanted, "{text}");
+    }
+    let ancestors = "SELECT * FROM pg_partition_ancestors('person'::regclass)";
+    assert_eq!(client.ask(ancestors), Ok(Vec::new()));
 }
 
 #[test]

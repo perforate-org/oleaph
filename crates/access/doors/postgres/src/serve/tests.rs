@@ -47,7 +47,7 @@ fn a_statement_by_itself_is_done_and_told_of() {
                 ),
                 (
                     "SELECT CAST('2.5' AS NUMERIC(10, 2)) AS a, CAST('2.5' AS NUMERIC) AS b",
-                    "gives [a:1700 b:1700], (2.50 2.5), SELECT 1, idle",
+                    "gives [a:1700(655366) b:1700], (2.50 2.5), SELECT 1, idle",
                 ),
                 ("", "empty, idle"),
                 (" ; ", "empty, idle"),

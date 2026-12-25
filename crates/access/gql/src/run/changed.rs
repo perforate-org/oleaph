@@ -6,8 +6,8 @@ use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Record;
 use oleaph_graph::{EdgeValue, Ends, GlobalVertexId, Vgp};
 
-use crate::catalog::bond::Bond;
-use crate::catalog::index::entry::{Numbered, Place, Seen, Unordered, Upkeep};
+use crate::catalog::bond::{Bond, Numbered};
+use crate::catalog::index::entry::{Place, Seen, Unordered, Upkeep};
 use crate::catalog::index::{Indexes, Sharing};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -514,7 +514,7 @@ impl Changed {
         labels: impl Fn(GlobalVertexId) -> Option<&'f [NodeLabel]>,
         record: impl Fn(Owner) -> Option<&'f Record>,
     ) -> Result<Vec<Moved>, Fault> {
-        if !indexes.are_of_nodes() {
+        if !indexes.are_of(None) {
             return Ok(Vec::new());
         }
         let gone = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
