@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-codec"
-description = "Little-endian, length-prefixed binary encoding shared by OleaphDB's on-disk and wire formats"
+description = "Little-endian, length-prefixed binary encoding shared by Oleaph DB's on-disk and wire formats"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

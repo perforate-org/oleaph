@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-raft"
-description = "Raft replication for OleaphDB: a signed-WAL log store and a memory-first state machine on oleaph-cft"
+description = "Raft replication for Oleaph DB: a signed-WAL log store and a memory-first state machine on oleaph-cft"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

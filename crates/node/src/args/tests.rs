@@ -538,24 +538,24 @@ fn a_line_changes_the_apps_of_a_namespace() {
 }
 
 #[test]
-fn a_worker_line_parses() {
-    let line = "worker bot --dir c --charter r --namespace bots --discord-token t";
+fn a_daemon_line_parses() {
+    let line = "daemon bot --dir c --charter r --namespace bots --discord-token t";
     let run = format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
-    let Ok(Invocation::Worker(working)) = parse(args(&run)) else {
+    let Ok(Invocation::Daemon(resident)) = parse(args(&run)) else {
         panic!("parses");
     };
-    assert_eq!(working.worker().to_string(), "bot", "worker");
-    assert_eq!(working.joining().namespace().as_str(), "bots", "namespace");
+    assert_eq!(resident.daemon().to_string(), "bot", "daemon");
+    assert_eq!(resident.joining().namespace().as_str(), "bots", "namespace");
     let redis = Some("127.0.0.1:0".parse().unwrap());
-    assert_eq!(working.redis(), redis, "redis");
-    let Platform::Discord(discord) = working.platform() else {
+    assert_eq!(resident.redis(), redis, "redis");
+    let Platform::Discord(discord) = resident.platform() else {
         panic!("a Discord bot");
     };
     assert_eq!(discord.token(), Path::new("t"), "token");
     assert_eq!(discord.at(), Some(("ws://g", "http://a")), "another one");
     let rest = args("--dir bot.js");
-    assert_eq!(working.program(), ("node", rest.as_slice()), "its own");
-    let Ok(Invocation::Worker(plain)) = parse(args(&format!("{line} -- node"))) else {
+    assert_eq!(resident.program(), ("node", rest.as_slice()), "its own");
+    let Ok(Invocation::Daemon(plain)) = parse(args(&format!("{line} -- node"))) else {
         panic!("parses");
     };
     assert!(
@@ -564,11 +564,11 @@ fn a_worker_line_parses() {
     );
     assert_eq!(plain.redis(), None, "none");
     for (bad, error) in [
-        ("worker".to_owned(), UsageError::Missing("worker")),
+        ("daemon".to_owned(), UsageError::Missing("daemon")),
         (
-            "worker a}b".to_owned(),
+            "daemon a}b".to_owned(),
             UsageError::Value {
-                option: "worker",
+                option: "daemon",
                 value: "a}b".to_owned(),
             },
         ),
@@ -578,7 +578,7 @@ fn a_worker_line_parses() {
             UsageError::Option("node".to_owned()),
         ),
         (
-            "worker bot --dir c --charter r -- node".to_owned(),
+            "daemon bot --dir c --charter r -- node".to_owned(),
             UsageError::Missing(
                 "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
             ),
@@ -596,13 +596,14 @@ fn a_worker_line_parses() {
 }
 
 #[test]
-fn a_worker_line_for_slack_parses() {
-    let line = "worker bot --dir c --charter r --slack-tokens t";
+fn a_daemon_line_for_slack_parses() {
+    let line = "daemon bot --dir c --charter r --slack-tokens t";
     for (more, at) in [("", None), ("--slack http://s", Some("http://s"))] {
-        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+        let Ok(Invocation::Daemon(resident)) = parse(args(&format!("{line} {more} -- node")))
+        else {
             panic!("parses");
         };
-        let Platform::Slack(slack) = working.platform() else {
+        let Platform::Slack(slack) = resident.platform() else {
             panic!("a Slack app");
         };
         assert_eq!(slack.tokens(), Path::new("t"), "tokens");
@@ -624,19 +625,20 @@ fn a_worker_line_for_slack_parses() {
             "{more}"
         );
     }
-    let mixed = "worker bot --dir c --charter r --discord-token t --slack http://s -- node";
+    let mixed = "daemon bot --dir c --charter r --discord-token t --slack http://s -- node";
     let error = UsageError::Without("--slack", "--slack-tokens");
     assert_eq!(parse(args(mixed)), Err(error), "Discord with a Slack");
 }
 
 #[test]
-fn a_worker_line_for_telegram_parses() {
-    let line = "worker bot --dir c --charter r --telegram-token t";
+fn a_daemon_line_for_telegram_parses() {
+    let line = "daemon bot --dir c --charter r --telegram-token t";
     for (more, at) in [("", None), ("--telegram http://t", Some("http://t"))] {
-        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+        let Ok(Invocation::Daemon(resident)) = parse(args(&format!("{line} {more} -- node")))
+        else {
             panic!("parses");
         };
-        let Platform::Telegram(telegram) = working.platform() else {
+        let Platform::Telegram(telegram) = resident.platform() else {
             panic!("a bot on Telegram");
         };
         assert_eq!(telegram.token(), Path::new("t"), "token");
@@ -645,19 +647,20 @@ fn a_worker_line_for_telegram_parses() {
     let both = UsageError::Both("--slack-tokens", "--telegram-token");
     let mixed = format!("{line} --slack-tokens s -- node");
     assert_eq!(parse(args(&mixed)), Err(both), "a bot of both");
-    let alone = "worker bot --dir c --charter r --slack-tokens s --telegram http://t -- node";
+    let alone = "daemon bot --dir c --charter r --slack-tokens s --telegram http://t -- node";
     let without = UsageError::Without("--telegram", "--telegram-token");
     assert_eq!(parse(args(alone)), Err(without), "Slack with a Telegram");
 }
 
 #[test]
-fn a_worker_line_for_twitch_parses() {
-    let line = "worker bot --dir c --charter r --twitch-credentials t";
+fn a_daemon_line_for_twitch_parses() {
+    let line = "daemon bot --dir c --charter r --twitch-credentials t";
     for (more, at) in [("", None), ("--twitch http://t", Some("http://t"))] {
-        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+        let Ok(Invocation::Daemon(resident)) = parse(args(&format!("{line} {more} -- node")))
+        else {
             panic!("parses");
         };
-        let Platform::Twitch(twitch) = working.platform() else {
+        let Platform::Twitch(twitch) = resident.platform() else {
             panic!("a bot on Twitch");
         };
         assert_eq!(twitch.credentials(), Path::new("t"), "credentials");
