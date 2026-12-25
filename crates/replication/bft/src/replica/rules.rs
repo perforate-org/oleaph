@@ -99,10 +99,10 @@ pub trait Rules: fmt::Debug + Send + Sync {
         None
     }
 
-    /// What they read a command that came with no proofs by. Commands they
+    /// What they read `command`, which came with no proofs, by. Commands they
     /// read [apart](Sight::Apart) from one another may apply in several
     /// threads at once.
-    fn sight(&self) -> Sight {
+    fn sight(&self, _command: &[u8]) -> Sight {
         Sight::Whole
     }
 }
@@ -138,6 +138,15 @@ impl Disallowed {
     pub(crate) fn full(reason: impl fmt::Display) -> Self {
         Self {
             barred: Barred::Full,
+            ..Self::new(reason)
+        }
+    }
+
+    /// Disallowed for `reason`, as too little is left of what was paid for
+    /// its namespace.
+    pub(crate) fn unpaid(reason: impl fmt::Display) -> Self {
+        Self {
+            barred: Barred::Unpaid,
             ..Self::new(reason)
         }
     }
@@ -252,7 +261,7 @@ impl Wanted {
         let Self::Ruled(rules, command) = self else {
             return self;
         };
-        let read = match rules.sight() {
+        let read = match rules.sight(&command) {
             Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, sender, &command).ok(),
             Sight::Apart | Sight::Whole => None,
         };

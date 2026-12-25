@@ -1,6 +1,7 @@
 //! The secrets, and what they seal.
 
 use std::fmt;
+use std::io;
 use std::str::FromStr;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -9,10 +10,11 @@ use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::hkdf::{HKDF_SHA512, KeyType, Salt};
 use aws_lc_rs::key_wrap::{AES_256, AesKek, KeyWrap as _};
 use aws_lc_rs::rand;
+use oleaph_vault::Vault;
 use zeroize::Zeroizing;
 
 use crate::recovery::{Closing, Copy};
-use crate::{RECOVERY, SECRET, Unopened, Unsealable, hex};
+use crate::{COPIES, RECOVERY, SECRET, Unopened, Unsealable, hex};
 
 /// What every sealed file starts with: `OLSE`, version 1.
 const HEAD: [u8; 6] = *b"OLSE\x01\x00";
@@ -161,6 +163,22 @@ impl Keyring {
         })
     }
 
+    /// Leaves a copy of each secret for each recovery key in the folder
+    /// [`COPIES`] of `vault`, unless it is there.
+    ///
+    /// # Errors
+    ///
+    /// When `vault` cannot be read or written, or a copy not sealed.
+    pub fn leave_copies(&self, vault: &dyn Vault) -> io::Result<()> {
+        for copy in self.copies() {
+            if !vault.holds(COPIES, copy.name())? {
+                let sealed = copy.seal().map_err(io::Error::other)?;
+                vault.put(COPIES, copy.name(), &sealed)?;
+            }
+        }
+        Ok(())
+    }
+
     fn secrets(&self) -> impl Iterator<Item = &Secret> {
         std::iter::once(&self.first).chain(&self.others)
     }
@@ -293,10 +311,33 @@ fn only() -> Nonce {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_vault::{Directory, Vault as _};
     use proptest::prelude::*;
 
-    use super::{HEAD, Keyring, Malformed, new_key};
+    use super::{COPIES, HEAD, Keyring, Malformed, new_key};
     use crate::{RecoveryKey, Unopened};
+
+    #[test]
+    fn copies_are_left_once() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Directory::new(root.path().to_owned());
+        ring(&["01"]).leave_copies(&vault).unwrap();
+        assert_eq!(vault.names(COPIES).unwrap(), [""; 0], "for no recovery key");
+
+        let recovery = RecoveryKey::new().unwrap();
+        let line = recovery.line().unwrap();
+        let text = [&"01".repeat(32), line.as_str()].join("\n");
+        let ring: Keyring = text.parse().unwrap();
+        ring.leave_copies(&vault).unwrap();
+        let names = vault.names(COPIES).unwrap();
+        let [name] = &names[..] else {
+            panic!("one secret, one recovery key: {names:?}");
+        };
+        let left = vault.get(COPIES, name).unwrap().unwrap();
+        assert_eq!(*recovery.open(name, &left).unwrap(), "01".repeat(32));
+        ring.leave_copies(&vault).unwrap();
+        assert_eq!(vault.get(COPIES, name).unwrap().unwrap(), left, "as it was");
+    }
 
     fn ring(secrets: &[&str]) -> Keyring {
         let lines: Vec<String> = secrets.iter().map(|digits| digits.repeat(32)).collect();

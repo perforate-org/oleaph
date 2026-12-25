@@ -330,6 +330,7 @@ const fn refused(abort: &Abort) -> StatusCode {
             StatusCode::FORBIDDEN
         }
         Abort::Full | Abort::Barred(Barred::Full) => StatusCode::INSUFFICIENT_STORAGE,
+        Abort::Barred(Barred::Unpaid) => StatusCode::PAYMENT_REQUIRED,
         Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
@@ -436,6 +437,10 @@ mod tests {
             (
                 Error::Refused(Barred::Spent.into()),
                 StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                Error::Refused(Barred::Unpaid.into()),
+                StatusCode::PAYMENT_REQUIRED,
             ),
             (Error::Refused(Abort::Expired), StatusCode::UNAUTHORIZED),
             (

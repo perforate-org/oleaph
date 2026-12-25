@@ -942,15 +942,21 @@ pub enum Barred {
     /// still may.
     #[error("the namespace holds as much as the shard lets it")]
     Full,
+    /// Too little is left of what was paid for its namespace: it only
+    /// reads and removes until more is paid. Sending it again then may
+    /// succeed.
+    #[error("too little is left of what was paid for the namespace")]
+    Unpaid,
 }
 
 impl Barred {
-    /// Appends 1, 2 or 3, in the order above.
+    /// Appends 1, 2, 3 or 4, in the order above.
     fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Unallowed => 1,
             Self::Spent => 2,
             Self::Full => 3,
+            Self::Unpaid => 4,
         });
     }
 
@@ -960,6 +966,7 @@ impl Barred {
             1 => Ok(Self::Unallowed),
             2 => Ok(Self::Spent),
             3 => Ok(Self::Full),
+            4 => Ok(Self::Unpaid),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -1099,6 +1106,7 @@ mod tests {
             Just(Abort::Barred(Barred::Unallowed)),
             Just(Abort::Barred(Barred::Spent)),
             Just(Abort::Barred(Barred::Full)),
+            Just(Abort::Barred(Barred::Unpaid)),
             any::<u32>().prop_map(|id| Abort::Unheard(NamespaceId::new(id))),
         ]
     }

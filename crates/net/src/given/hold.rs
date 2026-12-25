@@ -24,4 +24,12 @@ pub trait Holding: Send + Sync + fmt::Debug {
     ///
     /// When it could not read it.
     fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Option<Chunk>>;
+
+    /// `name`, if it keeps the chunk of `namespace` named so, once it read
+    /// it whole: from then on it keeps it as one held now.
+    ///
+    /// # Errors
+    ///
+    /// When it could not read it.
+    fn affirm(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Option<ChunkName>>;
 }

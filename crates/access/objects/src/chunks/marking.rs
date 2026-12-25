@@ -5,10 +5,11 @@
 //!
 //! An upload's parts are its own entries, which can outlast it: an
 //! upload completed and then put over, or one whose abort was cut short,
-//! leaves parts that nothing reads. Marking deletes those, once they are older than [`GRACE`],
-//! before it marks what the parts left name.
+//! leaves parts that nothing reads. Marking deletes those, once they are
+//! older than [`GRACE`], before it marks what the parts left name.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use oleaph_client::ChunkName;
@@ -26,9 +27,10 @@ pub const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most keys a scan of the catalog returns at once.
 const PAGE: usize = 1000;
 
-/// The chunks a catalog names, each with a key whose shard keeps it.
+/// The chunks a catalog names, each with the keys whose shards keep it:
+/// those of the objects it is of. The chunks of an object share its key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Marks(BTreeMap<ChunkName, Vec<u8>>);
+pub struct Marks(BTreeMap<ChunkName, Vec<Arc<[u8]>>>);
 
 impl Marks {
     /// Whether the catalog names the chunk `name`.
@@ -40,7 +42,21 @@ impl Marks {
     /// The chunks the catalog names, in order, each with a key whose shard
     /// keeps it: that of an object it is of.
     pub fn iter(&self) -> impl Iterator<Item = (ChunkName, &[u8])> {
-        self.0.iter().map(|(name, at)| (*name, at.as_slice()))
+        self.0
+            .iter()
+            .filter_map(|(name, keys)| Some((*name, keys.first()?.as_ref())))
+    }
+
+    /// The keys of the objects the chunk `name` is of. The shards that hold
+    /// them all keep it, so an object that shares a chunk with another
+    /// does not depend on where the other is.
+    pub fn keys(&self, name: ChunkName) -> impl Iterator<Item = &[u8]> {
+        self.at(name).map(AsRef::as_ref)
+    }
+
+    /// The keys of the objects the chunk `name` is of, to keep.
+    pub(super) fn at(&self, name: ChunkName) -> impl Iterator<Item = &Arc<[u8]>> {
+        self.0.get(&name).into_iter().flatten()
     }
 
     /// How many chunks the catalog names.
@@ -58,14 +74,30 @@ impl Marks {
     /// Marks the chunks `body`, of the object at `at`, lies in.
     fn mark(&mut self, at: &[u8], body: &Body) {
         if let Body::Chunks(names) = body {
-            self.0.extend(names.iter().map(|name| (*name, at.to_vec())));
+            let at: Arc<[u8]> = at.into();
+            for name in names {
+                self.add(*name, Arc::clone(&at));
+            }
+        }
+    }
+
+    /// Marks the chunk `name`, of the object at `at`.
+    fn add(&mut self, name: ChunkName, at: Arc<[u8]>) {
+        let keys = self.0.entry(name).or_default();
+        // An object is marked at once, or part by part, in a row.
+        if keys.last() != Some(&at) {
+            keys.push(at);
         }
     }
 }
 
 impl FromIterator<(ChunkName, Vec<u8>)> for Marks {
     fn from_iter<I: IntoIterator<Item = (ChunkName, Vec<u8>)>>(iter: I) -> Self {
-        Self(iter.into_iter().collect())
+        let mut marks = Self::default();
+        for (name, at) in iter {
+            marks.add(name, at.into());
+        }
+        marks
     }
 }
 
@@ -117,11 +149,12 @@ impl<'c, S: Store> Marking<'c, S> {
             let of = made
                 .get(&part.upload)
                 .or_else(|| uploads.going.get(&part.upload));
-            if of.is_some() || part.entry.created() >= before {
-                // One nothing reads any more is looked for by its own key.
+            // One nothing reads any more is looked for by its own key, and
+            // is still named as long as its entry is there: one that could
+            // not be deleted is tried again the next time.
+            let read = of.is_some() || part.entry.created() >= before;
+            if read || self.catalog.store().delete(key.clone()).await.is_err() {
                 marks.mark(of.unwrap_or(&key), part.entry.body());
-            } else {
-                self.catalog.store().delete(key).await?;
             }
         }
         Ok(())

@@ -1006,6 +1006,77 @@ async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
 }
 
 #[tokio::test]
+async fn a_chunk_is_marked_with_every_object_it_is_of() {
+    let catalog = catalog_with(&["notes"]).await;
+    // Its first two chunks are the same.
+    let long = vec![7; MOST_CHUNK * 2 + 1];
+    for key in ["a", "b"] {
+        let _entry = put(&catalog, ("notes", key), &long).await;
+    }
+    let marks = Marking::of(&catalog).mark(moment(NOW)).await.unwrap();
+    assert_eq!(marks.len(), 2);
+    let keys: Vec<&[u8]> = marks.keys(ChunkName::of(&long[..MOST_CHUNK])).collect();
+    assert_eq!(keys, [b"objects/notes/k/a", b"objects/notes/k/b"]);
+    assert_eq!(marks.keys(ChunkName::of(b"none")).count(), 0);
+}
+
+#[tokio::test]
+async fn a_part_that_could_not_be_deleted_still_names_its_chunks() {
+    let memory = Memory::default();
+    let catalog = Catalog::new(memory.clone());
+    let notes = bucket("notes");
+    catalog.create(&notes, moment(NOW)).await.unwrap();
+    let upload = Uploads::of(&catalog)
+        .begin((&notes, &key("over")), Upload::of(Vec::new()), moment(NOW))
+        .await
+        .unwrap();
+    let body = vec![4; MOST_INLINE * 2];
+    let _tag = put_part(&catalog, ("over", upload), 1, &body)
+        .await
+        .unwrap();
+    // The upload ended, and left its part.
+    memory
+        .held()
+        .retain(|held, _| !held.starts_with(b"objects/notes/u/") || held.len() > 50);
+    let later = moment(NOW) + GRACE + Duration::from_secs(1);
+    let stuck = Catalog::new(Stuck(memory.clone()));
+    let marks = Marking::of(&stuck).mark(later).await.unwrap();
+    assert!(marks.names(ChunkName::of(&body)), "it is there");
+    let after = Marking::of(&catalog).mark(later).await.unwrap();
+    assert!(after.is_empty(), "deleted");
+}
+
+/// Keys that nothing is deleted from.
+#[derive(Debug)]
+struct Stuck(Memory);
+
+impl Store for Stuck {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        self.0.get(key).await
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<crate::Found, Failed> {
+        self.0.scan(start, end, most).await
+    }
+
+    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
+        self.0.put(key, value, when).await
+    }
+
+    async fn delete(&self, _key: Vec<u8>) -> Result<(), Failed> {
+        Err(Failed::new("no leader answered".to_owned()))
+    }
+
+    async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        self.0.hold(key, chunk).await
+    }
+
+    async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        self.0.chunk(key, name).await
+    }
+}
+
+#[tokio::test]
 async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
     let catalog = catalog_with(&["notes"]).await;
     let kept = varied(MOST_INLINE + 1);

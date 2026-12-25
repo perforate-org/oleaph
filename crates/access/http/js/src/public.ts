@@ -2,7 +2,7 @@
 
 import { sha224 } from "@noble/hashes/sha2.js";
 
-import { type Bytes, concat, prefixed } from "./bytes.ts";
+import { type Bytes, concat, hex, prefixed } from "./bytes.ts";
 
 /** What each algorithm is called by, and how its keys lie. */
 const ALGORITHMS = {
@@ -48,6 +48,18 @@ export function ofSpki(algorithm: Algorithm, der: Bytes): PublicKey {
   return { algorithm, bytes: der.slice(-length) };
 }
 
+/** The key that `der`, a `SubjectPublicKeyInfo` of any algorithm here, holds. */
+export function keyOf(der: Bytes): PublicKey {
+  const text = hex(der);
+  const algorithm = (Object.keys(ALGORITHMS) as Algorithm[]).find((each) =>
+    text.startsWith(ALGORITHMS[each].spki),
+  );
+  if (algorithm === undefined) {
+    throw new TypeError("a public key of no algorithm known here");
+  }
+  return ofSpki(algorithm, der);
+}
+
 /** The CRC-32 of `bytes`, big-endian. */
 function crc32(bytes: Uint8Array): Bytes {
   let crc = 0xffff_ffff;
@@ -72,7 +84,12 @@ function base32(bytes: Uint8Array): string {
 
 /** The text of the principal `key` authenticates: whom an app is told called. */
 export function principalOf(key: PublicKey): string {
-  const principal = concat(sha224(spki(key)), Uint8Array.of(2));
+  return principalOfDer(spki(key));
+}
+
+/** The text of the principal that the key whose DER is `der` authenticates. */
+export function principalOfDer(der: Bytes): string {
+  const principal = concat(sha224(der), Uint8Array.of(2));
   const text = base32(concat(crc32(principal), principal));
   return (text.match(/.{1,5}/g) ?? []).join("-");
 }
