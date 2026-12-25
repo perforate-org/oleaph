@@ -13,7 +13,7 @@ use oleaph_gql::{
     BadName, Broken, Catalog, Changes, Fault, Graph, Listing, Name, Named, Newcomers, Numbers,
     Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
 };
-use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, GraphRead};
+use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, Incident};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group};
 
 use super::Served;
@@ -71,7 +71,7 @@ pub(super) fn learn(
 
 /// Makes the changes of `outline`, before which there were `edits` others in
 /// the call: the nodes they add.
-pub(super) fn change(
+pub(in crate::host) fn change(
     session: &mut Calling<'_, '_>,
     call: &Call,
     (outline, edits): (&Outline, u64),
@@ -202,7 +202,7 @@ fn settle(session: &mut Calling<'_, '_>, settled: &Settled<'_>) -> Result<(), Un
         let Change::RemoveNode(vertex) = change else {
             return None;
         };
-        Some(GraphRead::removing(*vertex))
+        Some(Incident::removing(*vertex).read())
     });
     let _known = session.read_graph_each(&removed.collect::<Vec<_>>())?;
     for change in changes {

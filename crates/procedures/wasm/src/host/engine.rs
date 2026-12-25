@@ -5,7 +5,7 @@
 //! `oleaph-procedure`, so that all who run the call again run the same one.
 //! It reads through the session, and with no more than the call may.
 
-mod edit;
+pub(super) mod edit;
 
 use std::collections::{BTreeMap, BTreeSet};
 

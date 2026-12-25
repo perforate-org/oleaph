@@ -7,8 +7,9 @@ use oleaph_data::NodeId;
 use oleaph_graph::{
     Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeIntent, EdgeValue, EdgesBetween,
     EdgesDirected, Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf,
-    PropertyType, PropertyValue, Refusal, Removed, Vgp,
+    PropertyType, PropertyValue, Refusal, Removed, Vgp, is_named,
 };
+use oleaph_query::{Catalog, Catalogs, Queries, Statement, Unanswered};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 
@@ -18,6 +19,12 @@ mod extending;
 
 /// The graph of a namespace: nodes and labeled, directed edges between
 /// them, on however many shards.
+///
+/// A program numbers its labels and properties itself, below 32,768. The
+/// numbers from there on go by the names of GQL and SQL, whose records and
+/// indexes lie beside the graph: a change of one of them is refused here
+/// ([`Refusal::ReservedLabel`], [`Refusal::ReservedProperty`]), and a query
+/// makes it.
 ///
 /// It works as a `lara_graph::Graph` does, under the same names, and
 /// takes the same labels, but each method asks the shards that hold the
@@ -108,6 +115,9 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         neighbors: &[NodeId],
         labels: &[NodeLabel],
     ) -> Result<NodeId, Error> {
+        if labels.iter().any(|label| is_named(label.id())) {
+            return Err(Refusal::ReservedLabel.into());
+        }
         let neighbors: Vec<_> = neighbors.iter().copied().map(vertex).collect();
         let added = self
             .direct()
@@ -127,16 +137,51 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     /// [`NodeId`]. What a [`Map`](crate::Map) keeps under it is not the
     /// graph's, and stays.
     ///
+    /// One round trip more tells whether anything in the namespace goes by a
+    /// name. If so a query removes the node, with its records and entries in
+    /// indexes.
+    ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when `node` is not there, and [`Error::Client`] as
-    /// [`Graph::add_edge`].
+    /// [`Error::Refused`] when `node` is not there, [`Error::Client`] as
+    /// [`Graph::add_edge`], and [`Error::Unanswered`] when the query failed.
     pub async fn remove_node(self, node: NodeId) -> Result<(), Error> {
+        let named = Catalogs::new(self.shards).read(self.namespace).await;
+        if named.map_err(Unanswered::from)? != Catalog::default() {
+            return self.remove_named(node).await;
+        }
         let applied = self.change(Change::RemoveNode(vertex(node))).await?;
         let Applied::Removed = applied else {
             return Err(unexpected(applied));
         };
         Ok(())
+    }
+
+    /// Removes `node` as a query does, with what queries keep of it and of
+    /// its edges.
+    async fn remove_named(self, node: NodeId) -> Result<(), Error> {
+        let id = vertex(node);
+        let queries = Queries::new(self.shards);
+        loop {
+            match self.count(&queries, &Statement::remove_node(id)).await {
+                Ok(0) => return Err(failed(node, Failure::Missing)),
+                Ok(_) => return Ok(()),
+                Err(Error::Refused(Refusal::Crowded(_))) => {
+                    let _some = self.count(&queries, &Statement::thin(id)).await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// How many `statement` says that it changed.
+    async fn count(self, queries: &Queries<'_, S>, statement: &Statement) -> Result<i64, Error> {
+        let (text, parameters) = statement.query();
+        let answer = queries.ask(self.namespace, text, parameters).await?;
+        match answer.rows() {
+            [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => Ok(*count),
+            _ => Err(unexpected(answer)),
+        }
     }
 
     /// Adds an edge from `a` to `b`, alongside any there is already: one
@@ -492,6 +537,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
 
     /// What `change` did.
     async fn change(self, change: Change) -> Result<Applied, Error> {
+        let change = change.by_number()?;
         match self.direct().change_graph(self.namespace, change).await? {
             Answer::Applied(applied) => Ok(applied),
             Answer::Refused(refusal) => Err(refusal.into()),
@@ -751,8 +797,12 @@ fn property_value<V: Value>(
 /// What `node` or an edge of it has is of another type than asked for, as its
 /// partition would say of a change.
 fn mistyped(node: NodeId) -> Error {
+    failed(node, Failure::Mistyped)
+}
+
+/// The refusal of `node`'s partition for `failure`.
+fn failed(node: NodeId, failure: Failure) -> Error {
     let vgp = Vgp::new(node.partition());
-    let failure = Failure::Mistyped;
     Refusal::Failed { vgp, failure }.into()
 }
 

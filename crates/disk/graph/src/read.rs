@@ -21,7 +21,6 @@ use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{Ends, GlobalVertexId, Step, Vgp};
-use crate::removal::MOST_EDGES;
 use crate::value::AnyProperty;
 
 const NEIGHBORS: u8 = 1;
@@ -72,13 +71,6 @@ impl GraphRead {
             }
             Self::Room(_) => None,
         }
-    }
-
-    /// What there is to know of `vertex` before it is removed: the edges that
-    /// go with it, and one more than may.
-    #[must_use]
-    pub const fn removing(vertex: GlobalVertexId) -> Self {
-        Self::Incident(vertex, MOST_EDGES.saturating_add(1))
     }
 
     /// The read of how many edges it finds, if it finds all of a kind that a

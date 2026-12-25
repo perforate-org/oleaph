@@ -3317,6 +3317,7 @@ dependencies = [
  "oleaph-join",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-query",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",
