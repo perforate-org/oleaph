@@ -119,7 +119,7 @@ impl Tally {
             | Reply::Refused(_)
             | Reply::Failed(_)
             | Reply::Status(_)
-            | Reply::Face(_)
+            | Reply::Face(..)
             | Reply::Readiness(_)
             | Reply::Rehearsed(_)
             | Reply::Statuses(_)) => self.vote(other),
