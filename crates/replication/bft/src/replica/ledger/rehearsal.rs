@@ -15,6 +15,7 @@ use super::{Brink, Ledger, Settled, StateTree, Touched};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::rejection::Fault;
+use crate::replica::rules::shared::Grown;
 use crate::view::Time;
 
 /// How many times something but a height changed what a ledger holds, or how
@@ -76,6 +77,7 @@ impl Rehearsing {
             commands: ledger.commands.clone(),
             directing: ledger.directing.clone(),
             touched: Touched::default(),
+            grown: Grown::default(),
             group: ledger.group.clone(),
             hands: ledger.hands,
             meter: ledger.meter.clone(),

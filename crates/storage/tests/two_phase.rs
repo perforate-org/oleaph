@@ -729,6 +729,7 @@ fn a_shard_shows_where_each_transaction_stands() {
         [
             "Txn(TxnId(7))",
             "Moment(Version(4))",
+            "Took([98], 3, 3)",
             "Key([98]) of Some(2)"
         ],
         "the decision and its write"

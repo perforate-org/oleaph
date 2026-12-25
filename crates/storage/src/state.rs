@@ -60,6 +60,13 @@ mod versions;
 mod view;
 mod window;
 
+/// How many bytes `key` and its newest `value` take: none with no value.
+fn taken(key: &[u8], value: Option<&[u8]>) -> u64 {
+    value.map_or(0, |value| {
+        u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX)
+    })
+}
+
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +75,11 @@ pub enum Noted<'key> {
     /// The versions of this key, with those it holds now: none when it
     /// went.
     Key(&'key [u8], Option<&'key Versions>),
+    /// This key was written: it and its newest value took the first of these
+    /// many bytes before, and take the second now, none when it holds no
+    /// value. Its older versions, which a read may still see, are not
+    /// counted.
+    Took(&'key [u8], u64, u64),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),
@@ -814,6 +826,8 @@ impl<M: Keys> KvStateOn<M> {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
+                let took = taken(&key, held);
+                noted(Noted::Took(&key, took, taken(&key, value.as_deref())));
                 history.write(version, value.map(Vec::into_boxed_slice));
                 forgetting.forget(history);
                 due.moved(&key, before, history.due());
