@@ -3160,6 +3160,7 @@ dependencies = [
  "oleaph-seal",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
  "sha2 0.11.2",
@@ -3273,6 +3274,7 @@ dependencies = [
  "oleaph-metrics",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-vault",
  "oleaph-wal",
  "openraft-rt",
  "openraft-rt-sim",
@@ -3340,7 +3342,9 @@ name = "oleaph-seal"
 version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
+ "oleaph-vault",
  "proptest",
+ "tempfile",
  "thiserror",
  "x-wing",
  "zeroize",
@@ -3422,6 +3426,14 @@ dependencies = [
  "proptest",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-vault"
+version = "0.0.1"
+dependencies = [
+ "oleaph-wal",
+ "tempfile",
 ]
 
 [[package]]

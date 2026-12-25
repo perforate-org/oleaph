@@ -861,11 +861,14 @@ async fn http(
     };
     let listener = TcpListener::bind(http.addr()).await?;
     let client = inside(settings, me, server, anchors)?;
-    let trust = oleaph_crypto::Trust::keys_only().with(http.callers());
     Ok(Some(client::Web::start(
         listener,
         client,
-        client::Serving::new(trust, http.apps().cloned(), http.gql().clone()),
+        client::Serving::new(
+            http.trust().clone(),
+            http.apps().cloned(),
+            http.gql().clone(),
+        ),
         broadcasting,
     )?))
 }

@@ -1348,6 +1348,7 @@ async fn a_remote_reaches_the_objects_under_its_prefix() {
         let refused = notes.put("a", b"1").unwrap_err().to_string();
         assert!(refused.contains("NoSuchBucket"), "{refused}");
         assert!(notes.get("a").is_err(), "no bucket is no empty one");
+        assert!(notes.part("a", (0, 1)).is_err(), "nor to parts");
     });
     empty.await.unwrap();
     Catalog::new(&gate.0.0)
@@ -1366,6 +1367,16 @@ async fn a_remote_reaches_the_objects_under_its_prefix() {
         assert_eq!(notes.get("a").unwrap().unwrap(), b"2", "the last put");
         assert_eq!(notes.get("b/c").unwrap().unwrap(), long);
         assert!(notes.holds("b/c").unwrap() && !notes.holds("b").unwrap());
+        notes.put("e", b"abcdef").unwrap();
+        let part = |start, len| notes.part("e", (start, len)).unwrap().unwrap();
+        assert_eq!(part(0, 2), b"ab");
+        assert_eq!(part(2, 3), b"cde");
+        assert_eq!(part(4, 9), b"ef", "as many as there are");
+        assert_eq!(part(9, 1), b"");
+        assert_eq!(part(1, 0), b"");
+        assert_eq!(notes.part("f", (0, 1)).unwrap(), None);
+        assert_eq!(notes.part("f", (0, 0)).unwrap(), None);
+        notes.remove("e").unwrap();
         let names = |prefix: &str| {
             let listing = notes.list(prefix).unwrap();
             let objects = listing.objects.into_iter().map(|(name, _)| name);
@@ -1415,6 +1426,15 @@ async fn a_remote_asks_again_when_the_server_is_overloaded() {
     .await;
     let asking = tokio::task::spawn_blocking(move || remote(address, SECRET).get("a"));
     assert_eq!(asking.await.unwrap().unwrap().unwrap(), b"hi");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_knows_no_ranges_is_told_apart() {
+    let address =
+        answering(&["HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nhi"]).await;
+    let asking = tokio::task::spawn_blocking(move || remote(address, SECRET).part("a", (0, 1)));
+    let refused = asking.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("200 OK"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

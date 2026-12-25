@@ -46,6 +46,7 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
 futures-util.workspace = true
