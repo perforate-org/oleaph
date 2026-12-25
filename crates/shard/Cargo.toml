@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-shard"
-description = "Shards for OleaphDB: key spans, shard maps for routing, and the state of one shard with its splits"
+description = "Shards for Oleaph DB: key spans, shard maps for routing, and the state of one shard with its splits"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

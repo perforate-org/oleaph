@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-consensus"
-description = "The boundary between OleaphDB's replicated shards and the consensus that replicates them: what a replica offers, whatever protocol runs it"
+description = "The boundary between Oleaph DB's replicated shards and the consensus that replicates them: what a replica offers, whatever protocol runs it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -12,7 +12,7 @@ use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     Applied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, Error, GHOST, GlobalVertexId,
-    Partitions, Vgp,
+    Partitions, Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -117,6 +117,47 @@ proptest! {
             graphs.map(|graph| graph.nodes_with_label(GHOST).count()).collect()
         };
         prop_assert_eq!(ghosts(&together), ghosts(&one));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Of many edges between the same two vertices, a part that removes some,
+    /// by what they carry or whichever is the least, takes and tells of those
+    /// that one removal after another would, also where there is none left.
+    #[test]
+    fn parallel_edges_go_together_as_they_do_one_by_one(
+        ends in (0..4_usize, 0..4_usize),
+        carried in proptest::collection::vec(0..6_u32, 0..40),
+        removed in proptest::collection::vec(proptest::option::of(0..8_u32), 1..50),
+    ) {
+        let (mut one, vertices) = vertices(4);
+        let ends = Ends::new(vertices[ends.0], EdgeLabel::new(0), vertices[ends.1]);
+        let value = |of: u32| EdgeValue::of(&of).unwrap();
+        for of in carried {
+            let _added = one.carry_out(&EdgeIntent::link_with_value(ends, value(of))).unwrap();
+        }
+        let mut together = one.clone();
+        let part: EdgeIntents = removed
+            .into_iter()
+            .map(|of| {
+                of.map_or_else(
+                    || EdgeIntent::unlink(ends),
+                    |of| EdgeIntent::unlink_with_value(ends, value(of)),
+                )
+            })
+            .collect();
+
+        let alone = part.iter().map(|edge| one.carry_out(edge));
+        let alone: Result<Vec<_>, _> = alone.collect();
+        let done = alone.unwrap();
+        let met = done.iter().all(|effect| effect.applied() != Applied::Unlinked(Removed::Absent));
+        prop_assert_eq!(together.check_part(&part, []).is_ok(), met, "as many as there are");
+        let mut told = Vec::new();
+        together.carry_out_edges(&part, |_, effect| told.push(effect.clone()));
+        prop_assert_eq!(told, done);
+        prop_assert_eq!(all(&together, &vertices), all(&one, &vertices));
     }
 }
 

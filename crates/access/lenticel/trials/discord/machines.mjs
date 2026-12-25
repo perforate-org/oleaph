@@ -1,4 +1,4 @@
-// Where the nodes and the workers of the trial run: all on this machine, or each pair on a Linux
+// Where the nodes and the daemons of the trial run: all on this machine, or each pair on a Linux
 // machine of its own that is reached as root over SSH.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createWriteStream } from 'node:fs';

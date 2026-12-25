@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-infer"
-description = "The models an OleaphDB node holds as files: verified by digest, run natively to embed text and rerank by late interaction"
+description = "The models an Oleaph DB node holds as files: verified by digest, run natively to embed text and rerank by late interaction"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

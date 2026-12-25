@@ -271,7 +271,7 @@ fn a_statement_may_ask_of_the_connection_and_the_time() {
                  SELECT 1, idle",
             ),
             (
-                "SELECT pg_catalog.version() LIKE 'PostgreSQL 16.0 (OleaphDB %' AS v",
+                "SELECT pg_catalog.version() LIKE 'PostgreSQL 16.0 (Oleaph DB %' AS v",
                 "gives [v:16], (t), SELECT 1, idle",
             ),
             (

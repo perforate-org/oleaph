@@ -229,7 +229,19 @@ impl From<Unfit> for Refusal {
 
 #[cfg(test)]
 mod tests {
+    use leaph_gql::Value;
+    use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Unindexed};
+
     use super::{Refusal, State};
+
+    #[test]
+    fn what_no_statement_comes_to_has_a_state_too() {
+        let index = Unanswered::Catalog(Uncataloged::Unindexed(Unindexed::Full));
+        assert_eq!(State::from(&index), State::Unsupported);
+        let bytes = Value::from_binary_bytes(&[]).unwrap_err();
+        let fault = Unanswered::Broken(Broken::Fault(Fault::Malformed(bytes)));
+        assert_eq!(State::from(&fault), State::Internal);
+    }
 
     #[test]
     fn a_client_is_told_how_bad_it_is() {
