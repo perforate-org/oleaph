@@ -551,6 +551,11 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
             "not its"
         );
     }
+    assert_eq!(
+        ask(&half, as_of(10, 7)),
+        Reply::Misrouted(left()),
+        "nor the vertex"
+    );
 }
 
 #[test]
