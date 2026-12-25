@@ -6,7 +6,7 @@ use tokio::time::timeout;
 
 use super::{Guest, Room, files, next, widen};
 
-const SOON: Duration = Duration::from_secs(20);
+const SOON: Duration = Duration::from_secs(5);
 
 async fn door() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").await.unwrap()
@@ -66,7 +66,7 @@ async fn one_client_too_many_is_turned_away_until_another_leaves() {
 async fn a_guest_that_ends_what_it_says_is_heard_to_the_end() {
     let door = door().await;
     let mut visitor = visitor(&door).await;
-    let mut guest = next(&door).await;
+    let mut guest = timeout(SOON, next(&door)).await.expect("there is room");
     assert!(guest.is_write_vectored());
     let said = [
         std::io::IoSlice::new(b"good"),
