@@ -244,7 +244,7 @@ pub(crate) async fn crowd(cluster: &Cluster) -> [GlobalVertexId; 2] {
     let hub = add(cluster, &[hub], &record([]), &[]).await;
     let other = add(cluster, &[other], &record([]), &[hub]).await;
     let likes = Statement::add_edge([hub, other], &name("LIKES"), &record([]));
-    assert_eq!(count(cluster, &likes).await, 1);
+    assert_eq!(count(cluster, &likes).await, 1, "both are there");
     let [from, to] = [hub, other].map(|vertex| {
         let [_, _, high, low, a, b, c, d] = vertex.to_bits().to_be_bytes();
         let partition = u16::from_be_bytes([high, low]);
