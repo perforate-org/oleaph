@@ -619,10 +619,9 @@ fn asked(state: &mut KvState, version: u64, text: &str) -> Interpreted {
     called(state, (version, 1_000), call)
 }
 
-#[test]
-fn a_js_app_asks_gql_of_the_engine_it_carries() {
+/// A state with the JS app, which may read the graph.
+fn reads_graph() -> KvState {
     let mut state = installed();
-    let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
     let grants = Command::Install(Install::Grants {
         app: js(),
         grants: "read-graph".parse().unwrap(),
@@ -631,6 +630,25 @@ fn a_js_app_asks_gql_of_the_engine_it_carries() {
         .apply(Version::new(2), grants)
         .unwrap_or_else(|never| match never {});
     assert_eq!(granted, Outcome::Committed(Version::new(2)));
+    state
+}
+
+#[test]
+fn a_js_app_has_temporal_and_gives_it_to_a_query() {
+    let mut state = reads_graph();
+    let call = Call::app(js(), "dated".into(), Vec::new(), Vec::new()).with_access(Access::Read);
+    let said = called(&mut state, (3, 1_000), call);
+    let wanted = concat!(
+        r#"[[{"day":"2027-02-28","zoned":"2026-12-25T09:30:00+09:00[+09:00]"}],"#,
+        r#"["UTC",true],["RangeError","RangeError"]]"#
+    );
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
+fn a_js_app_asks_gql_of_the_engine_it_carries() {
+    let mut state = reads_graph();
+    let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
     let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
     assert_eq!(
         asked(&mut state, 3, text),
