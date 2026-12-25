@@ -268,10 +268,9 @@ impl Near {
         let serving = self.serving.clone();
         let mut task = JoinSet::new();
         let _handle = task.spawn(async move { answered(request, &serving).await });
-        match task.join_next().await {
-            Some(reply) => reply.map_err(io::Error::other),
-            None => Err(io::Error::other("nothing was asked")),
-        }
+        let unasked = || Err(io::Error::other("nothing was asked"));
+        let reply = task.join_next().await;
+        reply.map_or_else(unasked, |reply| reply.map_err(io::Error::other))
     }
 }
 
