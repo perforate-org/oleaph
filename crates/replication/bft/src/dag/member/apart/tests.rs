@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -10,18 +11,18 @@ use oleaph_storage::{Command as Write, WriteBatch};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{Ahead, Applier, Applying, Audience, QUEUED, Until};
+use super::{Ahead, Applier, Applying, Audience, Does, LATE, QUEUED, Until};
 use crate::checkpoint::{Height, Interval};
 use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
 use crate::dag::member::runner::{By, Due, Load, Naming, Runner};
 use crate::dag::member::{Holding, Ran};
-use crate::dag::{Base, BlockId, Config, Subdag};
+use crate::dag::{Base, BlockId, Config, Making, Round, Slot, Standing, Subdag};
 use crate::fixture::{change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::replica::fixture::{called, installed};
 use crate::replica::{Depot, Ledger, Parted, Settled};
-use crate::view::{Epoch, Time};
+use crate::view::{Epoch, Rank, Time};
 
 /// How long a test waits for a thread at most.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -228,6 +229,32 @@ fn a_thread_runs_the_heights_in_order_and_calls_once_until_it_is_asked() {
 }
 
 #[test]
+fn a_member_makes_no_blocks_and_is_behind_while_many_heights_wait() {
+    let (mut stand, _calls) = threaded(1_000);
+    let mut said = Vec::new();
+    // However soon they run, they count until the consensus learns of them.
+    for _ in 0..=LATE {
+        stand.hand().unwrap();
+        said.push((stand.applier.turned(), stand.applier.standing()));
+    }
+    assert_eq!(said[QUEUED - 1], (None, Standing::Abreast));
+    assert_eq!(said[QUEUED], (Some(Making::Halts), Standing::Abreast));
+    assert_eq!(said[LATE - 1], (None, Standing::Abreast));
+    assert_eq!(said[LATE], (None, Standing::Behind));
+    // Each time it learns of some it makes a block.
+    let _first = stand.applier.next(Until::All).unwrap().unwrap();
+    assert_eq!(stand.applier.turned(), Some(Making::Once));
+    assert_eq!(stand.applier.turned(), None, "it may not have made it yet");
+    let _second = stand.applier.next(Until::All).unwrap().unwrap();
+    assert_eq!(stand.applier.turned(), Some(Making::Once));
+    let ran = stand.learns(Until::All).len();
+    assert_eq!(ran, LATE - 1);
+    let now = (stand.applier.turned(), stand.applier.standing());
+    assert_eq!(now, (Some(Making::Goes), Standing::Abreast));
+    assert_eq!(stand.applier.turned(), None);
+}
+
+#[test]
 fn the_consensus_can_learn_of_a_height_once_anyone_heard_of_it() {
     let (mut stand, _calls) = threaded(100);
     for height in 1..=50 {
@@ -265,8 +292,15 @@ fn a_height_that_cannot_be_applied_is_the_last() {
     assert!(stand.applier.next(Until::All).is_err(), "the failure");
     assert_eq!(stand.hear(), 1);
     assert!(stand.heard.recv().is_err(), "nobody hears of more");
-    // The thread stopped: it takes in no more than may wait.
-    assert!((0..=QUEUED).any(|_| stand.hand().is_err()));
+    // The thread stopped, and soon takes in no more.
+    let ended = |applier: &Applier| match &applier.does {
+        Does::Worker(worker) => worker.thread.as_ref().unwrap().is_finished(),
+        Does::Asker(_) => false,
+    };
+    while !ended(&stand.applier) {
+        std::thread::yield_now();
+    }
+    assert!(stand.hand().is_err());
 }
 
 #[test]
@@ -341,6 +375,12 @@ fn an_applier_that_starts_again_lets_go_of_what_was_foretold() {
     assert_eq!(stand.ran_by(), [By::Ledger]);
 }
 
+/// The leader block of the first slot of `round`.
+fn leaders(round: u8) -> Vec<(Slot, BlockId)> {
+    let slot = Slot::new(Round::new(round.into()), Rank::TOP);
+    vec![(slot, BlockId::new([round; 32]))]
+}
+
 /// A sub-DAG that is the height `height`.
 fn foreseen(height: u8) -> Subdag {
     let leader = BlockId::new([height; 32]);
@@ -354,8 +394,9 @@ fn heights_are_foretold_as_the_consensus_foresees_them_but_for_a_change() {
     let change = Order::Change(change_to(2, &[1, 2, 3, 4])).encode();
     let height = |subdag: &Subdag| u8::try_from(subdag.height().unwrap().get()).unwrap();
     let loads = BTreeMap::from([1, 2, 4].map(|number| (number, stand.load(number))));
-    let foreseen = (1..=4).map(foreseen).collect();
-    stand.applier.foretell(Height::ZERO, foreseen, |subdag| {
+    let foresee = |_: &[_]| (1..=4).map(foreseen).collect();
+    let leaders = (leaders(1), foresee);
+    stand.applier.foretell(Height::ZERO, leaders, |subdag| {
         let load = loads.get(&height(subdag)).cloned();
         let at = (Height::new(3), Time::new(3));
         load.or_else(|| Some(Load::new(at, vec![change.clone()])))
@@ -366,6 +407,27 @@ fn heights_are_foretold_as_the_consensus_foresees_them_but_for_a_change() {
     assert_eq!(stand.ran_by(), [By::Copy, By::Copy, By::Ledger]);
     let ahead = stand.applier.ahead.as_deref().unwrap();
     assert!(ahead.take(&loads[&4]).is_none(), "nor any after it");
+}
+
+#[test]
+fn heights_are_foreseen_again_once_the_leaders_change() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    let asked = Cell::new(0);
+    let foretell = |applier: &mut Applier, round| {
+        let foresee = |_: &[_]| {
+            asked.set(asked.get() + 1);
+            Vec::new()
+        };
+        applier.foretell(Height::ZERO, (leaders(round), foresee), |_| None);
+        asked.get()
+    };
+    let applier = &mut stand.applier;
+    assert_eq!(
+        [1, 1, 2, 2].map(|round| foretell(applier, round)),
+        [1, 1, 2, 2]
+    );
+    applier.restart(Height::ZERO);
+    assert_eq!(foretell(applier, 2), 3, "it forgot them");
 }
 
 #[test]
@@ -406,4 +468,12 @@ fn a_height_tells_what_fuel_its_calls_burned() {
     };
     assert_eq!(burned(&["7", "5"]), 12);
     assert_eq!(burned(&[]), 0);
+}
+
+#[test]
+fn a_height_is_as_long_as_its_commands() {
+    let at = (Height::new(1), Time::new(1));
+    let load = Load::new(at, vec![vec![0; 300], vec![0; 42]]);
+    assert_eq!(load.size(), 342);
+    assert_eq!(Load::new(at, Vec::<Vec<u8>>::new()).size(), 0);
 }

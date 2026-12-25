@@ -374,6 +374,7 @@ impl Transfer {
             | Message::Round(..)
             | Message::All(_)
             | Message::Holds(..)
+            | Message::More(..)
             | Message::Parcel(_)
             | Message::Need(_)
             | Message::Part(..)
