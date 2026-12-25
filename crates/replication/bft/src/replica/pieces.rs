@@ -222,6 +222,8 @@ impl Larder {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use oleaph_crypto::merkle::{Path, Twig};
     use oleaph_storage::{
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
@@ -272,6 +274,24 @@ mod tests {
             }
         }
         (Twig::over(&whole).unwrap(), parts)
+    }
+
+    #[test]
+    fn a_copy_of_a_roll_shares_all_but_its_last_entries() {
+        let mut roll = Roll::default();
+        let entry = [3; Roll::RUN.div_ceil(4)];
+        for _ in 0..3 {
+            roll.push(&[&entry]);
+        }
+        assert_eq!((roll.runs.len(), roll.open.len()), (0, 3 * entry.len()));
+        for _ in 3..9 {
+            roll.push(&[&entry]);
+        }
+        assert_eq!((roll.runs.len(), roll.open.len()), (2, entry.len()));
+        let copy = roll.clone();
+        let mut runs = roll.runs.iter().zip(&copy.runs);
+        assert!(runs.all(|(run, copied)| Arc::ptr_eq(run, copied)));
+        assert_eq!(copy.unfilled(), entry.repeat(9));
     }
 
     #[test]
