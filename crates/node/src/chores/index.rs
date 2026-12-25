@@ -455,11 +455,18 @@ pub fn line(hit: &Hit) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use oleaph_index::{Embedded, Encoder, Index};
+    use oleaph_infer::{Digest, Embedder, ModelFile};
     use oleaph_raft::Followed;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
     use oleaph_storage::{AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch};
 
-    use super::take;
+    use super::{Indexes, take};
 
     /// A shard of the keys before `m`, whose state keeps `a` and, on its way
     /// between two shards, `z`.
@@ -486,5 +493,108 @@ mod tests {
         );
         let (_, everything, _) = take(&state(), Followed::Everything).unwrap();
         assert_eq!(everything, [(a, Some(one))], "of every key");
+    }
+
+    /// The indexes saved under `dir`, and the one of the first shard, with a
+    /// document at each of `versions`, a part apiece.
+    fn indexes(encoder: Encoder, dir: &Path, versions: u64) -> (Indexes, Arc<Index>) {
+        let indexes = Indexes::new(encoder, dir.to_owned());
+        let index = indexes.begin(ShardId::FIRST, NamespaceId::DEFAULT);
+        for at in 1..=versions {
+            let document = (format!("doc{at}").into_bytes(), Some(b"tea".to_vec()));
+            let _applied = index.apply(Version::new(at), [document]).unwrap();
+        }
+        (indexes, index)
+    }
+
+    /// The files of the parts saved in `dir`.
+    fn parts(dir: &Path) -> Vec<std::path::PathBuf> {
+        let files = fs::read_dir(dir).unwrap().map(|file| file.unwrap().path());
+        files
+            .filter(|file| file.extension().is_some_and(|kind| kind == "part"))
+            .collect()
+    }
+
+    #[test]
+    fn an_index_is_saved_until_its_shard_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, index) = indexes(Encoder::Lexical, dir.path(), 2);
+        let again = first.begin(ShardId::FIRST, NamespaceId::DEFAULT);
+        assert!(Arc::ptr_eq(&index, &again), "the one it has");
+        let at = first.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        assert_eq!(Index::saved_at(&at), None);
+        first.save();
+        assert_eq!(Index::saved_at(&at), Some(Version::new(2)));
+        drop((first, index, again));
+
+        let (opened, saved) = indexes(Encoder::Lexical, dir.path(), 0);
+        assert_eq!(saved.len(), 2, "as saved");
+        opened.drop_others(&BTreeSet::from([ShardId::FIRST]));
+        assert!(opened.of(ShardId::FIRST).is_some() && at.exists(), "here");
+        opened.drop_others(&BTreeSet::new());
+        assert!(opened.of(ShardId::FIRST).is_none() && !at.exists(), "gone");
+    }
+
+    #[test]
+    fn an_index_saved_of_a_shard_that_is_gone_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, _index) = indexes(Encoder::Lexical, dir.path(), 1);
+        before.save();
+        let at = before.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let after = Indexes::new(Encoder::Lexical, dir.path().to_owned());
+        after.drop_others(&BTreeSet::from([ShardId::FIRST]));
+        assert!(at.exists(), "here");
+        after.drop_others(&BTreeSet::new());
+        assert!(!at.exists(), "gone");
+    }
+
+    #[test]
+    fn tidying_merges_what_the_rounds_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let (indexes, index) = indexes(Encoder::Lexical, dir.path(), 0);
+        for at in 1..=32 {
+            let document = (format!("doc{at}").into_bytes(), Some(b"tea".to_vec()));
+            let _applied = index.apply(Version::new(at), [document]).unwrap();
+            indexes.save();
+        }
+        let at = indexes.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        let before = parts(&at).len();
+        indexes.tidy();
+        indexes.save();
+        assert!(parts(&at).len() < before, "fewer than {before}");
+    }
+
+    #[test]
+    fn a_damaged_index_is_dropped_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (indexes, index) = indexes(Encoder::Lexical, dir.path(), 1);
+        indexes.save();
+        assert_eq!(indexes.each(|each| each.search("tea", 1)).len(), 1);
+        let at = indexes.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        for part in parts(&at) {
+            let len = fs::metadata(&part).unwrap().len();
+            fs::write(&part, vec![0xff; usize::try_from(len).unwrap()]).unwrap();
+        }
+        assert!(index.search("tea", 1).is_err(), "damaged");
+        assert!(indexes.each(|each| each.search("tea", 1)).is_empty());
+        assert!(indexes.of(ShardId::FIRST).is_none(), "dropped");
+        assert!(!at.exists(), "removed");
+    }
+
+    #[test]
+    fn embedding_goes_on_until_all_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lexical, _) = indexes(Encoder::Lexical, &dir.path().join("words"), 1);
+        assert_eq!(lexical.embed(), Embedded::All, "embeds nothing");
+        let model = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../search/infer/tests/tiny.glevemb1"
+        );
+        let digest = Digest::of(&fs::read(model).unwrap());
+        let model = Embedder::open(&ModelFile::new(model, digest)).unwrap();
+        let encoder = Encoder::Embedded(Arc::new(model));
+        let (embedded, _) = indexes(encoder, &dir.path().join("both"), 1);
+        assert_eq!(embedded.embed(), Embedded::Some);
+        assert_eq!(embedded.embed(), Embedded::All);
     }
 }

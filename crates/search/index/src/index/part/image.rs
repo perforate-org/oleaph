@@ -30,7 +30,7 @@ const FORMAT: Format = Format::new(*b"OLIP", 1);
 /// The framed footer: its header, body and checksum.
 const FOOTER: u64 = 44;
 /// How much of a file is checked at a time.
-const CHECKED: u64 = 1_048_576;
+const CHECKED: usize = 1 << 20;
 
 /// What a part keeps of a passage beside its words and its embedding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +150,11 @@ pub(super) fn write<'a>(
 }
 
 fn length(bytes: &[u8]) -> io::Result<u64> {
-    u64::try_from(bytes.len()).map_err(io::Error::other)
+    length_of(bytes.len())
+}
+
+fn length_of(count: usize) -> io::Result<u64> {
+    u64::try_from(count).map_err(io::Error::other)
 }
 
 fn small(count: usize) -> io::Result<u32> {
@@ -264,11 +268,10 @@ impl Layout {
 
 /// The checksum of the first `len` bytes of `stored`.
 fn summed(stored: &Stored, len: u64) -> io::Result<u32> {
-    let (mut sum, mut at) = (0, 0_u64);
-    while at < len {
-        let next = at.saturating_add(CHECKED).min(len);
+    let mut sum = 0;
+    for at in (0..len).step_by(CHECKED) {
+        let next = at.saturating_add(length_of(CHECKED)?).min(len);
         sum = crc32c::crc32c_append(sum, &stored.read(at..next)?);
-        at = next;
     }
     Ok(sum)
 }
@@ -336,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_large_image_is_checked_to_its_end() {
-        let words = vec![7; usize::try_from(CHECKED).unwrap() + 9];
+        let words = vec![7; CHECKED + 9];
         let mut bytes = image(&words, &[], &[]);
         assert!(
             Layout::read(&Stored::Memory(bytes.clone())).is_ok(),
