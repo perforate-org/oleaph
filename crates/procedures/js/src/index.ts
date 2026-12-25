@@ -6,9 +6,21 @@
  * app and a client read each other's maps.
  */
 
-export { Decimal, DecodeError, defineMap, NodeId, QueryResult, t, TemporalValue, TypedMap, wholeMap } from "@oleaph/data";
+export {
+  Decimal,
+  DecodeError,
+  defineMap,
+  Float,
+  NodeId,
+  QueryResult,
+  t,
+  Temporal,
+  TypedMap,
+  wholeMap,
+  ZonedTime,
+} from "@oleaph/data";
 export type { Bounds, DataType, KeyPartType, KeyType, RangeOptions, ValueType } from "@oleaph/data";
-export type { Edge, Node, Path, QueryParameter, QueryValue, TemporalParts } from "@oleaph/data";
+export type { Edge, Node, Path, QueryParameter, QueryValue, TemporalValue } from "@oleaph/data";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";
