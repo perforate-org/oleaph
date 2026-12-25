@@ -207,8 +207,10 @@ impl<'c, S: Store> Gathering<'c, S> {
     /// held nowhere.
     async fn bundle(&mut self, mut wanted: Vec<Wanted>) -> Result<BTreeSet<ChunkName>, Trouble> {
         wanted.retain(|wanted| !self.has(&wanted.name));
-        if !wanted.is_empty() && self.orphans == Orphans::Unread {
-            self.orphans = Orphans::Read;
+        if wanted.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        if std::mem::replace(&mut self.orphans, Orphans::Read) == Orphans::Unread {
             self.held.placed.extend(self.lines.orphans().await?);
             wanted.retain(|wanted| !self.has(&wanted.name));
         }
@@ -216,10 +218,10 @@ impl<'c, S: Store> Gathering<'c, S> {
         wanted.retain(|wanted| once.insert(wanted.name));
         let mut lost = BTreeSet::new();
         let mut wanted = wanted.into_iter();
-        loop {
+        while !self.lines.is_over() {
             let asked: Vec<Wanted> = wanted.by_ref().take(ABREAST).collect();
-            if asked.is_empty() || self.lines.is_over() {
-                return Ok(lost);
+            if asked.is_empty() {
+                break;
             }
             for (name, bytes) in join_all(asked.into_iter().map(|one| self.fetch(one))).await {
                 match bytes? {
@@ -228,6 +230,7 @@ impl<'c, S: Store> Gathering<'c, S> {
                 }
             }
         }
+        Ok(lost)
     }
 
     /// The bytes of `wanted`, if they are held.

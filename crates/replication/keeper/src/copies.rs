@@ -309,8 +309,9 @@ impl<S: Store> Bringing<'_, S> {
             Laid::Parts(parts) => self.parts((key, object.created), upload, parts).await?,
         };
         match put {
-            Ok(Ok(entry)) if object.is_of(&entry) => Ok(Fate::Put),
-            Ok(Ok(_) | Err(Refused::Precondition)) => Ok(Fate::Differs),
+            Ok(Ok(_)) => Ok(Fate::Put),
+            // Another was put there since.
+            Ok(Err(Refused::Precondition)) => Ok(Fate::Differs),
             Ok(Err(refused)) => Err(refused.into()),
             Err(Lost) => Ok(Fate::Lacks),
         }

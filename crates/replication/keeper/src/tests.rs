@@ -4,12 +4,13 @@ use std::fs;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::ChunkName;
+use oleaph_client::{Chunk, ChunkName};
 use oleaph_objects::{
-    BucketName, Catalog, Copied, Copying, Entry, LEAST_PART, Memory, Moment, ObjectKey, PlaceName,
-    Upload, Uploads, When,
+    BucketName, Catalog, Copied, Copying, Entry, Failed, Found, LEAST_PART, Memory, Moment,
+    ObjectKey, PlaceName, Put, Store, Upload, Uploads, When,
 };
 use oleaph_seal::Keyring;
 use oleaph_vault::{Directory, Vault as _};
@@ -91,6 +92,24 @@ impl World {
         let _entry = put.await.unwrap();
     }
 
+    /// Puts an object of `parts` at `name`.
+    async fn put_parts(&self, name: &str, parts: [(u16, Vec<u8>); 2]) {
+        let (to, uploads) = (key(name), Uploads::of(&self.catalog));
+        let begun = Upload::of(Vec::new()).typed("video/av1");
+        let id = uploads.begin((&self.bucket, &to), begun, at(5));
+        let id = (&self.bucket, &to, id.await.unwrap());
+        let mut listed = Vec::new();
+        for (number, part) in parts {
+            let number = NonZeroU16::new(number).unwrap();
+            let mut filling = uploads.part(id, number).await.unwrap();
+            self.catalog.fill(&mut filling, &part).await.unwrap();
+            let tag = uploads.finish_part(filling, (id.2, number), at(5));
+            listed.push((number, tag.await.unwrap()));
+        }
+        let done = uploads.complete(id, &listed, When::Always, at(6));
+        let _entry = done.await.unwrap();
+    }
+
     /// The files of the copy at `place` of `kind`.
     fn files(&self, place: &str, kind: &str) -> Vec<PathBuf> {
         let copies = Directory::new(self.path(place)).names("bucket").unwrap();
@@ -149,6 +168,37 @@ impl World {
     }
 }
 
+/// Keys in memory, and how often one of them was read.
+#[derive(Debug, Default, Clone)]
+struct Counting(Memory, Arc<AtomicUsize>);
+
+impl Store for Counting {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        let _before = self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.get(key).await
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
+        self.0.scan(start, end, most).await
+    }
+
+    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
+        self.0.put(key, value, when).await
+    }
+
+    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
+        self.0.delete(key).await
+    }
+
+    async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        self.0.hold(key, chunk).await
+    }
+
+    async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        self.0.chunk(key, name).await
+    }
+}
+
 async fn objects(catalog: &Catalog<Memory>, bucket: &BucketName) -> Vec<(ObjectKey, Entry)> {
     Copying::of(catalog).objects(bucket, None).await.unwrap()
 }
@@ -182,21 +232,9 @@ async fn a_bucket_comes_back_from_its_places_alone() {
     world.put("short", body(1, 100), 2).await;
     world.put("long", body(2, 2 * MIB + 5), 3).await;
     world.put("again", body(2, 2 * MIB + 5), 4).await;
-    let (to, uploads) = (key("parts"), Uploads::of(&world.catalog));
-    let begun = Upload::of(Vec::new()).typed("video/av1");
-    let id = uploads.begin((&world.bucket, &to), begun, at(5));
-    let id = (&world.bucket, &to, id.await.unwrap());
-    let mut listed = Vec::new();
     let least = usize::try_from(LEAST_PART).unwrap();
-    for (number, part) in [(1, body(3, least + 7)), (3, body(4, 9))] {
-        let number = NonZeroU16::new(number).unwrap();
-        let mut filling = uploads.part(id, number).await.unwrap();
-        world.catalog.fill(&mut filling, &part).await.unwrap();
-        let tag = uploads.finish_part(filling, (id.2, number), at(5));
-        listed.push((number, tag.await.unwrap()));
-    }
-    let done = uploads.complete(id, &listed, When::Always, at(6));
-    let _entry = done.await.unwrap();
+    let parts = [(1, body(3, least + 7)), (3, body(4, 9))];
+    world.put_parts("parts", parts).await;
 
     let [here, there] = copied(&mut world.keeper(), 10).await;
     assert_eq!((here.objects, here.lacking), (5, 0));
@@ -407,4 +445,74 @@ async fn copies_open_with_their_key_alone() {
     };
     let error = kept.holds.as_ref().unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[tokio::test]
+async fn an_empty_object_needs_no_bundle() {
+    let world = World::copied_to(&["here", "there"]).await;
+    world.put("empty", Vec::new(), 1).await;
+    let [here, _] = copied(&mut world.keeper(), 10).await;
+    assert_eq!((here.objects, here.bytes), (1, 0));
+    assert_eq!(world.files("here", "bundle"), Vec::<PathBuf>::new());
+    world.assert_same(&world.bring(None).await.0).await;
+}
+
+#[tokio::test]
+async fn the_parts_of_an_object_are_read_once() {
+    let mut reads = Vec::new();
+    for name in ["whole", "parts"] {
+        let world = World::copied_to(&["here", "there"]).await;
+        if name == "whole" {
+            world.put(name, body(1, 10), 1).await;
+        } else {
+            let least = usize::try_from(LEAST_PART).unwrap();
+            let parts = [(1, body(1, least)), (2, body(2, 9))];
+            world.put_parts(name, parts).await;
+        }
+        let counting = Counting(world.store.clone(), Arc::default());
+        let catalog = Catalog::new(counting.clone());
+        let mut keeper = Keeper::new(catalog, "app".to_owned(), world.places());
+        let _first = keeper.round(at(10)).await.unwrap();
+        let _before = counting.1.swap(0, Ordering::Relaxed);
+        let _second = keeper.round(at(20)).await.unwrap();
+        reads.push(counting.1.load(Ordering::Relaxed));
+    }
+    assert_eq!(reads[0], reads[1], "a round that finds nothing new");
+}
+
+#[tokio::test]
+async fn a_damaged_bundle_is_as_good_as_gone() {
+    let world = World::copied_to(&["here", "there"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    drop(copied(&mut world.keeper(), 10).await);
+    let damage = |place| {
+        let bundle = world.files(place, "bundle").remove(0);
+        let mut bytes = fs::read(&bundle).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        fs::write(&bundle, bytes).unwrap();
+    };
+    damage("here");
+    world.assert_same(&world.bring(None).await.0).await;
+    damage("there");
+    let (_, brought) = world.bring(None).await;
+    assert_eq!((brought.put, brought.lacking), (0, vec![key("a")]));
+}
+
+#[tokio::test]
+async fn a_bundle_that_cannot_be_read_may_be_whole() {
+    let world = World::copied_to(&["here", "there"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    drop(copied(&mut world.keeper(), 10).await);
+    let hide = |place| {
+        let bundle = world.files(place, "bundle").remove(0);
+        fs::remove_file(&bundle).unwrap();
+        fs::create_dir(&bundle).unwrap();
+    };
+    hide("here");
+    world.assert_same(&world.bring(None).await.0).await;
+    hide("there");
+    let catalog = Catalog::new(Memory::default());
+    let brought = world.bring_to(&catalog, None).await;
+    assert!(brought.is_err(), "it is not said to be lost: {brought:?}");
 }
