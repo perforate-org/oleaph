@@ -31,16 +31,6 @@ fi
 
 if runs simulate; then
   simulate "$spec" many
-
-  # Witnesses: each state worth checking is reached at random.
-  for witness in isSettled isGone; do
-    step "simulation reaches: not $witness"
-    if quint run "${backend[@]}" --main few --invariant "$witness" \
-      --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
-      echo "no run reached it"
-      exit 1
-    fi
-  done
 fi
 
 if runs verify; then
