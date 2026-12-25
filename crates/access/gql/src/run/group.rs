@@ -7,9 +7,8 @@ use std::iter::successors;
 use std::num::NonZeroU64;
 use std::slice;
 
-use leaph_gql::Value;
 use leaph_gql::ast::{AggregateFunc, SetOp};
-use leaph_gql::hash_value_for_join;
+use leaph_gql::{GroupKey, Value, hash_value_for_join};
 use leaph_gql_eval::aggregate::{Accumulator, Duplicates, Operands};
 
 use super::eval::Sight;
@@ -19,7 +18,8 @@ use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Slot};
 use crate::row::Row;
 
-/// Values that rows are told apart by: NULL is like NULL.
+/// The very values that a row holds, of which one row can stand for all with
+/// the same: 5 and 5.0 are two, though they are in one group.
 #[derive(Debug, Clone, PartialEq)]
 struct Key(Vec<Value>);
 
@@ -40,22 +40,33 @@ impl Key {
     }
 }
 
+/// What the rows of a group are alike in: numbers that are equal are, whatever
+/// their types, and NULL is like NULL.
+type Group = Vec<GroupKey>;
+
+/// The group of `row` by what it holds in `slots`.
+fn group_of(slots: &[Slot], row: &Row) -> Group {
+    let values = slots.iter().map(|slot| row.get(*slot).clone());
+    values.map(GroupKey::new).collect()
+}
+
 /// The places of the groups that rows with these `keys` make, those with the
 /// same in one, in the order that the first of each came.
 pub(super) fn places(keys: Vec<Vec<Value>>) -> Vec<usize> {
     let mut known = HashMap::new();
-    let keys = keys.into_iter().map(Key);
-    keys.map(|key| {
-        let next = known.len();
-        *known.entry(key).or_insert(next)
-    })
-    .collect()
+    keys.into_iter()
+        .map(|key| {
+            let key: Group = key.into_iter().map(GroupKey::new).collect();
+            let next = known.len();
+            *known.entry(key).or_insert(next)
+        })
+        .collect()
 }
 
 /// Rows by a key, the groups in the order that the first of each came.
 #[derive(Debug, Default)]
 pub(super) struct Groups {
-    places: HashMap<Key, usize>,
+    places: HashMap<Group, usize>,
     groups: Vec<Vec<Row>>,
 }
 
@@ -64,13 +75,13 @@ impl Groups {
     pub(super) fn of(slots: &[Slot], rows: Vec<Row>) -> Self {
         let mut groups = Self::default();
         for row in rows {
-            groups.add(Key::of(slots, &row), row);
+            groups.add(group_of(slots, &row), row);
         }
         groups
     }
 
     /// Adds `row` to the group of `key`.
-    fn add(&mut self, key: Key, row: Row) {
+    fn add(&mut self, key: Group, row: Row) {
         let next = self.groups.len();
         let place = *self.places.entry(key).or_insert(next);
         match self.groups.get_mut(place) {
@@ -89,14 +100,14 @@ impl Groups {
 
     /// The rows that hold what `row` does in `slots`.
     fn like(&self, slots: &[Slot], row: &Row) -> &[Row] {
-        let place = self.places.get(&Key::of(slots, row));
+        let place = self.places.get(&group_of(slots, row));
         let group = place.and_then(|place| self.groups.get(*place));
         group.map_or(&[], Vec::as_slice)
     }
 
     /// Takes one row like `row` out, if there is one.
     fn take(&mut self, slots: &[Slot], row: &Row) -> Option<Row> {
-        let place = self.places.get(&Key::of(slots, row))?;
+        let place = self.places.get(&group_of(slots, row))?;
         self.groups.get_mut(*place)?.pop()
     }
 }
@@ -258,8 +269,8 @@ pub(super) fn fold(
 ) -> Result<Vec<Row>, Fault> {
     let mut groups = Groups::default();
     for row in rows {
-        let key = by.iter().map(|key| sight.eval(key, row));
-        groups.add(Key(key.collect::<Result<_, _>>()?), row.clone());
+        let key = by.iter().map(|key| sight.eval(key, row).map(GroupKey::new));
+        groups.add(key.collect::<Result<_, _>>()?, row.clone());
     }
     let mut groups = groups.groups;
     // All rows are one group where nothing tells them apart, even none.
@@ -329,7 +340,7 @@ mod tests {
 
     use leaph_gql::Value;
 
-    use super::{Alike, Key};
+    use super::{Alike, Groups, Key};
     use crate::plan::Slot;
     use crate::row::Row;
 
@@ -339,6 +350,17 @@ mod tests {
         let hash = |value| state.hash_one(Key(vec![Value::Int64(1), value]));
         assert_eq!(hash(Value::Int64(2)), hash(Value::Int64(2)));
         assert_ne!(hash(Value::Int64(2)), hash(Value::Int64(3)));
+    }
+
+    #[test]
+    fn equal_numbers_are_one_group_and_yet_two_rows() {
+        let rows = [Value::Int64(5), Value::Float64(5.0)];
+        let rows = rows.map(|value| Row::of([(Slot::FIRST, value)]));
+        assert_eq!(
+            Groups::of(&[Slot::FIRST], rows.to_vec()).firsts(),
+            rows.get(..1).unwrap()
+        );
+        assert_eq!(Alike::all(&[Slot::FIRST], None, &rows), rows);
     }
 
     #[test]

@@ -170,10 +170,11 @@ _DATETIMES: dict[type[Any], _Datetime] = {
     ),
 }
 
-_DECIMAL = Struct("<I12s")
-_NEGATIVE = 1 << 31
-_SCALE_SHIFT = 16
-_MOST_SCALE = 28
+_NEGATIVE = 1 << 7
+"""The bit of a decimal's first byte that says it is negative."""
+_SCALE_NEXT = 7
+"""What the last three bits say when the scale is in the next byte."""
+_MOST_DIGITS = 38
 
 
 def encode_value(value: QueryParameter) -> bytes:
@@ -226,15 +227,27 @@ def _encode_integer(value: int) -> bytes:
 
 
 def _encode_decimal(value: Decimal) -> bytes:
+    """A byte of its sign, of how many bytes its units take less one, and of
+    its scale if that is below 7, which is in a byte of its own otherwise;
+    then the units, the lowest byte first. Each number lies one way only,
+    without zeros at the end.
+    """
     sign, digits, exponent = value.as_tuple()
     if not isinstance(exponent, int):
         raise ValueError(f"{value} is no decimal a query knows")
-    scale = max(-exponent, 0)
-    units = int("".join(map(str, digits))) * 10 ** max(exponent, 0)
-    if scale > _MOST_SCALE:
-        raise OverflowError(f"{value} has more than {_MOST_SCALE} decimals")
-    flags = scale << _SCALE_SHIFT | sign * _NEGATIVE
-    return BYTE.pack(_Tag.DECIMAL) + _DECIMAL.pack(flags, units.to_bytes(12, "little"))
+    written = "".join(map(str, digits)).lstrip("0")
+    kept = written.rstrip("0")
+    # Where the last digit that is no zero stands, from the point.
+    exponent += len(written) - len(kept)
+    scale = max(-exponent, 0) if kept else 0
+    if scale > _MOST_DIGITS or len(kept) + max(exponent, 0) > _MOST_DIGITS:
+        raise OverflowError(f"{value} has more than {_MOST_DIGITS} digits")
+    units = int(kept or 0) * 10 ** (max(exponent, 0) if kept else 0)
+    length = max((units.bit_length() + 7) // 8, 1)
+    head = (_NEGATIVE if sign and units else 0) | length - 1 << 3
+    near = (scale,) if scale >= _SCALE_NEXT else ()
+    laid = bytes((_Tag.DECIMAL, head | min(scale, _SCALE_NEXT), *near))
+    return laid + units.to_bytes(length, "little")
 
 
 def _encode_temporal(value: object) -> bytes:
@@ -267,11 +280,14 @@ def decode_value(read: Reader) -> QueryValue:
 
 
 def _decode_decimal(read: Reader) -> Decimal:
-    flags, units = read.all(_DECIMAL)
-    digits = (*map(int, str(int.from_bytes(units, "little"))),)
-    scale = (flags & ~_NEGATIVE) >> _SCALE_SHIFT
+    head = read.one(BYTE)
+    scale = head & _SCALE_NEXT
+    if scale == _SCALE_NEXT:
+        scale = read.one(BYTE)
+    units = int.from_bytes(read.raw((head >> 3 & 0xF) + 1), "little")
+    digits = (*map(int, str(units)),)
     # Unlike arithmetic, this rounds nothing, whatever the context.
-    return Decimal((flags >> 31, digits, -scale))
+    return Decimal((head >> 7, digits, -scale))
 
 
 def _decode_record(read: Reader) -> dict[str, QueryValue]:
