@@ -947,7 +947,7 @@ impl Ledger {
     fn joined(&self, parts: &[Mend]) -> Option<Digest> {
         let twigs = parts.iter().map(|part| match part {
             Mend::Stay(first, last) => self.tree.twig(first, last),
-            Mend::Are(leaves) => Twig::over(leaves),
+            Mend::Are(leaves) => Twig::over(leaves, Fielded::named),
             _ => None,
         });
         Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
@@ -1083,7 +1083,7 @@ impl Ledger {
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
-        let keys = Twig::over(&leaves).map(|twig| twig.hash());
+        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
         let all = (!leaves.is_empty()).then_some(Mend::Are(leaves));
         Haul::new(framed, keys, all.into_iter().collect())

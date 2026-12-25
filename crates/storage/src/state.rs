@@ -33,10 +33,11 @@ use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering,
-    Gathers, History, Housing, Keeping, Keys, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
-    Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf,
-    Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten, Freezing,
+    Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes, Layering,
+    Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint, PagedError,
+    PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
+    StrataRange, Stratified, Sure, Swept, Unshown, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
@@ -73,6 +74,9 @@ pub enum Noted<'key> {
     /// The versions of this key, with those it holds now: none when it
     /// went.
     Key(&'key [u8], Option<&'key Versions>),
+    /// A version of this key, with the value it wrote or none for a removal,
+    /// that the state is about to forget: told before the key itself.
+    Forgot(&'key [u8], Version, Option<&'key [u8]>),
     /// This key was written: it and its newest value took the first of these
     /// many bytes before, and take the second now, none when it holds no
     /// value. Its older versions, which a read may still see, are not
@@ -827,7 +831,7 @@ impl<M: Keys> KvStateOn<M> {
                 let took = taken(&key, held);
                 noted(Noted::Took(&key, took, taken(&key, value.as_deref())));
                 history.write(version, value.map(Vec::into_boxed_slice));
-                forgetting.forget(history);
+                let _forgot = forgetting.forget(&key, history, noted);
                 due.moved(&key, before, history.due());
                 noted(Noted::Key(&key, Some(history)));
             })?;

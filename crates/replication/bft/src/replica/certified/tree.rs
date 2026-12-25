@@ -10,19 +10,23 @@ use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    FieldedState, Gathered, History, KvStateOn, Medium, MessageId, Noted, Notes, OutcallId,
-    PagedError, TxnId, Version, Versions, Window,
+    Earlier, FieldedState, Forgotten, Gathered, History, KvStateOn, Medium, MessageId, Noted,
+    Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
 };
 
+use super::olders::{Lost, Olders};
 use super::{
     Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
     key_label, marked, message_content, moment_content, moment_label, page_label, sent_label,
-    standing_content, taken_label, txn_label, versions_content, window_labels,
+    standing_content, taken_label, txn_label, window_labels,
 };
 use crate::order::IngressId;
 use crate::replica::imports::{ImportId, Imports};
 use crate::replica::{Page, Receipts};
 use crate::view::{Height, Time};
+
+/// The content of a key's leaf, with what a read shows beside it, if anything.
+type ShownKey = (Vec<u8>, Option<Past>);
 
 /// What is known of a key's leaf when a change reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,8 @@ pub(crate) struct Touched {
     /// earliest first.
     before: Vec<BTreeMap<Vec<u8>, Known>>,
     keys: BTreeMap<Vec<u8>, Known>,
+    /// The versions forgotten, of each key the oldest first.
+    forgot: Vec<(Vec<u8>, Forgotten)>,
     pages: BTreeSet<Page>,
     txns: BTreeSet<TxnId>,
     moments: BTreeSet<Version>,
@@ -154,6 +160,10 @@ impl Notes for Touched {
     fn note(&mut self, noted: Noted<'_>) {
         match noted {
             Noted::Key(key, versions) => self.key(key, versions),
+            Noted::Forgot(key, version, value) => {
+                let forgotten = Forgotten::of(version, value);
+                self.forgot.push((key.to_vec(), forgotten));
+            }
             Noted::Txn(txn) => self.txn(txn),
             Noted::Moment(version) => self.moment(version),
             Noted::Partition(vgp) => self.partition(vgp),
@@ -167,6 +177,7 @@ impl Notes for Touched {
         // What `later` was told comes after all this was.
         self.before.push(mem::replace(&mut self.keys, later.keys));
         self.before.append(&mut later.before);
+        self.forgot.append(&mut later.forgot);
         self.pages.append(&mut later.pages);
         self.txns.append(&mut later.txns);
         self.moments.append(&mut later.moments);
@@ -228,6 +239,8 @@ pub(crate) struct StateTree {
     graph: GraphRoots,
     /// The messages sent that have a leaf.
     sent: BTreeSet<OutcallId>,
+    /// The older versions of the keys of [`Known::Unread`].
+    olders: Olders,
     /// The trees of the last heights, oldest first.
     recent: VecDeque<Kept>,
 }
@@ -244,6 +257,8 @@ struct Kept {
     /// The files its plots are in, if any: they read for as long as it is
     /// kept, though later ones took their place and their names are gone.
     fields: Option<Fields>,
+    /// What the state forgot at the next height.
+    lost: Lost,
 }
 
 impl Kept {
@@ -342,6 +357,7 @@ impl StateTree {
             tree,
             graph: GraphRoots::of(state.graph()),
             sent,
+            olders: Olders::default(),
             recent: VecDeque::new(),
         }
     }
@@ -374,9 +390,10 @@ impl StateTree {
         state: &FieldedShard,
         held: (&Receipts, &Imports),
     ) -> Result<(), PagedError> {
+        self.olders.clear();
+        self.recent.clear();
         self.update(touched, state, held)?;
         self.graph = GraphRoots::of(state.graph());
-        self.recent.clear();
         let now = self.tree.seal();
         self.tree.release(&now);
         Ok(())
@@ -414,6 +431,7 @@ impl StateTree {
             graph: self.graph.root(),
             summary,
             fields: kv.fields().cloned(),
+            lost: Lost::default(),
         });
         if self.recent.len() > RECENT {
             let _oldest = self.recent.pop_front();
@@ -453,10 +471,20 @@ impl StateTree {
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),
         );
+        let mut pasts = Vec::new();
         let content = |label: &[u8]| {
-            let now = versions_of(kv, label)?;
-            let held = now.as_ref().and_then(|versions| versions.as_of(then));
-            Ok(held.map(|versions| versions_content(&versions)))
+            let gone = |key: &[u8]| {
+                let since = self.recent.iter().filter(|since| since.height >= height);
+                since
+                    .flat_map(|since| since.lost.of(key))
+                    .copied()
+                    .collect()
+            };
+            let shown = self.show_key((kv, label), gone, (then, at))?;
+            Ok(shown.map(|(content, past)| {
+                pasts.extend(past);
+                content
+            }))
         };
         let (from, first, last) = clock_span(kv, at);
         let moments = (
@@ -475,6 +503,7 @@ impl StateTree {
                 reading: Some(Reading {
                     clock: (from, clock),
                     cut,
+                    pasts,
                 }),
             },
         }))
@@ -590,13 +619,37 @@ impl StateTree {
         }))
     }
 
+    /// The content of the leaf that the key `label` labels had when `then` was
+    /// the newest version, with what shows a read at `at` besides, if it takes
+    /// any, where `gone` gives the versions of a key forgotten since. `None`
+    /// when `kv` forgot a value that this shows.
+    fn show_key(
+        &self,
+        (kv, label): (&FieldedState, &[u8]),
+        gone: impl Fn(&[u8]) -> Vec<Forgotten>,
+        (then, at): (Version, Version),
+    ) -> Result<Option<ShownKey>, PagedError> {
+        let Some(key) = label.get(1..) else {
+            return Ok(None);
+        };
+        let now = kv.versions(key)?;
+        let Some(held) = Earlier::of(now.as_ref(), self.olders.get(key), gone(key), then) else {
+            return Ok(None);
+        };
+        let leaf = held.leaf();
+        if !leaf.looks_back(at) {
+            return Ok(Some((leaf.content(), None)));
+        }
+        Ok(held.past(at).map(|past| (leaf.content(), Some(past))))
+    }
+
     /// [`StateTree::show`] in the tree `kept`, unless what `contents` gives
     /// a leaf is not what that tree held.
     fn show_back(
         &self,
         kept: &Kept,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, PagedError>,
+        mut contents: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>, PagedError>,
     ) -> Result<Option<Shown>, PagedError> {
         let mut opening = Opening::of(kept.fields.as_ref());
         let witness = self
@@ -610,13 +663,10 @@ impl StateTree {
         };
         let mut held = Vec::new();
         for (label, digest) in leaves {
-            let Some(content) = contents(label)? else {
-                continue;
-            };
-            if Digest::of(&content) != digest {
-                return Ok(None);
+            match contents(label)? {
+                Some(content) if Digest::of(&content) == digest => held.push(content),
+                Some(_) | None => return Ok(None),
             }
-            held.push(content);
         }
         Ok(Some(Shown {
             witness,
@@ -640,6 +690,7 @@ impl StateTree {
         let Touched {
             before,
             keys,
+            forgot,
             pages,
             txns,
             moments,
@@ -650,21 +701,19 @@ impl StateTree {
         } = touched;
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);
-        let digest = |key: &[u8], known: Known| {
-            Ok::<_, PagedError>(match known {
-                Known::Digest(digest) => Some(digest),
-                Known::Gone => None,
-                Known::Unread => kv.versions(key)?.as_ref().map(History::digest),
-            })
-        };
+        if let Some(last) = self.recent.back_mut() {
+            last.lost.extend(forgot);
+        }
         if let Some(fields) = kv.fields().filter(|_| files == Files::Others) {
             let since = kv.ungathered(None);
             plant(&mut self.tree, (fields, &since), oleaph_hands::most())?;
+            self.olders.clear();
         }
         let mut written = Vec::new();
         if kv.fields().is_none() || files == Files::Same {
             for (key, known) in latest(before, keys) {
-                written.push((key_label(&key), digest(&key, known)?));
+                let digest = self.digest(kv, &key, known)?;
+                written.push((key_label(&key), digest));
             }
         }
         let mut set = |label: Vec<u8>, content: Option<Vec<u8>>| {
@@ -707,6 +756,28 @@ impl StateTree {
         Ok(())
     }
 
+    /// The digest of the leaf of `key`, which holds what `kv` says and
+    /// `known` was told.
+    fn digest(
+        &mut self,
+        kv: &FieldedState,
+        key: &[u8],
+        known: Known,
+    ) -> Result<Option<Digest>, PagedError> {
+        let versions = match known {
+            Known::Unread => kv.versions(key)?,
+            Known::Digest(_) | Known::Gone => None,
+        };
+        if let Some(versions) = versions {
+            return Ok(Some(self.olders.follow(key, &versions)));
+        }
+        self.olders.drop(key);
+        Ok(match known {
+            Known::Digest(digest) => Some(digest),
+            Known::Gone | Known::Unread => None,
+        })
+    }
+
     /// The attested root of the state with `summary`.
     pub(crate) fn attested(&self, summary: &Summary) -> Digest {
         summary.attested(self.roots())
@@ -738,7 +809,7 @@ impl StateTree {
         &self,
         kv: &FieldedState,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, PagedError>,
+        mut contents: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>, PagedError>,
     ) -> Result<Shown, PagedError> {
         let mut opening = Opening::of(kv.fields());
         let witness = self
@@ -787,9 +858,14 @@ impl StateTree {
     ) -> Result<Proof, PagedError> {
         let cut = cut(kv, &summary, window, at)?;
         let (start, end) = window_labels(window, cut.as_deref());
+        let mut pasts = Vec::new();
+        let then = summary.version();
         let content = |label: &[u8]| {
-            let versions = versions_of(kv, label)?;
-            Ok(versions.map(|versions| versions_content(&versions)))
+            let shown = self.show_key((kv, label), |_| Vec::new(), (then, at))?;
+            Ok(shown.map(|(content, past)| {
+                pasts.extend(past);
+                content
+            }))
         };
         let range = (
             start.as_ref().map(Vec::as_slice),
@@ -801,14 +877,16 @@ impl StateTree {
             Bound::Included(last.as_slice()),
         );
         let moments = self.show(kv, moments, |label| Ok(marked(kv, label)))?;
+        let shown = self.show(kv, range, content)?;
         Ok(Proof {
             summary,
             roots: self.roots(),
             shows: Shows::Leaves {
-                shown: self.show(kv, range, content)?,
+                shown,
                 reading: Some(Reading {
                     clock: (from, moments),
                     cut,
+                    pasts,
                 }),
             },
         })
@@ -943,11 +1021,6 @@ impl<'f> Opening<'f> {
 fn messages<M: Medium>(kv: &KvStateOn<M>) -> impl Iterator<Item = (OutcallId, Vec<u8>)> {
     kv.outbox()
         .filter_map(|(id, sent)| Some((id, message_content(sent)?)))
-}
-
-/// The versions `kv` holds of the key whose leaf `label` labels.
-fn versions_of<'k>(kv: &'k FieldedState, label: &[u8]) -> Result<Option<History<'k>>, PagedError> {
-    label.get(1..).map_or(Ok(None), |key| kv.versions(key))
 }
 
 /// The leaves of the messages of `ids` that apps of `kv` sent and await
