@@ -201,16 +201,18 @@ fn a_response_at_the_limit_is_answered() {
 #[test]
 fn a_response_larger_than_its_namespace_lets_it_be_fails() {
     let mut state = installed();
-    let (code, body) = answered(&visit(&mut state, (2, 1_000), (Method::Get, "/big", "")));
-    assert_eq!((code, body.len()), (200, 2 << 20), "4 MiB unless told");
-    let bodies = Install::Bodies(Bodies::new(1, 1).unwrap());
-    let _installed = state
-        .apply(Version::new(3), Command::Install(bodies))
-        .unwrap_or_else(|never| match never {});
+    let mut letting = |version, mebibytes| {
+        let bodies = Install::Bodies(Bodies::new(1, mebibytes).unwrap());
+        let _installed = state
+            .apply(Version::new(version), Command::Install(bodies))
+            .unwrap_or_else(|never| match never {});
+        visit(&mut state, (version + 1, 1_000), (Method::Get, "/big", ""))
+    };
+    let (code, body) = answered(&letting(2, 2));
+    assert_eq!((code, body.len()), (200, 2 << 20), "as large as it may be");
     assert!(
-        visit(&mut state, (4, 1_000), (Method::Get, "/big", ""))
-            == Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
-        "1 MiB"
+        letting(4, 1) == Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        "larger"
     );
 }
 

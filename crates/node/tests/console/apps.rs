@@ -219,6 +219,11 @@ fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str
     let grown = http(addr, "GET", "/default/shop/grow", "");
     assert!(grown.contains("the procedure trapped"), "{grown}");
     drop(ask_for(console, "memory default 128MiB", 1, "ok"));
+    // One that takes bodies of other sizes says so.
+    drop(ask_for(console, "http default 1MiB 3MiB", 1, "ok"));
+    let sized = console.ask("apps", 1);
+    assert!(sized.contains(" 1MiB 3MiB http calls "), "{sized}");
+    drop(ask_for(console, "http default 2MiB 4MiB", 1, "ok"));
 }
 
 #[test]
