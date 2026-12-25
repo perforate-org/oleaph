@@ -71,7 +71,7 @@ mod tests {
         for key in [b"a", b"b"] {
             let _leaf = olders.follow(key, &kv.versions(key).unwrap().unwrap());
         }
-        let held = |olders: &Olders| [b"a", b"b"].map(|key| olders.get(key).is_some());
+        let held = |all: &Olders| [b"a", b"b"].map(|key| all.get(key).is_some());
         assert_eq!(held(&olders), [true, true]);
         olders.drop(b"a");
         assert_eq!(held(&olders), [false, true]);
