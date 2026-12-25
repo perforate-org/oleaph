@@ -510,7 +510,9 @@ fn a_member_with_many_heights_to_apply_is_behind_until_it_applied_them() {
     let stands = Arc::clone(&slow.0);
     let still = stands.lock();
     let (ran, more) = mpsc::channel();
-    let apart = Applying::Apart(Box::new(move || drop(ran.send(()))));
+    let apart = Applying::Apart(Box::new(move || {
+        let _heard = ran.send(());
+    }));
     table.members.push(last.applying(apart, Arc::new(slow)));
     let behind = |of: &Table| of.members[3].standing() == Standing::Behind;
     // The others go on while it lags: only so many messages are carried
