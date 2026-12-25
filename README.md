@@ -468,8 +468,23 @@ DROP TABLE knows;
 - `SERIAL` と `GENERATED … AS IDENTITY` の列は、値のない行に番号を付ける。番号は重ならないが、
   書く側がまとめて取るので、飛ぶことと、書いた順にならないことがある。`GENERATED ALWAYS` の列は
   番号を書けず、変えられない。前からある行に番号があれば、その最大の次から数える。
+- 一意な値がもうある行を足すときのことは `ON CONFLICT` で決める。`DO NOTHING` はその行を捨て、
+  `DO UPDATE SET` は前からある行を変える。同時に書いても、行が重なったり誤りになったりしない。
 - まだ支えていないもの: `gen_random_uuid()` の既定値、`STORAGE INLINE`、
   2 列以上のキー、`CHECK`、`REFERENCES`。
+
+```sql
+INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
+INSERT INTO person (id, name) VALUES (1, 'Anna')
+  ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
+```
+
+GQL でも同じように書ける。値は `excluded` でなく、足すときに使った式で書く。
+
+```gql
+FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
+  ON CONFLICT (id) DO UPDATE SET n.name = p.name
+```
 
 どの表にも、データベースが付けた id がある。SQL では `_id`、GQL では `ELEMENT_ID` で読む。
 

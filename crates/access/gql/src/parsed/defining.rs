@@ -139,7 +139,7 @@ impl Definition {
                 // The rows that there are would each get their own.
                 let is_timeless = |preset: &Preset| match preset {
                     Preset::Source(preset) => {
-                        lower::preset(preset.says(), catalog, &BTreeMap::new()).is_ok()
+                        lower::preset(preset, catalog, &BTreeMap::new()).is_ok()
                     }
                     Preset::Number { .. } => true,
                 };
@@ -283,7 +283,7 @@ fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, R
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
     let preset = Source::new(value).ok_or_else(|| refused("a default of this form"))?;
     let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
-    let made = constant(&lower::preset(value, catalog, &some_time)?);
+    let made = constant(&lower::alone(value, catalog, &some_time)?);
     let made = made.map_err(|fault| refuse(&fault))?;
     let kept = leaph_gql_eval::store::store(made, kind);
     kept.map(|_| Preset::Source(preset))

@@ -95,6 +95,25 @@ impl<'run, G: Graph> Known<'run, G> {
             self.facts.learn(Read::of(self.graph, missing).await?)?;
         }
     }
+
+    /// Those of `rows` for which each of `conditions` is true.
+    pub(crate) async fn filter(
+        &mut self,
+        conditions: &[Expr],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let kept = self
+            .settle(|sight| {
+                rows.iter()
+                    .map(|row| sight.all(conditions, row))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let rows = rows.into_iter().zip(kept);
+        Ok(rows
+            .filter_map(|(row, is_kept)| is_kept.then_some(row))
+            .collect())
+    }
 }
 
 /// All that `work` looks at of a graph of which nothing is known.

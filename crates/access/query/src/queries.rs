@@ -569,7 +569,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         &'a self,
         basis: &'a Basis<'shards, S>,
     ) -> Numbering<'a, 'shards, S> {
-        Numbering::new(self.shards, basis, self.known.numbers())
+        self.known.numbering(self.shards, basis)
     }
 
     /// Runs `edit` on `draft`, of the graph of `namespace`: its answer by the

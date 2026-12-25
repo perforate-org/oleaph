@@ -8,11 +8,12 @@ mod tables;
 pub(crate) mod text;
 
 use std::collections::BTreeMap;
+use std::iter;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use leaph_gql::ast::{
-    ResultStatement, Statement, StatementBlock, TransactionAccessMode, TransactionActivity,
-    TransactionEnd,
+    MergeBy, ResultStatement, SimpleQueryStatement, Statement, StatementBlock,
+    TransactionAccessMode, TransactionActivity, TransactionEnd,
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
@@ -70,6 +71,10 @@ struct Read {
 enum Body {
     /// GQL, which is planned without knowing the names, and how it ends.
     Planned(Box<PhysicalPlan>, Ending),
+    /// GQL that says what comes of what is there already by a unique property,
+    /// and how it ends. Which properties are unique is for a catalog to say,
+    /// and only then is there a plan. It changes the graph.
+    Keyed(Box<StatementBlock>, Ending),
     /// SQL. Whether a table's rows are vertices or edges is for a catalog
     /// to say, and only then is there a plan.
     Sql(Box<leaph_sql::Parsed>),
@@ -128,17 +133,14 @@ impl Parsed {
     /// and no [`Query`](crate::Query).
     #[must_use]
     pub fn is_edit(&self) -> bool {
-        match &self.0.body {
-            Body::Planned(plan, _) => plan.has_dml(),
-            Body::Sql(sql) => sql.effect() == Effect::Writes,
-        }
+        self.0.body.is_edit()
     }
 
     /// What kind of statement it is, in SQL.
     #[must_use]
     pub fn verb(&self) -> Option<Verb> {
         match &self.0.body {
-            Body::Planned(..) => None,
+            Body::Planned(..) | Body::Keyed(..) => None,
             Body::Sql(sql) => Some(sql.verb()),
         }
     }
@@ -158,7 +160,7 @@ impl Parsed {
     /// [`Unfit`], for SQL that means nothing over the tables there are.
     pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
         match &self.0.body {
-            Body::Planned(..) => Ok(Shape::default()),
+            Body::Planned(..) | Body::Keyed(..) => Ok(Shape::default()),
             Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
         }
     }
@@ -166,7 +168,7 @@ impl Parsed {
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
         match &self.0.body {
-            Body::Planned(_, ending) => *ending,
+            Body::Planned(_, ending) | Body::Keyed(_, ending) => *ending,
             Body::Sql(sql) if sql.returns() => Ending::Result,
             Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
             Body::Sql(_) => Ending::Silent,
@@ -183,6 +185,10 @@ impl Parsed {
     ) -> Result<Lowered, Unfit> {
         Ok(match &self.0.body {
             Body::Planned(plan, _) => lower::lower(plan, purpose, catalog, parameters)?,
+            Body::Keyed(block, _) => {
+                let plan = tables::keyed(block, catalog)?;
+                lower::lower(&plan, purpose, catalog, parameters)?
+            }
             Body::Sql(sql) => {
                 let (plan, names) = tables::plan(sql, catalog)?;
                 let mut lowered = lower::lower(&plan, purpose, catalog, parameters)?;
@@ -213,7 +219,7 @@ impl Body {
     fn by_row(self) -> Self {
         match self {
             Self::Sql(sql) => Self::Sql(Box::new(sql.by_row())),
-            body @ Self::Planned(..) => body,
+            body @ (Self::Planned(..) | Self::Keyed(..)) => body,
         }
     }
 
@@ -261,11 +267,25 @@ impl Body {
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
-        let plan = build_block_plan(&block, None)?;
-        if is_read_only && plan.has_dml() {
+        let ending = ending(&block);
+        let planned = if is_keyed(&block) {
+            Self::Keyed(Box::new(block), ending)
+        } else {
+            Self::Planned(Box::new(build_block_plan(&block, None)?), ending)
+        };
+        if is_read_only && planned.is_edit() {
             return Err(refuse("a change in a READ ONLY transaction").into());
         }
-        Ok(Self::Planned(Box::new(plan), ending(&block)))
+        Ok(planned)
+    }
+
+    /// Whether it changes the graph.
+    fn is_edit(&self) -> bool {
+        match self {
+            Self::Planned(plan, _) => plan.has_dml(),
+            Self::Keyed(..) => true,
+            Self::Sql(sql) => sql.effect() == Effect::Writes,
+        }
     }
 }
 
@@ -281,6 +301,30 @@ fn ending(block: &StatementBlock) -> Ending {
     } else {
         Ending::Silent
     }
+}
+
+/// Whether any statement of `block` is an `INSERT … ON CONFLICT`. One within a
+/// `CALL` is for nobody: nothing changes the graph there.
+fn is_keyed(block: &StatementBlock) -> bool {
+    let next = block.next.iter().map(|next| &next.statement);
+    let mut parts = iter::once(&block.first).chain(next).flat_map(|statement| {
+        if let Statement::Query(query) = statement {
+            query.left.parts.as_slice()
+        } else {
+            &[]
+        }
+    });
+    parts.any(|part| {
+        let mut part = part;
+        while let SimpleQueryStatement::Focused {
+            body: Some(body), ..
+        } = part
+        {
+            part = body;
+        }
+        matches!(part, SimpleQueryStatement::Merge(merge)
+            if matches!(merge.by, MergeBy::Conflict(_)))
+    })
 }
 
 /// Whether `block` puts results together after a `NEXT`: the planner does

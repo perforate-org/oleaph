@@ -28,7 +28,7 @@ use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::with_properties;
 use crate::catalog::table::Orphan;
 use crate::catalog::table::preset::Sequence;
-use crate::plan::change::{Change, Leaving, Merge, Rewrite};
+use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
@@ -152,8 +152,17 @@ pub(super) async fn merge<G: Graph>(
     matched: Vec<Row>,
     unmatched: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
+    let (ends, with) = match &merge.apart {
+        Apart::Whole { ends, with } => (ends, with),
+        Apart::Keys(keys, met) => {
+            return upsert(known, merge, (keys, met), (matched, unmatched)).await;
+        }
+    };
     let keys = known
-        .settle(|sight| unmatched.iter().map(|row| key(sight, merge, row)).collect())
+        .settle(|sight| {
+            let keys = unmatched.iter().map(|row| key(sight, (ends, with), row));
+            keys.collect()
+        })
         .await?;
     let places = group::places(keys);
     let mut firsts = Vec::new();
@@ -178,10 +187,57 @@ pub(super) async fn merge<G: Graph>(
     Ok(matched.into_iter().chain(created).collect())
 }
 
-/// What tells what `merge` makes for `row` from what it makes for others.
-fn key(sight: &Sight<'_>, merge: &Merge, row: &Row) -> Result<Vec<Value>, Fault> {
-    let ends = merge.ends.iter().map(|end| Ok(row.get(*end).clone()));
-    let with = merge.with.iter().map(|value| {
+/// The same where what is made has these `keys`, and `met` says what becomes of
+/// the rows that share one.
+async fn upsert<G: Graph>(
+    known: &mut Known<'_, G>,
+    merge: &Merge,
+    (keys, met): (&[Expr], &Met),
+    (matched, unmatched): (Vec<Row>, Vec<Row>),
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let held = known
+        .settle(|sight| {
+            let held = |row| keys.iter().map(|key| sight.eval(key, row)).collect();
+            unmatched.iter().map(held).collect::<Result<Vec<_>, _>>()
+        })
+        .await?;
+    let unlike = group::unlike(held);
+    let mut met_again = unlike.len() < unmatched.len();
+    let mut created: Vec<_> = unlike
+        .into_iter()
+        .filter_map(|place| unmatched.get(place).cloned())
+        .collect();
+    let matched = match met {
+        Met::Dropped => {
+            met_again = false;
+            Vec::new()
+        }
+        Met::Written(slot, conditions) => {
+            let matched = known.filter(conditions, matched).await?;
+            let nodes = matched.iter().map(|row| vec![row.get(*slot).clone()]);
+            met_again |= group::unlike(nodes.collect()).len() < matched.len();
+            matched
+        }
+    };
+    if met_again {
+        return Err(Fault::Twice.into());
+    }
+    for (_, new) in &merge.new {
+        created = change(known, new, created).await?;
+    }
+    rewrite(known, &[(&merge.on_match, &matched)]).await?;
+    Ok(matched.into_iter().chain(created).collect())
+}
+
+/// What tells what is made for `row`, between `ends` and `with` these
+/// properties, from what is for others.
+fn key(
+    sight: &Sight<'_>,
+    (ends, with): (&[Slot], &[Expr]),
+    row: &Row,
+) -> Result<Vec<Value>, Fault> {
+    let ends = ends.iter().map(|end| Ok(row.get(*end).clone()));
+    let with = with.iter().map(|value| {
         let value = sight.eval(value, row)?;
         if value == Value::Null {
             Err(Fault::NoMatch)

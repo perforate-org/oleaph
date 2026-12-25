@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Broken, Fault, Value};
+use oleaph_gql::{Broken, Fault, Text, Value};
 
 use crate::graph::{Failed, Held};
 
@@ -37,6 +37,22 @@ impl Asked {
         let done = self.0.sql_edit(text);
         let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
         assert!(self.0.is_indexed_right(), "{text}");
+    }
+
+    /// The rows that `text` in SQL comes to, which changes the graph.
+    fn returned(&mut self, text: &str) -> Vec<Vec<Value>> {
+        let done = self.0.edits_of(&[Text::sql(text)]);
+        let done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
+        assert!(self.0.is_indexed_right(), "{text}");
+        done.last().unwrap().rows().to_vec()
+    }
+
+    /// `text` in SQL changes nothing, as `why` says.
+    fn change_fails(&mut self, text: &str, why: &str) {
+        let error = self.0.sql_edit(text);
+        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
+        let told = self.told(&error);
+        assert!(told.contains(why), "{text}: {told}");
     }
 
     /// The rows that `text` in SQL comes to, wherever it is asked.
@@ -438,4 +454,141 @@ fn what_is_there_is_numbered_as_a_column_comes() {
     assert_eq!(numbers(&asked, all), [1, 2, 7]);
     let other = asked.gql("MATCH (o:other) RETURN o.no");
     assert_eq!(other, [[Value::Null]]);
+}
+
+/// Two rows, of which the second lacks what may be lacking.
+fn with_two() -> Asked {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT, size INTEGER, at SERIAL)");
+    asked.changes("INSERT INTO item (no, name, size) VALUES (1, 'a', 10), (2, 'b', NULL)");
+    asked
+}
+
+/// The number, the name and the size of each item, as text.
+fn items(rows: &[Vec<Value>]) -> String {
+    let word = |value: &Value| {
+        if let Value::Int32(number) = value {
+            number.to_string()
+        } else if let Value::Text(text) = value {
+            text.clone()
+        } else {
+            assert_eq!(*value, Value::Null, "no other is in an item");
+            "-".to_owned()
+        }
+    };
+    let row = |row: &Vec<Value>| row.iter().map(word).collect::<Vec<_>>().join(" ");
+    rows.iter().map(row).collect::<Vec<_>>().join("; ")
+}
+
+#[test]
+fn a_row_that_conflicts_is_dropped_or_changes_the_one_that_is_there() {
+    let all = "SELECT no, name, size FROM item ORDER BY no";
+    for (query, returned, after) in [
+        (
+            "INSERT INTO item (no, name) VALUES (1, 'x'), (3, 'c'), (3, 'd') \
+             ON CONFLICT DO NOTHING RETURNING no, name",
+            "3 c",
+            "1 a 10; 2 b -; 3 c -",
+        ),
+        (
+            "INSERT INTO item (no, name) VALUES (2, 'x') ON CONFLICT (no) DO NOTHING RETURNING no",
+            "",
+            "1 a 10; 2 b -",
+        ),
+        (
+            "INSERT INTO item (no, name, size) VALUES (1, 'x', 5), (3, 'c', 7) \
+             ON CONFLICT (no) DO UPDATE SET name = excluded.name, size = item.size + excluded.size \
+             RETURNING no, name, size",
+            "1 x 15; 3 c 7",
+            "1 x 15; 2 b -; 3 c 7",
+        ),
+        (
+            "INSERT INTO item (no, name) VALUES (1, 'x'), (2, 'y') ON CONFLICT (no) \
+             DO UPDATE SET name = excluded.name WHERE item.size > 5 RETURNING no, name",
+            "1 x",
+            "1 x 10; 2 b -",
+        ),
+        (
+            "INSERT INTO item (no, name) SELECT no + 1, name FROM item WHERE no < 3 \
+             ON CONFLICT (no) DO UPDATE SET name = excluded.name RETURNING no, name",
+            "2 a; 3 b",
+            "1 a 10; 2 a -; 3 b -",
+        ),
+    ] {
+        let mut asked = with_two();
+        assert_eq!(items(&asked.returned(query)), returned, "{query}");
+        assert_eq!(items(&asked.sql(all)), after, "{query}");
+    }
+}
+
+#[test]
+fn a_node_that_conflicts_is_met_by_what_is_unique_of_it() {
+    let all = "SELECT no, name, size FROM item ORDER BY no";
+    for (query, after) in [
+        (
+            "FOR no IN [1, 3, 3] INSERT (:item {no: no, name: 'x'}) ON CONFLICT DO NOTHING",
+            "1 a 10; 2 b -; 3 x -",
+        ),
+        (
+            "FOR no IN [2, 3] INSERT (i:item {no: no, name: 'x'}) \
+             ON CONFLICT (no) DO UPDATE SET i.size = no",
+            "1 a 10; 2 b 2; 3 x -",
+        ),
+        // Without a value for what is unique there is nothing to conflict.
+        (
+            "MATCH (i:item) INSERT (:other {no: 1}) ON CONFLICT DO NOTHING",
+            "1 a 10; 2 b -",
+        ),
+    ] {
+        let mut asked = with_two();
+        asked.writes(query);
+        assert_eq!(items(&asked.sql(all)), after, "{query}");
+    }
+    let others = "MATCH (o:other) RETURN o.no";
+    let mut asked = with_two();
+    asked.writes("FOR n IN [1, 1] INSERT (:other {no: n}) ON CONFLICT DO NOTHING");
+    assert_eq!(asked.gql(others).len(), 2, "nothing of these is unique");
+}
+
+#[test]
+fn a_row_shares_no_key_of_several_and_a_null_with_none() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+    asked.changes("INSERT INTO item (no, name) VALUES (1, 'a'), (2, 'b')");
+    asked.writes(
+        "FOR i IN [{no: 1, name: 'z'}, {no: 9, name: 'b'}, {no: 3, name: 'c'}, \
+         {no: 4, name: 'c'}, {no: 4, name: 'd'}, {no: 5}, {no: 6}] \
+         INSERT (:item {no: i.no, name: i.name}) ON CONFLICT DO NOTHING",
+    );
+    let all = "SELECT no, name FROM item ORDER BY no";
+    assert_eq!(items(&asked.sql(all)), "1 a; 2 b; 3 c; 4 d; 5 -; 6 -");
+    let named = "INSERT INTO item (no, name) VALUES (7, 'c') \
+                 ON CONFLICT (name) DO UPDATE SET no = excluded.no";
+    asked.changes(named);
+    assert_eq!(items(&asked.sql(all)), "1 a; 2 b; 4 d; 5 -; 6 -; 7 c");
+}
+
+#[test]
+fn no_row_is_changed_twice_by_what_conflicts() {
+    let mut asked = with_two();
+    let twice = "comes to one node twice";
+    let update = "ON CONFLICT (no) DO UPDATE SET name = excluded.name";
+    for rows in ["(1, 'x'), (1, 'y')", "(3, 'x'), (3, 'y')"] {
+        let query = format!("INSERT INTO item (no, name) VALUES {rows} {update}");
+        asked.change_fails(&query, twice);
+    }
+    // What the condition leaves out is not changed.
+    asked.changes(&format!(
+        "INSERT INTO item (no, name) VALUES (1, 'x'), (1, 'y') {update} WHERE excluded.name = 'y'"
+    ));
+    assert_eq!(
+        items(&asked.sql("SELECT name FROM item ORDER BY no")),
+        "y; b"
+    );
+    asked.change_fails(
+        "INSERT INTO item (no, size) VALUES (1, 1) ON CONFLICT (size) DO NOTHING",
+        "size",
+    );
+    let numbers = numbers(&asked, "MATCH (i:item) RETURN i.at ORDER BY i.at");
+    assert_eq!(numbers, [1, 2], "a row that conflicts takes no number");
 }

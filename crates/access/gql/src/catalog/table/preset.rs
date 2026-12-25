@@ -104,7 +104,7 @@ impl Sequence {
     /// values of `kind` and came with the catalog of `since`.
     pub(super) const fn new(
         (rows, property): (Rows, PropertyId),
-        kind: &ValueType,
+        kind: &Source<ValueType>,
         since: Mark,
     ) -> Self {
         Self {
@@ -112,11 +112,7 @@ impl Sequence {
             property,
             since,
             // Of the small ones there are too few to leave some out.
-            ahead: if matches!(kind, ValueType::Int16 { .. }) {
-                1
-            } else {
-                MOST_AHEAD
-            },
+            ahead: if kind.has_few() { 1 } else { MOST_AHEAD },
         }
     }
 

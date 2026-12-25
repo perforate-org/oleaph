@@ -5,9 +5,11 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::ast::{Keyword, StatementBlock, ValueType};
 use leaph_gql::type_check::PropertySchema;
-use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
+use leaph_gql_planner::{
+    PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
+};
 use leaph_sql::{Lowered, Shape, SqlError};
 
 use super::Unfit;
@@ -27,6 +29,15 @@ pub(super) fn plan(
     };
     let plan = build_statement_plan_with_schema(&statement, None, tables)?;
     Ok((plan, columns))
+}
+
+/// The plan of `block`, which is GQL, where `catalog` says what is unique. As
+/// for any GQL, nothing else that it declares is told to the planner.
+pub(super) fn keyed(
+    block: &StatementBlock,
+    catalog: &Catalog,
+) -> Result<PhysicalPlan, PlannerError> {
+    build_block_plan_with_schema(block, None, &Keyed(Named(catalog)))
 }
 
 /// What `sql` takes and gives over the tables that `catalog` names.
@@ -116,6 +127,32 @@ impl PropertySchema for Named<'_> {
         let table = self.0.table(self.nodes(label)?)?;
         let key = table.key().filter(|_| table.is_settled())?;
         self.0.property_name(key).map(ToString::to_string)
+    }
+
+    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+        let Some(rows) = self.nodes(label) else {
+            return Vec::new();
+        };
+        let unique = self.0.unique(rows.carriers());
+        let names = unique.filter_map(|property| self.0.property_name(property));
+        names.map(ToString::to_string).collect()
+    }
+}
+
+/// The same tables, of which no more is told than what is unique.
+struct Keyed<'catalog>(Named<'catalog>);
+
+impl PropertySchema for Keyed<'_> {
+    fn node_property_types(&self, _: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_property_types(&self, _: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+        self.0.node_unique_properties(label)
     }
 }
 

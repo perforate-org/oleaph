@@ -190,7 +190,7 @@ fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
         };
         // It could be computed as it was declared, unless it says what time
         // it is: that a row was there before says nothing of when.
-        let preset = lower::preset(preset.says(), catalog, &nothing).ok();
+        let preset = lower::preset(preset, catalog, &nothing).ok();
         let value = preset.as_ref().map(constant).transpose()?;
         let bytes = value.as_ref().map(kept).transpose()?.flatten();
         presets.extend(bytes.map(|bytes| (column.property(), bytes)));

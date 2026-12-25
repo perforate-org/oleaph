@@ -107,7 +107,9 @@ impl From<&SqlError> for State {
             SqlError::UndirectedEdgeTable(_) | SqlError::NotLabel(_) => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
             SqlError::UngroupedColumn(_) => Self::Ungrouped,
-            SqlError::Position(_) => Self::BadPosition,
+            SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
+                Self::BadPosition
+            }
             SqlError::Type { .. } => Self::NoSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
@@ -153,6 +155,7 @@ impl From<&Fault> for State {
             Fault::Taken => Self::Unique,
             Fault::Breach(breach) => Self::from(breach.why()),
             Fault::Clash => Self::DuplicateColumn,
+            Fault::Twice => Self::Twice,
             Fault::NoMatch => Self::NullValue,
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
             Fault::Malformed(_) => Self::Internal,

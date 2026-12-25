@@ -49,6 +49,9 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// Two rows for one vertex that is there, or would be.
+    #[error("ON CONFLICT DO UPDATE comes to one node twice")]
+    Twice,
     /// A pattern to match or make that has a property which is NULL.
     #[error("MERGE of a property that is NULL would match nothing")]
     NoMatch,

@@ -27,8 +27,11 @@ pub(crate) enum State {
     WrongObject,
     /// A column that the database keeps by itself.
     Generated,
-    /// A place in the select list that it does not have.
+    /// A place in the select list that it does not have, or columns that are
+    /// not what is asked of them where they are named.
     BadPosition,
+    /// More rows than one where there may be one.
+    Twice,
     /// Something else needs it.
     Depended,
     /// More than one query may take.
@@ -88,6 +91,7 @@ impl State {
             Self::WrongObject => "42809",
             Self::Generated => "428C9",
             Self::BadPosition => "42P10",
+            Self::Twice => "21000",
             Self::Depended => "2BP01",
             Self::TooLarge => "54000",
             Self::TooDeep => "54001",

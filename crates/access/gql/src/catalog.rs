@@ -397,10 +397,16 @@ impl Catalog {
     /// Whether an index that is ready sees to it that no two of what `by`
     /// carries have the same under its property.
     #[must_use]
-    pub fn is_unique(&self, by: (Carriers, PropertyId)) -> bool {
-        self.indexes.iter().any(|(_, index)| {
+    pub fn is_unique(&self, (carriers, property): (Carriers, PropertyId)) -> bool {
+        self.unique(carriers).any(|other| other == property)
+    }
+
+    /// The properties that no two of what `carriers` carry have the same
+    /// under, as an index that is ready sees to it.
+    pub(crate) fn unique(&self, carriers: Carriers) -> impl Iterator<Item = PropertyId> {
+        self.indexes.iter().filter_map(move |(_, index)| {
             let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
-            is_one && (index.carriers(), index.property()) == by
+            (is_one && index.carriers() == carriers).then(|| index.property())
         })
     }
 

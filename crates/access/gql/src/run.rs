@@ -210,7 +210,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
             }
             Step::Leading(leading) => self.leading(within, leading, rows).await,
-            Step::Filter(conditions) => self.filter(conditions, rows).await,
+            Step::Filter(conditions) => self.known.filter(conditions, rows).await,
             Step::Let(slot, value) => {
                 let mut rows = rows;
                 let values = self.each_value(value, &rows).await?;
@@ -389,26 +389,6 @@ impl<'run, G: Graph> Run<'run, G> {
         let rows = rows.into_iter().zip(found);
         Ok(rows
             .filter_map(|(row, vertex)| Some(row.with(slot, Element::Node(vertex?).into_value())))
-            .collect())
-    }
-
-    /// Those of `rows` for which each of `conditions` is true.
-    async fn filter(
-        &mut self,
-        conditions: &[Expr],
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let kept = self
-            .known
-            .settle(|sight| {
-                rows.iter()
-                    .map(|row| sight.all(conditions, row))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await?;
-        let rows = rows.into_iter().zip(kept);
-        Ok(rows
-            .filter_map(|(row, is_kept)| is_kept.then_some(row))
             .collect())
     }
 

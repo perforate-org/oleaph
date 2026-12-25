@@ -1,12 +1,15 @@
 //! From the planner's operators that change the graph to steps.
 
 use std::collections::BTreeSet;
+use std::slice;
 use std::sync::Arc;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
-use leaph_gql_planner::plan::{PlanOp, PropertyAssignment, RemovePlanItem, SetPlanItem};
+use leaph_gql_planner::plan::{
+    MergeBy, OnConflict, PlanOp, PropertyAssignment, RemovePlanItem, SetPlanItem,
+};
 use oleaph_data::PropertyId;
 
 use super::Refused;
@@ -14,7 +17,7 @@ use super::expr::{Filler, Terms};
 use super::names::Scope;
 use crate::catalog::table::Rows;
 use crate::catalog::table::preset::{Giving, Sequence};
-use crate::plan::change::{Change, Leaving, Merge, Rewrite};
+use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Property};
 use crate::plan::{Landing, Slot, Step};
 
@@ -102,28 +105,32 @@ fn number(numbers: Numbers, steps: &mut Vec<Step>) {
 /// it. `scope` has what the matcher finds.
 pub(super) fn merge(
     terms: &mut Terms<'_>,
-    on_match: &[PlanOp],
+    (by, on_match): (&MergeBy, &[PlanOp]),
     (on_create, mut before): (&[PlanOp], Scope),
     scope: &mut Scope,
 ) -> Result<Merge, Refused> {
-    let mut merge = Merge {
-        ends: Vec::new(),
-        with: Vec::new(),
-        new: Vec::new(),
-        on_match: written(terms, on_match, scope)?,
-        on_create: Vec::new(),
+    let (conditions, on_match) = match on_match {
+        [PlanOp::Filter { condition }, rest @ ..] => (slice::from_ref(condition), rest),
+        all => (&[][..], all),
     };
+    let conditions = terms.exprs(conditions, scope)?;
+    let on_match = written(terms, on_match, scope)?;
+    let is_told = |name: &str| match by {
+        MergeBy::Pattern => true,
+        MergeBy::Keys { keys, .. } => keys.iter().any(|key| &**key == name),
+    };
+    let (mut ends, mut with, mut made) = (Vec::new(), Vec::new(), Vec::new());
     let is_new = |op: &&PlanOp| !matches!(op, PlanOp::SetProperties { .. });
     let (new, rest): (Vec<_>, Vec<_>) = on_create.iter().partition(is_new);
     for op in new {
         let (PlanOp::InsertVertex {
             variable,
-            properties,
+            properties: named,
             ..
         }
         | PlanOp::InsertEdge {
             variable,
-            properties,
+            properties: named,
             ..
         }) = op
         else {
@@ -131,25 +138,36 @@ pub(super) fn merge(
         };
         // Rows are told apart by it, so it is of the row before any of the
         // pattern is made.
-        let properties = assigned(terms, properties, &mut before)?;
-        merge
-            .with
-            .extend(properties.iter().map(|(_, value)| value.clone()));
+        let properties = assigned(terms, named, &mut before)?;
+        let told = named.iter().zip(&properties);
+        let told = told.filter(|(property, _)| is_told(&property.name));
+        with.extend(told.map(|(_, (_, value))| value.clone()));
         let slot = match variable.as_deref().map(|name| scope.land(name)) {
             Some(Landing::Fill(slot) | Landing::Meet(slot)) => slot,
             None => scope.fresh(),
         };
         if let PlanOp::InsertEdge { src, dst, .. } = op {
-            let ends = [src, dst].map(|end| before.slot(end));
-            merge.ends.extend(ends.into_iter().flatten());
+            let between = [src, dst].map(|end| before.slot(end));
+            ends.extend(between.into_iter().flatten());
         }
         let (change, numbers) = added(terms, op, (slot, properties), scope)?;
         let numbers = numbers.into_iter();
         let numbers = numbers.map(|(place, of)| (place, Change::Number(vec![(place, of)])));
-        merge.new.extend(numbers.chain([(slot, change)]));
+        made.extend(numbers.chain([(slot, change)]));
     }
-    merge.on_create = written(terms, rest, scope)?;
-    Ok(merge)
+    let apart = match (by, made.last()) {
+        (MergeBy::Pattern, _) => Apart::Whole { ends, with },
+        (MergeBy::Keys { met, .. }, Some((slot, _))) if *met == OnConflict::Update => {
+            Apart::Keys(with, Met::Written(*slot, conditions))
+        }
+        (MergeBy::Keys { .. }, _) => Apart::Keys(with, Met::Dropped),
+    };
+    Ok(Merge {
+        apart,
+        new: made,
+        on_match,
+        on_create: written(terms, rest, scope)?,
+    })
 }
 
 /// What `ops`, each a `SET`, write.

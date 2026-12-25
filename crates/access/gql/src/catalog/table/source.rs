@@ -55,6 +55,12 @@ impl Source<ValueType> {
     pub(super) fn stored(&self, value: Value) -> Result<Value, NotStored> {
         store(value, &self.says)
     }
+
+    /// Whether this is a type of numbers of which there are too few to leave
+    /// some out.
+    pub(super) const fn has_few(&self) -> bool {
+        matches!(self.says, ValueType::Int16 { .. })
+    }
 }
 
 impl<T: Spoken> Source<T> {

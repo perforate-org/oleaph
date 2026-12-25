@@ -20,7 +20,7 @@ use leaph_gql_planner::plan::{
 };
 
 use self::expr::Terms;
-pub(crate) use self::expr::preset;
+pub(crate) use self::expr::{alone, preset};
 use self::names::Scope;
 use crate::catalog::name::Name;
 use crate::catalog::{Catalog, Named};
@@ -273,6 +273,7 @@ impl Lower<'_> {
                 steps.push(self.slice(offset.as_ref(), count.as_ref(), scope)?);
             }
             PlanOp::Merge {
+                by,
                 matcher,
                 on_match,
                 on_create,
@@ -281,7 +282,7 @@ impl Lower<'_> {
                 let before = scope.clone();
                 let matcher = self.branch(matcher, scope)?;
                 let made = (on_create.as_slice(), before);
-                let merge = change::merge(&mut self.terms, on_match, made, scope)?;
+                let merge = change::merge(&mut self.terms, (by, on_match), made, scope)?;
                 steps.push(Step::Merge(matcher, Box::new(merge)));
             }
             other if other.is_dml() && self.purpose != Purpose::Read => {

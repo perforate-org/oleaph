@@ -171,7 +171,7 @@ impl Column {
     #[must_use]
     pub const fn sequence(&self, rows: Rows) -> Option<Sequence> {
         if let Some(Preset::Number { since, .. }) = self.preset {
-            Some(Sequence::new((rows, self.property), self.kind(), since))
+            Some(Sequence::new((rows, self.property), &self.kind, since))
         } else {
             None
         }

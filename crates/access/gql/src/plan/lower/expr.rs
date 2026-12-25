@@ -18,6 +18,7 @@ use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
 use crate::catalog::table::preset::{Giving, Preset, Sequence};
+use crate::catalog::table::source::Source;
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
@@ -163,7 +164,7 @@ impl<'q> Terms<'q> {
                     Filler::Number(sequence, *giving)
                 }
                 (Some(Preset::Source(source)), _) => {
-                    Filler::Value(preset(source.says(), self.catalog, self.parameters)?)
+                    Filler::Value(preset(source, self.catalog, self.parameters)?)
                 }
                 (Some(Preset::Number { .. }) | None, _) => continue,
             };
@@ -579,15 +580,25 @@ pub(super) enum Filler {
     Number(Sequence, Giving),
 }
 
-/// What `preset`, the default of a column, is for any row, by the names in
+/// What `source`, the default of a column, is for any row, by the names in
 /// `catalog`. It may ask what of `parameters` is not the query's.
 pub(crate) fn preset(
-    preset: &ast::Expr,
+    source: &Source<ast::Expr>,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Expr, Refused> {
+    alone(source.says(), catalog, parameters)
+}
+
+/// What `expr`, which is of no row, is by the names in `catalog` and
+/// `parameters`.
+pub(crate) fn alone(
+    expr: &ast::Expr,
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Expr, Refused> {
     let mut terms = Terms::new(catalog, parameters);
-    terms.expr(preset, &mut Scope::default())
+    terms.expr(expr, &mut Scope::default())
 }
 
 /// Not `expr`.
