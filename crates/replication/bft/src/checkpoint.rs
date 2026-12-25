@@ -540,10 +540,11 @@ impl Manifest {
         if count == 0 {
             return Err(DecodeError::Invalid);
         }
-        // Each hash takes 32 bytes: a count past what is left is a lie.
+        // Each hash takes 32 bytes, the keys' last: a count past what is left
+        // is a lie.
         let bytes = usize::try_from(count)
             .ok()
-            .and_then(|count| count.checked_mul(32));
+            .and_then(|count| count.checked_add(1)?.checked_mul(32));
         if bytes.is_none_or(|bytes| bytes > reader.remaining()) {
             return Err(DecodeError::Truncated);
         }
