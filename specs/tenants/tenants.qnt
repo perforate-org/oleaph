@@ -32,7 +32,10 @@
 ///   directory learns that it arrived, by a proof of the taker's state, it
 ///   asks nothing more of the namespace; then it asks the giver to erase
 ///   what it kept, and until it learns that this is done it has the
-///   namespace erased if asked, but not moved again.
+///   namespace erased if asked, but not moved again. In the code it asks at
+///   the word of a steward, or on proofs that the one shard is busy and the
+///   other is not; here whenever it likes, so nothing that is checked rests
+///   on what such a proof says or on how old it is.
 /// - Carved out: the giver splits, and the namespace is the only one of a
 ///   new shard on the same nodes. No other is ever placed there.
 /// - Erased: the shard drops the namespace's keys and record. The directory
