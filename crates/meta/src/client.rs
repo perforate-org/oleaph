@@ -8,17 +8,18 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Install, Language, Unadmitted};
 use oleaph_wal::Protection;
 
-use crate::announcement::Announcement;
 use crate::apps::Spending;
 use crate::apps::{self, Installing};
 use crate::namespace::durability::Durability;
 use crate::namespace::mix::Mix;
+use crate::namespace::signing;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
+use crate::nodes::announcement::Announcement;
+use crate::nodes::keepers::{LAYOUTS, Layouts};
 use crate::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
-use crate::signing;
 use crate::{MetaError, Result};
 
 /// How many times a transaction that another one overtook is run again.
@@ -456,7 +457,7 @@ pub async fn announce(meta: &impl Replicated, announcement: &Announcement) -> Re
 }
 
 async fn try_announce(meta: &impl Replicated, announcement: &Announcement) -> Result<Reported> {
-    let (key, value) = (announcement.key(), announcement.value());
+    let (key, value) = (announcement.key(), announcement.value()?);
     let mut txn = meta.begin().await?;
     if txn.get(&key)? == value {
         return Ok(Reported::Stale);
@@ -465,6 +466,28 @@ async fn try_announce(meta: &impl Replicated, announcement: &Announcement) -> Re
         Some(value) => txn.put(key, value),
         None => txn.delete(key),
     }
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records `layouts`, the next after those the meta shard records, through
+/// `meta`, its leader: [`Reported::Stale`] when they are not the next, as
+/// someone else recorded others since.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn seat(meta: &impl Replicated, layouts: &Layouts) -> Result<Reported> {
+    retried(|| try_seat(meta, layouts)).await
+}
+
+async fn try_seat(meta: &impl Replicated, layouts: &Layouts) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    let recorded = Layouts::from_record(txn.get(LAYOUTS)?.as_deref())?;
+    if !layouts.follows(&recorded) {
+        return Ok(Reported::Stale);
+    }
+    txn.put(LAYOUTS, layouts.record()?);
     let _version = txn.commit().await?;
     Ok(Reported::Recorded)
 }

@@ -806,7 +806,7 @@ async fn map(serving: &Serving) -> Reply {
     };
     match Meta::new(&replica, &serving.quic).registry().await {
         Ok(registry) => Reply::Map {
-            registry,
+            registry: Box::new(registry),
             peers: serving.inbox.memberships().nodes(),
         },
         Err(error) => Reply::Failed(error.to_string()),

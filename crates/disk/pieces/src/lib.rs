@@ -199,9 +199,6 @@ impl Code {
         spare: &[(u8, &[u8])],
         data: &[Option<&[u8]>],
     ) -> Option<Vec<(u8, Vec<u8>)>> {
-        if spare.len() < missing.len() {
-            return None;
-        }
         let rows: Vec<u8> = spare.iter().map(|(at, _)| *at).collect();
         // What each spare piece is without the pieces there are: the sum of
         // the missing ones alone.
@@ -229,7 +226,7 @@ impl Code {
 
     /// The inverse of the matrix of what the spare pieces `rows` count of
     /// the pieces `columns` of the data, by Gauss and Jordan: `None` when
-    /// it has none.
+    /// it has none, or there are fewer rows.
     fn unmix(self, rows: &[u8], columns: &[u8]) -> Option<Vec<Vec<u8>>> {
         let width = columns.len();
         // Each row of the matrix, and then of the one it turns into the

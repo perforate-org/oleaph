@@ -3072,6 +3072,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-itf",
  "oleaph-meta",
+ "oleaph-pieces",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

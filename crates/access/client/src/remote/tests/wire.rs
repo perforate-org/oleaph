@@ -394,7 +394,7 @@ fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
         any::<u8>().prop_map(|seed| Reply::Map {
-            registry: Registry::read(&KvState::default()).unwrap(),
+            registry: Box::new(Registry::read(&KvState::default()).unwrap()),
             peers: BTreeMap::from([(NodeId::new(1), peer(seed))]),
         }),
         any::<u64>().prop_map(|at| Reply::Begun {

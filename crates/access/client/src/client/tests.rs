@@ -170,8 +170,9 @@ fn laid_with(
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
-    // No node runs a judge.
-    out.extend_from_slice(&0_u32.to_le_bytes());
+    // No node runs a judge, none keeps pieces of chunks, and there was
+    // never a layout of any.
+    out.extend_from_slice(&[0; 18]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -326,7 +327,7 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (_, Request::Shard(_, Call::Successions(_))) => self.sits(node),
             (_, Request::Map) => Ok(Reply::Map {
-                registry: self.registry.clone(),
+                registry: Box::new(self.registry.clone()),
                 peers: peers(&self.named),
             }),
             (Node::Follows(leader), _) => Ok(Reply::NotLeader(leader)),
@@ -1540,13 +1541,14 @@ fn transaction_ids_carry_the_origin() {
 fn judging(registry: &Registry, judges: &[u8]) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    let at = out.len().saturating_sub(4);
+    let at = out.len().saturating_sub(18);
     out.truncate(at);
     out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
     for judge in judges {
         out.extend_from_slice(&u64::from(*judge).to_le_bytes());
         out.extend_from_slice(&[*judge; 32]);
     }
+    out.extend_from_slice(&[0; 14]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 

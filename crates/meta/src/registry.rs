@@ -1,6 +1,7 @@
 //! The records of the meta shard, and the registry they make.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io;
 use std::ops::Bound;
 
@@ -16,13 +17,15 @@ use oleaph_wal::{Protection, Signer};
 use crate::Unread;
 use crate::apps::{Apps, Day};
 
-use crate::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
-use crate::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::namespace::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::namespace::mix::{MIXES, MIXES_END, Mix};
+use crate::namespace::signing::{self, SIGNED, SIGNED_END};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
+use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
+use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
+use crate::nodes::keepers::layout::Layout;
+use crate::nodes::keepers::{self, Keeper, LAYOUTS, Layouts};
 use crate::placement::Placement;
-use crate::signing::{self, SIGNED, SIGNED_END};
 
 /// The key of the next id.
 pub(crate) const NEXT: &[u8] = b"next";
@@ -215,6 +218,10 @@ pub struct Registry {
     gateways: BTreeMap<NodeId, Gateway>,
     /// Each node that runs a judge, and its model.
     judges: BTreeMap<NodeId, JudgeNode>,
+    /// Each node that keeps pieces of chunks.
+    keepers: BTreeMap<NodeId, Keeper>,
+    /// Which each of them keeps.
+    layouts: Layouts,
     next: ShardId,
 }
 
@@ -331,6 +338,8 @@ impl Registry {
             placements,
             gateways,
             judges,
+            keepers: keepers::read(kv)?,
+            layouts: Layouts::from_record(kv.get(LAYOUTS).map_err(Unread::Medium)?.as_deref())?,
             next: next_id(kv.get(NEXT).map_err(Unread::Medium)?.as_deref())?,
         })
     }
@@ -476,6 +485,34 @@ impl Registry {
         self.judges.values()
     }
 
+    /// Every node that keeps pieces of chunks, by id.
+    pub fn keepers(&self) -> impl Iterator<Item = &Keeper> {
+        self.keepers.values()
+    }
+
+    /// Each of them with how many seats it has in the layout there is.
+    pub fn seated(&self) -> impl Iterator<Item = (&Keeper, usize)> {
+        let shares = self.layouts.now().map(Layout::shares).unwrap_or_default();
+        self.keepers().map(move |keeper| {
+            let seats = shares.get(&keeper.node()).copied().unwrap_or(0);
+            (keeper, seats)
+        })
+    }
+
+    /// The code the chunks are kept in, and how many layouts there have
+    /// been, for an operator to read.
+    #[must_use]
+    pub const fn coding(&self) -> &(impl fmt::Display + use<>) {
+        &self.layouts
+    }
+
+    /// Which piece of which chunk each of the keepers keeps, for whoever
+    /// goes by that alone.
+    #[must_use]
+    pub fn into_layouts(self) -> Layouts {
+        self.layouts
+    }
+
     /// The id the next split will get.
     #[must_use]
     pub const fn next(&self) -> ShardId {
@@ -495,10 +532,11 @@ impl Registry {
     /// | count u32 (bytes(name) bytes(namespace))* | count u32 (low u32
     /// high u32)* | count u32 (namespace u32 durability)* | count u32
     /// namespace u32* | apps | count u32 (node u64 addr)* | count u32 (node u64
-    /// model [u8; 32])*`, placements by
+    /// model [u8; 32])* | keepers | layouts`, placements by
     /// id, namespaces by name, pairs given leave to mix, durabilities and
     /// the namespaces that sign by namespace in order, the apps as
-    /// the apps module encodes them, and gateways and judges by node,
+    /// the apps module encodes them, the keepers and layouts as theirs does, and
+    /// gateways and judges by node,
     /// each as [`Placement::encode`],
     /// [`Namespace::encode`] and a durability's record write it. The
     /// default namespace is left out, since every registry holds it, and
@@ -552,7 +590,8 @@ impl Registry {
         for judge in self.judges.values() {
             judge.encode(out);
         }
-        Ok(())
+        keepers::encode(&self.keepers, out)?;
+        self.layouts.encode(out)
     }
 
     /// Reads a registry written by [`Registry::encode`] off the front of
@@ -647,6 +686,8 @@ impl Registry {
             }
             let _earlier: Option<JudgeNode> = judges.insert(judge.node(), judge);
         }
+        let keepers = keepers::decode(reader)?;
+        let layouts = Layouts::decode(reader)?;
         Ok(Self {
             namespaces,
             mixes,
@@ -656,6 +697,8 @@ impl Registry {
             placements,
             gateways,
             judges,
+            keepers,
+            layouts,
             next,
         })
     }
@@ -674,13 +717,13 @@ mod tests {
 
     use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
     use crate::Unread;
-    use crate::announcement::Gateway;
-    use crate::announcement::{JudgeNode, Model, judge_key};
     use crate::namespace::durability::{Durability, Period};
     use crate::namespace::mix::Mix;
+    use crate::namespace::signing;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
+    use crate::nodes::announcement::Gateway;
+    use crate::nodes::announcement::{JudgeNode, Model, judge_key};
     use crate::placement::Placement;
-    use crate::signing;
     use oleaph_wal::{Protection, Signer};
 
     fn record(state: &mut KvState, version: u64, key: Vec<u8>, value: Vec<u8>) {
@@ -856,13 +899,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(52);
+            let at = listed.len().saturating_sub(66);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 48]);
+            listed.extend_from_slice(&[0; 62]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -935,14 +978,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(48);
+            let at = listed.len().saturating_sub(62);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 44]);
+            listed.extend_from_slice(&[0; 58]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1027,14 +1070,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(44);
+            let at = listed.len().saturating_sub(58);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 40]);
+            listed.extend_from_slice(&[0; 54]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1074,13 +1117,13 @@ mod tests {
         assert!(Registry::read(&bad).is_err(), "a short key");
         let listed = |gateways: &[Gateway]| {
             let mut listed = wire(&[]);
-            let at = listed.len().saturating_sub(8);
+            let at = listed.len().saturating_sub(22);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(gateways.len()).unwrap().to_le_bytes());
             for gateway in gateways {
                 gateway.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 4]);
+            listed.extend_from_slice(&[0; 18]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(listed(&[one, two]).is_ok(), "in order");
@@ -1123,12 +1166,13 @@ mod tests {
         assert!(Registry::read(&bad).is_err(), "a short key");
         let listed = |judges: &[JudgeNode]| {
             let mut listed = wire(&[]);
-            let at = listed.len().saturating_sub(4);
+            let at = listed.len().saturating_sub(18);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
             for judge in judges {
                 judge.encode(&mut listed);
             }
+            listed.extend_from_slice(&[0; 14]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(listed(&[one, two]).is_ok(), "in order");
@@ -1162,9 +1206,9 @@ mod tests {
         // No pairs mix, every namespace syncs, none signs, none has apps,
         // anyone writes each, every call burns the default fuel, no app
         // calls out, none is searchable, no app is granted keys outside its
-        // space or spent anything, no node serves Redis clients, and none
-        // runs a judge.
-        out.extend_from_slice(&[0; 52]);
+        // space or spent anything, no node serves Redis clients, none runs
+        // a judge, and none keeps pieces, nor ever did.
+        out.extend_from_slice(&[0; 66]);
         out
     }
 

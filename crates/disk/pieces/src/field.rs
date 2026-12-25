@@ -50,19 +50,15 @@ pub(crate) const fn inverse(a: u8) -> u8 {
     power(a, 254)
 }
 
-/// Doubles each byte of `into` `doublings` times and adds that of `from` at
-/// its place. What one holds past the other stays.
+/// Doubles each byte of `into` `doublings` times, 3 at most, and adds that of
+/// `from` at its place. What one holds past the other stays.
 pub(crate) fn double_add(into: &mut [u8], from: &[u8], doublings: u8) {
     // A constant in each loop, for the compiler to unroll it.
     match doublings {
         0 => each(into, from, |sum, byte| sum ^ byte),
         1 => each(into, from, |sum, byte| double(sum) ^ byte),
         2 => each(into, from, |sum, byte| double(double(sum)) ^ byte),
-        3 => each(into, from, |sum, byte| double(double(double(sum))) ^ byte),
-        _ => {
-            let factor = power(2, doublings);
-            each(into, from, |sum, byte| times(sum, factor) ^ byte);
-        }
+        _ => each(into, from, |sum, byte| double(double(double(sum))) ^ byte),
     }
 }
 
@@ -207,7 +203,7 @@ mod tests {
                 assert_eq!(*sum, long(*byte, one) ^ long(*was, other));
             }
         }
-        for doublings in 0..6 {
+        for doublings in 0..4 {
             let mut sums = before.clone();
             double_add(&mut sums, &from, doublings);
             for ((sum, was), byte) in sums.iter().zip(&before).zip(&from) {

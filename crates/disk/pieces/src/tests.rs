@@ -43,7 +43,8 @@ fn a_code_has_some_data_and_few_enough_pieces() {
         (21, 4, 25)
     );
     assert_eq!(widest.to_string(), "21+4");
-    assert_eq!(widest.indexes().last(), Some(Index::new(24)));
+    let last = widest.indexes().last().unwrap();
+    assert_eq!((last, last.get()), (Index::new(24), 24));
 }
 
 /// Every square matrix cut from the coefficients has an inverse, so that
