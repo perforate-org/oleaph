@@ -714,11 +714,12 @@ impl Member {
     /// what the others said they hold ([`Core::standing`]).
     #[must_use]
     pub fn standing(&self) -> Standing {
-        let applies = self.applier.standing();
-        if self.awaits() || applies == Standing::Behind {
-            Standing::Behind
-        } else {
-            self.core.standing(self.reach.said())
+        if self.awaits() {
+            return Standing::Behind;
+        }
+        match self.applier.standing() {
+            Standing::Behind => Standing::Behind,
+            Standing::Abreast => self.core.standing(self.reach.said()),
         }
     }
 

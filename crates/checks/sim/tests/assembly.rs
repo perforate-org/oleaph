@@ -572,6 +572,27 @@ mod dag {
     }
 
     #[test]
+    fn a_member_far_behind_asks_for_the_next_burst_once_it_took_one_in() {
+        // Members say how far they hold blocks every 84 ticks here, and a
+        // message takes 21 at most.
+        let mut assembly = Assembly::new(0, 4, Weather::new(0, 20)).unwrap();
+        let (away, other) = (NodeId::new(4), NodeId::new(1));
+        assembly.isolate(away);
+        while assembly.round(other).unwrap() < Round::new(700) {
+            assembly.run(100).unwrap();
+        }
+        assembly.heal();
+        let mut ticks = 0_u64;
+        while assembly.round(away).unwrap().get() + 8 < assembly.round(other).unwrap().get() {
+            assembly.run(1).unwrap();
+            ticks += 1;
+        }
+        // Eleven bursts of 64 rounds, each asked for as soon as the last
+        // came: one each time it says what it holds takes over 1600.
+        assert!(ticks < 700, "{ticks} ticks");
+    }
+
+    #[test]
     fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
         let ticks = |silent: [u64; 2]| {
             let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();

@@ -391,7 +391,7 @@ impl Worker {
     /// calls `wake` once it ran some.
     fn start(node: NodeId, stage: Stage, wake: Box<dyn Fn() + Send>) -> io::Result<Self> {
         let (queue, heights) = mpsc::channel();
-        let room = Room::default();
+        let room = Room::new();
         let (tell, done) = mpsc::channel();
         let called = Arc::new(AtomicBool::new(false));
         let calling = Arc::clone(&called);

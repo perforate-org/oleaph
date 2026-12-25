@@ -17,35 +17,42 @@ const MOST: usize = 64 << 20;
 /// run little may wait.
 const LEAST: usize = 64 << 10;
 
-/// The room the heights that wait take, which those who hand them over and
+/// The room for the heights that wait, which those who hand them over and
 /// who runs them share.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct Room(Arc<Shared>);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
-    taken: Mutex<usize>,
+    /// How many bytes more may wait.
+    left: Mutex<usize>,
     /// Some was given back.
     freed: Condvar,
 }
 
 impl Room {
+    /// All the room there is.
+    pub(super) fn new() -> Self {
+        Self(Arc::new(Shared {
+            left: Mutex::new(MOST),
+            freed: Condvar::new(),
+        }))
+    }
+
     /// Takes room for a height of `size` bytes, waiting for those before it
     /// when there is none: one alone has room, however long.
     pub(super) fn take(&self, size: usize) {
-        let need = size.max(LEAST);
-        let mut taken = self.0.taken.lock();
-        while *taken > 0 && taken.saturating_add(need) > MOST {
-            self.0.freed.wait(&mut taken);
-        }
-        *taken = taken.saturating_add(need);
+        let need = needs(size);
+        let mut left = self.0.left.lock();
+        self.0.freed.wait_while(&mut left, |left| (*left).lt(&need));
+        *left = left.saturating_sub(need);
     }
 
     /// Gives back what a height of `size` bytes took.
     pub(super) fn give(&self, size: usize) {
-        let mut taken = self.0.taken.lock();
-        *taken = taken.saturating_sub(size.max(LEAST));
-        drop(taken);
+        let mut left = self.0.left.lock();
+        *left = left.saturating_add(needs(size));
+        drop(left);
         let _woken = self.0.freed.notify_all();
     }
 
@@ -55,14 +62,19 @@ impl Room {
     }
 }
 
-/// Gives all the room back as it is dropped, however its holder ended.
+/// What a height of `size` bytes counts for.
+fn needs(size: usize) -> usize {
+    size.clamp(LEAST, MOST)
+}
+
+/// Makes room for all as it is dropped, however its holder ended.
 #[derive(Debug)]
 pub(super) struct Clearing(Room);
 
 impl Drop for Clearing {
     fn drop(&mut self) {
         let Self(Room(shared)) = self;
-        *shared.taken.lock() = 0;
+        *shared.left.lock() = usize::MAX;
         let _woken = shared.freed.notify_all();
     }
 }
@@ -86,15 +98,20 @@ mod tests {
         told
     }
 
+    /// Takes room for `size` bytes, of which there is as much.
+    fn takes(room: &Room, size: usize) {
+        taking(room, size).recv_timeout(PATIENCE).unwrap();
+    }
+
     const SOON: Duration = Duration::from_millis(50);
     const PATIENCE: Duration = Duration::from_secs(30);
 
     #[test]
     fn a_height_waits_for_those_before_it_once_they_take_all_the_room() {
-        let room = Room::default();
-        room.take(MOST - LEAST);
+        let room = Room::new();
+        takes(&room, MOST - LEAST);
         // One that runs little counts for the least, and fits.
-        room.take(1);
+        takes(&room, 1);
         let next = taking(&room, 1);
         assert!(next.recv_timeout(SOON).is_err(), "it has no room");
         room.give(1);
@@ -108,8 +125,8 @@ mod tests {
 
     #[test]
     fn one_alone_has_room_however_long() {
-        let room = Room::default();
-        room.take(MOST + 1);
+        let room = Room::new();
+        takes(&room, MOST + 1);
         let next = taking(&room, 1);
         assert!(next.recv_timeout(SOON).is_err());
         room.give(MOST + 1);
@@ -118,12 +135,16 @@ mod tests {
 
     #[test]
     fn nobody_waits_once_none_runs_any_more() {
-        let room = Room::default();
+        let room = Room::new();
         let runs = room.until_dropped();
-        room.take(MOST);
+        takes(&room, MOST);
         let next = taking(&room, 1);
         assert!(next.recv_timeout(SOON).is_err());
         drop(runs);
         next.recv_timeout(PATIENCE).unwrap();
+        // Nor do those after it, though none gives any back.
+        for _ in 0..3 {
+            takes(&room, MOST);
+        }
     }
 }

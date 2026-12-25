@@ -1,17 +1,21 @@
 use crate::dag::{Depth, Standing};
 use std::collections::{BTreeSet, VecDeque};
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardState;
 use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
+use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::runner::Load;
-use super::{Applying, Attesting, BLOCKS, Done, Handover, Member, Nobody, Settling, Told, Voter};
+use super::{
+    Applying, Attesting, Audience, BLOCKS, Done, Handover, Holding, Member, Nobody, Ran, Settling,
+    Told, Voter,
+};
 use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::Domain;
 use crate::dag::Certificate;
@@ -24,7 +28,7 @@ use crate::fixture::{
 };
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Claim, KeysIn, Ledger, Settled, Slack};
+use crate::replica::{Claim, KeysIn, Ledger, Parted, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
@@ -484,6 +488,55 @@ fn a_member_that_was_cut_off_is_sent_what_it_missed_when_it_says_what_it_holds()
     }
     assert_eq!(table.ledger(3), table.ledger(0));
     assert_eq!(applied(&table.ran(3)), 2);
+}
+
+/// Hears of a height only while nobody else holds the lock.
+#[derive(Debug, Default)]
+struct Slow(Arc<Mutex<()>>);
+
+impl Audience for Slow {
+    fn part(&self, _parted: &Parted) {}
+
+    fn hear(&self, _holding: &Holding, _ran: &[Ran]) {
+        drop(self.0.lock());
+    }
+}
+
+#[test]
+fn a_member_with_many_heights_to_apply_is_behind_until_it_applied_them() {
+    let mut table = Table::new();
+    let last = table.members.pop().unwrap();
+    let slow = Slow::default();
+    let stands = Arc::clone(&slow.0);
+    let still = stands.lock();
+    let (ran, more) = mpsc::channel();
+    let apart = Applying::Apart(Box::new(move || drop(ran.send(()))));
+    table.members.push(last.applying(apart, Arc::new(slow)));
+    let behind = |of: &Table| of.members[3].standing() == Standing::Behind;
+    // The others go on while it lags: only so many messages are carried
+    // for each command.
+    let given = (1..=u8::MAX).take_while(|nonce| {
+        table.submit(0, put(*nonce, "a", b"1"));
+        for _ in 0..100 {
+            if let Some((from, to, message)) = table.flights.pop_front() {
+                table.hand(from, to, message);
+            }
+        }
+        // It makes no blocks meanwhile, for which they wait.
+        for seat in 0..3 {
+            if let Some(round) = table.timers[seat].take() {
+                table.tell(seat, Told::Expired(round));
+            }
+        }
+        !behind(&table)
+    });
+    assert!(given.count() > 1);
+    assert!(behind(&table));
+    drop(still);
+    while behind(&table) {
+        more.recv_timeout(Duration::from_secs(30)).unwrap();
+        table.tell(3, Told::Applied);
+    }
 }
 
 #[test]
