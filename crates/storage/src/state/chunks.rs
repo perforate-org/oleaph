@@ -536,7 +536,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, [2]),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let outcome = state
@@ -544,7 +544,7 @@ mod tests {
             .sure();
         assert_eq!(
             outcome,
-            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::new(0))),
+            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
             "prepared"
         );
         let (head, chunks) = parts(&state, Cut::DEFAULT);
@@ -697,7 +697,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, [3]),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _prepared = locked

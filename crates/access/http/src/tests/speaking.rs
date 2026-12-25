@@ -89,7 +89,12 @@ async fn second(apps: &Echo) -> (Call, Caller, Vec<String>, Vec<u8>) {
 /// Whether the members of a shard take `call` for its caller's.
 fn is_vouched(call: &Call) -> bool {
     let trust = Trust::keys_only();
-    vouched(call, ("games", Face::Handler), (Deadline::new(NOW), &trust)).is_ok()
+    vouched(
+        call,
+        ("games", Face::Handler),
+        (Deadline::from_millis(NOW), &trust),
+    )
+    .is_ok()
 }
 
 #[tokio::test]
@@ -170,7 +175,7 @@ async fn a_first_frame_that_does_not_check_out_opens_nothing() {
     let mut renamed = whole.clone();
     *renamed.first_mut().unwrap() ^= 1;
     refused(renamed, "signature").await;
-    let past = Speaking::opening(signer_of(1).0, ROOM, 7, Deadline::new(NOW - 1)).unwrap();
+    let past = Speaking::opening(signer_of(1).0, ROOM, 7, Deadline::from_millis(NOW - 1)).unwrap();
     refused(past.1, "expired").await;
     refused([whole.as_slice(), b"OPEN\r\n"].concat(), "one signed event").await;
     refused(whole[..8].to_vec(), "one signed event").await;
@@ -193,7 +198,7 @@ async fn a_message_that_does_not_check_out_ends_the_connection() {
     let theirs = speaking(2, ROOM).0.say(&said("hello"), soon()).unwrap();
     let late = speaking(1, ROOM)
         .0
-        .say(&said("hello"), Deadline::new(NOW - 1))
+        .say(&said("hello"), Deadline::from_millis(NOW - 1))
         .unwrap();
     for (frame, why) in [
         (Message::binary(second), "signature"),

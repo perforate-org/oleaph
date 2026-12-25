@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn a_check_tells_what_is_wrong_and_is_made_again_while_there_may_be_more() {
         let checked = |verdict| {
-            let (from, to) = (Deadline::new(1_000), Deadline::new(2_000));
+            let (from, to) = (Deadline::from_millis(1_000), Deadline::from_millis(2_000));
             Ok(Checkup::Checked(Check::new(
                 ShardId::FIRST,
                 from,

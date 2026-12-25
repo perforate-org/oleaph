@@ -14,7 +14,7 @@ pub(super) const FRIEND: EdgeLabel = EdgeLabel::new(0);
 /// Applies `command` to `state` at `version`, which is its moment too.
 pub(super) fn command(state: &mut ShardState, version: u64, command: Command) -> Outcome {
     interpreting();
-    let (at, moment) = (Version::new(version), Deadline::new(version));
+    let (at, moment) = (Version::new(version), Deadline::from_millis(version));
     let applied = state.apply_noting(at, moment, command, |_| {}).sure();
     let Applied::Data(outcome) = applied else {
         panic!("{applied:?}");

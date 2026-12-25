@@ -29,7 +29,7 @@ use crate::replica::cft::store::Store;
 
 /// Sets the clock of every node to `millis`.
 fn at(millis: u64) {
-    MOMENT.set(Some(Deadline::new(millis)));
+    MOMENT.set(Some(Deadline::from_millis(millis)));
 }
 
 /// Stores of `nodes` under `root` that keep `most` bytes of what they
@@ -72,7 +72,7 @@ async fn round(stores: &[Store<Test, Posts>], archive: &Archive, millis: u64) ->
     stores
         .iter()
         .map(|store| {
-            let now = Deadline::new(millis);
+            let now = Deadline::from_millis(millis);
             archive
                 .round(store.id(), &store.replicas(), || now)
                 .unwrap()
@@ -112,7 +112,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         assert!(archive.is_empty().unwrap(), "nothing sent");
         assert_eq!(archive.until().unwrap(), None);
         assert!(matches!(
-            archive.rewind(Deadline::new(5)),
+            archive.rewind(Deadline::from_millis(5)),
             Err(Broken::Unplayable(Unplayable::Early))
         ));
         let posts = Posts::default();
@@ -131,7 +131,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         assert!(!archive.is_empty().unwrap());
         assert_eq!(
             archive.until().unwrap(),
-            Some(Deadline::new(2_000).before())
+            Some(Deadline::from_millis(2_000).before())
         );
         let sender = leader(&stores, ShardId::FIRST).await;
         let applied = Index::new(sender.status().applied().unwrap());
@@ -167,7 +167,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         put(&stores, right, "z", "five").await;
         let _bases = round(&stores, &archive, 8_000).await;
 
-        let kept = |millis| archive.rewind(Deadline::new(millis)).unwrap();
+        let kept = |millis| archive.rewind(Deadline::from_millis(millis)).unwrap();
         for (millis, b, z) in [
             (2_000, Some("one"), None),
             (2_999, Some("one"), None),
@@ -184,10 +184,10 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         }
         assert_eq!(
             archive.until().unwrap(),
-            Some(Deadline::new(8_000).before())
+            Some(Deadline::from_millis(8_000).before())
         );
         assert!(matches!(
-            archive.rewind(Deadline::new(8_000)),
+            archive.rewind(Deadline::from_millis(8_000)),
             Err(Broken::Unplayable(Unplayable::Short { .. }))
         ));
         let now: Vec<ShardState> = Backup::of(&stores[0]).unwrap().shards().cloned().collect();
@@ -247,19 +247,19 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
         let _bases = round(&stores, &archive, 7_000).await;
         assert!(
             matches!(
-                archive.rewind(Deadline::new(5_000)),
+                archive.rewind(Deadline::from_millis(5_000)),
                 Err(Broken::Unplayable(Unplayable::Gap { .. }))
             ),
             "among the lost"
         );
         let then = value(
-            &archive.rewind(Deadline::new(6_500)).unwrap(),
+            &archive.rewind(Deadline::from_millis(6_500)).unwrap(),
             ShardId::FIRST,
             "k",
         );
         assert_eq!(then.map(|value| value.len()), Some(200_019), "after them");
         let old = value(
-            &archive.rewind(Deadline::new(3_999)).unwrap(),
+            &archive.rewind(Deadline::from_millis(3_999)).unwrap(),
             ShardId::FIRST,
             "k",
         );
@@ -431,7 +431,7 @@ fn a_base_is_what_the_last_and_the_entries_since_give() {
         let none = round(&stores, &archive, 5_000 + day).await;
         assert_eq!(none, 0, "only entries after the bases");
         let again = |store: &Store<Test, Posts>| {
-            let now = Deadline::new(5_000 + day);
+            let now = Deadline::from_millis(5_000 + day);
             archive
                 .round(store.id(), &store.replicas(), || now)
                 .unwrap()
@@ -463,7 +463,7 @@ fn a_base_is_what_the_last_and_the_entries_since_give() {
     });
 }
 
-/// A shard's clock counts microseconds, and so must what the archive says
+/// A shard's clock counts nanoseconds, and so must what the archive says
 /// of it: a base is of no moment before it, and the one before it serves
 /// those.
 #[test]
@@ -473,10 +473,10 @@ fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
         let archive = Archive::new(root.path().join("archive"));
         let posts = Posts::default();
         let stores = trailing(&root, &posts, &[1], 1 << 20);
-        let day = 24 * 60 * 60 * 1_000_000;
-        // A round of every shard, with its clock at `micros`.
-        let round = async |micros| {
-            let now = Deadline::from_micros(micros);
+        let day = 24 * 60 * 60 * 1_000_000_000;
+        // A round of every shard, with its clock at `nanos`.
+        let round = async |nanos| {
+            let now = Deadline::from_nanos(nanos);
             MOMENT.set(Some(now));
             for shard in [ShardId::META, ShardId::FIRST] {
                 let led = leader(&stores, shard).await;
@@ -487,11 +487,11 @@ fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
         };
         at(1_000);
         stores[0].found([(id(1), peer(1))]).unwrap();
-        let first = 2_000_700;
+        let first = 2_000_000_700;
         assert_eq!(round(first).await, 2, "each shard's first");
         let since = archive.since(ShardId::FIRST).unwrap();
-        assert_eq!(since, Some(Deadline::from_micros(first)));
-        let early = archive.rewind(Deadline::from_micros(first - 1));
+        assert_eq!(since, Some(Deadline::from_nanos(first)));
+        let early = archive.rewind(Deadline::from_nanos(first - 1));
         assert!(
             matches!(early, Err(Broken::Unplayable(Unplayable::Early))),
             "{early:?}"
@@ -501,9 +501,9 @@ fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
         let second = first + day;
         assert_eq!(round(second).await, 2, "a day later");
         assert_eq!(round(second + 1).await, 0);
-        let kept = Deadline::from_micros(second - 1);
+        let kept = Deadline::from_nanos(second - 1);
         for to in [first, second - 1, second] {
-            let backup = archive.rewind(Deadline::from_micros(to)).unwrap();
+            let backup = archive.rewind(Deadline::from_nanos(to)).unwrap();
             let one = value(&backup, ShardId::FIRST, "b");
             assert_eq!(one, Some(b"one".to_vec()), "{to}");
         }
@@ -533,11 +533,11 @@ fn an_archive_finds_what_a_node_whose_clock_is_behind_sent() {
             drop(led.replicate(Command::Tick).await.unwrap());
         }
         // Five minutes behind.
-        let behind = Deadline::new(100_000);
+        let behind = Deadline::from_millis(100_000);
         let _sent = archive
             .round(id(1), &stores[0].replicas(), || behind)
             .unwrap();
-        let backup = archive.rewind(Deadline::new(400_999)).unwrap();
+        let backup = archive.rewind(Deadline::from_millis(400_999)).unwrap();
         let one = value(&backup, ShardId::FIRST, "b");
         assert_eq!(one, Some(b"one".to_vec()));
         for store in stores {
@@ -558,7 +558,7 @@ fn a_shard_that_hears_of_another_is_no_sooner_at_any_moment() {
         let now = || first.machine.read(|state| state.kv().now().millis());
         // Of a shard whose leader's clock is two seconds ahead.
         let hour = 60 * 60 * 1_000;
-        let delivery = Delivery::of(b"hello", Deadline::new(3_000 + hour));
+        let delivery = Delivery::of(b"hello", Deadline::from_millis(3_000 + hour));
         let call = Call::app("shop".parse().unwrap(), b"take".to_vec(), vec![], vec![]);
         drop(
             first
@@ -573,7 +573,7 @@ fn a_shard_that_hears_of_another_is_no_sooner_at_any_moment() {
             (Some(4_200), 4_500),
             (Some(90_000), 14_000),
         ] {
-            let answered = first.propose_after(Command::Tick, seen.map(Deadline::new));
+            let answered = first.propose_after(Command::Tick, seen.map(Deadline::from_millis));
             drop(answered.await.unwrap());
             assert_eq!(now(), shows, "{seen:?}");
         }
@@ -597,7 +597,7 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
         // Before any file was put, and long after.
         let soon = SystemTime::UNIX_EPOCH;
         let later = soon + Duration::from_secs(1 << 34);
-        let nothing = trim.before(Deadline::new(day), later).unwrap();
+        let nothing = trim.before(Deadline::from_millis(day), later).unwrap();
         assert_eq!(nothing, Trimmed::default(), "nothing there");
         at(1_000);
         stores[0].found([(id(1), peer(1))]).unwrap();
@@ -611,14 +611,14 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
             }
         }
         let held = |millis: u64| {
-            let backup = archive.rewind(Deadline::new(millis)).unwrap();
+            let backup = archive.rewind(Deadline::from_millis(millis)).unwrap();
             value(&backup, ShardId::FIRST, "k")
         };
         let folder = |name: &str| files(&dir.join(name));
         let (pages, chunks) = (folder("log"), folder("chunk"));
 
         // Of the second day on: the first day's bases and entries go.
-        let kept = Deadline::new(3 * day - 1);
+        let kept = Deadline::from_millis(3 * day - 1);
         let first = trim.before(kept, soon).unwrap();
         assert_eq!((first.bases, first.chunks), (2, 0), "chunks may be new");
         assert!(first.pages > 0);
@@ -627,7 +627,7 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
         assert_eq!(folder("check/0000000000000001"), 2, "of the last two");
         assert_eq!(
             archive.since(ShardId::FIRST).unwrap(),
-            Some(Deadline::new(2 * day))
+            Some(Deadline::from_millis(2 * day))
         );
         let second = trim.before(kept, later).unwrap();
         assert_eq!((second.bases, second.pages), (0, 0), "gone before");
@@ -642,12 +642,12 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
             assert_eq!(held(millis).as_deref(), Some(&value[..]));
         }
         assert!(matches!(
-            archive.rewind(Deadline::new(2 * day - 1)),
+            archive.rewind(Deadline::from_millis(2 * day - 1)),
             Err(Broken::Unplayable(Unplayable::Early))
         ));
 
         // The last base stays however old it is.
-        let last = trim.before(Deadline::new(90 * day), later).unwrap();
+        let last = trim.before(Deadline::from_millis(90 * day), later).unwrap();
         assert_eq!(last.bases, 4);
         assert_eq!(held(4 * day + 1).as_deref(), Some(&b"4"[..]));
         assert_eq!(checks(&archive, ShardId::FIRST), []);
@@ -672,7 +672,7 @@ fn a_damaged_archive_is_refused() {
         for millis in [2_000, 3_000] {
             let _bases = round(&stores, &archive, millis).await;
         }
-        let to = Deadline::new(2_500);
+        let to = Deadline::from_millis(2_500);
         assert!(archive.rewind(to).is_ok());
         for folder in ["log", "chunk"] {
             for file in std::fs::read_dir(dir.join(folder)).unwrap() {
@@ -704,7 +704,7 @@ fn a_damaged_archive_is_refused() {
         let later = 5_000 + 24 * 60 * 60 * 1_000;
         assert_eq!(round(&stores, &archive, later).await, 2);
         assert!(matches!(
-            archive.rewind(Deadline::new(later)),
+            archive.rewind(Deadline::from_millis(later)),
             Err(Broken::Missing(_))
         ));
         let [Verdict::Unsound(reason)] = &*checks(&archive, ShardId::FIRST) else {
@@ -750,7 +750,7 @@ fn an_archive_of_another_log_is_refused() {
                 put(&stores, ShardId::FIRST, "k", &each.to_string()).await;
             }
             let led = leader(&stores, ShardId::FIRST).await;
-            let sent = archive.round(id(1), &[led], || Deadline::new(2_000));
+            let sent = archive.round(id(1), &[led], || Deadline::from_millis(2_000));
             refused.push(matches!(sent, Err(Broken::Foreign(ShardId::FIRST))));
             for store in stores {
                 store.shutdown().unwrap();

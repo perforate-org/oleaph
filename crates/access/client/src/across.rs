@@ -1148,7 +1148,7 @@ fn outline(parts: BTreeMap<ShardId, Part>, by: Option<&Author>) -> Option<(Outli
 fn proposed<'answers>(answers: impl IntoIterator<Item = &'answers Prepared>) -> Decision {
     answers
         .into_iter()
-        .try_fold(Deadline::new(0), |past, prepared| match prepared {
+        .try_fold(Deadline::ZERO, |past, prepared| match prepared {
             Prepared::Locked(at) => Some(past.max(at.next())),
             Prepared::Refused | Prepared::Aborted(_) | Prepared::Unknown => None,
         })

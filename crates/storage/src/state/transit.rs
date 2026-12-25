@@ -691,7 +691,7 @@ mod tests {
         let passage = Passage::new(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "z"),
-            Deadline::new(9),
+            Deadline::from_millis(9),
             span("m", "p"),
         );
         let mut left = Transit {
@@ -784,10 +784,10 @@ mod tests {
         let shop = "shop".parse().unwrap();
         let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
         let home = call.home();
-        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
         let mut procedures = Procedures::EMPTY;
         let took = procedures.ran(
-            (Version::new(1), Deadline::new(1)),
+            (Version::new(1), Deadline::from_millis(1)),
             &call.delivering(delivery),
             (
                 &Interpreted::Replied(Vec::new()),
@@ -803,12 +803,12 @@ mod tests {
             let prepare = Prepare::alone(
                 TxnId::new(1),
                 Primary::new(NamespaceId::DEFAULT, "z"),
-                Deadline::new(9),
+                Deadline::from_millis(9),
                 nothing.handing(handing),
             );
             let kept = Kept::new(&state.keys, Version::ZERO);
             let beside = (&state.transit, &state.locks);
-            let moving = Moving::new(kept, beside, &procedures, Deadline::new(now));
+            let moving = Moving::new(kept, beside, &procedures, Deadline::from_millis(now));
             moving.passes(&prepare.unwrap())
         };
         let next = [home.as_slice(), &[0]].concat();

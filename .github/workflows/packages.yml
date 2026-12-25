@@ -189,6 +189,7 @@ jobs:
           test "$GITHUB_REF_NAME" = "clients-v$version"
       - working-directory: crates/access/napi
         run: |
+          npm ci --no-audit --no-fund --prefix ../data/js
           npm ci --no-audit --no-fund
           npm run pack -- "$GITHUB_WORKSPACE/tarballs"
       - uses: actions/upload-artifact@v4

@@ -294,7 +294,7 @@ fn members_expire_with_their_head() {
         ("h\x01", "outside", Lifetime::Lasting),
     ]);
     let (batch, answers) = run_at(
-        &script([expire(Ends::At(Deadline::new(9)), Renew::Always)]),
+        &script([expire(Ends::At(Deadline::from_millis(9)), Renew::Always)]),
         &before,
         0,
     )
@@ -310,7 +310,7 @@ fn members_expire_with_their_head() {
         "every member lives as long as the head"
     );
     let (batch_2, answers_2) = run_at(
-        &script([expire(Ends::At(Deadline::new(9)), Renew::Expiring)]),
+        &script([expire(Ends::At(Deadline::from_millis(9)), Renew::Expiring)]),
         &before,
         0,
     )
@@ -320,7 +320,7 @@ fn members_expire_with_their_head() {
     let (batch_3, answers_3) = run_at(
         &script([
             set("c", "3"),
-            expire(Ends::At(Deadline::new(0)), Renew::Always),
+            expire(Ends::At(Deadline::ZERO), Renew::Always),
         ]),
         &before,
         0,
@@ -356,7 +356,7 @@ fn renewing_members_sees_what_the_script_wrote() {
         &script([
             set("b", "2"),
             act("a", Act::Take),
-            expire(Ends::At(Deadline::new(9)), Renew::Always),
+            expire(Ends::At(Deadline::from_millis(9)), Renew::Always),
         ]),
         &before,
         0,

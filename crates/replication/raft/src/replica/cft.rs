@@ -1015,7 +1015,7 @@ impl<C: Config> Replicated for Replica<C> {
     /// it does nothing for one further ahead.
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
         let Some(wait) = pledge::until(moment, C::now()) else {
-            return Ok(Deadline::new(0));
+            return Ok(Deadline::ZERO);
         };
         if !wait.is_zero() {
             C::Runtime::sleep(wait).await;
@@ -1033,7 +1033,7 @@ impl<C: Config> Replicated for Replica<C> {
         self.applied_through().await?;
         // A leader change may have lost the pledge it asked for.
         if self.machine.pledge().upto() < moment {
-            return Ok(Deadline::new(0));
+            return Ok(Deadline::ZERO);
         }
         Ok(moment)
     }

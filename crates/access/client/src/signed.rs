@@ -54,7 +54,7 @@ pub(crate) const STATUS_POLLS: u128 = match LIFETIME
 /// `now` on the shared clock, as a Byzantine fault tolerant shard's
 /// clocks tell it.
 pub(crate) const fn moment(now: Deadline) -> Time {
-    Time::new(now.micros().saturating_mul(1_000))
+    Time::at(now)
 }
 
 /// Who a client writes as: a key that speaks for its sender, directly or
@@ -541,7 +541,7 @@ pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
     }
     if matches!(call, Call::AsOf(_)) {
         // Alike of every member, wherever its own clock is.
-        let closed = Deadline::new(0);
+        let closed = Deadline::ZERO;
         return Some((WATCH, Reply::Unsettled(Unsettled::Open { closed })));
     }
     if let Call::Query(query) = call {
@@ -658,7 +658,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let writer = Signer::key(key(1));
         let [submit, status] = writer
-            .sign(&shard, command.clone(), Deadline::new(3), None)
+            .sign(&shard, command.clone(), Deadline::from_millis(3), None)
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -697,7 +697,7 @@ mod tests {
             "no other shard"
         );
         let [_, again] = writer
-            .sign(&shard, command, Deadline::new(3), None)
+            .sign(&shard, command, Deadline::from_millis(3), None)
             .unwrap();
         assert_ne!(again, status, "a fresh nonce each time");
     }
@@ -708,7 +708,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let grounds = Grounds::new(Vec::new()).unwrap();
         let [submit, _] = Signer::key(key(1))
-            .sign(&shard, command, Deadline::new(3), Some(&grounds))
+            .sign(&shard, command, Deadline::from_millis(3), Some(&grounds))
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -727,7 +727,7 @@ mod tests {
             (0..2)
                 .map(|_| {
                     writer
-                        .sign(&shard, command.clone(), Deadline::new(3), None)
+                        .sign(&shard, command.clone(), Deadline::from_millis(3), None)
                         .unwrap()
                 })
                 .collect::<Vec<_>>()
@@ -740,8 +740,8 @@ mod tests {
 
     #[test]
     fn a_member_that_cannot_read_a_moment_in_time_says_so_as_any_other_would() {
-        let asked = Call::AsOf(AsOf::new(Deadline::new(9), Vec::new()));
-        let closed = Deadline::new(0);
+        let asked = Call::AsOf(AsOf::new(Deadline::from_millis(9), Vec::new()));
+        let closed = Deadline::ZERO;
         let open = Reply::Unsettled(Unsettled::Open { closed });
         assert_eq!(patience(&asked), Some((Duration::from_millis(750), open)));
         assert_eq!(patience(&Call::Begin), None, "answered as things stand");

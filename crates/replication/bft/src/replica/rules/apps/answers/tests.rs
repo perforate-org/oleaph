@@ -125,11 +125,11 @@ fn an_app_waits_for_the_silent_only_so_long() {
     let (mut ledger, id) = asking();
     assert_eq!(ledger.errand(&committee()), None, "no one answered");
     let _first = answered(&mut ledger, 5, (1, 1), &ok(id, "42"));
-    let until = 5_u64.saturating_add(WAITS);
-    assert_eq!(ledger.errand(&committee()), Some(Deadline::new(until)));
-    let _none = ledger.apply(&Tick::at(at(until - 1), Vec::new()), &vouchers());
+    let until = Deadline::from_millis(5).after(WAITS);
+    assert_eq!(ledger.errand(&committee()), Some(until));
+    let _none = ledger.apply(&Tick::at(Time::at(until.before()), Vec::new()), &vouchers());
     assert_eq!(told(&ledger), None);
-    let _late = ledger.apply(&Tick::at(at(until), Vec::new()), &vouchers());
+    let _late = ledger.apply(&Tick::at(Time::at(until), Vec::new()), &vouchers());
     assert_eq!(told(&ledger), Some(untold(id, Unanswered::Disagreed)));
     assert_eq!(ledger.errand(&committee()), None);
 }
@@ -179,7 +179,7 @@ fn an_answer_holds_as_many_bytes_as_it_may() {
     let rest = ok(id, "").len();
     let most = ok(id, &"x".repeat(MOST.saturating_sub(rest)));
     assert_eq!(most.len(), MOST);
-    let on = (ledger.kv(), Deadline::new(7));
+    let on = (ledger.kv(), Deadline::from_millis(7));
     let taken = Answers::new().take(on, NodeId::new(1), &most);
     assert_eq!(taken, Ok(()));
 }
@@ -209,7 +209,7 @@ fn a_ledger_resumes_with_the_answers_it_was_given() {
 fn some(ledger: &Ledger, id: OutcallId) -> Answers {
     let mut answers = Answers::default();
     for (node, body) in [(1, "b"), (2, "a"), (3, "b")] {
-        let on = (ledger.kv(), Deadline::new(7));
+        let on = (ledger.kv(), Deadline::from_millis(7));
         answers.take(on, NodeId::new(node), &ok(id, body)).unwrap();
     }
     answers
@@ -265,7 +265,7 @@ fn the_answers_to_more_requests_come_back_in_order() {
     assert!(first < second, "another");
     let mut answers = Answers::new();
     for id in [second, first] {
-        let on = (ledger.kv(), Deadline::new(7));
+        let on = (ledger.kv(), Deadline::from_millis(7));
         answers.take(on, NodeId::new(1), &ok(id, "a")).unwrap();
     }
     let kept = answers.clone();

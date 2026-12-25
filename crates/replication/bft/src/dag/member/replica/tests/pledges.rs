@@ -23,7 +23,7 @@ fn a_replica_pledges_once_its_ledger_is_past_the_moment() {
                 .clock
                 .store(millis.saturating_mul(1_000_000), Ordering::Relaxed);
         };
-        let (replica, moment) = (cluster.replica(1), Deadline::new(5));
+        let (replica, moment) = (cluster.replica(1), Deadline::from_millis(5));
         to(5);
         let mut pledging: Pin<Box<dyn Future<Output = _>>> = Box::pin(replica.pledge(moment));
         assert_eq!(pledged(&mut pledging), None, "no height is past it");
@@ -55,10 +55,10 @@ fn a_replica_waits_for_no_moment_further_ahead_than_clocks_differ() {
     clock.store(5_000_000, Ordering::Relaxed);
     let first = |millis: u64| {
         let mut pledging: Pin<Box<dyn Future<Output = _>>> =
-            Box::pin(replica.pledge(Deadline::new(millis)));
+            Box::pin(replica.pledge(Deadline::from_millis(millis)));
         pledged(&mut pledging)
     };
-    let start = Deadline::new(0);
+    let start = Deadline::ZERO;
     assert_eq!(first(2_006), Some(start), "too far to wait for");
     assert_eq!(cluster.net.flights.lock().len(), 0, "it does nothing");
     assert_eq!(first(2_005), None, "as far as clocks differ");
@@ -83,6 +83,6 @@ fn a_replica_that_makes_no_blocks_pledges_no_further_than_it_is() {
     let replica = cluster.replica(1);
     replica.halt(&mut replica.inner.lock());
     let mut pledging: Pin<Box<dyn Future<Output = _>>> =
-        Box::pin(replica.pledge(Deadline::new(0).next()));
-    assert_eq!(pledged(&mut pledging), Some(Deadline::new(0)));
+        Box::pin(replica.pledge(Deadline::ZERO.next()));
+    assert_eq!(pledged(&mut pledging), Some(Deadline::ZERO));
 }

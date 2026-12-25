@@ -33,7 +33,7 @@ fn replied(at: u64, reply: &Reply) -> Outcome {
     let mut out = Vec::new();
     reply.encode(Protocol::Resp3, &mut out);
     Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(out),
     }
 }
@@ -43,7 +43,7 @@ fn failed(at: u64, reply: &Reply) -> Outcome {
     let mut out = Vec::new();
     reply.encode(Protocol::Resp3, &mut out);
     Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Failed(out),
     }
 }
@@ -54,7 +54,7 @@ fn at_moment(moment: u64, outcome: Outcome) -> Outcome {
         panic!("{outcome:?}");
     };
     Outcome::Called {
-        at: Stamp::new(at.version(), Deadline::new(moment)),
+        at: Stamp::new(at.version(), Deadline::from_millis(moment)),
         reply,
     }
 }
@@ -575,7 +575,7 @@ fn a_library_a_script_erased_stays_erased_and_what_it_added_stays_its_own() {
 fn time_in_a_script_is_the_moment_its_shard_applies_it_at() {
     interpreting();
     let mut state = KvState::default();
-    let moment = Deadline::new(1_700_000_123_456);
+    let moment = Deadline::from_millis(1_700_000_123_456);
     let outcome = state
         .apply_at(
             Version::new(1),

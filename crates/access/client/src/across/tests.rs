@@ -13,11 +13,14 @@ use super::{Coordinator, Mixed, Transacted};
 use crate::direct::Direct;
 
 /// When every transaction here commits.
-const COMMITTED: Stamp = Stamp::new(Version::new(3), Deadline::new(90));
+const COMMITTED: Stamp = Stamp::new(Version::new(3), Deadline::from_millis(90));
 
 /// When shard `id` prepares its part of any transaction.
 fn prepared_on(id: ShardId) -> Stamp {
-    Stamp::new(Version::new(2), Deadline::new(id.get().saturating_mul(10)))
+    Stamp::new(
+        Version::new(2),
+        Deadline::from_millis(id.get().saturating_mul(10)),
+    )
 }
 use crate::remote::{Call, Progress, Reply};
 use crate::shards::{Error, Shards};
@@ -175,7 +178,7 @@ impl Shards for Two {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {
@@ -270,7 +273,7 @@ fn a_coordinator_gives_a_committee_longer_to_decide() {
         };
         assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
         let millis = u64::try_from(ttl.as_millis()).unwrap();
-        let deadline = Deadline::new(millis);
+        let deadline = Deadline::from_millis(millis);
         let deadlines = shards.deadlines.lock().clone();
         assert_eq!(deadlines, [deadline, deadline], "{assurance:?}");
     }
@@ -423,7 +426,7 @@ impl Shards for Lone {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {
@@ -442,7 +445,7 @@ fn a_transaction_on_one_shard_commits_in_one_command() {
     let shut = Abort::Held {
         by: TxnId::new(7),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(5),
+        deadline: Deadline::from_millis(5),
     };
     let lost = || Reply::Failed("lost".into());
     let committed = Some(Transacted::Committed(Version::new(3)));
@@ -565,7 +568,7 @@ impl Shards for Elsewhere {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {
@@ -683,7 +686,7 @@ impl Shards for Spaces {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {
