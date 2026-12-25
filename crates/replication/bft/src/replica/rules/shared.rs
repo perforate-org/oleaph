@@ -9,12 +9,14 @@ pub use self::errand::Errand;
 pub(crate) use self::meter::Grown;
 pub use self::meter::{Meter, Quota};
 pub use self::residence::{Awaited, Move, Residence};
+pub use self::strain::Strain;
 pub use self::tenant::Tenant;
 pub use self::usage::{Stored, Usage};
 
 mod errand;
 mod meter;
 mod residence;
+mod strain;
 mod tenant;
 mod usage;
 
