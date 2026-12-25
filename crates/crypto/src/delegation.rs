@@ -254,7 +254,7 @@ impl CanisterRoot {
         let (Callers::AnyAlgorithm, Some(ic)) = (trust.callers, &trust.internet_computer) else {
             return Err(Broken::Untrusted);
         };
-        match self.key.verify(self.delegation.signed().as_slice(), self.signature.as_slice(), ic) {
+        match vouched(&self.key, self.delegation.signed().as_slice(), self.signature.as_slice(), ic) {
             Ok(()) => self.delegation.live(now, 0),
             Err(rejection) => Err(Broken::Canister(rejection)),
         }
@@ -681,11 +681,38 @@ fn read_delegation(reader: &mut Reader<'_>) -> Result<Delegation, DecodeError> {
     Ok(Delegation::new(key, reader.read()?))
 }
 
-/// How many delegations [`checked`] remembers checking.
+/// How many delegations [`checked`] and [`vouched`] remember checking.
 const REMEMBERED: usize = 256;
 
 /// The delegations whose signatures checked out lately.
 static CHECKED: Mutex<Recent> = Mutex::new(Recent::new());
+
+/// What `check` answers of `parts`, or that they check out, if they did
+/// lately: `parts` are all that `check` depends on, its kind first.
+fn remembered<Error>(
+    parts: &[&[u8]],
+    check: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(part);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let lately = CHECKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .seen(digest);
+    if lately {
+        return Ok(());
+    }
+    check()?;
+    CHECKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keep(digest);
+    Ok(())
+}
 
 verus! {
 
@@ -701,28 +728,26 @@ fn checked(key: &VerifyingKey, message: &[u8], signature: &Signature) -> (valid:
     ensures
         valid == attests(*key, message@, *signature),
 {
-    let mut hasher = Sha256::new();
-    for part in [key.as_bytes(), message, signature.as_bytes()] {
-        hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
-        hasher.update(part);
-    }
-    hasher.update([key.algorithm().id(), signature.algorithm().id()]);
-    let digest: [u8; 32] = hasher.finalize().into();
-    let lately = CHECKED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .seen(digest);
-    if lately {
-        return true;
-    }
-    if !key.verify(message, signature) {
-        return false;
-    }
-    CHECKED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .keep(digest);
-    true
+    let kinds = [key.algorithm().id(), signature.algorithm().id()];
+    let parts = [b"key", kinds.as_slice(), key.as_bytes(), message, signature.as_bytes()];
+    remembered(&parts, || key.verify(message, signature).then_some(()).ok_or(())).is_ok()
+}
+
+/// Whether `signature` over `payload` is the canister's of `key`, in a
+/// certificate that leads to `root`: remembered as [`checked`] remembers,
+/// since each check takes pairings, a few milliseconds of them.
+///
+/// Trusted: that it answers as [`CanisterKey::verify`] does, on the same
+/// ground.
+#[cfg(feature = "ic")]
+#[verifier::external_body]
+fn vouched(key: &CanisterKey, payload: &[u8], signature: &[u8], root: &RootKey) -> (valid: Result<(), Rejection>)
+    ensures
+        valid is Ok <==> certified(*key, payload@, signature@, *root),
+{
+    let (signer, vouching) = (key.to_der(), root.to_der());
+    let parts = [b"canister", signer.as_slice(), payload, signature, vouching.as_slice()];
+    remembered(&parts, || key.verify(payload, signature, root))
 }
 
 } // verus!
@@ -1507,6 +1532,7 @@ mod tests {
         use super::key;
         use crate::delegation::{
             Broken, Callers, CanisterRoot, Chain, Delegation, Root, SignedDelegation, Trust,
+            vouched,
         };
         use crate::ic::testing::{TestSigner, sign};
         use crate::ic::{CanisterKey, Rejection};
@@ -1592,6 +1618,42 @@ mod tests {
                 Err(Broken::Canister(Rejection::NotSigned)),
                 "a later end"
             );
+        }
+
+        #[test]
+        fn a_remembered_canister_s_signature_vouches_for_nothing_else() {
+            let (ic, payload) = (TestSigner::new(33), b"remembered delegation");
+            let (key, root) = (identity(), ic.root());
+            let signature = sign(&key, payload, &ic);
+            assert_eq!(vouched(&key, payload, &signature, &root), Ok(()), "vouched");
+            assert_eq!(vouched(&key, payload, &signature, &root), Ok(()), "again");
+            let other = CanisterKey::new(key.canister(), vec![8; 32]).unwrap();
+            let elsewhere = TestSigner::new(34);
+            let theirs = sign(&key, payload, &elsewhere);
+            for (vouched, expected, why) in [
+                (
+                    vouched(&other, payload, &signature, &root),
+                    Rejection::NotSigned,
+                    "another key",
+                ),
+                (
+                    vouched(&key, b"another payload", &signature, &root),
+                    Rejection::NotSigned,
+                    "another payload",
+                ),
+                (
+                    vouched(&key, payload, &theirs, &root),
+                    Rejection::Forged,
+                    "another signature",
+                ),
+                (
+                    vouched(&key, payload, &signature, &elsewhere.root()),
+                    Rejection::Forged,
+                    "another Internet Computer",
+                ),
+            ] {
+                assert_eq!(vouched, Err(expected), "{why}");
+            }
         }
 
         #[test]
