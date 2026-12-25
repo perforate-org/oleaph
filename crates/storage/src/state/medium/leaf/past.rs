@@ -99,7 +99,7 @@ impl Past {
 
 #[cfg(test)]
 mod tests {
-    use super::{Past, Unshown};
+    use super::{Past, Seeing, Unshown};
     use crate::state::{History, Older, Versions};
     use crate::version::Version;
 
@@ -146,6 +146,9 @@ mod tests {
         forged = past(25);
         forged.read = Some((Version::new(24), forged.read.unwrap().1));
         assert!(refused(&forged), "another version");
+        forged.read = Some((Version::new(15), forged.read.unwrap().1));
+        forged.witness = older.witness(&Seeing::of(Some(Version::new(15)), at));
+        assert!(refused(&forged), "another, and what it would see");
         forged = past(25);
         forged.read = Some((Version::new(20), b"\x01x".to_vec()));
         assert!(refused(&forged), "another value");
