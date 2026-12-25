@@ -156,14 +156,16 @@ impl Bringing<'_> {
     /// is left for later.
     async fn landings(&self) -> Result<usize, Unbrought> {
         let read = self.replica.read(|state| Awaited::all(state.kv())).await?;
+        let mut waiting = read.map_err(unread)?.into_iter();
+        let mut next = waiting.next();
         let mut brought: usize = 0;
-        let mut steps = 0..MOST;
-        for tenant in read.map_err(unread)? {
-            for _ in steps.by_ref() {
-                let Some(()) = self.land(tenant).await? else {
-                    break;
-                };
-                brought = brought.saturating_add(1);
+        for _ in 0..MOST {
+            let Some(tenant) = next else {
+                break;
+            };
+            match self.land(tenant).await? {
+                Some(()) => brought = brought.saturating_add(1),
+                None => next = waiting.next(),
             }
         }
         Ok(brought)
