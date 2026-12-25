@@ -1152,10 +1152,16 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     assert_eq!(faced(&bare), Reply::Refused(Abort::Uninstalled));
     assert_eq!(
         faced(&with_app(bare, b"procedures")),
-        Reply::Face(Face::Procedures)
+        Reply::Face(
+            oleaph_storage::Digest::component(b"procedures"),
+            Face::Procedures
+        )
     );
     let handler = with_app(Fake::whole(Route::Here), b"handler");
-    assert_eq!(faced(&handler), Reply::Face(Face::Handler));
+    assert_eq!(
+        faced(&handler),
+        Reply::Face(oleaph_storage::Digest::component(b"handler"), Face::Handler)
+    );
 }
 
 #[test]
