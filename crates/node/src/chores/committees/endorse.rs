@@ -13,6 +13,18 @@
 //! Once a quorum of the committee endorsed it so, the committee decides
 //! it.
 //!
+//! The members go on under other keys in the epoch after, which each posts
+//! through the blocks first. One that lost the key it votes with cannot
+//! post any, and goes on under the one it pledged to the registry.
+//!
+//! # Renewing the keys
+//!
+//! When the committee has gone on under the same keys for as long as the
+//! registry's requirements let it, each member endorses the change to the
+//! same members, in the same way. Each tells by its own clock how long ago
+//! the epoch began, so that a shard that is given no command renews its
+//! keys too.
+//!
 //! Every member that decided alike and read the same version of the
 //! registry endorses the same change. One that read another version may
 //! endorse another for a while; it endorses anew on a later round, and
@@ -36,7 +48,7 @@
 
 use std::time::Duration;
 
-use oleaph_bft::{Change, Division, Entries, Listed, Reshaping};
+use oleaph_bft::{Change, Division, Entries, Listed, Reshaping, Tenure};
 use oleaph_client::Client;
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Refusal, Standby};
@@ -92,7 +104,8 @@ pub enum Unendorsed {
 }
 
 /// Has this node's replica of `shard` endorse the replacement of a member
-/// that clearly stopped, and returns the change it endorsed.
+/// that clearly stopped, or the same members under other keys when those of
+/// now are due, and returns the change it endorsed.
 ///
 /// It endorses, through the shard's blocks, the change that seats a
 /// standby node in the member's place, if a member stopped and a node
@@ -130,8 +143,10 @@ pub async fn replace(
         }
         own
     };
-    let leading = replica.leading();
-    let Some(change) = standby.change(shard, replica.epoch(), &replica.tracks(), &leading)? else {
+    let Some(change) = standby.change(shard, &replica.course())? else {
+        return Ok(None);
+    };
+    let Some(change) = renewed(replica, &change).await? else {
         return Ok(None);
     };
     if replica.seconded(&change) {
@@ -139,6 +154,24 @@ pub async fn replace(
     }
     replica.second(change.clone()).await?;
     Ok(Some(change))
+}
+
+/// `change` with the members that stay under the keys they posted for the
+/// epoch after, once enough did for a member to endorse it.
+///
+/// A member that sees another post its key posts its own, and those that
+/// stopped post none.
+///
+/// # Errors
+///
+/// When this node's replica cannot post its key.
+async fn renewed(
+    replica: &BftReplica,
+    change: &Change,
+) -> Result<Option<Change>, oleaph_consensus::Error> {
+    replica.renew(Tenure::Next).await?;
+    let renewed = replica.renewed(change);
+    Ok(renewed.filter(|next| replica.endorse(next).is_ok()))
 }
 
 /// Has this node's replica of `shard` endorse a split of the shard, and
@@ -170,7 +203,14 @@ pub async fn divide(
         .await
         .map(Standby::new)
         .ok_or(Unendorsed::Unread { shard, registry })?;
-    let Some(division) = replica.division(standby.ceiling()?) else {
+    let ceiling = standby.ceiling()?;
+    if !replica.outgrows(ceiling) {
+        return Ok(None);
+    }
+    // The members vote with other keys in the shard the split makes.
+    let span = replica.read(|state| state.shard().epoch()).await?;
+    replica.renew(Tenure::Heir(span)).await?;
+    let Some(division) = replica.division(ceiling) else {
         return Ok(None);
     };
     let split = Reshaping::Split(division.clone());

@@ -7,8 +7,8 @@ use std::process::Command;
 
 use super::apps::{on_ledger, registered_committee_with};
 use super::{
-    Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, http_get, key_of, metrics_at,
-    split_ledger,
+    Console, OLEAPH, SLOW_ROUNDS, alone, ask_for, client, http_get, key_of, member_line,
+    metrics_at, split_ledger,
 };
 
 /// What `oleaph archive` shows with `args`.
@@ -195,13 +195,19 @@ fn shard_past(console: &mut Console, archive: &[&str], (shard, moment): (&str, &
     panic!("the archive does not go on");
 }
 
+/// The shard that the lines of a charter, which say so first, name.
+fn shard_of(lines: &str) -> u64 {
+    let id = lines.split_whitespace().nth(1);
+    id.and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("names a shard: {lines}"))
+}
+
 /// Writes at `path` the charter of `lines` whose one member is the node that
 /// keeps its keys in `dir`: where that listens, and the path.
 pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String) {
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
-    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let member = alone(dir, shard_of(lines), &listen);
     std::fs::write(path, format!("{lines}{member}")).unwrap();
     (listen, path.to_str().unwrap().to_owned())
 }
@@ -333,7 +339,7 @@ impl Four {
         self.homes.each_ref().map(path)
     }
 
-    fn seats(&self) -> impl Iterator<Item = (usize, &Path, &String)> {
+    fn seats(&self) -> impl Iterator<Item = (u64, &Path, &String)> {
         let seats = self.homes.iter().zip(&self.listens);
         (1..)
             .zip(seats)
@@ -344,8 +350,12 @@ impl Four {
     /// what `more` says for it, and trusting the client of `client_key`.
     fn start(&self, lines: &str, client_key: &str, more: [Vec<&str>; 4]) -> Vec<Console> {
         let members = self.seats().map(|(id, home, listen)| {
-            let (transport, consensus) = (key_of(home), consensus_key_of(home));
-            format!("member {id} {listen} {transport} {consensus} operator-{id}\n")
+            member_line(
+                home,
+                shard_of(lines),
+                listen,
+                (id, &format!("operator-{id}")),
+            )
         });
         let charter = format!("{lines}{}", members.collect::<String>());
         let paths = self.each("charter");

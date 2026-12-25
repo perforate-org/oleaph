@@ -10,13 +10,14 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-use oleaph_bft::dag::{Applied as Said, Track};
+use oleaph_bft::dag::{Applied as Said, Course, Track};
 use oleaph_bft::{
     Change, Committee, Disallowed, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Listed,
-    Rejection, Setting, Settled, Signatures, Terms, Time, Vouchers,
+    Milestone, Rejection, Setting, Settled, Signatures, Succession, Terms, Time, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::Digest;
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
@@ -30,7 +31,9 @@ use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
 
-use self::fixture::{Operator, certificate, change, closed, committee, key, settle, signed};
+use self::fixture::{
+    Operator, attested, change, committee, heirs, key, pledging, settle, signed, voting,
+};
 
 #[path = "global/conveying.rs"]
 mod conveying;
@@ -38,6 +41,10 @@ mod conveying;
 mod fixture;
 #[path = "global/namespaces.rs"]
 mod namespaces;
+#[path = "global/pledges.rs"]
+mod pledges;
+#[path = "global/renewing.rs"]
+mod renewing;
 #[path = "global/tenants.rs"]
 mod tenants;
 
@@ -61,6 +68,14 @@ fn charter(shard: u64, members: &[u64], by_meta: &[u64], by_members: &[u64]) -> 
     let meta = signed(by_meta, &charter.statement(meta().domain()));
     let own = signed(by_members, &charter.statement(charter.vouchers().domain()));
     Mutation::Charter(CharterCertificate::new(charter, meta, own))
+}
+
+/// The end of the epoch that decided in `domain` with `next`, on the word
+/// of `signers`.
+fn closed(next: Change, domain: Domain, signers: &[u64]) -> Succession {
+    let signers = voting(&committee(signers), signers);
+    let signers = signers.iter().map(|(member, key)| (*member, key));
+    Succession::sign(next, Milestone::NONE, domain, signers)
 }
 
 /// The change of `shard` to `members` in `epoch`, with which `signers`
@@ -89,7 +104,8 @@ struct Meta {
 const SEATED: [u64; 16] = [5, 6, 7, 8, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34];
 
 impl Meta {
-    /// The meta shard, with [`SEATED`] recorded.
+    /// The meta shard, with [`SEATED`] recorded, each of which said it votes
+    /// with its key.
     fn new() -> Self {
         let mut meta = Self::bare();
         for node in SEATED {
@@ -104,6 +120,9 @@ impl Meta {
                 meta.applied(1),
                 "recording node {node}"
             );
+            meta.base = Registry::version(meta.ledger.kv()).unwrap();
+            let pledge = pledging(node, &key(node), &key(node), self::meta().domain());
+            assert_eq!(meta.make(&pledge), meta.applied(1), "node {node}'s key");
             meta.base = Registry::version(meta.ledger.kv()).unwrap();
         }
         meta
@@ -295,10 +314,21 @@ fn fed(operator: &Operator, namespace: u32, start: &str) -> Feed {
     )
 }
 
+/// The members of `shard`, as the tests of splits charter it.
+const fn signers_of(shard: u64) -> &'static [u64] {
+    match shard {
+        0 => &[1, 2, 3, 4],
+        9 => &[21, 22, 23, 24],
+        _ => &[11, 12, 13, 14],
+    }
+}
+
 /// The split of `shard`, whose span is in `epoch`, at `at`, signed by
 /// `signers` in `domain`.
 fn splitting(shard: u64, epoch: u64, at: &str, domain: Domain, signers: &[u64]) -> Mutation {
-    let division = Division::new(ShardId::new(shard), oleaph_shard::Epoch::new(epoch), at);
+    let heirs = heirs(&committee(signers_of(shard)));
+    let epoch = oleaph_shard::Epoch::new(epoch);
+    let division = Division::new(ShardId::new(shard), epoch, at, heirs);
     let signatures = signed(signers, &division.statement(domain));
     Mutation::Split(DivisionCertificate::new(division, signatures))
 }
@@ -312,7 +342,11 @@ fn ledger_at(height: u64) -> Said {
 /// The ledger of `shard` at `height`, to anchor, which `signers` say in
 /// `domain` that they applied.
 fn anchoring(shard: u64, height: u64, domain: Domain, signers: &[u64]) -> Mutation {
-    let certificate = certificate(ledger_at(height), signers, domain);
+    let certificate = attested(
+        ledger_at(height),
+        voting(&committee(signers), signers),
+        domain,
+    );
     Mutation::Anchor(AnchorCertificate::new(ShardId::new(shard), certificate))
 }
 
@@ -364,13 +398,13 @@ fn a_charter_with_both_sides_consent_is_recorded() {
     );
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     assert_eq!(meta.version(), 1, "one version");
     assert_eq!(
         Registry::recorded(meta.ledger.kv(), meta.base + 1).unwrap(),
-        Some(charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        Some(charter(7, &members, &[1, 2, 3], &members)),
         "its record"
     );
     assert_eq!(
@@ -389,7 +423,12 @@ fn a_charter_with_both_sides_consent_is_recorded() {
         "chartered"
     );
     assert_eq!(
-        meta.make(&charter(8, &[21, 22, 23, 24], &[2, 3, 4], &[22, 23, 24])),
+        meta.make(&charter(
+            8,
+            &[21, 22, 23, 24],
+            &[2, 3, 4],
+            &[21, 22, 23, 24]
+        )),
         meta.applied(2),
         "another"
     );
@@ -428,37 +467,28 @@ fn a_charter_needs_both_sides() {
     let short = Rejection::Short { have: 2, need: 3 };
     for (mutation, refusal) in [
         (
-            charter(7, &members, &[1, 2], &[11, 12, 13]),
+            charter(7, &members, &[1, 2], &members),
             Refusal::Unendorsed {
                 side: Side::Meta,
                 rejection: short,
             },
         ),
         (
-            charter(7, &members, &[1, 2, 3], &[11, 12]),
-            Refusal::Unendorsed {
-                side: Side::Members,
-                rejection: short,
-            },
+            charter(7, &members, &[1, 2, 3], &[11, 12, 13]),
+            Refusal::Unseated(NodeId::new(14)),
         ),
         (
-            charter(7, &members, &[1, 2, 11], &[11, 12, 13]),
+            charter(7, &members, &[1, 2, 11], &members),
             Refusal::Unendorsed {
                 side: Side::Meta,
                 rejection: Rejection::Stranger(NodeId::new(11)),
             },
         ),
         (
-            charter(7, &members, &[1, 2, 3], &[1, 12, 13]),
-            Refusal::Unendorsed {
-                side: Side::Members,
-                rejection: Rejection::Stranger(NodeId::new(1)),
-            },
+            charter(7, &members, &[1, 2, 3], &[1, 12, 13, 14]),
+            Refusal::Unseated(NodeId::new(11)),
         ),
-        (
-            charter(0, &members, &[1, 2, 3], &[11, 12, 13]),
-            Refusal::Meta,
-        ),
+        (charter(0, &members, &[1, 2, 3], &members), Refusal::Meta),
     ] {
         assert_eq!(meta.make(&mutation), refused(&refusal), "{refusal}");
     }
@@ -466,11 +496,11 @@ fn a_charter_needs_both_sides() {
     assert_eq!(meta.standing(7), None, "not chartered");
     assert_eq!(
         Refusal::Unendorsed {
-            side: Side::Members,
+            side: Side::Committee,
             rejection: Rejection::Short { have: 2, need: 3 },
         }
         .to_string(),
-        "the first committee does not consent: 2 signatures where 3 are needed"
+        "the committee of today does not consent: 2 signatures where 3 are needed"
     );
     for (side, says) in [
         (Side::Meta, "the meta shard's committee"),
@@ -509,10 +539,7 @@ fn a_charter_signed_for_another_domain_is_forged() {
     ));
     assert_eq!(
         meta.make(&forged),
-        refused(&Refusal::Unendorsed {
-            side: Side::Members,
-            rejection: Rejection::Forged(NodeId::new(11)),
-        }),
+        refused(&Refusal::Unseated(NodeId::new(11))),
     );
 }
 
@@ -521,11 +548,16 @@ fn a_shard_is_chartered_once() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     assert_eq!(
-        meta.make(&charter(7, &[21, 22, 23, 24], &[1, 2, 3], &[21, 22, 23])),
+        meta.make(&charter(
+            7,
+            &[21, 22, 23, 24],
+            &[1, 2, 3],
+            &[21, 22, 23, 24]
+        )),
         refused(&Refusal::Taken(ShardId::new(7))),
         "the id is handed out"
     );
@@ -541,7 +573,7 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
     let mut meta = Meta::new();
     let first = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &first, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &first, &[1, 2, 3], &first)),
         meta.applied(1)
     );
     let domain = domain_of(7, &first);
@@ -614,7 +646,12 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
         "handed on"
     );
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 14],
+            &[1, 2, 3],
+            &[11, 12, 13, 14]
+        )),
         refused(&Refusal::Unendorsed {
             side: Side::Meta,
             rejection: Rejection::Stranger(NodeId::new(1)),
@@ -627,14 +664,14 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
 fn what_is_not_a_mutation_is_refused() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.submit(vec![14]),
-        refused(&Refusal::Garbled(DecodeError::Tag(14)))
+        meta.submit(vec![15]),
+        refused(&Refusal::Garbled(DecodeError::Tag(15)))
     );
     assert_eq!(
         meta.submit(Vec::new()),
         refused(&Refusal::Garbled(DecodeError::Truncated))
     );
-    let mut trailing = charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])
+    let mut trailing = charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13, 14])
         .encode()
         .unwrap();
     trailing.push(0);
@@ -661,7 +698,7 @@ fn a_charter_starts_the_first_epoch() {
 #[test]
 fn mutations_round_trip() {
     for mutation in [
-        charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13]),
+        charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13, 14]),
         handover(7, meta().domain(), 1, &[21, 22], &[11, 12, 13]),
         admission(&Operator::new(201), &[1, 2, 3]),
         recording(41, &Operator::new(201)),
@@ -672,6 +709,7 @@ fn mutations_round_trip() {
         listening_at(41, 3, &Operator::new(201)),
         requiring(2, 8, [Share::Any, Share::Most(NonZeroU16::MIN)], &[1, 2, 3]),
         anchoring(7, 2000, meta().domain(), &[11, 12, 13]),
+        pledging(41, &key(42), &key(41), meta().domain()),
     ] {
         let bytes = mutation.encode().unwrap();
         assert_eq!(Mutation::decode(&bytes), Ok(mutation));
@@ -806,8 +844,13 @@ fn an_admitted_operator_vouches_for_its_nodes() {
 fn a_committee_seats_recorded_nodes_of_operators_apart() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 41], &[1, 2, 3], &[11, 12, 13])),
-        refused(&Refusal::Unseated(NodeId::new(41))),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 41],
+            &[1, 2, 3],
+            &[11, 12, 13, 41]
+        )),
+        refused(&Refusal::Unrecorded(NodeId::new(41))),
         "a node no operator vouches for"
     );
     // Node 41 under node 11's operator, which runs two members then.
@@ -815,12 +858,22 @@ fn a_committee_seats_recorded_nodes_of_operators_apart() {
     let shared_is = shared.principal();
     assert_eq!(meta.make(&recording(41, &shared)), meta.applied(1));
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 41], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 41],
+            &[1, 2, 3],
+            &[11, 12, 13, 41]
+        )),
         refused(&Refusal::Crowded(shared_is)),
         "two of one operator"
     );
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 14],
+            &[1, 2, 3],
+            &[11, 12, 13, 14]
+        )),
         meta.applied(2),
         "one of each"
     );
@@ -893,7 +946,12 @@ fn a_committee_meets_what_the_registry_requires() {
         meta.applied(1)
     );
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 14],
+            &[1, 2, 3],
+            &[11, 12, 13, 14]
+        )),
         refused(&Refusal::Unfit(Shortfall::Underpowered(NodeId::new(11)))),
         "less than the least"
     );
@@ -902,7 +960,12 @@ fn a_committee_meets_what_the_registry_requires() {
         meta.applied(2)
     );
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 14],
+            &[1, 2, 3],
+            &[11, 12, 13, 14]
+        )),
         refused(&Refusal::Unfit(Shortfall::Datacenter(place(
             "tokyo", "tokyo-1"
         )))),
@@ -924,7 +987,12 @@ fn a_committee_meets_what_the_registry_requires() {
         }
     }
     assert_eq!(
-        meta.make(&charter(7, &[11, 41, 42, 43], &[1, 2, 3], &[11, 41, 42])),
+        meta.make(&charter(
+            7,
+            &[11, 41, 42, 43],
+            &[1, 2, 3],
+            &[11, 41, 42, 43]
+        )),
         meta.applied(version + 1),
         "one in each data center"
     );
@@ -934,8 +1002,9 @@ fn a_committee_meets_what_the_registry_requires() {
     );
     let domain = domain_of(7, &[11, 41, 42, 43]);
     let handing = |members: &[u64]| handover(7, domain, 1, members, &[11, 41, 42]);
+    // Node 12 stands where node 11 does.
     assert_eq!(
-        meta.make(&handing(&[11, 41, 42, 43])),
+        meta.make(&handing(&[12, 41, 42, 43])),
         refused(&Refusal::Unfit(Shortfall::Region("tokyo".parse().unwrap()))),
         "two in a region, where a committee of 4 tolerates one fault"
     );
@@ -945,7 +1014,7 @@ fn a_committee_meets_what_the_registry_requires() {
         meta.applied(version + 3)
     );
     assert_eq!(
-        meta.make(&handing(&[11, 41, 42, 43])),
+        meta.make(&handing(&[12, 41, 42, 43])),
         meta.applied(version + 4),
         "two a region"
     );
@@ -955,7 +1024,12 @@ fn a_committee_meets_what_the_registry_requires() {
 fn a_standby_node_that_fits_replaces_a_member() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 14],
+            &[1, 2, 3],
+            &[11, 12, 13, 14]
+        )),
         meta.applied(1)
     );
     let replacement = |on: &Meta, leaving: u64| {
@@ -1006,7 +1080,20 @@ fn a_standby_node_that_fits_replaces_a_member() {
     ] {
         let _settled = meta.make(&mutation);
     }
+    assert_eq!(replacement(&meta, 12), Ok(None), "it pledged no key");
+    let pledge = pledging(41, &key(94), &key(41), self::meta().domain());
+    let _settled = meta.make(&pledge);
     assert_eq!(replacement(&meta, 12), Ok(Some(41)), "one apart");
+    let successor = Registry::replacement(
+        meta.ledger.kv(),
+        &committee(&[11, 12, 13, 14]),
+        NodeId::new(12),
+    );
+    assert_eq!(
+        successor.unwrap().unwrap().committee().key(NodeId::new(41)),
+        Some(&key(94).verifying_key()),
+        "under the key it pledged"
+    );
     assert_eq!(
         Registry::replacement(meta.ledger.kv(), &committee(&[1, 2, 3, 4]), NodeId::new(1)),
         Ok(None),
@@ -1039,11 +1126,22 @@ fn the_meta_shard_stands_as_its_last_change_left_it() {
     );
 }
 
+/// How `epoch` goes, whose members kept up as `tracks` say and which
+/// `leading` lead.
+fn course(epoch: Epoch, tracks: &BTreeMap<NodeId, Track>, leading: &BTreeSet<NodeId>) -> Course {
+    Course::new(epoch, tracks.clone()).led_by(leading.clone())
+}
+
 #[test]
 fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(
+            7,
+            &[11, 12, 13, 14],
+            &[1, 2, 3],
+            &[11, 12, 13, 14]
+        )),
         meta.applied(1)
     );
     assert_eq!(
@@ -1051,17 +1149,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         meta.applied(2)
     );
     let kv = meta.ledger.kv();
-    let entries = Standby::spans()
-        .iter()
-        .flat_map(|span| {
-            kv.iter()
-                .map(Result::unwrap)
-                .filter(|(key, _)| span.contains(key))
-                .map(|(key, value)| (key.to_vec(), value.to_vec()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let standby = Standby::new(entries);
+    let standby = proved(&meta, &Standby::spans());
     let kept_here = Standby::kept(kv).unwrap();
     assert!(kept_here.records(ShardId::new(7)).unwrap(), "chartered");
     assert!(
@@ -1078,7 +1166,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
     let all: BTreeSet<NodeId> = (1..=14).map(NodeId::new).collect();
     let shard = ShardId::new(7);
     let handed = standby
-        .change(shard, Epoch::FIRST, &tracks(stopped), &all)
+        .change(shard, &course(Epoch::FIRST, &tracks(stopped), &all))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1107,12 +1195,12 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         "the others where the registry has them"
     );
     assert_eq!(
-        standby.change(shard, Epoch::FIRST, &tracks(kept), &all),
+        standby.change(shard, &course(Epoch::FIRST, &tracks(kept), &all)),
         Ok(None),
         "none stopped"
     );
     assert_eq!(
-        kept_here.change(shard, Epoch::FIRST, &tracks(stopped), &all),
+        kept_here.change(shard, &course(Epoch::FIRST, &tracks(stopped), &all)),
         Ok(Some(handed)),
         "alike, read from the registry's own replica"
     );
@@ -1121,17 +1209,20 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         .into_iter()
         .collect();
     assert_eq!(
-        standby.change(ShardId::META, Epoch::FIRST, &first, &all),
+        standby.change(ShardId::META, &course(Epoch::FIRST, &first, &all)),
         Ok(None),
         "the meta shard's first committee is recorded with the first record"
     );
     assert_eq!(
-        standby.change(ShardId::new(8), Epoch::FIRST, &tracks(stopped), &all),
+        standby.change(
+            ShardId::new(8),
+            &course(Epoch::FIRST, &tracks(stopped), &all)
+        ),
         Err(Refusal::Unknown(ShardId::new(8))),
         "no such shard"
     );
     assert_eq!(
-        standby.change(shard, Epoch::new(1), &tracks(stopped), &all),
+        standby.change(shard, &course(Epoch::new(1), &tracks(stopped), &all)),
         Err(Refusal::Behind(shard, Epoch::FIRST)),
         "the registry has not recorded the shard's last change"
     );
@@ -1149,7 +1240,7 @@ fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped(
         .collect();
     let founders = change(0, &[1, 2, 3, 4]);
     let again = standby
-        .change(ShardId::META, Epoch::FIRST, &halted, &all)
+        .change(ShardId::META, &course(Epoch::FIRST, &halted, &all))
         .unwrap()
         .unwrap();
     assert_eq!(again.epoch(), Epoch::new(1), "the epoch after");
@@ -1160,7 +1251,7 @@ fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped(
     );
     let others: BTreeSet<NodeId> = [1, 3, 4].map(NodeId::new).into_iter().collect();
     assert_eq!(
-        standby.change(ShardId::META, Epoch::FIRST, &halted, &others),
+        standby.change(ShardId::META, &course(Epoch::FIRST, &halted, &others)),
         Ok(None),
         "it leads no round already"
     );
@@ -1224,7 +1315,7 @@ fn an_operator_says_where_its_node_listens() {
 }
 
 #[test]
-fn a_member_votes_with_the_key_it_is_recorded_under() {
+fn a_member_of_a_charter_says_itself_which_key_it_votes_with() {
     let mut meta = Meta::new();
     // Node 11's id, with node 41's key.
     let impostor =
@@ -1240,19 +1331,34 @@ fn a_member_votes_with_the_key_it_is_recorded_under() {
     .collect();
     let first = Change::new(Epoch::FIRST, impostor, peers).unwrap();
     let charter = Charter::new(ShardId::new(7), first).unwrap();
-    let mutation = Mutation::Charter(CharterCertificate::new(
-        charter.clone(),
-        signed(&[1, 2, 3], &charter.statement(self::meta().domain())),
-        Signatures::new([(
-            NodeId::new(11),
-            key(41).sign(&charter.statement(charter.vouchers().domain())),
-        )]),
-    ));
+    let signed_with = |key: SigningKey| {
+        let own = key.sign(&charter.statement(charter.vouchers().domain()));
+        Mutation::Charter(CharterCertificate::new(
+            charter.clone(),
+            signed(&[1, 2, 3], &charter.statement(self::meta().domain())),
+            Signatures::new([(NodeId::new(11), own)]),
+        ))
+    };
     assert_eq!(
-        meta.make(&mutation),
+        meta.make(&signed_with(key(41))),
         refused(&Refusal::Unseated(NodeId::new(11))),
-        "another key"
+        "on the word of that key alone"
     );
+    assert_eq!(
+        meta.make(&signed_with(key(11))),
+        meta.applied(1),
+        "on node 11's"
+    );
+}
+
+/// What a node reads of the registry's keys in `spans`, each proved.
+fn proved(meta: &Meta, spans: &[Span]) -> Standby {
+    let held = meta.ledger.kv().iter().map(Result::unwrap);
+    let read = held.filter(|(key, _)| spans.iter().any(|span| span.contains(key)));
+    Standby::new(
+        read.map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .collect(),
+    )
 }
 
 proptest! {
@@ -1477,7 +1583,7 @@ fn ledger_to_split() -> (Meta, Domain) {
         .unwrap()
         .keeping(named(3, "ledger"));
     let by_meta = signed(&[1, 2, 3], &ledger.statement(self::meta().domain()));
-    let own = signed(&[11, 12, 13], &ledger.statement(ledger.vouchers().domain()));
+    let own = signed(&members, &ledger.statement(ledger.vouchers().domain()));
     let chartered = Mutation::Charter(CharterCertificate::new(ledger, by_meta, own));
     assert_eq!(meta.make(&chartered), meta.applied(1), "chartered");
     let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
@@ -1491,7 +1597,10 @@ fn ledger_to_split() -> (Meta, Domain) {
     for (mutation, version) in [
         (claiming(5, &alice, &alice), 2),
         (leaving(7, domain, 5, &[11, 12, 13], &alice), 3),
-        (charter(9, &[21, 22, 23, 24], &[1, 2, 3], &[21, 22, 23]), 4),
+        (
+            charter(9, &[21, 22, 23, 24], &[1, 2, 3], &[21, 22, 23, 24]),
+            4,
+        ),
         (feeding(7, domain, (&alice, 5), "q", &[11, 12, 13]), 5),
     ] {
         assert_eq!(meta.make(&mutation), meta.applied(version), "recorded");
@@ -1534,9 +1643,11 @@ fn a_split_needs_its_committee_and_a_key_inside_its_span() {
         ),
         (
             {
-                let consented = Division::new(shard, oleaph_shard::Epoch::ZERO, "n");
+                let heirs = heirs(&committee(signers_of(7)));
+                let zero = oleaph_shard::Epoch::ZERO;
+                let consented = Division::new(shard, zero, "n", heirs.clone());
                 Mutation::Split(DivisionCertificate::new(
-                    Division::new(shard, oleaph_shard::Epoch::ZERO, "m"),
+                    Division::new(shard, zero, "m", heirs),
                     signed(&[11, 12, 13], &consented.statement(domain)),
                 ))
             },
@@ -1545,6 +1656,19 @@ fn a_split_needs_its_committee_and_a_key_inside_its_span() {
                 rejection: Rejection::Forged(NodeId::new(11)),
             },
             "signed for another key",
+        ),
+        (
+            {
+                let zero = oleaph_shard::Epoch::ZERO;
+                let division = Division::new(shard, zero, "m", committee(signers_of(7)));
+                let by = signed(&[11, 12, 13], &division.statement(domain));
+                Mutation::Split(DivisionCertificate::new(division, by))
+            },
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Carried { have: 4, most: 1 },
+            },
+            "under the keys they vote with in this one",
         ),
         (
             splitting(7, 0, "", domain, &[11, 12, 13]),
@@ -1599,8 +1723,11 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
     );
     assert_eq!(
         first.vouchers(),
-        &Vouchers::new(committee(&members), domain_of(10, &members)),
-        "the same committee, in the new shard's domain"
+        &{
+            let heirs = heirs(&committee(&members));
+            Vouchers::new(heirs.clone(), Domain::of(right, &heirs))
+        },
+        "the same members under keys of their own there, in its domain"
     );
     assert_eq!(
         Registry::leaves(kv, right).unwrap(),
@@ -1622,10 +1749,10 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
 /// Proofs of what the registry in `meta` lists for shard `here`, which
 /// nodes 1 and 2 attest in the meta shard's domain.
 fn listed(meta: &Meta, here: u64) -> Listed {
-    fixture::listed(
+    fixture::listing(
         &meta.ledger,
         ShardId::new(here),
-        &[1, 2],
+        voting(&committee(&[1, 2, 3]), &[1, 2, 3]),
         self::meta().domain(),
     )
 }
@@ -1671,7 +1798,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     let (domain, alice) = (domain_of(7, &members), operator(5));
@@ -1783,12 +1910,12 @@ fn a_committee_anchors_the_ledgers_its_members_applied_each_past_the_last() {
             "no such shard",
         ),
         (
-            anchoring(7, 2000, domain, &[11]),
+            anchoring(7, 2000, domain, &[11, 12]),
             Refusal::Unendorsed {
                 side: Side::Committee,
-                rejection: Rejection::Short { have: 1, need: 2 },
+                rejection: Rejection::Short { have: 2, need: 3 },
             },
-            "the word of one, who may be the faulty one",
+            "the word of two, whose keys may be others' since",
         ),
         (
             anchoring(7, 2000, self::meta().domain(), &[11, 12, 13]),
@@ -1823,7 +1950,7 @@ fn a_committee_anchors_the_ledgers_its_members_applied_each_past_the_last() {
     }
     assert_eq!(anchored(&meta), Some(held), "as it was");
     // More than `f` of the committee are enough: one of them is correct.
-    let second = anchoring(7, 4000, domain, &[13, 14]);
+    let second = anchoring(7, 4000, domain, &[11, 13, 14]);
     assert_eq!(meta.make(&second), meta.applied(7), "the next");
     assert_eq!(anchored(&meta).unwrap().applied(), ledger_at(4000));
 
