@@ -16,6 +16,12 @@
 //! holds every author's blocks, and is sent what it has lacked since it
 //! last said so ([`Message::Holds`], [`Reach::told`]).
 //!
+//! A member far behind lacks more than a message carries, and the others
+//! make more meanwhile. Once it took in a whole burst of one's blocks it
+//! asks that one for the next at once ([`Message::More`],
+//! [`Reach::onward`]): it comes nearer by a burst of each author's a
+//! round trip, however fast the rounds go by.
+//!
 //! The commands a block names and does not carry go apart from it
 //! ([`Message::Parcel`]): their author sends them before the block,
 //! and a member that holds the block without them asks for them
@@ -71,6 +77,7 @@ const SUCCEEDED_TAG: u8 = 12;
 const AWAITS_TAG: u8 = 13;
 const TWIGS_TAG: u8 = 14;
 const LEAVES_TAG: u8 = 15;
+const MORE_TAG: u8 = 16;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -96,6 +103,9 @@ pub enum Message {
     /// each author's: up to which round, of each it holds any of. The
     /// receiver sends what it holds beyond ([`Reach::told`]).
     Holds(Round, BTreeMap<NodeId, Round>),
+    /// The same, once the sender took in a whole burst of the receiver's:
+    /// it asks for the next ([`Reach::onward`]).
+    More(Round, BTreeMap<NodeId, Round>),
     /// The commands a block names and does not carry.
     Parcel(Parcel),
     /// Asks for the parcel of this name.
@@ -202,12 +212,11 @@ impl Message {
             }
             Self::Holds(first, held) => {
                 out.write_all(&[HOLDS_TAG])?;
-                out.write_all(&first.get().to_le_bytes())?;
-                put_count(out, held.len())?;
-                held.iter().try_for_each(|(author, round)| {
-                    put_node(out, *author)?;
-                    out.write_all(&round.get().to_le_bytes())
-                })
+                put_held(out, *first, held)
+            }
+            Self::More(first, held) => {
+                out.write_all(&[MORE_TAG])?;
+                put_held(out, *first, held)
             }
             Self::Parcel(parcel) => {
                 out.write_all(&[PARCEL_TAG])?;
@@ -304,7 +313,14 @@ impl Message {
                 Self::Want(names)
             }
             ROUND_TAG => Self::Round(read_node(&mut reader)?, Round::new(reader.read()?)),
-            HOLDS_TAG => Self::Holds(Round::new(reader.read()?), held(&mut reader)?),
+            HOLDS_TAG => {
+                let (first, held) = held(&mut reader)?;
+                Self::Holds(first, held)
+            }
+            MORE_TAG => {
+                let (first, held) = held(&mut reader)?;
+                Self::More(first, held)
+            }
             ALL_TAG => Self::All(Round::new(reader.read()?)),
             PARCEL_TAG => Self::Parcel(Parcel::unpack(reader.bytes()?.to_vec())?),
             NEED_TAG => Self::Need(Carried::new(reader.read()?, Digest::new(reader.read()?))),
@@ -365,9 +381,23 @@ fn counted(reader: &mut Reader<'_>, most: usize) -> Result<usize, DecodeError> {
         .ok_or(DecodeError::Invalid)
 }
 
-/// Reads how far each author's blocks are held: the authors in order,
+/// Writes the first round whose blocks are kept, then how far each
+/// author's are held: the count of authors,
+/// then each with its round.
+fn put_held(out: &mut dyn Write, first: Round, held: &Held) -> io::Result<()> {
+    out.write_all(&first.get().to_le_bytes())?;
+    put_count(out, held.len())?;
+    held.iter().try_for_each(|(author, round)| {
+        put_node(out, *author)?;
+        out.write_all(&round.get().to_le_bytes())
+    })
+}
+
+/// Reads the first round whose blocks are kept, and how far each
+/// author's are held: the authors in order,
 /// each once.
-fn held(reader: &mut Reader<'_>) -> Result<Held, DecodeError> {
+fn held(reader: &mut Reader<'_>) -> Result<(Round, Held), DecodeError> {
+    let first = Round::new(reader.read()?);
     let mut held = Held::new();
     for _ in 0..counted(reader, AUTHORS)? {
         let author = read_node(reader)?;
@@ -379,7 +409,7 @@ fn held(reader: &mut Reader<'_>) -> Result<Held, DecodeError> {
         }
         let _new = held.insert(author, Round::new(reader.read()?));
     }
-    Ok(held)
+    Ok((first, held))
 }
 
 /// What a step leaves a member to ask the others for, each with the
@@ -451,7 +481,7 @@ impl Reply {
 /// asked for that it holds, if any, or the parcel.
 ///
 /// Blocks and parcels ask for nothing, and what one that says how far it holds
-/// blocks is sent depends on what it was shown ([`Reach::told`]). The
+/// blocks is sent depends on what it was shown ([`Reach::answers`]). The
 /// parts of a state its node holds, not the consensus.
 #[must_use]
 pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
@@ -459,6 +489,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         Message::Need(named) => return core.parcel(*named).cloned().map(Reply::Parcel),
         Message::Blocks(_)
         | Message::Holds(..)
+        | Message::More(..)
         | Message::Parcel(_)
         | Message::State(..)
         | Message::Part(..)
@@ -605,15 +636,37 @@ pub struct Reach {
     said: BTreeMap<NodeId, Said>,
     /// What each block reaches, of those asked about.
     reached: BTreeMap<BlockId, Held>,
-    /// What each peer said it holds when it was last sent a burst.
-    sent: BTreeMap<NodeId, Held>,
+    /// The last block of the whole burst each peer sent last, until it
+    /// is taken in: its author and its round.
+    bursts: BTreeMap<NodeId, (NodeId, Round)>,
 }
 
-/// What a peer said it holds, and what the member it told held then.
+/// What a peer said it holds, what the member it told held then, and the
+/// authors whose blocks it had lacked for a while.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Said {
     theirs: Held,
     mine: Held,
+    lost: BTreeSet<NodeId>,
+}
+
+impl Said {
+    /// The authors whose blocks `now` has no further than the peer said
+    /// here, though the member it told held more then.
+    ///
+    /// Its author shows a block, and it may be on its way, or have come
+    /// after the peer said so. Of an author whose blocks came to be held
+    /// further, the rest is on its way: they come in their order.
+    fn lost(&self, now: &Held) -> BTreeSet<NodeId> {
+        let reached =
+            |held: &Held, author: &NodeId| held.get(author).copied().unwrap_or(Round::FIRST);
+        let stands = |(author, mine): &(&NodeId, &Round)| {
+            let round = reached(now, author);
+            round.lt(mine) && round.le(&reached(&self.theirs, author))
+        };
+        let lost = self.mine.iter().filter(stands);
+        lost.map(|(author, _)| *author).collect()
+    }
 }
 
 impl Reach {
@@ -640,91 +693,138 @@ impl Reach {
             .filter_map(|(peer, held)| held.get(peer).map(|round| (*peer, *round)))
     }
 
-    /// What `core`'s member answers `peer`, which sent it `asked`: what
-    /// it missed, to one that says how far it holds blocks
-    /// ([`Reach::told`]), and else the blocks asked for ([`answer`]).
-    pub fn answers(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Reply> {
-        if let Message::Holds(first, held) = asked {
-            return self.told(core, peer, (*first, held));
+    /// Notes that `peer` sent `blocks` in one message: when they are a
+    /// whole burst, there may be more.
+    pub fn sent(&mut self, peer: NodeId, blocks: &[Block]) {
+        if let Some(last) = blocks.last().filter(|_| blocks.len() == BURST) {
+            let header = last.header();
+            let _before = self.bursts.insert(peer, (header.author(), header.round()));
         }
-        answer(core, asked)
     }
 
-    /// Notes that `peer` says it keeps the blocks of the round `first` and
-    /// those after, and holds each author's as far as `held` has it, and
-    /// returns what `core`'s member sends it: the
-    /// blocks beyond that the member held when `peer` last said so, the
-    /// earliest first, a burst at most: its own share of them, a burst
-    /// after a burst for each member before it, unless `peer` lacks no
-    /// more than those or holds no more than when it was last sent some,
-    /// when it is sent the earliest.
+    /// The messages that ask for the next burst those members whose last
+    /// one `core`'s member took in: each once.
     ///
-    /// A block that came since then does not go: its author shows it,
-    /// and it may be on its way, or have come after `peer` said so. Nor
-    /// does one of an author whose blocks `peer` holds further than it
-    /// last said, unless it was sent a burst then: they come in their
-    /// order, and the rest is on its way. One that `peer` lacks for
-    /// longer is lost, whoever made it.
+    /// Blocks wait for those they refer to, which other members send, so
+    /// a burst may be taken in only once another came. One that is not,
+    /// as when some of it was lost, asks for nothing: what the member
+    /// says it holds, now and then, brings what it lacks
+    /// ([`Reach::told`]).
+    pub fn onward(&mut self, core: &Core) -> Vec<(NodeId, Message)> {
+        if self.bursts.is_empty() {
+            return Vec::new();
+        }
+        let held = core.holds();
+        let takes = |(author, round): &(NodeId, Round)| {
+            held.get(author).is_some_and(|reached| round.le(reached))
+        };
+        let came: BTreeSet<NodeId> = self
+            .bursts
+            .iter()
+            .filter(|(_, last)| takes(last))
+            .map(|(peer, _)| *peer)
+            .collect();
+        self.bursts.retain(|peer, _| !came.contains(peer));
+        came.into_iter()
+            .map(|peer| (peer, Message::More(core.first_kept(), held.clone())))
+            .collect()
+    }
+
+    /// What `core`'s member answers `peer`, which sent it `asked`: what
+    /// it missed, to one that says how far it holds blocks
+    /// ([`Reach::told`]) or asks for more, and else the blocks asked for
+    /// ([`answer`]).
+    pub fn answers(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Reply> {
+        if let Message::Holds(first, held) = asked {
+            self.told(core, peer, (*first, held))
+        } else if let Message::More(first, held) = asked {
+            self.more(core, peer, (*first, held))
+        } else {
+            answer(core, asked)
+        }
+    }
+
+    /// Notes that `peer` keeps the blocks of the round `first` and those
+    /// after, and holds each author's as far as `held` has it, and returns
+    /// what `core`'s member sends it: the earliest of the blocks beyond
+    /// that are lost, a burst at most.
     ///
-    /// Of the rounds before `first` it is sent none: it takes no block of
-    /// them in, so that it would be sent the same ones each time it says how
-    /// far it holds blocks, and never those it waits for. A member that
-    /// stopped long ago leaves such blocks: one that did not start again
-    /// since may hold them yet, and one that did holds none.
+    /// Those are the blocks the member held when `peer` last said so, of
+    /// the authors whose blocks `peer` holds no further now.
+    /// Each member sends its own, and those of members that stopped that
+    /// fall to it, so that no two send the same. An author whose blocks are lost the next time too sends
+    /// them not, or not to `peer`: then all the others do.
     pub fn told(
         &mut self,
         core: &Core,
         peer: NodeId,
         (first, held): (Round, &Held),
     ) -> Option<Reply> {
-        let under = first.before().unwrap_or(Round::FIRST);
-        let from = |author: NodeId| held.get(&author).copied().unwrap_or(under).max(under);
-        let mine = core.holds();
-        let lowest = mine.keys().copied().map(from).min()?;
+        let before = self.said.remove(&peer).unwrap_or_default();
+        let lost = before.lost(held);
+        let charge = charge(core, peer);
+        let reply = self.beyond(core, (peer, first, held), |author, round| {
+            let known = before.mine.get(&author);
+            lost.contains(&author)
+                && known.is_some_and(|reached| round.le(reached))
+                && (charge.contains(&author) || before.lost.contains(&author))
+        });
         let says = Said {
             theirs: held.clone(),
-            mine,
+            mine: core.holds(),
+            lost,
         };
-        let before = self.said.insert(peer, says).unwrap_or_default();
-        // When it was sent a burst then, that may be what brought it
-        // further, and not the blocks their authors sent.
-        let answered = self.sent.get(&peer) == Some(&before.theirs);
-        let coming = |author: NodeId| !answered && advanced(&before.theirs, held, author);
+        let _before = self.said.insert(peer, says);
+        reply
+    }
+
+    /// The next burst for `peer`, which took one in, keeps the blocks of
+    /// the round `first` and those after, and holds each author's as far
+    /// as `held` has it: of the blocks that fall to the member to send
+    /// ([`charge`]).
+    fn more(&mut self, core: &Core, peer: NodeId, (first, held): (Round, &Held)) -> Option<Reply> {
+        let charge = charge(core, peer);
+        self.beyond(core, (peer, first, held), |author, _| {
+            charge.contains(&author)
+        })
+    }
+
+    /// The blocks of `core` beyond what `peer` holds that `goes` picks by
+    /// their author and round, the earliest first, a burst at most: `peer`
+    /// is shown them.
+    ///
+    /// Of the rounds before `first` it is sent none: it takes no block of
+    /// them in, so that it would be sent the same ones each time it says
+    /// how far it holds blocks, and never those it waits for. A member that
+    /// stopped long ago leaves such blocks: one that did not start again
+    /// since may hold them yet, and one that did holds none.
+    fn beyond(
+        &mut self,
+        core: &Core,
+        (peer, first, held): (NodeId, Round, &Held),
+        goes: impl Fn(NodeId, Round) -> bool,
+    ) -> Option<Reply> {
         // What it says stands for what its blocks showed: after a
         // loss of power it holds less than it sent.
+        let under = first.before().unwrap_or(Round::FIRST);
         let mut known = held.clone();
         for author in core.members() {
             raise(&mut known, author, under);
         }
-        let _before = self.peers.insert(peer, known);
-        let lacking: Vec<(BlockId, &Vertex)> = core
-            .since(lowest)
-            .filter(|(_, block)| block.header().round().gt(&from(block.header().author())))
-            .filter(|(_, block)| {
-                let reached = before.mine.get(&block.header().author());
-                reached.is_some_and(|reached| block.header().round().le(reached))
-            })
-            .filter(|(_, block)| !coming(block.header().author()))
-            .collect();
-        // One that holds no more than when it was last sent a burst may
-        // lack a share whose sender is down, and one that lacks no more
-        // than the shares before this member's is sent nothing by it:
-        // either is sent the earliest.
-        let share = share(core, peer);
-        let skip = if self.sent.get(&peer) == Some(held) || lacking.len() <= share {
-            0
-        } else {
-            share
-        };
+        let _before = self.peers.insert(peer, known.clone());
+        let from = |author: NodeId| known.get(&author).copied().unwrap_or(under);
+        let lowest = core.holds().into_keys().map(from).min()?;
         let shown = self.shown.entry(peer).or_default();
         let mut names = Vec::new();
-        for (name, block) in lacking.into_iter().skip(skip).take(BURST) {
+        let lacking = core.since(lowest).filter(|(_, block)| {
+            let (author, round) = (block.header().author(), block.header().round());
+            round.gt(&from(author)) && goes(author, round)
+        });
+        for (name, block) in lacking.take(BURST) {
             raise(shown, block.header().author(), block.header().round());
             names.push(name);
         }
-        let reply = Reply::blocks(names)?;
-        let _last = self.sent.insert(peer, held.clone());
-        Some(reply)
+        Reply::blocks(names)
     }
 
     /// The message that shows `peer` the block `name` of `core`, its
@@ -745,7 +845,8 @@ impl Reach {
         let held = |id| Some((id, core.vertex(id)?));
         let mut next = held(name);
         while let Some((id, block)) = next {
-            if self.reaches(peer, node, block.header().round()) {
+            let round = block.header().round();
+            if self.reaches(peer, node, round) {
                 break;
             }
             news.push((id, block.header().round()));
@@ -807,18 +908,21 @@ impl Reach {
     }
 }
 
-/// How many of the blocks `peer` lacks `core`'s member passes over
-/// before the burst it sends: a burst for each member before it, of the
-/// committee but `peer`. A member far behind is sent as many bursts at
-/// once as it has others, each another, and not the same burst by each.
-fn share(core: &Core, peer: NodeId) -> usize {
-    let node = core.node();
-    let before = core
-        .members()
-        .filter(|member| *member != peer)
-        .take_while(|member| *member != node)
-        .count();
-    before.saturating_mul(BURST)
+/// The authors whose blocks `core`'s member is to send `peer`: itself,
+/// and those that seem to have stopped ([`Core::silent`]) and have it
+/// next after them, in turn, of the others that go on.
+fn charge(core: &Core, peer: NodeId) -> BTreeSet<NodeId> {
+    let silent = core.silent();
+    let members: Vec<NodeId> = core.members().collect();
+    let next = |author: &NodeId| {
+        let after = members.iter().filter(|member| author.lt(member));
+        after
+            .chain(&members)
+            .find(|member| peer.ne(member) && !silent.contains(member))
+    };
+    let own = core.node();
+    let stopped = silent.iter().filter(|author| next(author) == Some(&own));
+    stopped.copied().chain([own]).collect()
 }
 
 /// Whether `author`'s blocks came to be held further from `before` to

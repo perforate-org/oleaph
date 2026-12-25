@@ -353,6 +353,10 @@ mod tests {
     const SPLIT: ShardId = ShardId::new(90);
     const RIGHT: ShardId = ShardId::new(91);
 
+    /// More questions than any of these tests has a client ask: one that asks
+    /// more goes round in a circle, and would hang as the clock stands still.
+    const ENOUGH: usize = 200;
+
     /// The members of the global meta shard: each answers from one
     /// registry, without proofs, tells the successions it knows, and says
     /// that it sits in the newest epoch any of them tells of. Those of
@@ -375,7 +379,12 @@ mod tests {
 
     impl Reach for Members {
         async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
-            self.asked.lock().push(node);
+            let asked = {
+                let mut asked = self.asked.lock();
+                asked.push(node);
+                asked.len()
+            };
+            assert!(asked <= ENOUGH, "asked round and round");
             if self.down.contains(&node) {
                 return Err(io::Error::other("down"));
             }

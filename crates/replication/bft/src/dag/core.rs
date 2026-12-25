@@ -181,6 +181,26 @@ pub enum Standing {
     Behind,
 }
 
+/// Whether a member makes blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Making {
+    /// It does, of each round it may.
+    #[default]
+    Goes,
+    /// It makes one, and halts then.
+    ///
+    /// A member whose node has many heights to apply goes on so, one block
+    /// each time its node applied some: the committee goes no faster than
+    /// its nodes, and more commands go in a block. Were the member to make
+    /// none until its node is done, the others would go on without it, and
+    /// its node have the more to apply: whoever gave it commands would
+    /// wait for as long as the others have any.
+    Once,
+    /// It makes none. It takes in the others' blocks as before.
+    Halts,
+}
+
 /// How many times as long a member holds an empty block back while its node
 /// applies what committed. Were its node to apply that before the member
 /// went on, the block would wait as long.
@@ -371,6 +391,8 @@ pub enum Event {
     Expired(Round),
     /// Its node has applied these ledgers: its next blocks say so.
     Applied(Attested),
+    /// It is to go on making blocks, or to wait.
+    Makes(Making),
     /// Clients gave it these commands, in this order: its next blocks with
     /// room carry them, as their lanes' turns come, or name those too long
     /// to travel with a block.
@@ -657,6 +679,8 @@ pub struct Core {
     freight: Freight,
     /// What its next blocks say it has applied.
     attested: Attested,
+    /// Whether it makes blocks.
+    making: Making,
     /// The latest time its node's clock told it.
     now: Time,
 }
@@ -705,6 +729,7 @@ impl Core {
             laden: Laden::default(),
             freight: Freight::default(),
             attested: Attested::NONE,
+            making: Making::default(),
             now: Time::ZERO,
         }
     }
@@ -882,6 +907,19 @@ impl Core {
         abreast.is_some_and(|round| round.get() >= own)
     }
 
+    /// Whether it takes in blocks of long ago: those that wait show that as
+    /// many members as include one honest one are [`BEHIND`] rounds or more
+    /// past those its DAG takes in ([`Dag::reach`]).
+    ///
+    /// The DAG reaches the rounds between one after another, and a block of
+    /// each would come too late for any leader: it costs a signature and a
+    /// write each, and holds up what it takes in.
+    fn catches_up(&self) -> bool {
+        let far = Round::new(self.dag.reach().get().saturating_add(BEHIND));
+        let honest = self.config.tolerance().one_honest();
+        self.waiting.authors_from(far).take(honest).count() == honest
+    }
+
     /// Whether it keeps up with the rounds the others make, when each
     /// of `said` is a member and the round to which it said it holds
     /// its own blocks. It is behind while its last block is 32 rounds
@@ -898,7 +936,7 @@ impl Core {
     #[must_use]
     pub fn standing(&self, said: impl IntoIterator<Item = (NodeId, Round)>) -> Standing {
         let far = Round::new(self.dag.reach().get().saturating_add(LAGGING));
-        let mut ahead = self.waiting.authors_from(far);
+        let mut ahead: BTreeSet<NodeId> = self.waiting.authors_from(far).collect();
         ahead.extend(
             said.into_iter()
                 .filter(|(_, round)| round.ge(&far))
@@ -979,15 +1017,10 @@ impl Core {
         })
     }
 
-    /// The sub-DAGs it is likely to commit next, in order, before any slot of
-    /// theirs is decided: those of the leader blocks it holds of the slots not
-    /// decided yet, up to the first slot whose leader made none that is here,
-    /// or two. It holds all that their blocks carry.
-    ///
-    /// While the members hear each other in time, every leader block
-    /// commits, and they are the ones it commits.
+    /// The leader blocks it holds of the slots not decided yet, up to the
+    /// first slot whose leader made none that is here, or two.
     #[must_use]
-    pub fn foreseen(&self) -> Vec<Subdag> {
+    pub fn leaders(&self) -> Vec<(Slot, BlockId)> {
         let (open, given) = self.open;
         let rounds = std::iter::successors(Some(open.max(Round::new(1))), |round| round.next());
         let ranks = |round| {
@@ -1001,6 +1034,18 @@ impl Core {
             };
             Some((slot, leader))
         });
+        leaders.collect()
+    }
+
+    /// The sub-DAGs it is likely to commit next, in order, before any slot of
+    /// theirs is decided: those of `leaders`, what [`Core::leaders`] gives.
+    /// It holds all that their blocks carry.
+    ///
+    /// While the members hear each other in time, every leader block
+    /// commits, and they are the ones it commits.
+    #[must_use]
+    pub fn foreseen(&self, leaders: &[(Slot, BlockId)]) -> Vec<Subdag> {
+        let leaders = leaders.iter().copied();
         let mut ahead = self.ledger.foresee(&self.dag, &self.blocks, leaders);
         // It took none in without the parcel the block names.
         let whole = |subdag: &&Subdag| subdag.blocks().iter().all(|id| self.block(*id).is_some());
@@ -1060,8 +1105,7 @@ impl Core {
     /// in is 8 rounds (`SILENT`) or more before the last of all.
     #[must_use]
     pub fn silent(&self) -> BTreeSet<NodeId> {
-        let members = self.config.vouchers.committee().members();
-        self.first.behind(SILENT, members).collect()
+        self.first.behind(SILENT, self.members()).collect()
     }
 
     /// The blocks of the rounds after `round` it took in, the earliest
@@ -1110,6 +1154,7 @@ impl Core {
                 }
             }
             Event::Applied(attested) => self.attested = attested,
+            Event::Makes(making) => self.making = making,
             Event::Given(commands) => {
                 for command in commands {
                     self.pending.give(command);
@@ -1445,8 +1490,12 @@ impl Core {
     }
 
     /// Makes its next blocks, as far as the blocks it holds let it, and
-    /// while it does not rest: no more than [`SPURT`] in a step.
+    /// while it does not rest: no more than [`SPURT`] in a step, and none
+    /// while its [`Making`] halts or it catches up.
     fn advance(&mut self, step: &mut Step) {
+        if self.making == Making::Halts || self.catches_up() {
+            return;
+        }
         let tolerance = self.config.tolerance();
         for _ in 0..SPURT {
             if self.idle() {
@@ -1510,6 +1559,10 @@ impl Core {
             }
             self.keep(id, block.clone(), &read);
             step.made.push(block);
+            if self.making == Making::Once {
+                self.making = Making::Halts;
+                return;
+            }
             if self.own != id {
                 // The block it made is its last, or it makes no more.
                 return;

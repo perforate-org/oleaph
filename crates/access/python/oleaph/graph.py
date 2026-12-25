@@ -145,6 +145,10 @@ class Graph(GraphReads):
 
         It returns whether there was. Its id is never used again. What a
         ``Map`` keeps under it is not the graph's, and stays.
+
+        All of it goes at once, but for a node of more than 16,384 edges, which
+        loses some first: others may find it with the rest, and if the call
+        fails part way the rest stays, for another call to remove.
         """
         return await self._count(_ask.remove_node(id), "removed") > 0
 

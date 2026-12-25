@@ -102,11 +102,11 @@ impl GraphRead {
     }
 
     /// Whether it and `next` read the neighbors of vertices of one partition
-    /// along one step, which are found faster together.
+    /// along one step, or both the edges, which are found faster together.
     pub(crate) fn goes_with(&self, next: &Self) -> bool {
         matches!(
             (self, next),
-            (Self::Neighbors(one), Self::Neighbors(other))
+            (Self::Neighbors(one), Self::Neighbors(other)) | (Self::Edges(one), Self::Edges(other))
                 if one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
         )
     }
@@ -469,20 +469,25 @@ mod tests {
     }
 
     #[test]
-    fn neighbors_of_one_partition_along_one_step_go_together() {
-        let along = |vertex, label, direction| {
-            GraphRead::Neighbors(Neighbors::new(vertex, EdgeLabel::new(label), direction))
-        };
-        let one = along(vertex(1, 2), 3, Direction::Outgoing);
-        assert!(one.goes_with(&along(vertex(1, 9), 3, Direction::Outgoing)));
-        for other in [
-            along(vertex(2, 2), 3, Direction::Outgoing),
-            along(vertex(1, 2), 4, Direction::Outgoing),
-            along(vertex(1, 2), 3, Direction::Incoming),
-            GraphRead::Labels(vertex(1, 2)),
-        ] {
-            assert!(!one.goes_with(&other), "{other:?}");
-            assert!(!other.goes_with(&one), "{other:?}");
+    fn reads_of_a_kind_of_one_partition_along_one_step_go_together() {
+        let step =
+            |vertex, label, direction| Neighbors::new(vertex, EdgeLabel::new(label), direction);
+        let of = step(vertex(1, 2), 3, Direction::Outgoing);
+        let near = step(vertex(1, 9), 3, Direction::Outgoing);
+        let kinds = [GraphRead::Neighbors, GraphRead::Edges];
+        for (kind, another) in kinds.into_iter().zip(kinds.into_iter().rev()) {
+            let one = kind(of);
+            assert!(one.goes_with(&kind(near)), "{one:?}");
+            for other in [
+                kind(step(vertex(2, 2), 3, Direction::Outgoing)),
+                kind(step(vertex(1, 2), 4, Direction::Outgoing)),
+                kind(step(vertex(1, 2), 3, Direction::Incoming)),
+                another(near),
+                GraphRead::Labels(vertex(1, 2)),
+            ] {
+                assert!(!one.goes_with(&other), "{other:?}");
+                assert!(!other.goes_with(&one), "{other:?}");
+            }
         }
     }
 

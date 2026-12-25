@@ -821,9 +821,10 @@ impl<M: Memory> Partitions<M> {
     /// Runs each of `reads`: what [`Self::read`] finds of each, in their
     /// order.
     ///
-    /// Neighbors of many vertices of one partition along one step, one after
-    /// another in `reads`, are read together: the waits for memory of some
-    /// overlap, where reads one by one wait in turn.
+    /// Neighbors of many vertices of one partition along one step, or their
+    /// edges with what each carries, one after another in `reads`, are read
+    /// together: the waits for memory of some overlap, where reads one by one
+    /// wait in turn.
     #[must_use]
     pub fn read_each(&self, reads: &[GraphRead]) -> Vec<Finding> {
         let mut found = Vec::with_capacity(reads.len());
@@ -833,6 +834,11 @@ impl<M: Memory> Partitions<M> {
                     if let Some(partition) = self.held.get(&first.vertex().vgp()) =>
                 {
                     reads::neighbors_each(partition.view(), *first, run, &mut found);
+                }
+                [GraphRead::Edges(first), _, ..]
+                    if let Some(partition) = self.held.get(&first.vertex().vgp()) =>
+                {
+                    reads::edges_each(partition.view(), *first, run, &mut found);
                 }
                 _ => found.extend(run.iter().map(|read| self.read(read))),
             }

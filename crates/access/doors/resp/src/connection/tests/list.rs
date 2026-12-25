@@ -188,6 +188,11 @@ fn a_long_list_is_read_a_window_at_a_time() {
 
 #[test]
 fn blocking_pops_take_what_is_there_or_time_out() {
+    // Before any that waits for as long as it takes.
+    check(&[
+        ("RPUSH b x", ":1\r\n"),
+        ("BLPOP a b 0.01", "*2\r\n$1\r\nb\r\n$1\r\nx\r\n"),
+    ]);
     check(&[
         ("RPUSH b x y", ":2\r\n"),
         ("BLPOP a b 0", "*2\r\n$1\r\nb\r\n$1\r\nx\r\n"),
