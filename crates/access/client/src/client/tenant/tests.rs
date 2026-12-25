@@ -24,7 +24,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch};
 use parking_lot::Mutex;
 
-use super::{Home, Lodges, Lodging, MOST_STEPS, Unopened};
+use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
@@ -603,6 +603,28 @@ fn a_steward_moves_a_namespace_at_once() {
         Ok(()),
         "there already"
     );
+}
+
+#[test]
+fn a_namespace_that_goes_elsewhere_is_not_said_to_be_moved_here() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let moved = ready(steward(&town).rehouse(&name("shop"), EAST));
+    assert_eq!(moved, Err(Unopened::Refused));
+}
+
+#[test]
+fn a_namespace_found_where_it_was_is_routed_as_before() {
+    let mut homes = Homes::default();
+    let home = Home::new(SHOP, EAST);
+    let first = homes.house(&BTreeMap::new(), None, home).unwrap();
+    let known = first.namespace();
+    let maps = BTreeMap::from([(known, first.clone())]);
+    let again = homes.house(&maps, Some(known), home).unwrap();
+    assert!(again.iter().eq(first.iter()), "{again:?}");
 }
 
 #[test]
