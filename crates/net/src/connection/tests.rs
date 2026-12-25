@@ -43,18 +43,18 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     let deadline = Duration::from_secs(2);
     // What it writes may go out before the peer turns the stream down:
     // it posts until a post fails.
-    let mut turned_down = None;
-    for _ in 0..10_000 {
-        if let Err(error) = link
-            .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
-            .await
-        {
-            turned_down = Some(error.kind());
-            break;
+    let failing = async {
+        let mut posted = Ok(());
+        while posted.is_ok() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            posted = link
+                .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+                .await;
         }
-        tokio::task::yield_now().await;
-    }
-    let turned_down = turned_down.unwrap();
+        posted.map_err(|error| error.kind())
+    };
+    let failed = tokio::time::timeout(Duration::from_secs(30), failing).await;
+    let turned_down = failed.expect("the peer turns the stream down").unwrap_err();
     assert_ne!(turned_down, io::ErrorKind::NotConnected, "it tried");
     let resting = link
         .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
