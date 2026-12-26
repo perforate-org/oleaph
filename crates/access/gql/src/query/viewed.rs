@@ -14,7 +14,7 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
     AnyProperty, AnyRead, Ask, EdgeValue, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead,
-    NodeLabels, Refusal,
+    NodeLabels, Refusal, is_named,
 };
 
 use crate::catalog::Catalog;
@@ -332,10 +332,14 @@ impl<'v, G: Graph> Viewed<'v, G> {
     }
 
     /// Whether what `vertex`, whose labels are met, has in `column` may be
-    /// read. One that the catalog lacks says only that this is not the newest.
+    /// read. One that the catalog lacks says only that this is not the newest,
+    /// and one that a program numbered itself has no name to be allowed by.
     fn reads_column(&self, met: &Met, vertex: GlobalVertexId, column: AnyProperty) -> bool {
         let property = self.view.catalog.layouts().property(column);
-        property.is_none_or(|property| self.reads(met, vertex, property))
+        property.map_or_else(
+            || is_named(column.id()),
+            |property| self.reads(met, vertex, property),
+        )
     }
 
     /// What is to be read of `record`, which the graph keeps as `kept`.
