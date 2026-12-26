@@ -720,3 +720,37 @@ fn whoever_knew_a_label_before_reads_it_as_it_is_declared_now() {
         assert_eq!(read().await, [[Value::Int32(5), Value::Null]]);
     });
 }
+
+/// Of a statement whose names were all there before.
+#[test]
+fn whoever_finds_by_an_index_reads_a_table_as_it_is_declared_now() {
+    over(126, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(PERSON).await;
+        asked
+            .does("INSERT INTO person (no, name) VALUES (1, 'Ann')")
+            .await;
+        let queries = Queries::new(cluster);
+        let none = BTreeMap::new();
+        let read = async || {
+            let text = Text::sql("SELECT * FROM person WHERE no = 1");
+            let answer = queries.ask(HERE, text, &none).await.unwrap();
+            // What comes first is what the database calls the row.
+            let rows = answer
+                .rows()
+                .iter()
+                .map(|row| row.iter().skip(1).cloned().collect::<Vec<_>>());
+            rows.collect::<Vec<_>>()
+        };
+        let known = [Value::Int32(1), text("Ann"), Value::Int16(18)];
+        assert_eq!(read().await, [&known[..]]);
+        asked
+            .does("ALTER TABLE person ADD COLUMN level BIGINT NOT NULL DEFAULT 7")
+            .await;
+        asked
+            .does("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+            .await;
+        let now = [&known[..], &[Value::Int64(7)]].concat();
+        assert_eq!(read().await, [now]);
+    });
+}

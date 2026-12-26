@@ -7,7 +7,8 @@ use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
 use oleaph_join::Error as JoinError;
 use oleaph_query::{
-    Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Undeclared, Unindexed,
+    Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Undeclared, Ungranted,
+    Unindexed,
 };
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Barred, Failure as Held};
@@ -175,13 +176,15 @@ impl From<Unanswered> for Failure {
     fn from(unanswered: Unanswered) -> Self {
         let code = match unanswered {
             Unanswered::Catalog(error) => return error.into(),
-            Unanswered::Broken(Broken::Unread(error)) => return error.into(),
+            Unanswered::Broken(Broken::Unread(error))
+            | Unanswered::Ungranted(Ungranted::Client(error)) => return error.into(),
             Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
             Unanswered::Breach { ref why, .. } => Cause::from(why).into(),
             Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
             Unanswered::Missing(missing) => return missing.into(),
             Unanswered::Unheard => Code::ResultLost,
-            Unanswered::Alone | Unanswered::Undone | _ => Code::Internal,
+            Unanswered::Ungranted(Ungranted::Mistaken(_)) => Code::InvalidArgument,
+            Unanswered::Ungranted(_) | Unanswered::Alone | Unanswered::Undone | _ => Code::Internal,
         };
         Self::new(code, &unanswered)
     }
@@ -268,8 +271,8 @@ mod tests {
     use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_query::{
-        Broken, Cause, Error as CatalogError, Fault, Missing, Name, NotStored, Refused, Unanswered,
-        Undeclared, Unfit, Unindexed, Unnamed, Why,
+        Broken, Cause, Error as CatalogError, Fault, Missing, Mistaken, Name, NotStored, Refused,
+        Unanswered, Undeclared, Unfit, Ungranted, Unindexed, Unnamed, Why,
     };
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Barred, Failure as Held, Unsettled};
@@ -362,6 +365,15 @@ mod tests {
                 Code::LimitExceeded,
             ),
             (Unanswered::Unheard, Code::ResultLost),
+            (Ungranted::Client(client()).into(), Code::Unavailable),
+            (
+                Ungranted::Mistaken(Mistaken::Unheld).into(),
+                Code::InvalidArgument,
+            ),
+            (
+                Ungranted::Malformed(DecodeError::Invalid).into(),
+                Code::Internal,
+            ),
             (Unanswered::Missing(Missing), Code::NodeNotFound),
             (
                 CatalogError::Unnamed(Unnamed::Reserved(9)).into(),

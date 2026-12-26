@@ -9,6 +9,7 @@ mod fuse;
 mod held;
 mod key;
 mod part;
+mod scan;
 mod snapshot;
 mod stored;
 mod tiers;

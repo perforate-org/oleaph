@@ -188,3 +188,41 @@ fn who_knew_no_table_reads_what_its_edges_carry() {
         );
     });
 }
+
+#[test]
+fn whoever_sees_some_of_it_reads_what_edges_carry_as_it_is_declared_now() {
+    over(405, async |cluster| {
+        let [old, other] = std::array::from_fn(|_| Queries::new(cluster));
+        let queries = Queries::new(cluster);
+        does(&queries, meet(1)).await;
+        for text in [
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES * TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES person {no} TO PUBLIC",
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH EDGES met TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH EDGES met {times} TO PUBLIC",
+        ] {
+            does(&queries, Text::gql(text)).await;
+        }
+        let none = BTreeMap::new();
+        let seen = async |reader: &Queries<'_, Cluster>, text: &str| {
+            let answer = reader.read_as(HERE, None, Text::gql(text), &none).await;
+            answer.unwrap().rows().to_vec()
+        };
+        let many = "MATCH (:person {no: 1})-[m:met]->() RETURN count(m), count(m.on_day)";
+        let one = [[Value::Int64(1), Value::Int64(0)]];
+        assert_eq!(seen(&old, many).await, one, "the day is not to be read");
+        assert_eq!(seen(&other, many).await, one);
+        for text in [
+            "DELETE FROM met",
+            "DROP TABLE met",
+            "CREATE EDGE TABLE met (FROM person TO person, times SMALLINT STORAGE INLINE)",
+            "INSERT INTO met (src, dst, times) VALUES (1, 2, 7)",
+        ] {
+            does(&queries, Text::sql(text)).await;
+        }
+        let from = "MATCH (:person {no: 1})-[m:met]->() RETURN m.times";
+        assert_eq!(seen(&old, from).await, [[Value::Int16(7)]]);
+        let back = "MATCH (:person {no: 2})<-[m:met]-() RETURN m.times";
+        assert_eq!(seen(&other, back).await, [[Value::Int16(7)]]);
+    });
+}

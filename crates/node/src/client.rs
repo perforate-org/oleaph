@@ -31,6 +31,7 @@ use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::Principal;
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
@@ -712,10 +713,11 @@ impl oleaph_http::Apps for Apps {
     async fn query(
         &self,
         namespace: NamespaceId,
+        caller: Option<&Principal>,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .read(namespace, query.text().clone(), query.parameters())
+            .read_as(namespace, caller, query.text().clone(), query.parameters())
             .await
     }
 }

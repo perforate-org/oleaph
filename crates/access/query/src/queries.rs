@@ -1,24 +1,31 @@
 //! Asking a namespace a query.
 
+mod sight;
+
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{Either, join, select};
+use futures_util::future::{Either, OptionFuture, join3, select};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
-use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
+use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Snapshot, Tries, Unmade};
+use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
-    Parsed, Query, Refused, Shape, Statement, Text, Unfit, Unplaced, Value, numbered,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, Found, Graph, IndexChange,
+    Mark, Named, Parsed, Query, Refused, Shape, Statement, Text, Unfit, Unplaced, Value, Viewed,
+    numbered,
 };
+use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Deadline;
+use oleaph_storage::{Deadline, group};
 
+use self::sight::{Reader, Sight};
 use crate::catalogs::{self, Catalogs};
+use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
 use crate::known::Known;
 use crate::numbers::Numbering;
@@ -26,9 +33,9 @@ use crate::sent::{self, Asked, Report};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
-/// How often a query is begun again, at a new moment, when a shard no
-/// longer knows the one it was asked for.
-const TRIES: usize = 3;
+/// How often a query is begun, at a new moment each time, when a shard no
+/// longer knows the last one or something changed that the query went by.
+const TRIES: usize = 5;
 
 /// How long a node runs queries that were sent to it, before it changes
 /// anything: the rest of what a client waits for an answer, three seconds,
@@ -64,6 +71,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// One that changes the graph makes all its changes at one moment, as if
     /// it ran then, or none. Names that it writes and the namespace does not
     /// have yet are given numbers first, for good.
+    ///
+    /// One that grants or revokes answers nothing, once it is done: whoever
+    /// [reads as themselves](Self::read_as) from then on sees by it.
     ///
     /// One that makes or drops indexes or tables answers nothing, once they are whole
     /// or gone. Everyone reads and writes meanwhile, and whoever asks again
@@ -168,6 +178,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let _newer = newer?;
                 return Ok(Answer::default());
             }
+            Err(Unfit::Granting(granting)) => {
+                Box::pin(grants::grant(self.shards, namespace, &granting)).await?;
+                return Ok(Answer::default());
+            }
             parsed => parsed?,
         };
         let parameters = &*parsed.timed(parameters, || self.now());
@@ -175,7 +189,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
         } else {
-            Box::pin(self.look(namespace, &parsed, parameters)).await
+            Box::pin(self.look(namespace, (&parsed, parameters), Reader::Trusted)).await
         }
     }
 
@@ -233,7 +247,30 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || self.now());
-        Box::pin(self.look(namespace, &parsed, parameters)).await
+        Box::pin(self.look(namespace, (&parsed, parameters), Reader::Trusted)).await
+    }
+
+    /// As [`Self::read`], for `caller`, who signed that they ask, or `None`,
+    /// who did not: what they were not granted to see is not there, as they
+    /// are told. Where nobody ever granted anything, they see all of it.
+    ///
+    /// They see by what was granted at the moment that they read the graph
+    /// of (`specs/grants`), whatever changes meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub async fn read_as(
+        &self,
+        namespace: NamespaceId,
+        caller: Option<&Principal>,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let parsed = Parsed::of(text)?;
+        let parameters = &*parsed.timed(parameters, || self.now());
+        let caller = Reader::Caller(caller);
+        Box::pin(self.look(namespace, (&parsed, parameters), caller)).await
     }
 
     /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
@@ -253,12 +290,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
+        let sight = Sight::Whole(catalog);
         let graph = || (namespace, Moment::at(self.shards, namespace, moment));
-        let answered = Box::pin(self.run(graph(), &query, &catalog)).await;
+        let answered = Box::pin(self.run(graph(), &query, &sight)).await;
         let newest = self.newest(namespace, answered.as_ref().err()).await?;
-        if answered.as_ref().is_err_and(is_unlaid) && newest.mark() > catalog.mark() {
+        if answered.as_ref().is_err_and(is_unlaid) && newest.mark() > sight.names().mark() {
             let again = Query::new(&parsed, &newest, parameters)?;
-            return Box::pin(self.run(graph(), &again, &newest)).await;
+            return Box::pin(self.run(graph(), &again, &Sight::Whole(newest))).await;
         }
         answered
     }
@@ -307,68 +345,85 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Ok(Answer::default())
     }
 
-    /// The answer of `namespace` to `parsed`, which changes nothing.
+    /// The answer of `namespace` to `parsed` with `parameters`, which changes
+    /// nothing, for `reader`.
+    ///
+    /// It goes by what is known of the namespace, and looks meanwhile whether
+    /// that still holds. When it does not, the query runs again by what does.
     async fn look(
         &self,
         namespace: NamespaceId,
-        parsed: &Parsed,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<Answer, Unanswered> {
-        let asked = (parsed, parameters);
-        let known = self.known.get(namespace);
-        let Ok(query) = Query::new(parsed, &known, parameters) else {
-            // It may be right by what was declared since.
-            let newer = self.catalog(namespace).await?;
-            let query = Query::new(parsed, &newer, parameters)?;
-            return self.look_by(namespace, asked, (query, newer)).await;
-        };
-        if query.unknown().is_empty() {
-            return self.look_by(namespace, asked, (query, known)).await;
-        }
-        // It may be the field of a record or a name that nothing has, and
-        // then the answer stands.
-        let unknown = query.unknown().to_vec();
-        let (answer, newer) = join(
-            self.look_by(namespace, asked, (query, Arc::clone(&known))),
-            self.catalog(namespace),
-        )
-        .await;
-        let newer = newer?;
-        let again = Query::new(parsed, &newer, parameters)?;
-        if again.unknown() == unknown {
-            answer
-        } else {
-            self.look_by(namespace, asked, (again, newer)).await
-        }
-    }
-
-    /// The answer of `namespace`, as it is now, to `parsed` with `parameters`:
-    /// it is `query` by the names in `catalog`. None if whatever it met was
-    /// newer each time.
-    async fn look_by(
-        &self,
-        namespace: NamespaceId,
         (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
-        (mut query, mut catalog): (Query, Arc<Catalog>),
+        reader: Reader<'_>,
     ) -> Result<Answer, Unanswered> {
-        let now = || (namespace, Moment::now(self.shards, namespace));
+        let mut catalog = self.known.get(namespace);
+        let mut grants = self.known.granted(namespace);
+        let mut is_newest = false;
         for _ in 0..TRIES {
-            let answered = self.run(now(), &query, &catalog).await;
-            let newest = self.newest(namespace, answered.as_ref().err()).await?;
+            let sight = reader.sight(&grants, Arc::clone(&catalog));
+            let query = Query::new(parsed, sight.names(), parameters);
+            // One that is refused may be right by what was declared since. A
+            // name that is unknown may be the field of a record or one that
+            // nothing has, and then the answer stands.
+            let is_whole = |fit: &Query| fit.unknown().is_empty();
+            let is_behind = !is_newest && !query.as_ref().is_ok_and(is_whole);
+            let moment = self.shards.now();
+            let graph = || Moment::at(self.shards, namespace, moment);
+            let answer = query.as_ref().ok().map(|query| {
+                let answer = self.run((namespace, graph()), query, &sight);
+                Box::pin(answer)
+            });
+            let granted = matches!(reader, Reader::Caller(_));
+            let granted = granted.then(|| self.granted(namespace, moment));
+            let newer = is_behind.then(|| self.catalog(namespace));
+            let (answer, granted, newer) = join3(
+                OptionFuture::from(answer),
+                OptionFuture::from(granted),
+                OptionFuture::from(newer),
+            )
+            .await;
+            let mut is_outdated = false;
+            if let Some(newer) = newer.transpose()? {
+                is_newest = true;
+                is_outdated = newer != catalog;
+                catalog = newer;
+            }
+            match granted.transpose() {
+                Ok(Some(granted)) => {
+                    is_outdated |= granted != grants;
+                    grants = granted;
+                }
+                Ok(None) => {}
+                Err(Ungranted::Client(Error::Unsettled(_))) => is_outdated = true,
+                Err(error) => return Err(error.into()),
+            }
+            // Nothing is told, not even why there is no answer, before it is
+            // sure who sees what.
+            if is_outdated {
+                continue;
+            }
+            let Some(answer) = answer else {
+                let _query = query?;
+                break;
+            };
+            let newest = self.newest(namespace, answer.as_ref().err()).await?;
             // What a statement in SQL means is for the tables to say, and it
             // met something of newer ones.
+            let holds = |by_older: &Query| {
+                let seen_now = reader.sight(&grants, Arc::clone(&newest));
+                by_older.holds_by(seen_now.names())
+            };
             let is_other = newest.mark() > catalog.mark()
                 && (parsed.text().is_sql()
-                    || answered.as_ref().is_err_and(is_unlaid)
-                    || !query.holds_by(&newest));
+                    || answer.as_ref().is_err_and(is_unlaid)
+                    || !query.as_ref().is_ok_and(holds));
             if is_other {
-                query = Query::new(parsed, &newest, parameters)?;
                 catalog = newest;
             } else if !matches!(
-                answered,
+                answer,
                 Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_))))
             ) {
-                return answered;
+                return answer;
             }
         }
         Err(Broken::Unread(Contended).into())
@@ -386,6 +441,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         } else {
             Ok(self.known.get(namespace))
         }
+    }
+
+    /// Who saw what of `namespace` at `moment`.
+    async fn granted(
+        &self,
+        namespace: NamespaceId,
+        moment: Deadline,
+    ) -> Result<Arc<Grants>, Ungranted> {
+        let snapshot = Snapshot::at(self.shards, namespace, moment);
+        let held = snapshot.values([group::grants()]).await?;
+        let grants = Grants::decode(held.into_iter().next().flatten().as_deref())?;
+        let grants = Arc::new(grants);
+        self.known.grant(namespace, &grants);
+        Ok(grants)
     }
 
     /// `parsed` by the names of `namespace`, and the names.
@@ -408,21 +477,41 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Ok((query?, catalog))
     }
 
-    /// The answer of `graph`, that of `namespace`, to `query`, by the names in
-    /// `catalog` or a newer one.
+    /// The answer of `graph`, that of `namespace`, to `query`, for whoever has
+    /// `sight` of it.
     async fn run(
         &self,
         (namespace, graph): (NamespaceId, Moment<'_, S>),
         query: &Query,
-        catalog: &Catalog,
+        sight: &Sight<'_>,
     ) -> Result<Answer, Unanswered> {
-        let mut found = Box::pin(query.spread(&graph)).await?;
-        self.heed(namespace, found.mark(), catalog).await;
-        match Box::pin(found.answer(catalog)).await? {
+        match sight {
+            Sight::Whole(_) => {
+                let found = Box::pin(query.spread(&graph)).await?;
+                Box::pin(self.tell(namespace, found, sight)).await
+            }
+            Sight::Part(_, view) => {
+                let graph = Viewed::new(view, &graph);
+                let found = Box::pin(query.run(&graph)).await?;
+                Box::pin(self.tell(namespace, found, sight)).await
+            }
+        }
+    }
+
+    /// What was `found` in `namespace` as an answer to whoever has `sight` of
+    /// it, by the names there are.
+    async fn tell<G: Graph<Error = Error>>(
+        &self,
+        namespace: NamespaceId,
+        mut found: Found<'_, '_, G>,
+        sight: &Sight<'_>,
+    ) -> Result<Answer, Unanswered> {
+        self.heed(namespace, found.mark(), sight.names()).await;
+        match Box::pin(found.answer(sight.names())).await? {
             Answered::Named(answer) => Ok(answer),
             Answered::Numbered(_) => {
-                let newer = self.catalog(namespace).await?;
-                match Box::pin(found.answer(&newer)).await? {
+                let newer = sight.by(self.catalog(namespace).await?);
+                match Box::pin(found.answer(newer.names())).await? {
                     Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
                 }
             }
