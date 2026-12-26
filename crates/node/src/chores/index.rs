@@ -547,7 +547,7 @@ mod tests {
 
         let (_, everything, _) = take(&state, Followed::Everything).unwrap();
         let of_a = (b"a".to_vec(), Some(aki.as_bytes().to_vec()));
-        assert_eq!(everything, [of_a.clone()]);
+        assert_eq!(everything, std::slice::from_ref(&of_a));
         let (_, changes, _) = take(&state, Followed::Keys(keys.to_vec())).unwrap();
         assert_eq!(changes.len(), keys.len(), "an index drops what it had");
         let valued: Vec<_> = changes.into_iter().filter(|(_, v)| v.is_some()).collect();
