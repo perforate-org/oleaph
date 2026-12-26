@@ -175,7 +175,8 @@ impl Action {
 
 #[cfg(test)]
 mod tests {
-    use crate::catalog::index::{Phase, Purpose, Sharing};
+    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
     use crate::catalog::table::Rows;
     use crate::catalog::table::tests::done;
     use crate::catalog::{Catalog, name::Name};
@@ -274,5 +275,74 @@ mod tests {
             referring(&without, rows),
             [vec![], vec!["short".to_owned()]]
         );
+    }
+
+    /// `catalog` with the index `called` of `columns` of `rows`, as `sharing`
+    /// says and at `phase`.
+    fn asked(
+        catalog: &Catalog,
+        (called, columns): (&str, &[&str]),
+        rows: Rows,
+        (sharing, phase): (Sharing, Phase),
+    ) -> (Catalog, IndexId) {
+        let columns = columns
+            .iter()
+            .map(|it| catalog.property(&name(it)).unwrap());
+        let of = (rows.carriers(), By::new(columns.map(Sorted::from)).unwrap());
+        let (building, id) = catalog.index(&name(called), of, sharing).unwrap();
+        let at = match phase {
+            Phase::Ready => building.advance(id, phase).unwrap(),
+            Phase::Building | Phase::Leaving | Phase::Gone => building,
+        };
+        (at, id)
+    }
+
+    #[test]
+    fn an_index_that_is_let_go_stays_for_a_reference_alone() {
+        let plain = (Sharing::Many, Phase::Ready);
+        let (towns, town) = done(&Catalog::default(), TOWN);
+        let (homes, home) = done(&towns, "CREATE TABLE home (land INTEGER, size INTEGER)");
+        let referring = |catalog: &Catalog| {
+            let short = "ALTER TABLE home ADD CONSTRAINT short FOREIGN KEY (land) \
+                         REFERENCES town (code)";
+            done(catalog, short).0
+        };
+        let after = |catalog: &Catalog, id| {
+            let released = catalog.release(id).unwrap();
+            let index = released.indexes().get(id).unwrap();
+            (index.name().to_string(), index.phase())
+        };
+        let stays = ("short".to_owned(), Phase::Ready);
+        let goes = |called: &str| (called.to_owned(), Phase::Leaving);
+
+        let (lands, first) = asked(&homes, ("lands", &["land"]), home, plain);
+        let alone = referring(&lands);
+        assert_eq!(alone.unserved(), []);
+        assert_eq!(after(&alone, first), stays);
+        // Another one does for the reference as soon as it is ready.
+        let more = |phase| {
+            asked(
+                &alone,
+                ("more", &["land", "size"]),
+                home,
+                (Sharing::Many, phase),
+            )
+            .0
+        };
+        assert_eq!(after(&more(Phase::Building), first), stays);
+        assert_eq!(after(&more(Phase::Ready), first), goes("lands"));
+        // One of another column or of another table does for no reference.
+        for (column, rows) in [("size", home), ("land", town)] {
+            let (other, id) = asked(&alone, ("other", &[column]), rows, plain);
+            assert_eq!(after(&other, id), goes("other"), "{column}");
+        }
+        // One that is not ready, or that keeps values apart, is not kept.
+        for so in [
+            (Sharing::Many, Phase::Building),
+            (Sharing::One, Phase::Ready),
+        ] {
+            let (other, id) = asked(&homes, ("other", &["land"]), home, so);
+            assert_eq!(after(&referring(&other), id), goes("other"), "{so:?}");
+        }
     }
 }
