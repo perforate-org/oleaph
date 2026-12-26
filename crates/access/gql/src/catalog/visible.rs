@@ -200,6 +200,8 @@ impl Visible {
 mod tests {
     use crate::catalog::name::Name;
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+    use crate::catalog::table::tests::{KNOWS, PERSON, done};
+    use crate::catalog::table::{Column, Rows};
     use crate::catalog::{Catalog, Named};
 
     fn name(text: &str) -> Name {
@@ -253,5 +255,90 @@ mod tests {
             visible.edge_shows(label, property)
         });
         assert_eq!(shows, [true, false]);
+    }
+
+    #[test]
+    fn a_table_shows_the_columns_that_are_seen() {
+        let (first, nodes) = done(&Catalog::default(), PERSON);
+        let (both, edges) = done(&first, KNOWS);
+        let see = |of: &Selected| Permit::new(of.clone(), Right::See);
+        let read = |of: &Selected, property| {
+            let property = Extent::Property(name(property));
+            Permit::new(of.clone(), Right::Read(property))
+        };
+        let person = Selected::Nodes(name("person"));
+        let knows = Selected::Edges(name("knows"));
+        let columns = |permits: &[Permit]| {
+            let allowed: Allowed = permits.iter().cloned().collect();
+            let seen = both.seen(&both.visible(&allowed));
+            [nodes, edges].map(|rows| {
+                let columns = seen.table(rows)?.columns().iter();
+                let properties = columns.map(Column::property);
+                Some(properties.collect::<Vec<_>>())
+            })
+        };
+        let numbers = |names: &[&str]| {
+            let numbers = names.iter().map(|it| both.property(&name(it)).unwrap());
+            Some(numbers.collect::<Vec<_>>())
+        };
+        assert_eq!(columns(&[read(&person, "age")]), [None, None]);
+        let some = [see(&person), read(&person, "age")];
+        assert_eq!(columns(&some), [numbers(&["age"]), None]);
+        let of_edges = [see(&knows), read(&knows, "since")];
+        assert_eq!(columns(&of_edges), [None, numbers(&["since"])]);
+        assert_eq!(columns(&[see(&knows)]), [None, numbers(&[])]);
+    }
+
+    #[test]
+    fn a_key_or_a_reference_is_seen_with_all_that_it_is_of() {
+        let shop = "CREATE TABLE shop (town TEXT, no INTEGER, PRIMARY KEY (town, no))";
+        let (before, _) = done(&Catalog::default(), shop);
+        let sale = "CREATE TABLE sale (town TEXT, shop INTEGER, \
+                    FOREIGN KEY (town, shop) REFERENCES shop (town, no))";
+        let (all, sales) = done(&before, sale);
+        let shops = Rows::Nodes(all.node_label(&name("shop")).unwrap());
+        let of = |table: &str| Selected::Nodes(name(table));
+        let whole = ["shop", "sale"].map(|table| Permit::new(of(table), Right::See));
+        let read = [
+            ("shop", "town"),
+            ("shop", "no"),
+            ("sale", "town"),
+            ("sale", "shop"),
+        ];
+        let read = read.map(|(table, column)| {
+            let column = Extent::Property(name(column));
+            Permit::new(of(table), Right::Read(column))
+        });
+        let told = |but: Option<usize>| {
+            let read = read.iter().enumerate();
+            let read = read.filter(|(at, _)| Some(*at) != but).map(|(_, one)| one);
+            let allowed: Allowed = whole.iter().chain(read).cloned().collect();
+            let seen = all.seen(&all.visible(&allowed));
+            let references = seen.table(sales).unwrap().references().len();
+            (seen.table(shops).unwrap().keys().len(), references)
+        };
+        assert_eq!(told(None), (1, 1));
+        let less = [0, 1, 2, 3].map(|but| told(Some(but)));
+        assert_eq!(less, [(0, 0), (0, 0), (1, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn the_edges_of_a_table_go_between_labels_that_are_seen() {
+        let (person, _) = done(&Catalog::default(), PERSON);
+        let (pet, _) = done(&person, "CREATE TABLE pet (name TEXT)");
+        let owns = "CREATE EDGE TABLE owns (FROM person TO pet)";
+        let (all, owns) = done(&pet, owns);
+        let nodes = |label| Selected::Nodes(name(label));
+        for (seen, count) in [
+            (vec!["person", "pet"], 1),
+            (vec!["person"], 0),
+            (vec!["pet"], 0),
+        ] {
+            let of = seen.iter().map(|label| nodes(label));
+            let of = of.chain([Selected::Edges(name("owns"))]);
+            let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
+            let shown = all.seen(&all.visible(&allowed));
+            assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
+        }
     }
 }

@@ -172,3 +172,107 @@ impl Action {
         choice(reader, all)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::catalog::index::{Phase, Purpose, Sharing};
+    use crate::catalog::table::Rows;
+    use crate::catalog::table::tests::done;
+    use crate::catalog::{Catalog, name::Name};
+
+    const TOWN: &str = "CREATE TABLE town (land INTEGER, no INTEGER, code INTEGER UNIQUE, \
+                        PRIMARY KEY (land, no))";
+
+    fn name(text: &str) -> Name {
+        Name::new(text).unwrap()
+    }
+
+    /// `catalog` once every reference is served by an index that is ready.
+    fn served(mut catalog: Catalog) -> Catalog {
+        for _ in 0..catalog.unserved().len() {
+            let unserved = catalog.unserved();
+            let Some((rows, reference)) = unserved.first() else {
+                break;
+            };
+            let (serving, id) = catalog.serve(*rows, reference).unwrap();
+            catalog = serving.advance(id, Phase::Ready).unwrap();
+        }
+        assert_eq!(catalog.unserved(), []);
+        catalog
+    }
+
+    /// The indexes of `rows` that nobody asked for, by name, and those on their
+    /// way out among them.
+    fn referring(catalog: &Catalog, rows: Rows) -> [Vec<String>; 2] {
+        let indexes = catalog.indexes().iter().map(|(_, index)| index);
+        let indexes = indexes.filter(|index| {
+            index.purpose() == Purpose::Referring && index.carriers() == rows.carriers()
+        });
+        let indexes: Vec<_> = indexes.collect();
+        [Phase::Ready, Phase::Leaving].map(|phase| {
+            let at = indexes.iter().filter(|index| index.phase() == phase);
+            at.map(|index| index.name().to_string()).collect()
+        })
+    }
+
+    /// The table of homes with a reference by the code of the town, and that
+    /// table with `more` after it was served.
+    fn homes(more: &str) -> (Catalog, Rows) {
+        let (towns, _) = done(&Catalog::default(), TOWN);
+        let home = "CREATE TABLE home (land INTEGER, no INTEGER, \
+                    CONSTRAINT short FOREIGN KEY (land) REFERENCES town (code))";
+        let (homes, rows) = done(&towns, home);
+        let (homes, _) = done(&served(homes), more);
+        (homes, rows)
+    }
+
+    const LONG: &str = "ALTER TABLE home ADD CONSTRAINT long FOREIGN KEY (land, no) \
+                        REFERENCES town (land, no)";
+
+    #[test]
+    fn an_index_that_a_longer_one_does_for_goes() {
+        let (homes, rows) = homes(LONG);
+        assert_eq!(referring(&homes, rows), [vec!["short".to_owned()], vec![]]);
+        let more = served(homes);
+        // The shorter one is still there until something else changes.
+        let (after, _) = done(&more, "ALTER TABLE home ADD COLUMN size INTEGER");
+        let [long, short] = ["long", "short"].map(|name| vec![name.to_owned()]);
+        assert_eq!(referring(&after, rows), [long, short]);
+        assert_eq!(after.unserved(), []);
+    }
+
+    #[test]
+    fn an_index_that_someone_asked_for_does_for_a_wider_one() {
+        let (short, rows) = homes(LONG);
+        let short = short.unbind(rows, &name("short")).unwrap();
+        // The index of the longer one does for the shorter one.
+        let again = "ALTER TABLE home ADD CONSTRAINT short FOREIGN KEY (land) \
+                     REFERENCES town (code)";
+        let (both, _) = done(&served(short), again);
+        assert_eq!(both.unserved(), []);
+        let of = (rows.carriers(), both.property(&name("land")).unwrap());
+        let (building, id) = both.index(&name("lands"), of, Sharing::Many).unwrap();
+        let staying = |catalog: &Catalog| {
+            let without = catalog.unbind(rows, &name("long")).unwrap();
+            let [staying, _] = referring(&without, rows);
+            staying
+        };
+        assert_eq!(staying(&building), ["long"], "the other is not ready");
+        let ready = building.advance(id, Phase::Ready).unwrap();
+        assert_eq!(staying(&ready), [""; 0]);
+    }
+
+    #[test]
+    fn an_index_that_is_called_as_a_reference_stays_without_it() {
+        let (homes, rows) = homes("ALTER TABLE home ADD COLUMN size INTEGER");
+        let of = (rows.carriers(), homes.property(&name("size")).unwrap());
+        let (building, id) = homes.index(&name("short"), of, Sharing::Many).unwrap();
+        let ready = building.advance(id, Phase::Ready).unwrap();
+        let without = ready.unbind(rows, &name("short")).unwrap();
+        assert_eq!(without.indexes().get(id).unwrap().phase(), Phase::Ready);
+        assert_eq!(
+            referring(&without, rows),
+            [vec![], vec!["short".to_owned()]]
+        );
+    }
+}
