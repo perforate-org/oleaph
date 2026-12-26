@@ -104,9 +104,16 @@ pub struct Prices {
 }
 
 impl Prices {
+    /// The bytes that a namespace itself counts as, next to those it holds:
+    /// its record and its fence on its shard, and its entry, its name and its
+    /// errand in the directory, with their share of the trees over them. So one
+    /// that holds nothing pays too, and does not keep its name for nothing.
+    pub const FRAME: u64 = 2 << 10;
+
     /// `unit` credits for each unit it uses, as a [`Quota`](super::Quota)
     /// counts them, and `held` for each GiB it holds for a second. It keeps
-    /// aside what it pays to hold for `days` what it holds.
+    /// aside what it pays to hold for `days` what it holds, itself included
+    /// ([`Prices::FRAME`]).
     #[must_use]
     pub const fn new(unit: u64, held: u64, days: u16) -> Self {
         Self { unit, held, days }
@@ -117,21 +124,31 @@ impl Prices {
         Credits(u128::from(self.unit).saturating_mul(count.into()))
     }
 
-    /// The price of holding so many bytes, each for a second.
-    fn holding(self, bytes: u128) -> Credits {
-        Credits(bytes.saturating_mul(self.held.into()).div_ceil(GIB))
+    /// What a second costs one that holds `bytes`, itself included, in parts of
+    /// a credit: as many as a GiB has bytes make one.
+    fn each(self, bytes: u64) -> u128 {
+        u128::from(bytes.saturating_add(Self::FRAME)).saturating_mul(self.held.into())
+    }
+
+    /// The price of holding `bytes` for so many `seconds`.
+    fn holding(self, bytes: u64, seconds: u64) -> Credits {
+        Credits(
+            self.each(bytes)
+                .saturating_mul(seconds.into())
+                .div_ceil(GIB),
+        )
     }
 
     /// What one that holds `bytes` keeps aside.
     #[must_use]
     pub fn reserve(self, bytes: u64) -> Credits {
-        self.holding(u128::from(bytes).saturating_mul(seconds(self.days).into()))
+        self.holding(bytes, seconds(self.days))
     }
 
     /// For how many seconds `spare` pays to hold `bytes`; `None` when that
     /// costs nothing.
     pub(super) fn lasts(self, spare: Credits, bytes: u64) -> Option<u64> {
-        let each = u128::from(bytes).saturating_mul(self.held.into());
+        let each = self.each(bytes);
         let seconds = spare.0.saturating_mul(GIB).checked_div(each)?;
         Some(u64::try_from(seconds).unwrap_or(u64::MAX))
     }
@@ -237,7 +254,7 @@ impl Account {
     /// The same, billed at `prices` for what it holds by `stored`, since that
     /// was last counted and until `second`.
     pub(super) fn held(self, prices: Prices, stored: Stored, second: u64) -> Self {
-        self.billed(prices.holding(stored.since(second)))
+        self.billed(prices.holding(stored.bytes(), stored.since(second)))
     }
 
     /// The same, billed `price` for one more command, if that leaves what it
@@ -317,7 +334,8 @@ mod tests {
 
     /// 5 credits a unit, 3 for a GiB each second, and two days kept.
     const PRICES: Prices = Prices::new(5, 3, 2);
-    const GIB: u64 = 1 << 30;
+    /// What one holds that counts as a GiB, itself included.
+    const GIB: u64 = (1 << 30) - Prices::FRAME;
 
     fn credits(count: u128) -> Credits {
         Credits::new(count)
@@ -337,14 +355,17 @@ mod tests {
     #[test]
     fn a_part_of_a_credit_is_a_whole_one() {
         assert_eq!(PRICES.units(4), credits(20));
-        for (bytes, price) in [(0, 0), (1, 1), (GIB, 3), (GIB + 1, 4)] {
-            assert_eq!(PRICES.holding(bytes.into()), credits(price), "{bytes}");
+        for (bytes, price) in [(0, 1), (1, 1), (GIB, 3), (GIB + 1, 4)] {
+            assert_eq!(PRICES.holding(bytes, 1), credits(price), "{bytes}");
         }
+        assert_eq!(PRICES.holding(GIB, 0), credits(0), "for no time");
+        assert_eq!(PRICES.holding(GIB, 5), credits(15));
     }
 
     #[test]
     fn what_is_kept_holds_the_bytes_for_the_days() {
-        assert_eq!(PRICES.reserve(0), credits(0));
+        // 3 * 2 days of 2 KiB, of the 2^19 that make a GiB.
+        assert_eq!(PRICES.reserve(0), credits(1));
         assert_eq!(PRICES.reserve(GIB), credits(3 * 2 * 86_400));
     }
 
@@ -361,8 +382,12 @@ mod tests {
     }
 
     #[test]
-    fn one_that_holds_nothing_keeps_what_it_has() {
-        assert_eq!(tenancy(1, 0).lasts(PRICES, 99), None);
+    fn one_that_holds_nothing_pays_for_itself() {
+        let empty = tenancy(3, 0);
+        // It keeps one aside, and the others pay for 2 * 2^19 thirds of a second.
+        let lasts = Duration::from_secs(349_525);
+        assert_eq!(empty.lasts(PRICES, 10), Some(lasts));
+        assert_eq!(empty.left(PRICES, 11), credits(2));
         let free = Prices::new(5, 0, 2);
         assert_eq!(tenancy(1, GIB).lasts(free, 99), None);
     }
