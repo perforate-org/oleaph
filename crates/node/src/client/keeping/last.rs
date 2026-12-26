@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_raft::{Archive, Audit, Deadline, Held};
+use oleaph_raft::{Archive, Audit, Check, Deadline, Held};
 use oleaph_vault::Excerpt;
 
 use crate::args::moment::Moment;
@@ -33,6 +33,12 @@ fn marked(clock: Deadline) -> SystemTime {
     UNIX_EPOCH.checked_add(since).unwrap_or(UNIX_EPOCH)
 }
 
+/// What those of `checks` found that are of moments since `from`, in words.
+fn near(checks: &[Check], from: Deadline) -> impl Iterator<Item = String> {
+    let near = checks.iter().filter(move |check| check.to >= from);
+    near.filter_map(unsound)
+}
+
 /// The files of `archive` that give back its last moment: `None` when it has
 /// none yet, or none right now, but in a few rounds.
 ///
@@ -49,8 +55,7 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>, Unrestored> {
             return Ok(None);
         };
         let checks = Audit::of(archive.clone()).unsound()?;
-        let checks = checks.iter().filter(|check| check.to >= last.from);
-        doubts.extend(checks.filter_map(unsound));
+        doubts.extend(near(&checks, last.from));
         since.push(Some(last.from));
         (files, at) = (last.files, Some(last.at));
     }
@@ -79,4 +84,42 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>, Unrestored> {
         files,
         doubts,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use oleaph_raft::{Archive, Check, Deadline, Verdict};
+    use oleaph_shard::ShardId;
+
+    use super::{last, marked, near};
+
+    #[test]
+    fn what_was_marked_shortly_before_counts() {
+        let clock = Deadline::from_millis(3_600_000);
+        let before = UNIX_EPOCH + Duration::from_secs(3_600 - 600);
+        assert_eq!(marked(clock), before);
+        assert_eq!(marked(Deadline::from_millis(1)), UNIX_EPOCH);
+    }
+
+    #[test]
+    fn a_check_of_moments_long_gone_raises_no_doubt() {
+        let at = Deadline::from_millis;
+        let check = |to| {
+            let lost = Verdict::Unsound(format!("lost by {to}"));
+            Check::new(ShardId::FIRST, at(1), at(to), lost)
+        };
+        let doubts: Vec<_> = near(&[check(9), check(10), check(11)], at(10)).collect();
+        assert_eq!(doubts.len(), 2, "{doubts:?}");
+        assert!(doubts[0].ends_with("lost by 10"), "{doubts:?}");
+        assert!(doubts[1].ends_with("lost by 11"), "{doubts:?}");
+    }
+
+    #[test]
+    fn an_empty_archive_has_no_last_moment() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().to_owned());
+        assert!(last(&archive).unwrap().is_none());
+    }
 }

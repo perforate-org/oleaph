@@ -676,7 +676,9 @@ mod tests {
     use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
     use oleaph_storage::KvState;
 
-    use super::{Chronicle, Covered, Kept, STATE, Span, Told};
+    use oleaph_vault::Excerpt;
+
+    use super::{Chronicle, Covered, Joined, Kept, Lasting, STATE, Span, Told};
 
     /// The heights from `first` to `last`, each of its own number as time.
     fn heights(first: u64, last: u64) -> Stretch {
@@ -769,6 +771,94 @@ mod tests {
             assert_eq!(first, since.map(Time::new), "shown up to {shown}");
             assert_eq!(covered.is_some(), since.is_some());
         }
+    }
+
+    /// Puts a page of the heights past `after` to `last` that shows as much.
+    fn page(chronicle: &Chronicle, after: u64, last: u64) -> String {
+        let span = Span {
+            after: Height::new(after),
+            last: Height::new(last),
+            shown: Time::new(last),
+        };
+        let folder = chronicle.folder("page");
+        let framed = STATE.write(Vec::new(), |_| Ok(())).unwrap();
+        let name = span.to_string();
+        chronicle
+            .archive
+            .vault()
+            .put(&folder, &name, &framed)
+            .unwrap();
+        name
+    }
+
+    /// The files of `chronicle` that give back its last moment, by kind and
+    /// name, and what they give back.
+    fn last(chronicle: &Chronicle) -> (Vec<(String, String)>, Option<Lasting>, Excerpt) {
+        let mut files = Excerpt::default();
+        let last = chronicle.last(&mut files).unwrap();
+        let named = files.files().map(|(folder, name, _)| {
+            let (_, kind) = folder.rsplit_once('/').unwrap();
+            (kind.to_owned(), name.to_owned())
+        });
+        (named.collect(), last, files)
+    }
+
+    #[test]
+    fn the_last_moment_needs_a_state_and_the_heights_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let chronicle = chronicle(&Archive::new(root.path().to_owned()));
+        assert_eq!(last(&chronicle).1, None, "nothing");
+        let vault = chronicle.archive.vault();
+        for name in ["vouchers", "state"] {
+            vault.put(&chronicle.folder("first"), name, b"").unwrap();
+        }
+        let epoch = format!("{:016x}", 1);
+        vault.put(&chronicle.folder("epoch"), &epoch, b"").unwrap();
+        let first = page(&chronicle, 0, 4);
+        let file = |kind: &str, name: &str| (kind.to_owned(), name.to_owned());
+        let (all, begins, _) = last(&chronicle);
+        let begun = [
+            file("epoch", &epoch),
+            file("first", "state"),
+            file("first", "vouchers"),
+            file("page", &first),
+        ];
+        assert_eq!(all, begun, "from its beginning on");
+        let lasting = |since: Option<u64>, until, joined| Lasting {
+            since: since.map(Time::new),
+            until: Time::new(until),
+            joined,
+        };
+        assert_eq!(begins, Some(lasting(None, 4, Joined::Whole)));
+
+        let _early = page(&chronicle, 4, 10);
+        let kept = [(5, b"a"), (10, b"b"), (13, b"c")]
+            .map(|(height, chunk)| keep(&chronicle, height, chunk).unwrap());
+        let later = page(&chronicle, 10, 12);
+        let (files, whole, excerpt) = last(&chronicle);
+        let part = ChunkHash::of(b"b").to_string();
+        let since = [
+            file("epoch", &epoch),
+            file("first", "vouchers"),
+            file("page", &later),
+            file("part", &part),
+            file("state", &kept[1].to_string()),
+        ];
+        assert_eq!(files, since, "from the last state it shows on");
+        assert_eq!(whole, Some(lasting(Some(10), 12, Joined::Whole)));
+
+        let read = |kind, name: &str| excerpt.read(vault, &chronicle.folder(kind), name);
+        assert_eq!(read("part", &part).unwrap(), b"b");
+        vault.put(&chronicle.folder("part"), &part, b"a").unwrap();
+        assert!(read("part", &part).is_err(), "damaged");
+        assert!(read("page", &later).is_ok());
+        vault.put(&chronicle.folder("page"), &later, b"").unwrap();
+        assert!(read("page", &later).is_err(), "damaged");
+
+        vault.remove(&chronicle.folder("page"), &later).unwrap();
+        let _gap = page(&chronicle, 11, 12);
+        let (_, broken, _) = last(&chronicle);
+        assert_eq!(broken, Some(lasting(Some(10), 12, Joined::Broken)));
     }
 
     #[test]

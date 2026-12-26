@@ -417,6 +417,7 @@ async fn a_round_puts_what_changed_alone() {
         .delete(&world.bucket, &key("a"))
         .await
         .unwrap();
+    world.put("b", body(4, 10), 21).await;
     world.put("c", body(3, MIB), 21).await;
     // One that has read nothing yet does the same.
     let [changed, _] = copied(&mut world.keeper(), 30).await;

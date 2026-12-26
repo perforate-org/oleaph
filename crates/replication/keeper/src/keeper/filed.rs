@@ -40,7 +40,7 @@ pub(crate) struct File {
     folder: String,
     name: String,
     /// What it was, if it is put over again and again.
-    had: Option<(u64, ETag)>,
+    had: Option<ETag>,
 }
 
 impl Filed {
@@ -51,7 +51,7 @@ impl Filed {
             let file = File {
                 folder: folder.to_owned(),
                 name: name.to_owned(),
-                had: had.map(|bytes| (len(bytes), ETag::of(bytes))),
+                had: had.map(ETag::of),
             };
             Ok((key.map_err(io::Error::other)?, file))
         });
@@ -82,9 +82,7 @@ impl Source for Filed {
 
     fn is_of(&self, object: &Object, record: &File) -> bool {
         // One that is put once is the same under its name.
-        record
-            .had
-            .is_none_or(|(size, etag)| object.size == size && object.etag == etag)
+        record.had.is_none_or(|had| object.etag == had)
     }
 
     /// What it cannot read fails the copy: without one of its files, the others
@@ -125,4 +123,34 @@ impl Source for Filed {
 
 fn len(bytes: &[u8]) -> u64 {
     u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::UNIX_EPOCH;
+
+    use oleaph_client::ChunkName;
+    use oleaph_objects::Moment;
+    use oleaph_vault::{Directory, Excerpt};
+
+    use super::Filed;
+    use crate::keeper::source::Source as _;
+
+    #[tokio::test]
+    async fn a_file_is_found_by_its_key_and_read_as_a_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Directory::new(root.path().to_owned()));
+        let mut files = Excerpt::default();
+        files.add_as("log", "a".to_owned(), b"bytes".to_vec());
+        let source = Filed::new(vault, files, Moment::of(UNIX_EPOCH)).unwrap();
+        let (key, other) = ("log/a".parse().unwrap(), "log/b".parse().unwrap());
+        let file = source.object(&key).await.unwrap().unwrap();
+        assert_eq!((&*file.folder, &*file.name), ("log", "a"));
+        assert!(source.object(&other).await.unwrap().is_none());
+        let (object, wanted) = source.lay(&key, &file).await.unwrap().unwrap();
+        assert_eq!((object.size, wanted.len()), (5, 1));
+        let alone = source.chunk(&key, ChunkName::of(b"bytes")).await.unwrap();
+        assert_eq!(alone, None, "it came with its file");
+    }
 }

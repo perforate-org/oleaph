@@ -104,6 +104,19 @@ fn excerpted(archive: &Archive, root: &Path) -> Option<(Archive, Deadline)> {
     Some((left, last.at))
 }
 
+/// Damages a file of each kind of those the last moment of `archive` needs,
+/// which then show it.
+fn damage(archive: &Archive) {
+    let files = archive.last().unwrap().unwrap().files;
+    for folder in ["chunk", "log"] {
+        let mut named = files.files().filter(|(at, ..)| *at == folder);
+        let (_, name, _) = named.next().unwrap();
+        archive.vault().put(folder, name, b"other").unwrap();
+        let read = files.read(archive.vault(), folder, name);
+        assert!(read.is_err(), "a damaged {folder}");
+    }
+}
+
 /// What checking the bases of `shard` finds, one after the other.
 fn checks(archive: &Archive, shard: ShardId) -> Vec<Verdict> {
     let audit = Audit::of(archive.clone());
@@ -220,6 +233,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         assert_eq!(last.until().unwrap(), archive.until().unwrap());
         let alone: Vec<ShardState> = last.rewind(at).unwrap().shards().cloned().collect();
         assert!(alone == then, "the files it names alone give it back");
+        damage(&archive);
         for store in stores {
             store.shutdown().unwrap();
         }
