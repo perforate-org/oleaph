@@ -169,14 +169,14 @@ impl<'c> Settled<'c> {
         let removed = removed.map(|vertex| (RecordOf::vertex(*vertex), None));
         let linked = self.links.iter().filter_map(|link| {
             let (number, record) = link.kept?;
-            Some((RecordOf::edge(link.ends.from(), number), kept(record)))
+            Some((RecordOf::edge(link.ends, number), kept(record)))
         });
         let revised = changes.revised.iter();
         let revised = revised.map(|revised| (revised.place(), kept(&revised.record.to)));
         let unlinked = changes
             .unlinked
             .iter()
-            .filter_map(|edge| Some((RecordOf::edge(edge.ends.from(), edge.number?), None)));
+            .filter_map(|edge| Some((RecordOf::edge(edge.ends, edge.number?), None)));
         let vertices = added.chain(rewritten).chain(removed);
         vertices
             .chain(linked)
@@ -191,8 +191,7 @@ impl<'c> Settled<'c> {
     pub fn numbered(&self) -> Vec<RecordOf> {
         let kept = self.links.iter().filter_map(|link| {
             let (number, _) = link.kept?;
-            let from = link.ends.from();
-            (!is_new(from)).then(|| RecordOf::edge(from, number))
+            (!is_new(link.ends.from())).then(|| RecordOf::edge(link.ends, number))
         });
         kept.collect()
     }

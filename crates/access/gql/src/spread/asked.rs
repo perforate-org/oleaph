@@ -41,6 +41,11 @@ impl Asked {
         }
     }
 
+    /// The names in it.
+    pub(crate) const fn names(&self) -> &Catalog {
+        &self.names
+    }
+
     /// Its plan.
     pub(crate) fn lowered(&self) -> Result<Lowered, Unfit> {
         Parsed::of(self.text.clone())?.lowered(Purpose::Read, &self.names, &self.parameters)

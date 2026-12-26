@@ -373,7 +373,7 @@ fn what_lies_beside_the_graph_is_known_as_such() {
     let vertex = GlobalVertexId::new(Vgp::new(3), NodeId::new(4));
     for key in [
         RecordOf::vertex(vertex).key(),
-        RecordOf::edge(vertex, 5).key(),
+        RecordOf::key_beside(vertex, Some(5)),
         Mark::key(vertex.vgp()),
         group::catalog(),
     ] {

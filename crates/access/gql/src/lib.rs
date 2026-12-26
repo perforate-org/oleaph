@@ -55,7 +55,6 @@ pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
-pub use query::viewed::{View, Viewed};
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Part, adapt, ends_from};
@@ -68,3 +67,4 @@ pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::fragment::{Carried, Fragment, Going, Stage};
+pub use spread::viewed::{View, Viewed};

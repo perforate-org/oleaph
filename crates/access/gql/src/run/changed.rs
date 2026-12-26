@@ -201,7 +201,7 @@ impl Revised {
     /// Where its properties are.
     #[must_use]
     pub const fn place(&self) -> RecordOf {
-        RecordOf::edge(self.edge.ends.from(), self.edge.number)
+        RecordOf::edge(self.edge.ends, self.edge.number)
     }
 }
 

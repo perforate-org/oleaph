@@ -37,14 +37,14 @@ fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
         vgp,
         failure: Failure::Declined,
     };
-    let met = Met {
+    let mut met = Met {
         nodes: BTreeMap::from([
             (vertex(1), Ok(vec![label])),
             (vertex(2), Ok(vec![NodeLabel::new(label.id() + 1)])),
             (vertex(3), Err(absent)),
             (vertex(4), Err(declined)),
         ]),
-        edges: BTreeMap::new(),
+        ..Met::default()
     };
     let seen = [1, 2, 3, 4, 5].map(|bits| met.sees(&visible, vertex(bits)));
     assert_eq!(

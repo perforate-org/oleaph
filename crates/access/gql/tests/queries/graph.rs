@@ -442,7 +442,7 @@ impl Held {
             for (to, carried) in EdgesDirected::found(edges).unwrap() {
                 let number = carried.unwrap().read::<u64>().unwrap();
                 let ends = Ends::new(vertex, with, to);
-                let record = self.records.get(&RecordOf::edge(vertex, number));
+                let record = self.records.get(&RecordOf::edge(ends, number));
                 let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
                 let record = record.unwrap_or_default();
                 let seen = Seen::Edge(label, &record);
@@ -465,6 +465,20 @@ impl Held {
         let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
         let viewed = Viewed::new(&view, self);
         let answered = async { query.run(&viewed).await?.answer(view.catalog()).await };
+        named(answered.now_or_never().unwrap()?)
+    }
+
+    /// As [`Self::seen`], made by two shards.
+    pub(crate) fn seen_apart(
+        &self,
+        allowed: &Allowed,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let view = View::new(allowed, &self.catalog);
+        let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
+        let viewed = Viewed::new(&view, self);
+        let answered = async { query.spread(&viewed).await?.answer(view.catalog()).await };
         named(answered.now_or_never().unwrap()?)
     }
 
