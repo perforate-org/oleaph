@@ -15,7 +15,7 @@ struct App;
 
 impl Procedures for App {
     fn call(call: Call) -> Result<Vec<u8>, Failed> {
-        let ask = |asked: &Vec<u8>| bindings::oleaph::db::gql::query(asked);
+        let ask = |asked: &Vec<u8>| bindings::oleaph::db::gql::query(asked, bindings::oleaph::db::gql::Eyes::App);
         let told: Result<Vec<_>, _> = call.args().iter().map(ask).collect();
         told.map(|told| told.join(&b'\n')).map_err(|failure| Failed::with(failure.message))
     }
