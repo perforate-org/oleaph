@@ -82,6 +82,18 @@ impl Places {
         assert!(check(&["at", "nas"]).0, "it stays so");
     }
 
+    /// Has what is too old removed from `copy`: nothing is.
+    fn prune(&self, copy: &str) {
+        let at = |place| once("prune", &self.told(&[], &["--days", "1", "at", place]));
+        let (pruned, told) = at("nas");
+        assert!(pruned, "{told}");
+        let nothing = format!("{copy} at nas: 0 files removed, 0 bytes\nall is pruned");
+        assert!(told.ends_with(&nothing), "{told}");
+        assert!(!told.contains("far"), "{told}");
+        let (known, why) = at("gone");
+        assert!(!known && why.contains("gone"), "{why}");
+    }
+
     /// Cuts the bundles short that the directory `nas` has of `copy`.
     fn damage(&self, copy: &str) {
         for bundle in std::fs::read_dir(self.bundles("nas", copy)).unwrap() {
@@ -226,6 +238,7 @@ fn a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone() {
     assert!(first.console.quit().is_empty(), "nothing more");
 
     places.tend(copy);
+    places.prune(copy);
 
     // Two of the places lost their bundles, too.
     places.lose("nas", copy);
