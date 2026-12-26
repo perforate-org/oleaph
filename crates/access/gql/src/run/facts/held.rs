@@ -603,3 +603,174 @@ fn unmarked(vertices: impl Iterator<Item = GlobalVertexId>, known: &Properties) 
 fn kept(bytes: Option<Vec<u8>>) -> Result<Record, Malformed> {
     bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::convert::Infallible;
+
+    use lara_graph::{EdgeLabel, NodeId};
+    use leaph_gql::Value;
+    use oleaph_data::{PropertyId, Record, Value as _};
+    use oleaph_graph::{Change, Ends, Failure, GlobalVertexId, GraphRead, Refusal, Vgp};
+
+    use super::{Cell, Properties, Read, Want};
+    use crate::catalog::Catalog;
+    use crate::catalog::name::Name;
+    use crate::catalog::numbers::Form;
+    use crate::catalog::table::tests::done;
+    use crate::row::element::{Edge, Owner};
+    use crate::run::Broken;
+    use crate::run::fault::Fault;
+
+    /// People, whose age lies in a column and whose name in their records.
+    struct People {
+        catalog: Catalog,
+        name: PropertyId,
+        age: PropertyId,
+    }
+
+    impl People {
+        fn new() -> Self {
+            let sql = "CREATE TABLE person (name TEXT, age INTEGER STORAGE INLINE)";
+            let (catalog, _) = done(&Catalog::default(), sql);
+            let of = |name| catalog.property(&Name::new(name).unwrap()).unwrap();
+            let (name, age) = (of("name"), of("age"));
+            Self { catalog, name, age }
+        }
+
+        /// Nothing about them.
+        fn unknown(&self) -> Properties {
+            Properties::laid(self.catalog.layouts())
+        }
+
+        /// What someone of the age 7 has in the column.
+        fn seven(&self) -> Cell {
+            let laying = self
+                .unknown()
+                .laying(&Record::of([(self.age, seven())]).unwrap());
+            let change = laying.changes(vertex(1)).next().unwrap();
+            let Change::SetProperty {
+                property, value, ..
+            } = change
+            else {
+                panic!("{change:?} sets nothing");
+            };
+            Cell::new(property, value)
+        }
+    }
+
+    fn seven() -> Vec<u8> {
+        Value::Int32(7).to_binary_bytes().unwrap()
+    }
+
+    fn ada() -> Vec<u8> {
+        Value::Text("Ada".to_owned()).to_binary_bytes().unwrap()
+    }
+
+    fn vertex(number: u32) -> GlobalVertexId {
+        GlobalVertexId::new(Vgp::new(3), NodeId::new(number))
+    }
+
+    fn refusal(failure: Failure) -> Refusal {
+        let vgp = vertex(1).vgp();
+        Refusal::Failed { vgp, failure }
+    }
+
+    #[test]
+    fn nothing_is_absent_until_the_mark_of_the_partition_says_so() {
+        let people = People::new();
+        let (one, node) = (vertex(1), Owner::Node(vertex(1)));
+        let mut known = people.unknown();
+        let wanted = |property| Err(Want::Property(one, property));
+        known.add_rest(one, Record::default());
+        assert_eq!(known.get(node, people.name), wanted(people.name));
+        known.add_none(one, people.age);
+        assert_eq!(known.get(node, people.age), wanted(people.age));
+
+        let mark = people.catalog.mark();
+        assert_eq!(known.mark(one.vgp(), mark.next()), Err(Fault::Unlaid));
+        assert_eq!(known.get(node, people.name), wanted(people.name));
+        assert_eq!(known.mark(one.vgp(), mark), Ok(()));
+        assert_eq!(known.get(node, people.name), Ok(None));
+        assert_eq!(known.get(node, people.age), Ok(None));
+        known.add_cell(one, &people.seven()).unwrap();
+        assert_eq!(known.get(node, people.age), Ok(Some(seven().as_slice())));
+    }
+
+    #[test]
+    fn a_property_is_absent_whatever_was_told_of_others() {
+        let people = People::new();
+        let one = vertex(1);
+        let mut known = people.unknown();
+        let is_absent = |property, cells: &[Cell], known: &Properties| {
+            let read = Read {
+                apart: BTreeSet::from([(one, property)]),
+                cells: BTreeMap::from([(one, cells.to_vec())]),
+                ..Read::default()
+            };
+            read.absent(known).contains(&one)
+        };
+        let cells = [people.seven()];
+        assert!(!is_absent(people.age, &cells, &known));
+        assert!(is_absent(people.age, &[], &known));
+        assert!(is_absent(people.name, &cells, &known));
+        // Its record may be known from before.
+        known.add_rest(one, Record::of([(people.name, ada())]).unwrap());
+        assert!(!is_absent(people.name, &[], &known));
+        assert!(is_absent(people.age, &[], &known));
+    }
+
+    #[test]
+    fn a_vertex_that_is_not_there_has_nothing_and_any_other_refusal_is_told() {
+        let mut read = Read::default();
+        let mut found = |failure| {
+            let all = GraphRead::Properties(vertex(1));
+            read.found::<Infallible>(all, Err(refusal(failure)))
+        };
+        assert!(found(Failure::Missing).is_ok());
+        let declined = found(Failure::Declined);
+        assert!(matches!(declined, Err(Broken::Graph(_))), "{declined:?}");
+        assert!(read.cells.is_empty());
+    }
+
+    #[test]
+    fn only_a_vertex_that_need_not_be_there_may_be_missing() {
+        let one = vertex(1);
+        let taught = |failure, doubted: Option<GlobalVertexId>| {
+            let read = Read {
+                labels: vec![(one, Err(refusal(failure)))],
+                doubted: doubted.into_iter().collect(),
+                ..Read::default()
+            };
+            let taught = read.teach::<Infallible>(&mut Properties::default());
+            taught.ok()
+        };
+        let none = Some(vec![(one, None)]);
+        assert_eq!(taught(Failure::Missing, Some(one)), none);
+        assert_eq!(taught(Failure::Missing, None), None);
+        assert_eq!(taught(Failure::Declined, Some(one)), None);
+    }
+
+    #[test]
+    fn what_is_told_whole_has_nothing_that_belongs_in_a_column() {
+        let people = People::new();
+        let known = people.unknown();
+        let named = Record::of([(people.name, ada())]).unwrap();
+        let loose = Record::of([(people.age, seven())]).unwrap();
+        let both = Record::of([(people.name, ada()), (people.age, seven())]).unwrap();
+        let node = Owner::Node(vertex(1));
+        let cells = [people.seven()];
+        let whole = known.plain(node, Some(named.to_bytes()), &cells);
+        assert_eq!(whole, Some((node, Some(both.to_bytes()))));
+        assert_eq!(known.plain(node, Some(loose.to_bytes()), &[]), None);
+        assert_eq!(known.plain(node, None, &[]), Some((node, None)));
+
+        // An edge has nothing in those.
+        let label = Form::Numbered.label(EdgeLabel::new(0x8000)).unwrap();
+        let edge = Edge::new(Ends::new(vertex(1), label, vertex(2)), 1);
+        let bytes = Some(loose.to_bytes());
+        let told = known.plain(Owner::Edge(edge), bytes.clone(), &[]);
+        assert_eq!(told, Some((Owner::Edge(edge), bytes)));
+    }
+}

@@ -1697,6 +1697,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_condition_says_another_thing_only_of_another_type() {
+        let sql = "CREATE TABLE sale (price INTEGER, cost INTEGER, no INTEGER, \
+                   CHECK (price > 0), CHECK (price > cost))";
+        let (all, _) = done(&Catalog::default(), sql);
+        let altered = |sql: &str| {
+            let (change, _) = defined(&all, &format!("ALTER TABLE sale ALTER COLUMN {sql}"));
+            let TableChange::Alter(_, alteration) = change else {
+                panic!("{change:?} alters nothing");
+            };
+            alteration.conditions().len()
+        };
+        assert_eq!(altered("price SET NOT NULL"), 0);
+        assert_eq!(altered("no TYPE BIGINT"), 0);
+        assert_eq!(altered("cost TYPE BIGINT"), 1);
+        assert_eq!(altered("price TYPE BIGINT"), 2);
+    }
+
+    #[test]
     fn a_condition_is_seen_with_all_that_it_reads() {
         let sql = "CREATE TABLE sale (price INTEGER, cost INTEGER, \
                    CHECK (price > 0), CHECK (price > cost))";
