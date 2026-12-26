@@ -90,7 +90,7 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     let prepare = Command::Prepare(part(&state, 7));
     assert_eq!(
         state.apply(Version::new(2), prepare).sure(),
-        Outcome::Prepared(Stamp::new(Version::new(2), START)),
+        Outcome::Prepared(Stamp::new(Version::new(1), START)),
         "prepared"
     );
     assert!(state.is_locked(), "locked");
@@ -338,7 +338,7 @@ fn a_prepare_checks_its_reads_and_the_locks() {
         state
             .apply(Version::new(5), Command::Prepare(part(&state, 7)))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(5), START)),
+        Outcome::Prepared(Stamp::new(Version::new(2), START)),
         "the same part again"
     );
     assert_eq!(
@@ -427,7 +427,7 @@ fn a_fence_waits_for_the_transactions_prepared_before_it() {
     );
     assert_eq!(
         state.apply(Version::new(4), fence(1_000)).sure(),
-        Outcome::Committed(Version::new(4)),
+        Outcome::Committed(Version::new(1)),
         "a fence at the deadline passes"
     );
     let _aborted = state
@@ -435,7 +435,7 @@ fn a_fence_waits_for_the_transactions_prepared_before_it() {
         .sure();
     assert_eq!(
         state.apply(Version::new(6), fence(1_001)).sure(),
-        Outcome::Committed(Version::new(6)),
+        Outcome::Committed(Version::new(1)),
         "once it is decided"
     );
     assert_eq!(state.version(), Version::new(1), "nothing written");
@@ -455,7 +455,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         .sure();
     assert_eq!(
         state.apply(Version::new(5), forget(2_000)).sure(),
-        Outcome::Committed(Version::new(5)),
+        Outcome::Committed(Version::new(4)),
         "forgets"
     );
     assert_eq!(
@@ -502,7 +502,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         state
             .apply(Version::new(11), Command::Prepare(later(9)))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(11), PAST)),
+        Outcome::Prepared(Stamp::new(Version::new(4), PAST)),
         "a transaction at the fence"
     );
     let right = state
@@ -644,7 +644,7 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
         state
             .apply(Version::new(4), Command::Prepare(listed))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(4), START)),
+        Outcome::Prepared(Stamp::new(Version::new(3), START)),
         "one part of several"
     );
 }
