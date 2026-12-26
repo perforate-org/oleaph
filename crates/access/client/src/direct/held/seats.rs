@@ -43,6 +43,21 @@ impl Among {
     }
 }
 
+/// What a node that is to keep a part of a chunk answered when it was to show
+/// that it has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Audited {
+    /// It showed it.
+    Kept,
+    /// It says that it lacks it, or keeps no chunks here.
+    Lacking,
+    /// It showed something else, or that it cannot read it.
+    Wrong,
+    /// It did not answer.
+    Silent,
+}
+
 /// The nodes that are to keep a chunk, each with the part it is to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seats {
@@ -96,6 +111,32 @@ impl Seats {
     pub fn part_of(&self, node: NodeId) -> Option<Part> {
         let mut seats = self.seats.iter();
         seats.find(|(id, _)| *id == node).map(|(_, part)| *part)
+    }
+
+    /// The nodes.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> {
+        self.seats.iter().map(|(node, _)| *node)
+    }
+
+    /// Has `node` show that it has its part of the chunk that `own` is of, by
+    /// the leaf of it that `draw` picks: `None` when it is to keep none, or
+    /// `own`, which the asker trusts, does not tell what its part hashes to.
+    pub(super) async fn audit(
+        &self,
+        shards: &impl Shards,
+        own: &[Share],
+        (node, draw): (NodeId, u64),
+    ) -> Option<Audited> {
+        let part = self.part_of(node)?;
+        let challenge = own.iter().find_map(|share| share.challenge(part, draw))?;
+        Some(
+            match self.among.ask(shards, node, challenge.question()).await {
+                None => Audited::Silent,
+                Some(Reply::Proof(proof)) if challenge.is_met_by(&proof) => Audited::Kept,
+                Some(Reply::Shares(_) | Reply::NoReplica) => Audited::Lacking,
+                Some(_) => Audited::Wrong,
+            },
+        )
     }
 
     /// The first of the nodes, for what one of them alone is to do.

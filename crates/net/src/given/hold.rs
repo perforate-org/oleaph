@@ -4,7 +4,7 @@
 use std::fmt;
 use std::io;
 
-use oleaph_client::{ChunkName, Part, Reply, Share, Sharing};
+use oleaph_client::{ChunkName, Leaf, Part, Reply, Share, Sharing};
 use oleaph_shard::NamespaceId;
 
 /// What keeps the chunks clients hand this node, whole or in pieces, for the
@@ -67,6 +67,14 @@ pub enum Offer {
     NoRoom,
 }
 
+/// What shows that this node has `share`, by its leaf `leaf`.
+fn shown(share: &Share, leaf: Leaf) -> Reply {
+    share.prove(leaf).map_or_else(
+        || Reply::Failed("the part of the chunk has no such leaf".to_owned()),
+        Reply::Proof,
+    )
+}
+
 /// What `holding` answers to `sharing` about a chunk of `namespace`.
 ///
 /// # Errors
@@ -89,6 +97,10 @@ pub(crate) fn shared(
             Reply::Shares(holding.give(namespace, name, part)?.into_iter().collect())
         }
         Sharing::Any(name) => Reply::Shares(holding.shares(namespace, name)?),
+        Sharing::Prove(name, part, leaf) => {
+            let had = holding.give(namespace, name, part)?;
+            had.map_or_else(|| Reply::Shares(Vec::new()), |share| shown(&share, leaf))
+        }
         _ => Reply::Failed("an ask about a chunk this node does not know".to_owned()),
     })
 }
