@@ -1465,6 +1465,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_table_is_told_of_while_what_it_says_holds() {
+        let there = |catalog: &Catalog| catalog.standing().count();
+        assert_eq!(there(&begun(&Catalog::default(), PERSON).0.unwrap()), 0);
+        let (person, _) = done(&Catalog::default(), PERSON);
+        assert_eq!(there(&person), 1);
+        let wider = begun(&person, "ALTER TABLE person ADD COLUMN height REAL");
+        assert_eq!(there(&wider.0.unwrap()), 1);
+        assert_eq!(there(&begun(&person, "DROP TABLE person").0.unwrap()), 0);
+    }
+
+    #[test]
     fn a_query_is_told_the_tables_that_it_is_of() {
         let (person, nodes) = done(&Catalog::default(), PERSON);
         let (both, edges) = done(&person, KNOWS);
