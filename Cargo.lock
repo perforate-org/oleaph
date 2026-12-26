@@ -3476,7 +3476,6 @@ dependencies = [
  "openraft-rt-sim",
  "parking_lot",
  "proptest",
- "serde_json",
  "tokio",
 ]
 
