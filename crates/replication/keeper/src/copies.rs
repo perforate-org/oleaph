@@ -8,15 +8,15 @@ use std::time::{Duration, SystemTime};
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use oleaph_client::ChunkName;
 use oleaph_objects::{
-    BucketName, Catalog, Copying, Entry, Filling, Moment, ObjectKey, PlaceName, Refused, Store,
+    BucketName, Catalog, Contents, Entry, Filling, Moment, ObjectKey, PlaceName, Refused, Store,
     Upload, Uploads, When,
 };
 
-use crate::bundle::Stretch;
 use crate::head::{Head, Holds};
 use crate::name::PageName;
 use crate::page::{COPIES, Laid, Object, Placement, folder_of};
 use crate::place::{Place, Shelf, aside};
+use crate::sealed::bundle::Stretch;
 use crate::trouble::Trouble;
 
 /// How many objects are put back at once.
@@ -149,7 +149,7 @@ impl Copies {
 /// The copies at `place`, each as it was last until `until`.
 fn kept(place: &Place, until: Option<Moment>) -> io::Result<Vec<Kept>> {
     let mut kept = Vec::new();
-    for copy in place.vault().names(COPIES)? {
+    for copy in place.files().vault().names(COPIES)? {
         let there = Shelf::list(place.clone(), folder_of(&copy))?;
         if let Some(holds) = holds(&there, until).transpose() {
             let place = place.name().clone();
@@ -283,8 +283,8 @@ struct Lost;
 impl<S: Store> Bringing<'_, S> {
     /// Puts `object` at `key`, unless one is there.
     async fn object(&self, key: &ObjectKey, object: &Object) -> Result<Fate, Trouble> {
-        let copying = Copying::of(self.catalog);
-        if let Some(entry) = copying.object(self.bucket, key).await? {
+        let contents = Contents::of(self.catalog);
+        if let Some(entry) = contents.object(self.bucket, key).await? {
             return Ok(if object.is_of(&entry) {
                 Fate::There
             } else {

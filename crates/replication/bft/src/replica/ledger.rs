@@ -7,7 +7,6 @@ use std::mem;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_crypto::{Principal, Trust};
@@ -44,7 +43,7 @@ use super::rules::apps::{
     Unbrought,
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::{Grown, Meter, Quota};
+use super::rules::shared::{Grown, Meter, Quota, second_of};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -583,8 +582,8 @@ impl Ledger {
         let meter = match &mut self.meter {
             Some(meter) => meter,
             unopened @ None => {
-                let now = Duration::from_millis(moment(self.receipts.now()).millis());
-                unopened.insert(Meter::new(kv, now.as_secs(), quota)?)
+                let second = second_of(moment(self.receipts.now()));
+                unopened.insert(Meter::new(kv, second, quota)?)
             }
         };
         meter.charge(kv, command, bytes)
@@ -1478,7 +1477,8 @@ impl Ledger {
         }
         let wanted = self.commands.wanted(ingress, asked);
         let metered = wanted.metered();
-        let wanted = wanted.apart(self.state.kv(), sender, grounds);
+        let signed = (sender, moment(self.receipts.now()));
+        let wanted = wanted.apart(self.state.kv(), signed, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
         match wanted {
@@ -1852,6 +1852,9 @@ impl Ledger {
                 | _ => touched.note(change),
             })?;
         self.apps.burn(burned);
+        if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
+            self.apps.reply(reply.bytes().len());
+        }
         Ok(Some(applied))
     }
 

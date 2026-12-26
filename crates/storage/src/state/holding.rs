@@ -16,7 +16,7 @@ use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
-use crate::command::install::{AppName, Fuel, Grants, Writers};
+use crate::command::install::{Allowance, AppName, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
@@ -274,10 +274,10 @@ impl<M> KvStateOn<M> {
         self.procedures.curbs()
     }
 
-    /// How much fuel a call may burn here.
+    /// What a call may use here.
     #[must_use]
-    pub const fn fuel(&self) -> Fuel {
-        self.procedures.fuel()
+    pub const fn allowance(&self) -> Allowance {
+        self.procedures.allowance()
     }
 
     /// Where the apps here may call out to.

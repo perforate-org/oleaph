@@ -6,11 +6,13 @@ use glev_infer::assets::Layout;
 use glev_infer::late::LateInteraction;
 use glev_infer::text::TextEmbedder;
 
+use crate::digest::Digest;
 use crate::model::{LoadError, ModelFile};
 
 /// Turns text into vectors with an embedding model held as a file.
 pub struct Embedder {
     text: TextEmbedder,
+    digest: Digest,
 }
 
 impl fmt::Debug for Embedder {
@@ -35,7 +37,17 @@ impl Embedder {
         let image = file.read()?;
         let (tokenizer, pack) = parts(&image)?;
         let text = glev_infer::assets::load(tokenizer, pack).map_err(LoadError::Malformed)?;
-        Ok(Self { text })
+        Ok(Self {
+            text,
+            digest: file.digest(),
+        })
+    }
+
+    /// The digest that names the model. Two models with the same make the
+    /// same vectors.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
     }
 
     /// Dimensions of an [`Embedding`].

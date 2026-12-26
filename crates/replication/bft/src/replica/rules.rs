@@ -61,9 +61,11 @@ pub enum Sight {
 ///
 /// Every replica of the shard must hold the same rules,
 /// and they must read alike on every replica: from the state and the
-/// command alone, with no clock, no randomness and no I/O.
+/// command alone, at the moment of the shard's own clock, with no other, no
+/// randomness and no I/O.
 pub trait Rules: fmt::Debug + Send + Sync {
-    /// What `command`, which `sender` signed, does to `kv`.
+    /// What `command` does to `kv`, by who `signed` it and the moment it is by
+    /// the shard's clock.
     ///
     /// # Errors
     ///
@@ -72,7 +74,7 @@ pub trait Rules: fmt::Debug + Send + Sync {
     fn read(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        signed: (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>>;
 
@@ -257,12 +259,17 @@ impl Wanted {
     /// model, if it came with none and the shard's rules read it as one of
     /// keys alone out of `kv`, whatever the commands of keys do that came
     /// before it and are not in `kv` yet.
-    pub(crate) fn apart(self, kv: &FieldedState, sender: Principal, grounds: &Grounds) -> Self {
+    pub(crate) fn apart(
+        self,
+        kv: &FieldedState,
+        signed: (Principal, Deadline),
+        grounds: &Grounds,
+    ) -> Self {
         let Self::Ruled(rules, command) = self else {
             return self;
         };
         let read = match rules.sight(&command) {
-            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, sender, &command).ok(),
+            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, signed, &command).ok(),
             Sight::Apart | Sight::Whole => None,
         };
         let own = read.filter(Command::is_of_keys);
@@ -283,7 +290,7 @@ impl Wanted {
             Self::Garbled => return Err(Unread::Garbled),
             Self::Ruled(rules, command) => {
                 let read = if proofs.is_empty() {
-                    rules.read(kv, asker.principal(), &command)
+                    rules.read(kv, (asker.principal(), now), &command)
                 } else {
                     rules.shown(kv, proofs, &command)
                 };

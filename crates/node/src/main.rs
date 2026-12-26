@@ -99,6 +99,14 @@ async fn main() -> ExitCode {
             .await
             .map(Some)
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Carry(told)) => oleaph_node::client::tending::carry(&told)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Check(told)) => oleaph_node::client::tending::check(&told)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
         Ok(_) => Err("unsupported command".to_owned()),
         Err(usage) => Err(usage.to_string()),
     };
