@@ -59,10 +59,13 @@ impl<'f> Sight<'f> {
     /// known.
     pub(super) fn vertex(&self, id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
         let vertex = function::vertex(id)?.map(|id| self.facts.vertex(id));
-        Ok(vertex.filter(|vertex| {
-            let has = self.or_miss(self.facts.has(*vertex), Want::Vertex(*vertex));
-            has.unwrap_or_default()
-        }))
+        Ok(vertex.filter(|vertex| self.has(*vertex)))
+    }
+
+    /// Whether `vertex` is there, not while that is not known.
+    pub(super) fn has(&self, vertex: GlobalVertexId) -> bool {
+        let has = self.or_miss(self.facts.has(vertex), Want::Vertex(vertex));
+        has.unwrap_or_default()
     }
 
     /// The id of `vertex`, which stands for itself while it has none.
