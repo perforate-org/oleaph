@@ -269,6 +269,9 @@ fn a_page_of_an_index_of_edges_tells_nothing_and_not_to_go_by_it() {
     assert!(told.iter().all(|paged| paged.entries.is_empty()));
     let of_use: Vec<_> = told.iter().map(|paged| paged.mark == mark).collect();
     assert_eq!(of_use, [false, true, false], "a mark alone tells nothing");
+    let alone = [Page::nothing(one.vgp())];
+    let alone = viewed.paged(&alone);
+    assert_eq!(alone.now_or_never().unwrap().unwrap()[0].mark, mark);
 }
 
 #[test]

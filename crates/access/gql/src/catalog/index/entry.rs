@@ -806,12 +806,17 @@ mod tests {
     #[test]
     fn the_entry_of_an_edge_tells_which_it_is_and_its_ends() {
         let label = EdgeLabel::new(0x8000);
-        let edge = |number| Numbered {
-            ends: Ends::new(vertex(1), Form::Numbered.label(label).unwrap(), vertex(2)),
-            number,
-        };
         let kept = Value::Int64(1).to_binary_bytes().unwrap();
-        for sharing in [Sharing::Many, Sharing::One] {
+        for (sharing, form) in [
+            (Sharing::Many, Form::Numbered),
+            (Sharing::One, Form::Numbered),
+            (Sharing::Many, Form::Packed),
+            (Sharing::One, Form::Packed),
+        ] {
+            let edge = |number| Numbered {
+                ends: Ends::new(vertex(1), form.label(label).unwrap(), vertex(2)),
+                number,
+            };
             let name = Name::new("i").unwrap();
             let of = (label.into(), PROPERTY);
             let (indexes, id) = Indexes::default().with(&name, of, sharing).unwrap();
@@ -834,8 +839,8 @@ mod tests {
         let label = EdgeLabel::new(0x8000);
         let name = Name::new("i").unwrap();
         let [ada, bob] = [1, u32::MAX].map(vertex);
-        let edge = |[from, to]: [_; 2], number| Numbered {
-            ends: Ends::new(from, Form::Numbered.label(label).unwrap(), to),
+        let edge = |form: Form, [from, to]: [_; 2], number| Numbered {
+            ends: Ends::new(from, form.label(label).unwrap(), to),
             number,
         };
         for (end, ends) in [(End::From, [ada, bob]), (End::To, [bob, ada])] {
@@ -849,9 +854,12 @@ mod tests {
                 let place = building.place(Seen::Edge(label, &kept)).unwrap();
                 let place = place.unwrap();
                 assert_eq!(place.sharing(), Sharing::Many);
-                let edge = edge(between, number);
-                let (key, value) = place.edge_entry(edge);
-                assert_eq!(index.edge(&key, &value), Some(edge));
+                let edges = [Form::Numbered, Form::Packed].map(|form| edge(form, between, number));
+                let entries = edges.map(|edge| place.edge_entry(edge));
+                let told = entries.each_ref();
+                let told = told.map(|(key, value)| index.edge(key, value));
+                assert_eq!(told, edges.map(Some));
+                let [(key, _), _] = entries;
                 key
             };
             let keys = [(9, None), (8, Some(-1)), (3, Some(2)), (7, Some(2))]

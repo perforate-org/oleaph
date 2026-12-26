@@ -104,11 +104,13 @@ fn edges_alike_are_as_many_as_were_added() {
 #[test]
 fn who_knew_another_table_finds_the_edges_of_this_one() {
     over(402, async |cluster| {
-        let [reads, from, to, writes, sums, numbered] =
+        let [reads, from, to, writes, sums, numbered, counts, forgets] =
             std::array::from_fn(|_| Queries::new(cluster));
         let first = asked(&reads, meet(1)).await;
         assert!(first.is_empty());
-        for old in [&reads, &from, &to, &writes, &sums, &numbered] {
+        for old in [
+            &reads, &from, &to, &writes, &sums, &numbered, &counts, &forgets,
+        ] {
             assert_eq!(met(old).await, [1, 1]);
         }
         let queries = Queries::new(cluster);
@@ -130,6 +132,9 @@ fn who_knew_another_table_finds_the_edges_of_this_one() {
         // No index tells whoever has the number of the vertex.
         let its = format!("MATCH (p)-[m:met]->() WHERE ELEMENT_ID(p) = {id} RETURN m.times");
         assert_eq!(asked(&numbered, Text::gql(its)).await, [[Value::Int16(7)]]);
+        // Nor does any name that is new to them tell whoever counts.
+        let many = format!("MATCH (p)-[m:met]->() WHERE ELEMENT_ID(p) = {id} RETURN count(m)");
+        assert_eq!(asked(&counts, Text::gql(many)).await, [[Value::Int64(1)]]);
         let back = "MATCH (:person {no: 2})<-[m:met]-() RETURN m.times";
         assert_eq!(asked(&to, Text::gql(back)).await, [[Value::Int16(7)]]);
         let sum = asked(&sums, Text::sql("SELECT sum(times) FROM met")).await;
@@ -139,6 +144,9 @@ fn who_knew_another_table_finds_the_edges_of_this_one() {
         let more = "MATCH (:person {no: 1})-[m:met]->() SET m.times = 8";
         does(&writes, Text::gql(more)).await;
         assert_eq!(asked(&reads, Text::gql(times)).await, [[Value::Int16(8)]]);
+        let gone = format!("MATCH (p)-[m:met]->() WHERE ELEMENT_ID(p) = {id} DELETE m");
+        does(&forgets, Text::gql(gone)).await;
+        assert!(asked(&reads, Text::gql(times)).await.is_empty());
     });
 }
 
