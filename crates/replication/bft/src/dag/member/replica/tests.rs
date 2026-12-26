@@ -47,7 +47,7 @@ use crate::order::callers::Callers;
 use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Keys,
+    Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed, Granted, Keys,
     Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms, Unlisted,
 };
 use crate::view::Pace;
@@ -893,6 +893,19 @@ fn whoever_waits_for_the_ledger_to_move_hears_once_it_did_and_not_before() {
 }
 
 #[test]
+fn a_replica_waits_for_its_clock_to_pass_no_moment_further_ahead_than_clocks_differ() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    let last = u64::try_from(DRIFT.as_nanos()).unwrap();
+    let closing = |moment| {
+        cluster.net.clock.store(0, Ordering::Relaxed);
+        replica.closing(Deadline::from_nanos(moment))
+    };
+    assert_eq!(closing(last), None, "it waits");
+    assert!(closing(last + 1).is_some(), "it does not");
+}
+
+#[test]
 fn a_replica_that_cannot_write_down_what_it_did_stops() {
     let cluster = Cluster::new();
     cluster.run(1, put(1, "a", b"1"));
@@ -1112,6 +1125,10 @@ fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
     let dir = tempfile::tempdir().unwrap();
     let awaiting = open(&dir, 4, &cluster.net, blank);
     let mut refused: Waited<'_> = Box::pin(awaiting.offer(put(90, "z", b"1")));
+    assert!(failed(&mut refused).contains("awaits"));
+    drop(refused);
+    // Nor does what its node issues wait for a block it does not make.
+    let mut refused: Waited<'_> = Box::pin(awaiting.issue(write("z", b"1")));
     assert!(failed(&mut refused).contains("awaits"));
     drop(refused);
     let sent = cluster.net.flights.lock().clone();
