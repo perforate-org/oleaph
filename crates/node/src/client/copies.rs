@@ -31,7 +31,7 @@ pub fn metrics(store: &Store) -> String {
     });
     let mut told = Vec::new();
     for replica in store.replicas() {
-        if replica.shard_id() == ShardId::META || replica.duty() != Duty::Mine {
+        if replica.duty() != Duty::Mine {
             continue;
         }
         let namespace = replica.read_local(|state| state.shard().namespace());
