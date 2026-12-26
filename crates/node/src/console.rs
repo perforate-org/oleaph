@@ -62,8 +62,9 @@
 //!                          at most <bytes> of code, <n> functions and <n> globals, up to
 //!                          body 104857600 code 104857600 functions 1000000 globals 20000. `sizes <name> default`
 //!                          for body 67108864 code 12582912 functions 50000 globals 1000 (the default)
-//! searchable <name> text|judged|none
-//!                          have the namespace's replicas index the text of its values for search, or not (the default)
+//! searchable <name> text|reranked|judged|none
+//!                          have the namespace's replicas index the text of its values for search, or not (the default);
+//!                          `reranked` and `judged` also say how a search ranks unless it says so itself
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
 //! apps                     every namespace with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, their grants,
@@ -366,7 +367,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|judged|none | search <name> <query…> | apps \
+                    | searchable <name> text|reranked|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
