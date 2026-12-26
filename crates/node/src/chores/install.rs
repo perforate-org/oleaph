@@ -6,8 +6,8 @@
 //! outside their spaces and what they may spend, in the meta shard,
 //! which judges by the latter what curbs each app. The leader of each
 //! shard compares what its shard has installed with those records every
-//! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
-//! [`Install`] for each difference: every replica of the shard then
+//! [`KEPT_EVERY`], and proposes an [`Install`] for each difference: every
+//! replica of the shard then
 //! switches at the same place in its log. A proposal that does not apply
 //! is made again on the next round. A version is named by its digest
 //! alone: every node finds the body in its own replica of the meta shard.
@@ -22,13 +22,61 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Day, Registry, module};
+use oleaph_meta::{Day, Installing, NamespaceName, Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Allowance, AppName, Command, Curb, Destinations, Digest, Grants, Install, Outcome, Readiness,
-    Searchable, Writers,
+    Searchable, Unadmitted, Writers,
 };
+
+use crate::namespace::KEPT_EVERY;
+
+/// The meta shard recorded nothing to install in a namespace.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unrecorded {
+    /// Its committee trusts no meta shard's record.
+    #[error("{0}'s apps are its controllers' to install, with `oleaph apps`")]
+    Chartered(NamespaceName),
+    /// There is no namespace of this name.
+    #[error("there is no namespace {0}")]
+    Unknown(NamespaceName),
+    /// The namespace lets no app be so.
+    #[error("{0} takes no such app: {1}")]
+    Unadmitted(NamespaceName, Unadmitted),
+    /// Whoever asked is no controller of the namespace.
+    #[error("this client is no controller of {0}: its operator names them with `controllers`")]
+    Uncontrolled(NamespaceName),
+    /// That guards the machines the namespace is on.
+    #[error("only {0}'s operator says that, at the console")]
+    Reserved(NamespaceName),
+    /// Something else came of it.
+    #[error("unexpected {0}")]
+    Unexpected(String),
+}
+
+/// What the meta shard did with what the namespace `name` was to install,
+/// as whoever asked is told.
+///
+/// # Errors
+///
+/// When it recorded nothing, as [`Unrecorded`] says.
+pub fn told(name: &NamespaceName, installing: Installing) -> Result<String, Unrecorded> {
+    let name = name.clone();
+    match installing {
+        Installing::Installed(_) => Ok(format!(
+            "ok: {name}'s shards install it within {}s",
+            KEPT_EVERY.as_secs()
+        )),
+        Installing::Uninstalled(_) => Err(Unrecorded::Chartered(name)),
+        Installing::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
+        Installing::Unadmitted(_, unadmitted) => Err(Unrecorded::Unadmitted(name, unadmitted)),
+        Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
+        Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
+        other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
+    }
+}
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
 /// this node leads those its namespace's records say.

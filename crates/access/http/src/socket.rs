@@ -171,7 +171,7 @@ impl Opening {
         let _untyped = asked.insert(CONTENT_TYPE, HeaderValue::from_static(EVENTS));
         let _unnamed = asked.insert(HeaderName::from_static(ID), named());
         let signed = says(SEC_WEBSOCKET_PROTOCOL, SIGNED).then(|| {
-            let host = crate::hosted::host(uri, headers).unwrap_or_default();
+            let host = crate::signed::host(uri, headers).unwrap_or_default();
             (host.into(), target_of(uri).into())
         });
         Some(Self {

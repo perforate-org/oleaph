@@ -31,6 +31,10 @@
 //!                          install in a cft namespace the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
 //! uninstall <name> <app>   remove the app from the namespace
+//! controllers <name> [<key>…|none]
+//!                          let the clients of these keys, and no others, install a cft namespace's apps from afar with
+//!                          `oleaph apps`, remove them, and say their grants and who writes the namespace; `none` for no one
+//!                          (the default). A bft namespace's are those its charter names. Without a key, who they are
 //! writers <name> apps|anyone
 //!                          have only the namespace's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the namespace run at most <n> instructions
@@ -78,6 +82,10 @@
 //! flush <serial>           run a round of a flush now
 //! stop <serial>            stop a flush, or a move only ordered
 //! moves                    the region's operator, and every move with how far it got
+//! rooms                    the nodes that keep pieces of large objects: how much room each offers, where it stands
+//!                          and how many of the seats it has, after the code and how many layouts there have been
+//! dismiss <id>             have a keeper that is gone for good keep nothing any more, so that others take its seats;
+//!                          one that still runs is one again once it starts again with `--room`
 //! load                     reads, writes and bytes a second, and where each shard would split evenly
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
@@ -143,8 +151,8 @@ use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
-    Assurance, Day, Durability, Installing, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName,
-    Protecting, Protection,
+    Announcement, Assurance, Controllers, Controlling, Day, Durability, Keeping, Meta, MetaError,
+    Mix, Mixing, Namespace, NamespaceName, Protecting, Protection, Reported,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_objects::Depot;
@@ -167,6 +175,7 @@ use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
+use crate::chores::install::told;
 use crate::chores::report;
 use crate::namespace::{self, Region};
 use crate::restore::Unrestored;
@@ -230,6 +239,10 @@ pub enum Command {
     /// Lists where each node serves Redis clients, as the meta shard
     /// records it.
     Gateways,
+    /// List the keepers of chunks, and what each keeps.
+    Rooms,
+    /// Have a node keep no pieces of chunks any more.
+    Dismiss(NodeId),
     /// Lets one transaction span two namespaces of different assurances.
     Mix(NamespaceName, NamespaceName),
     /// Has a namespace's replicas keep its writes as durably as this.
@@ -239,6 +252,10 @@ pub enum Command {
     /// Installs an app in a namespace, removes one, or says who may write
     /// the namespace.
     Install(NamespaceName, Installation),
+    /// Has these control a namespace.
+    Control(NamespaceName, Controllers),
+    /// Shows who controls a namespace.
+    Controllers(NamespaceName),
     /// Lists the apps of each namespace, and who may write it.
     Apps,
     /// Searches the passages this node indexed in a namespace.
@@ -341,10 +358,10 @@ pub enum Reply {
 }
 
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] | split slot <n> \
-                    | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
+                    | shards | namespace <name> cft | namespaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -378,6 +395,8 @@ impl Command {
             }
             ["namespaces"] => Self::Namespaces,
             ["gateways"] => Self::Gateways,
+            ["rooms"] => Self::Rooms,
+            ["dismiss", id] => Self::Dismiss(id.parse().ok()?),
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
@@ -428,6 +447,10 @@ impl Command {
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["after", chore] => Self::After(chore.parse().ok()?),
             ["quit"] => Self::Quit,
+            ["controllers", name] => Self::Controllers(name.parse().ok()?),
+            ["controllers", name, keys @ ..] => {
+                Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
+            }
             [verb, name, words @ ..] => {
                 Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
             }
@@ -476,10 +499,14 @@ pub async fn execute(
         }
         Command::Namespaces => namespaces(store, ask).await,
         Command::Gateways => gateways(store, ask).await,
+        Command::Rooms => keepers(store, ask).await,
+        Command::Dismiss(id) => dismiss(store, ask, id).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
         Command::Install(name, installation) => install(store, ask, name, installation).await,
+        Command::Control(name, controllers) => control(store, ask, name, controllers).await,
+        Command::Controllers(name) => controllers(store, ask, name).await,
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Region(region) => match meta(store).await {
@@ -1211,6 +1238,39 @@ async fn gateways(store: &Store, ask: &Quic) -> String {
     }
 }
 
+/// Lists the keepers of chunks as the meta shard records them, one a line,
+/// after the code of the layout there is.
+async fn keepers(store: &Store, ask: &Quic) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    match Meta::new(&meta, ask).registry().await {
+        Ok(registry) => {
+            let mut lines = vec![registry.coding().to_string()];
+            lines.extend(registry.seated().map(|(keeper, seats)| {
+                let place = keeper.place().map(|place| format!(" in {place}"));
+                let place = place.unwrap_or_default();
+                format!("{} {}{place}: {seats} seats", keeper.node(), keeper.room())
+            }));
+            lines.join("\n")
+        }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has the node `id` keep no pieces of chunks any more.
+async fn dismiss(store: &Store, ask: &Quic, id: NodeId) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    let gone = Announcement::NoKeeper(id);
+    match Meta::new(&meta, ask).announce(gone).await {
+        Ok(Reported::Recorded) => format!("ok: {id} keeps nothing any more"),
+        Ok(_) => format!("error: {id} is no keeper"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 /// Lists the namespaces the meta shard records, one a line.
 async fn namespaces(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store).await else {
@@ -1245,17 +1305,45 @@ async fn install(
         Err(error) => return format!("error: {error}"),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
-        Ok(Installing::Installed(_)) => format!(
-            "ok: {name}'s shards install it within {}s",
-            namespace::KEPT_EVERY.as_secs()
-        ),
-        Ok(Installing::Uninstalled(_)) => {
-            format!("error: {name}'s apps are its controllers' to install, with `oleaph apps`")
+        Ok(installing) => match told(&name, installing) {
+            Ok(installed) => installed,
+            Err(uninstalled) => format!("error: {uninstalled}"),
+        },
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has `controllers`, and no one else, control the namespace `name`.
+async fn control(
+    store: &Store,
+    ask: &Quic,
+    name: NamespaceName,
+    controllers: Controllers,
+) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    controlling(Box::pin(Meta::new(&meta, ask).control(name, controllers)).await)
+}
+
+/// Who controls the namespace `name`.
+async fn controllers(store: &Store, ask: &Quic, name: NamespaceName) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    controlling(Box::pin(Meta::new(&meta, ask).controllers(name)).await)
+}
+
+/// Who controls a namespace, as the meta shard found, on one line.
+fn controlling(found: Result<Controlling, MetaError>) -> String {
+    match found {
+        Ok(Controlling::Controlled(namespace, controllers)) => {
+            format!("ok: {namespace}'s controllers are {controllers}")
         }
-        Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
-        Ok(Installing::Unadmitted(_, unadmitted)) => {
-            format!("error: {name} takes no such app: {unadmitted}")
+        Ok(Controlling::Chartered(namespace)) => {
+            format!("error: {namespace}'s controllers are those its charter names")
         }
+        Ok(Controlling::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
@@ -1737,6 +1825,9 @@ mod tests {
     fn a_line_asks_where_nodes_serve_redis_clients() {
         assert_eq!(Command::parse("gateways"), Some(Command::Gateways));
         assert_eq!(Command::parse("gateways 1"), None);
+        assert_eq!(Command::parse("rooms"), Some(Command::Rooms));
+        let dismiss = Command::Dismiss(NodeId::new(3));
+        assert_eq!(Command::parse("dismiss 3"), Some(dismiss));
         assert_eq!(Command::parse("load"), Some(Command::Load));
         assert_eq!(Command::parse("load 1"), None);
     }

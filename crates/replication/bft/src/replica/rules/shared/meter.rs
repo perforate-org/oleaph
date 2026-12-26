@@ -9,9 +9,12 @@
 //! What a namespace holds is counted too: the bytes of each of its keys with
 //! its newest value, and for how long it held them, which it is billed by as
 //! well. One that holds as much as it may still reads and removes, so that
-//! it can make room, and writes nothing else until it did. So does one that
-//! has no more left of what was paid for it than it is to keep aside, where
-//! the shard has [`Prices`].
+//! it can make room, and writes nothing else until it did. Once a shard is
+//! about to be full, each may hold less, the less room is left there: those
+//! that hold much stop first, and those that hold little write on while its
+//! directory moves some away. One that has no more left of what was paid for
+//! it than it is to keep aside only reads and removes, too, where the shard
+//! has [`Prices`].
 //!
 //! The counts are part of the shard's state, so that every replica refuses
 //! the same commands. A [`Meter`] judges the commands of one height in their
@@ -79,7 +82,8 @@ impl Quota {
     }
 
     /// The same, on a shard that is full once its namespaces hold `all` bytes
-    /// together: its directory opens none there from some way before.
+    /// together: its directory opens none there from some way before, and from
+    /// [`Burden::LADEN`](super::Burden::LADEN) percent on each may hold less.
     #[must_use]
     pub const fn holding_in_all(self, all: u64) -> Self {
         Self { all, ..self }
@@ -206,7 +210,7 @@ impl Meter {
     /// # Errors
     ///
     /// When it writes and its namespace held as much as it may before the
-    /// height, or has too little left of what was paid for it, or neither its
+    /// height, as full as the shard was, or has too little left of what was paid for it, or neither its
     /// share nor the allowance for all covers it: then it counts for nothing.
     /// Also when `kv` cannot be read, or the namespace's record does not read.
     pub fn charge(
@@ -227,7 +231,7 @@ impl Meter {
         let usage = tab.usage;
         let length = u64::try_from(bytes).unwrap_or(u64::MAX);
         let more = (!command.only_removes()).then_some(length);
-        if usage.stored().bytes() >= self.quota.most && more.is_some() {
+        if usage.stored().bytes() >= self.spare.part(self.quota.most) && more.is_some() {
             let why = format_args!("{tenant} holds as much as the shard lets it");
             return Err(Disallowed::full(why).into());
         }
@@ -523,6 +527,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn who_holds_the_most_stops_first_where_little_room_is_left() {
+        // Each may hold 80 of 100 bytes, and half of that once 95 are held.
+        let quota = QUOTA.holding(80).holding_in_all(100);
+        for (held, wanted) in [
+            ((79, 11), [true, true]),
+            ((79, 16), [false, true]),
+            ((40, 55), [false, false]),
+            ((39, 56), [true, false]),
+            ((99, 1), [false, false]),
+        ] {
+            let mut kv = shard();
+            let keys = [(SHOP, held.0), (GAME, held.1)];
+            hold(
+                &mut kv,
+                1,
+                &keys.map(|(one, bytes)| (one.key(b"1"), (0, bytes))),
+            );
+            let taken = [SHOP, GAME].map(|one| {
+                let mut meter = Meter::new(&kv, 2, quota).unwrap();
+                let remove = Command::Kv(WriteBatch::new().delete(one.key(b"1")));
+                meter.charge(&kv, &remove, 0).unwrap();
+                meter.charge(&kv, &write(one), 0).is_ok()
+            });
+            assert_eq!(taken, wanted, "{held:?}");
+        }
+    }
+
     /// 7 credits a unit, one for each GiB held for a second, and a day of that
     /// kept: 86400 of 2^30 bytes, a credit for each 12428 or a part of them.
     const PRICES: Prices = Prices::new(7, 1, 1);
@@ -552,8 +584,15 @@ mod tests {
         (second, commands): (u64, &[(Command, usize)]),
         grown: u64,
     ) -> Vec<Option<Outcome>> {
-        let mut meter =
-            Meter::new(kv, second, Quota::new(9, 9).holding(2 << 30).priced(PRICES)).unwrap();
+        let mut meter = Meter::new(
+            kv,
+            second,
+            Quota::new(9, 9)
+                .holding(2 << 30)
+                .holding_in_all(4 << 30)
+                .priced(PRICES),
+        )
+        .unwrap();
         let mut judged = Vec::new();
         for (command, bytes) in commands {
             judged.push(match meter.charge(kv, command, *bytes) {

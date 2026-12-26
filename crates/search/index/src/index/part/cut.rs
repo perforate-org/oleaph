@@ -8,10 +8,10 @@ use super::image::Record;
 use crate::facts::Facts;
 use crate::index::dense::{Dense, Encoder};
 use crate::index::error::IndexError;
-use crate::index::key;
 
-/// A passage's key, what is kept of it, and its embedding once made.
-pub(in crate::index) type Kept = (Vec<u8>, Record, Option<Vec<u8>>);
+/// A passage: its document's key and its number there, what is kept of it,
+/// and its embedding once made.
+pub(in crate::index) type Kept = ((Vec<u8>, u16), Record, Option<Vec<u8>>);
 
 /// Documents cut into passages, some of them embedded.
 #[derive(Debug, Default)]
@@ -21,20 +21,23 @@ pub(in crate::index) struct Cut {
 
 impl Cut {
     /// Adds the document at `key`, whose value hashes to `value` and states
-    /// `facts`, and whose text is `passages`, none of them embedded. Those
-    /// after the first `u16::MAX`, some 20 million characters on, are left
-    /// out: one document must not keep a shard's others from the index.
+    /// `facts`, which is called `title`, and whose passages have `texts`,
+    /// none of them embedded. Those after the first `u16::MAX`, some 20
+    /// million characters on, are left out: one document must not keep a
+    /// shard's others from the index.
     pub(in crate::index) fn add(
         &mut self,
         key: &[u8],
-        (value, facts): (Hash, Facts),
-        passages: Vec<String>,
+        (value, facts): &(Hash, Facts),
+        (title, texts): (String, Vec<String>),
     ) {
-        let count = u16::try_from(passages.len()).unwrap_or(u16::MAX);
-        let passages = (0..count).zip(passages);
-        self.passages.extend(passages.map(|(number, text)| {
-            let record = Record::new(text, (count, value), facts.clone());
-            (key::passage(key, number), record, None)
+        let count = u16::try_from(texts.len()).unwrap_or(u16::MAX);
+        // The first passage has it for all.
+        let titles = std::iter::once(title).chain(std::iter::repeat(String::new()));
+        let passages = (0..count).zip(titles.zip(texts));
+        self.passages.extend(passages.map(|(number, own)| {
+            let record = Record::new(own, (*value, facts.clone()));
+            ((key.to_vec(), number), record, None)
         }));
     }
 
@@ -85,7 +88,7 @@ impl Cut {
             .collect()
     }
 
-    /// The passages in the order of their keys.
+    /// The passages in the order of their documents' keys and their numbers.
     pub(super) fn into_passages(mut self) -> Vec<Kept> {
         self.passages.sort_by(|a, b| a.0.cmp(&b.0));
         self.passages
@@ -105,15 +108,18 @@ mod tests {
     use blake3::Hash;
     use oleaph_infer::LateVectors;
 
-    use super::{Cut, Dense, Facts, key};
+    use super::{Cut, Dense, Facts};
 
     #[test]
     fn a_text_is_embedded_once_and_keeps_its_embedding() {
         let mut cut = Cut::default();
         let value = (Hash::from_bytes([1; 32]), Facts::default());
-        let texts = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
-        cut.add(b"a", value.clone(), texts(&["ship", "nerve"]));
-        cut.add(b"b", value, texts(&["ship"]));
+        let texts = |texts: &[&str]| {
+            let texts = texts.iter().map(|&text| text.to_owned());
+            (String::new(), texts.collect())
+        };
+        cut.add(b"a", &value, texts(&["ship", "nerve"]));
+        cut.add(b"b", &value, texts(&["ship"]));
         assert_eq!(cut.unembedded(), ["nerve", "ship"], "each once");
         let made = |text: &str, row: u8| [(text.to_owned(), Dense::new(vec![row], None))].into();
         cut.embed(&made("ship", 1));
@@ -137,11 +143,10 @@ mod tests {
         let mut cut = Cut::default();
         let value = (Hash::from_bytes([1; 32]), Facts::default());
         let passages = usize::from(u16::MAX) + 2;
-        cut.add(b"a", value, vec![String::new(); passages]);
+        cut.add(b"a", &value, (String::new(), vec![String::new(); passages]));
         let kept = cut.into_passages();
         assert_eq!(kept.len(), usize::from(u16::MAX));
-        assert!(kept.iter().all(|(_, record, _)| record.count() == u16::MAX));
-        let last = kept.last().and_then(|(key, ..)| key::split(key));
-        assert_eq!(last, Some((&b"a"[..], u16::MAX - 1)));
+        let last = kept.last().map(|(place, ..)| place.clone());
+        assert_eq!(last, Some((b"a".to_vec(), u16::MAX - 1)));
     }
 }

@@ -5,7 +5,9 @@ use std::ops::Bound;
 
 use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
 use oleaph_shard::{Shard, ShardState};
-use oleaph_storage::{Command, Deadline, KeyValue, Outcome, Sure as _, Version, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, KeyValue, KvState, Outcome, Sure as _, Version, WriteBatch,
+};
 use parking_lot::Mutex;
 
 /// The meta shard's replica alone, which leads and applies each
@@ -17,6 +19,18 @@ impl Alone {
     /// The replica, holding `state`.
     pub(crate) const fn new(state: ShardState) -> Self {
         Self(Mutex::new(state))
+    }
+
+    /// The replica, holding nothing yet.
+    pub(crate) fn empty() -> Self {
+        Self::new(ShardState::new(Shard::first(), KvState::default()))
+    }
+
+    /// The replica, holding what `held` puts.
+    pub(crate) fn holding(held: WriteBatch) -> Self {
+        let mut state = ShardState::new(Shard::first(), KvState::default());
+        let _applied = state.apply(Version::new(1), Command::Kv(held)).sure();
+        Self::new(state)
     }
 }
 

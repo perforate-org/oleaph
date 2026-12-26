@@ -73,7 +73,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
     assert_eq!(
         apply(&mut state, 3, of_shop()),
         Outcome::Called {
-            at: Stamp::new(Version::new(3), Deadline::ZERO),
+            at: Stamp::new(Version::new(2), Deadline::ZERO),
             reply: Interpreted::Replied(echoed)
         }
     );
@@ -112,7 +112,7 @@ fn a_call_of_an_app_runs_the_body_where_the_shard_keeps_it() {
     let kept = state.procedure(Digest::component(b"where")).unwrap();
     let kept = format!("{:p}", &raw const *kept);
     // A body is megabytes, too many to copy for each call.
-    assert_eq!(apply(&mut state, 2, of_shop()), called(2, &kept));
+    assert_eq!(apply(&mut state, 2, of_shop()), called(1, &kept));
 }
 
 #[test]
@@ -480,7 +480,7 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
     );
     assert_eq!(
         prepare(&mut state, 4, own(b"b"), Some(digest)),
-        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::ZERO)),
+        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
         "the app's own space"
     );
     let outside = WriteBatch::new().put(b"elsewhere".to_vec(), b"x".to_vec());

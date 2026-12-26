@@ -20,6 +20,7 @@ oleaph-client = { workspace = true, features = ["json"] }
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
+oleaph-fetch.workspace = true
 oleaph-objects.workspace = true
 oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
@@ -33,7 +34,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
-webpki-roots.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

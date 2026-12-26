@@ -392,6 +392,38 @@ fn a_node_opens_no_namespace_on_a_shard_that_is_nearly_full() {
 }
 
 #[test]
+fn a_node_moves_a_namespace_off_a_shard_that_is_about_to_be_full() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = [("shop", 400), ("game", 580)];
+    for (name, _) in names {
+        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    for (name, bytes) in names {
+        let put = ask(
+            node.path(),
+            &charters,
+            (name, &["put", "a", &"v".repeat(bytes)]),
+        )
+        .1;
+        assert!(put.starts_with("committed at"), "{put}");
+    }
+
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+        shown = asked.ask("tenants 90", names.len());
+        shown.contains("shop s92 open")
+    });
+    assert!(is_moved, "the least that makes room: {shown}");
+    assert!(shown.contains("game s91 open"), "{shown}");
+    let held = ask(node.path(), &charters, ("shop", &["get", "a"])).1;
+    assert!(held.starts_with("a = vvv"), "{held}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];

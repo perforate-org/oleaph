@@ -29,7 +29,7 @@ mod bindings {
 
 struct Engine;
 
-use bindings::exports::oleaph::db::gql::{Code, Failure, Guest};
+use bindings::exports::oleaph::db::gql::{Code, Eyes, Failure, Guest};
 
 /// A failure of the kind `cause`, which `why` explains to a person.
 fn failure(cause: Cause, why: &impl ToString) -> Failure {
@@ -51,10 +51,14 @@ fn failure(cause: Cause, why: &impl ToString) -> Failure {
 }
 
 impl Guest for Engine {
-    fn query(asked: Vec<u8>) -> Result<Vec<u8>, Failure> {
+    fn query(asked: Vec<u8>, eyes: Eyes) -> Result<Vec<u8>, Failure> {
         let statement = Statement::decode(&asked);
         let statement = statement.map_err(|error| failure(Cause::from(&error), &error))?;
-        let answer = gql::write(&statement).map_err(|error| failure(error.why(), &error))?;
+        let answer = match eyes {
+            Eyes::App => gql::write(&statement),
+            Eyes::Caller => gql::read_for_caller(&statement),
+        };
+        let answer = answer.map_err(|error| failure(error.why(), &error))?;
         frame::answer(&answer).map_err(|error| failure(Cause::Damaged, &error))
     }
 }

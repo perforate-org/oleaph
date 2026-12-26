@@ -95,7 +95,7 @@ impl Layout {
             let value = Value::from_binary_bytes(record.get((*property)?)?).ok()?;
             let above = packed.checked_shl(u32::from(fixed.width()).saturating_mul(8));
             // The first may take all of it: there was nothing before.
-            Some(above.unwrap_or_default() | fixed.pack(&value)?)
+            above.unwrap_or_default().checked_add(fixed.pack(&value)?)
         })
     }
 

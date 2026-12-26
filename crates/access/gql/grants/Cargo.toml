@@ -1,0 +1,20 @@
+[package]
+name = "oleaph-grants"
+description = "Who sees what of a namespace's graph: the permits that GRANT gives and REVOKE takes back, and how they lie in the namespace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+oleaph-gql.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
