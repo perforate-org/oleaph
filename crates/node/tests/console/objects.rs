@@ -424,7 +424,7 @@ pub(super) fn sealing(dir: &Path) -> String {
 
 /// The node that keeps its keys in `dir`, seated by `charter`, started with
 /// `args` too, and where it answers the S3 requests of `namespace`.
-fn seated(
+pub(super) fn seated(
     dir: &Path,
     (listen, charter): &(String, String),
     namespace: &str,

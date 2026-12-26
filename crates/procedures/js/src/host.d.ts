@@ -116,7 +116,8 @@ declare module "oleaph:db/gql@0.1.0" {
     code: Code;
     message: string;
   }
-  export function query(asked: Uint8Array): Uint8Array;
+  export type Eyes = "app" | "caller";
+  export function query(asked: Uint8Array, eyes: Eyes): Uint8Array;
 }
 
 declare module "oleaph:db/outcalls@0.1.0" {

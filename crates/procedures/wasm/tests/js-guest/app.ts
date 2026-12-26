@@ -171,6 +171,11 @@ export const { call, catalog } = procedures(
       const { columns, rows } = db.gql(call.text(0), { name: call.text(1), at: 7n });
       return shown({ columns, rows });
     },
+    /** The same of what the caller may see, and what SQL counts of it. */
+    seen(call) {
+      const { rows } = db.forCaller.gql(call.text(0), { name: call.text(1) });
+      return shown({ rows, count: db.forCaller.sql("SELECT count(*) AS n FROM person").rows });
+    },
     /** What SQL makes of a table, a row of which it changes, in turn. */
     tables() {
       db.sql("INSERT INTO shop (name, since) VALUES ($1, $2), ('south', 2020)", ["north", 2019n]);

@@ -112,11 +112,11 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
             "CREATE TABLE person (name TEXT, ill TEXT)",
             "CREATE TABLE doctor (name TEXT)",
         ] {
-            queries.sql(HERE, table, &[]).await.unwrap();
+            let _made = queries.sql(HERE, table, &[]).await.unwrap();
         }
         for grant in [
             "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES person TO PUBLIC",
-            "GRANT READ ON GRAPH CURRENT_GRAPH NODES person {name} TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES person { name } TO PUBLIC",
         ] {
             say(&cluster, grant).await.unwrap();
         }

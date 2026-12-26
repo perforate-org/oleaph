@@ -7,7 +7,7 @@ use futures_util::FutureExt as _;
 use oleaph_gql::{Bond, Broken, End, Fault, Parsed, Query, Sharing, Value};
 
 use crate::asked::Asked;
-use crate::graph::Failed;
+use crate::graph::{Failed, Held};
 
 /// Two rows between which edges go that say when.
 fn two() -> Asked {
@@ -58,10 +58,20 @@ fn who_finds_nothing_by_an_old_number_says_there_are_newer_ones() {
     asked.does("DROP TABLE met");
     asked.does("CREATE EDGE TABLE met (FROM person TO person, no BIGINT STORAGE INLINE)");
     let text = format!("MATCH (p)-[m:met]->() WHERE ELEMENT_ID(p) = {id} RETURN m.at");
-    let query = Query::new(&Parsed::gql(&text).unwrap(), &old, &BTreeMap::new()).unwrap();
+    let parsed = Parsed::gql(&text).unwrap();
+    let mark = |held: &Held, catalog| {
+        let query = Query::new(&parsed, catalog, &BTreeMap::new()).unwrap();
+        let found = query.run(held).now_or_never().unwrap().unwrap();
+        found.mark()
+    };
     let held = asked.held();
-    let found = query.run(held).now_or_never().unwrap().unwrap();
-    assert_eq!(found.mark(), Some(held.catalog().mark()));
+    assert_eq!(mark(held, &old), Some(held.catalog().mark()));
+    asked.writes("MATCH (a:person {no: 1}), (b:person {no: 2}) INSERT (a)-[:met {no: 5}]->(b)");
+    assert_eq!(
+        mark(asked.held(), asked.held().catalog()),
+        None,
+        "one that finds some asks no more"
+    );
 }
 
 /// When they met, the first time first, as either language says.

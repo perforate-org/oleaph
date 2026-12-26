@@ -14,8 +14,8 @@ use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Snapshot, Tri
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, Found, Graph, IndexChange,
-    Mark, Named, Parsed, Query, Refused, Shape, Statement, SystemQuery, Text, Unfit, Unplaced, Value, Viewed,
-    numbered, tell,
+    Mark, Named, Parsed, Query, Refused, Shape, Statement, SystemQuery, Text, Unfit, Unplaced,
+    Value, Viewed, numbered, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
@@ -296,15 +296,15 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
             Ok(found) => found,
         };
-        let sight = Sight::Whole(catalog);
         let graph = || (namespace, Moment::at(self.shards, namespace, moment));
-        let answered = Box::pin(self.run(graph(), &query, &sight)).await;
-        let newest = self.newest(namespace, answered.as_ref().err()).await?;
-        if answered.as_ref().is_err_and(is_unlaid) && newest.mark() > sight.names().mark() {
-            let again = Query::new(&parsed, &newest, parameters)?;
-            return Box::pin(self.run(graph(), &again, &Sight::Whole(newest))).await;
+        let answered = Box::pin(self.run(graph(), &query, &Sight::Whole(catalog))).await;
+        if !answered.as_ref().is_err_and(is_unlaid) {
+            return answered;
         }
-        answered
+        // The newest catalog knows every way in which edges ever had them.
+        let newest = self.catalog(namespace).await?;
+        let again = Query::new(&parsed, &newest, parameters)?;
+        Box::pin(self.run(graph(), &again, &Sight::Whole(newest))).await
     }
 
     /// What `parsed`, in SQL, takes and gives, by what `namespace` declares
@@ -424,8 +424,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 continue;
             }
             let Some(answer) = answer else {
+                let seen = reader.sight(&grants, catalog);
                 return match query {
-                    Err(Unfit::System(query)) => told(sight.names(), &query, parameters).await,
+                    Err(Unfit::System(query)) => told(seen.names(), &query, parameters).await,
                     Err(unfit) => Err(unfit.into()),
                     Ok(_) => break,
                 };
