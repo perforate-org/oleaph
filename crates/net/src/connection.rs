@@ -40,6 +40,10 @@ pub(crate) enum Channel {
     Meta,
     /// A client's [`Request`], answered by a [`Reply`].
     Client,
+    /// The same, after the client's introduction, which says whom it speaks
+    /// for: for as long as the client does not know that the node read one on
+    /// the connection.
+    Introduced,
     /// A message of a shard's BFT consensus, framed with the shard's id,
     /// answered by nothing once the replica took it in.
     Bft,
@@ -57,6 +61,7 @@ impl Channel {
     const BFT: u8 = 4;
     const STEER: u8 = 5;
     const PUBLISH: u8 = 6;
+    const INTRODUCED: u8 = 7;
 
     const fn tag(self) -> u8 {
         match self {
@@ -66,6 +71,7 @@ impl Channel {
             Self::Bft => Self::BFT,
             Self::Steer => Self::STEER,
             Self::Publish => Self::PUBLISH,
+            Self::Introduced => Self::INTRODUCED,
         }
     }
 
@@ -79,6 +85,7 @@ impl Channel {
             Self::BFT => Self::Bft,
             Self::STEER => Self::Steer,
             Self::PUBLISH => Self::Publish,
+            Self::INTRODUCED => Self::Introduced,
             _ => return None,
         };
         Some((channel, rest))
@@ -148,7 +155,26 @@ pub struct Quic {
     transport: Arc<quinn::TransportConfig>,
     /// The connection a client's requests to each node go over, with the
     /// peer it reached: shared by every clone.
-    reached: Arc<Mutex<BTreeMap<NodeId, (Peer, quinn::Connection)>>>,
+    reached: Arc<Mutex<BTreeMap<NodeId, Reached>>>,
+    /// Whom a client's requests say it speaks for, as it encodes: nothing
+    /// when they say none.
+    introduction: Arc<[u8]>,
+}
+
+/// A connection kept to a node.
+#[derive(Debug)]
+struct Reached {
+    peer: Peer,
+    connection: quinn::Connection,
+    met: Met,
+}
+
+/// Whether a node answered a client on a connection, and so read whom it
+/// speaks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Met {
+    NotYet,
+    Before,
 }
 
 impl Quic {
@@ -179,6 +205,26 @@ impl Quic {
             identity,
             transport,
             reached: Arc::default(),
+            introduction: Arc::default(),
+        }
+    }
+
+    /// The same, over connections of its own, for a client that writes as
+    /// `signer`: it shows the nodes that it speaks for whom that does, with
+    /// the first request on each connection. A node that does not know the
+    /// client lets it read what is theirs.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn introduced(self, signer: &oleaph_client::Signer) -> Self {
+        let introduction = self.identity.key().and_then(|key| {
+            let mut bytes = Vec::new();
+            let introduction = oleaph_client::Introduction::new(signer, &key);
+            introduction.encode(&mut bytes).ok().map(|()| bytes)
+        });
+        Self {
+            introduction: introduction.unwrap_or_default().into(),
+            reached: Arc::default(),
+            ..self
         }
     }
 
@@ -193,12 +239,15 @@ impl Quic {
     /// a client's requests to it, if one is kept and still open.
     fn reaching(&self, node: NodeId, peer: &Peer) -> QuicLink {
         let mut link = self.connect(node, peer);
-        link.connection = self
-            .reached
-            .lock()
+        let reached = self.reached.lock();
+        let open = reached
             .get(&node)
-            .filter(|(reached, open)| reached == peer && open.close_reason().is_none())
-            .map(|(_, open)| open.clone());
+            .filter(|reached| reached.peer == *peer && reached.connection.close_reason().is_none());
+        if let Some(open) = open {
+            link.connection = Some(open.connection.clone());
+            link.met = open.met;
+        }
+        drop(reached);
         link
     }
 
@@ -219,7 +268,18 @@ impl Quic {
             let opened = opened.map_err(io::Error::from).flatten();
             let mut reached = reached.lock();
             let _replaced = match &opened {
-                Ok(open) => reached.insert(node, (peer, open.clone())),
+                Ok(open) => {
+                    let connection = open.clone();
+                    let met = Met::NotYet;
+                    reached.insert(
+                        node,
+                        Reached {
+                            peer,
+                            connection,
+                            met,
+                        },
+                    )
+                }
                 Err(_) => reached.remove(&node),
             };
             drop(reached);
@@ -234,7 +294,12 @@ impl Quic {
         let mut reached = self.reached.lock();
         match (outcome, link.connection) {
             (Outcome::Answered, Some(open)) => {
-                let _replaced = reached.insert(node, (peer.clone(), open));
+                let answered = Reached {
+                    peer: peer.clone(),
+                    connection: open,
+                    met: Met::Before,
+                };
+                let _replaced = reached.insert(node, answered);
             }
             (Outcome::Answered, None) | (Outcome::Failed, _) => {
                 let _forgotten = reached.remove(&node);
@@ -262,6 +327,7 @@ impl Transport for Quic {
             connection: None,
             posting: None,
             broke: None,
+            met: Met::NotYet,
         }
     }
 }
@@ -282,6 +348,8 @@ pub struct QuicLink {
     /// When a post last failed on it other than by running out of time, or
     /// as nothing came from the peer: that turned the stream down.
     broke: Option<Instant>,
+    /// Whether the peer answered a client on `connection` before.
+    met: Met,
 }
 
 /// A stream a link posts on.
@@ -334,6 +402,7 @@ impl QuicLink {
             .map_err(io::Error::other)?;
         let connection = connecting.await.map_err(lost)?;
         self.connection = Some(connection.clone());
+        self.met = Met::NotYet;
         Ok(connection)
     }
 
@@ -349,6 +418,18 @@ impl QuicLink {
         recv.read_to_end(MAX_MESSAGE)
             .await
             .map_err(io::Error::other)
+    }
+
+    /// Sends a client's `request` and reads the answer, saying whom the
+    /// client speaks for if the peer may not have read that yet.
+    async fn requested(&mut self, request: &[u8]) -> io::Result<Vec<u8>> {
+        let _open = self.connection().await?;
+        let introduction = Arc::clone(&self.quic.introduction);
+        if self.met == Met::Before || introduction.is_empty() {
+            return self.exchange(Channel::Client, request).await;
+        }
+        let introduced = [&introduction, request].concat();
+        self.exchange(Channel::Introduced, &introduced).await
     }
 
     /// Writes `post` to the stream it posts on, opening one on its
@@ -499,7 +580,7 @@ impl Reach for Quic {
             .opened(node, peer)
             .await
             .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error))?;
-        let reply = timeout(patience, link.exchange(Channel::Client, &request))
+        let reply = timeout(patience, link.requested(&request))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
             .and_then(|reply| reply);

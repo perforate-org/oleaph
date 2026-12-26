@@ -192,6 +192,16 @@ impl Span {
         }
     }
 
+    /// `key` alone.
+    #[must_use]
+    #[verifier::external_body]
+    pub fn only(key: &[u8]) -> Self {
+        Self {
+            start: key.to_vec(),
+            end: End::Before([key, &[0]].concat()),
+        }
+    }
+
     /// The first key.
     #[must_use]
     pub const fn start(&self) -> &[u8] {

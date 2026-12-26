@@ -13,7 +13,8 @@
 //! each caller arrives, since a committee change brings new members.
 //!
 //! Clients are not in any membership. A node accepts the client keys it
-//! was started with, and serves them only as clients.
+//! was started with, and serves them only as clients. Whoever holds another
+//! key is a guest, if the node takes any.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -35,9 +36,25 @@ pub(crate) struct Roster {
     committees: Option<Box<dyn Members>>,
     /// The clients the node serves.
     clients: Vec<VerifyingKey>,
+    /// What it makes of everyone else.
+    strangers: Strangers,
 }
 
-/// Who a trusted key belongs to.
+/// What a node makes of those whose keys it does not know.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Strangers {
+    /// It talks to none of them.
+    #[default]
+    TurnedAway,
+    /// They are its guests.
+    #[cfg_attr(
+        not(feature = "bft"),
+        expect(dead_code, reason = "only BFT shards show guests anything")
+    )]
+    Guests,
+}
+
+/// Who a key belongs to that a node talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Caller {
     /// A node: it may send Raft messages and calls on the meta shard as
@@ -48,22 +65,27 @@ pub(crate) enum Caller {
     Member(NodeId),
     /// A client: it may send client requests only.
     Client,
+    /// Someone the node does not know: it may send the client requests that
+    /// the rules of a shard answer anyone.
+    Guest,
 }
 
 impl Roster {
     /// Trusts `memberships`, `bootstrap` while there are none, the
-    /// `committees` of BFT shards, and `clients` as clients.
-    pub(crate) const fn new(
+    /// `committees` of BFT shards, and `clients` as clients, and makes of
+    /// everyone else what `strangers` says.
+    pub(crate) fn new(
         bootstrap: BTreeMap<NodeId, VerifyingKey>,
         memberships: Memberships<Tokio>,
         committees: Option<Box<dyn Members>>,
-        clients: Vec<VerifyingKey>,
+        (clients, strangers): (Vec<VerifyingKey>, Strangers),
     ) -> Self {
         Self {
             bootstrap,
             memberships,
             committees,
             clients,
+            strangers,
         }
     }
 
@@ -78,6 +100,10 @@ impl Roster {
                 holder(&committees.keys(), key).map(Caller::Member)
             })
             .or_else(|| self.clients.contains(key).then_some(Caller::Client))
+            .or(match self.strangers {
+                Strangers::TurnedAway => None,
+                Strangers::Guests => Some(Caller::Guest),
+            })
     }
 
     /// Who holds `key`, as [`Roster::identify`] tells, which said `last`
@@ -87,7 +113,9 @@ impl Roster {
     pub(crate) fn identify_again(&self, last: Caller, key: &VerifyingKey) -> Option<Caller> {
         match last {
             Caller::Node(id) if self.memberships.lists(id, key) => Some(last),
-            Caller::Node(_) | Caller::Member(_) | Caller::Client => self.identify(key),
+            Caller::Node(_) | Caller::Member(_) | Caller::Client | Caller::Guest => {
+                self.identify(key)
+            }
         }
     }
 
@@ -125,7 +153,7 @@ mod tests {
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::{Member, NodeId, Settings};
 
-    use super::{Caller, Roster};
+    use super::{Caller, Roster, Strangers};
     use crate::{Endpoint, Store};
 
     #[tokio::test]
@@ -143,7 +171,12 @@ mod tests {
         let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
         store.found([(node, peer)]).unwrap();
         let memberships = store.inbox().memberships();
-        let roster = Roster::new(BTreeMap::new(), memberships, None, vec![key(3)]);
+        let roster = Roster::new(
+            BTreeMap::new(),
+            memberships.clone(),
+            None,
+            (vec![key(3)], Strangers::TurnedAway),
+        );
 
         let listed = Caller::Node(node);
         let gone = Caller::Node(NodeId::new(2));
@@ -153,5 +186,14 @@ mod tests {
         let client = Some(Caller::Client);
         assert_eq!(roster.identify_again(gone, &key(3)), client, "now a client");
         assert_eq!(roster.identify_again(Caller::Client, &key(3)), client);
+
+        let known = (vec![key(3)], Strangers::Guests);
+        let open = Roster::new(BTreeMap::new(), memberships, None, known);
+        assert_eq!(open.identify(&key(1)), Some(listed), "no guest");
+        assert_eq!(open.identify(&key(3)), client, "nor this one");
+        let guest = Some(Caller::Guest);
+        assert_eq!(open.identify(&key(2)), guest);
+        assert_eq!(open.identify_again(Caller::Guest, &key(2)), guest);
+        assert_eq!(open.identify_again(Caller::Guest, &key(3)), client);
     }
 }

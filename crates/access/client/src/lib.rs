@@ -23,7 +23,6 @@
 mod across;
 mod client;
 mod direct;
-mod flush;
 #[cfg(feature = "bft")]
 mod proved;
 mod remote;
@@ -34,6 +33,7 @@ mod signed;
 mod terms;
 
 pub use across::collect::{Collected, Collector};
+pub use across::flush::{Round, Unflushed, flush};
 pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::Client;
@@ -44,7 +44,6 @@ pub use direct::{
     Audited, Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake,
     Tries, Unmade, Watched,
 };
-pub use flush::{Round, Unflushed, flush};
 pub use oleaph_graph::Step;
 #[cfg(feature = "json")]
 pub use remote::json;
@@ -61,7 +60,7 @@ pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
-pub use signed::{Signer, answer_bft};
+pub use signed::{Admitted, Introduction, Signer, admit_guest, answer_bft};
 
 /// An app and an interpreter of it, for the tests of this crate.
 #[cfg(test)]
