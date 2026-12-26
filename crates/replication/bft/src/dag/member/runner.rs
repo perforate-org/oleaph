@@ -293,6 +293,8 @@ pub(super) struct Executed {
     went: Went,
     /// The fuel its calls burned.
     burned: u64,
+    /// Only a test asks.
+    #[cfg_attr(not(test), expect(dead_code, reason = "seen in how soon it is done"))]
     by: By,
 }
 
@@ -308,6 +310,7 @@ impl Executed {
     }
 
     /// What ran it.
+    #[cfg(test)]
     pub(super) const fn by(&self) -> By {
         self.by
     }

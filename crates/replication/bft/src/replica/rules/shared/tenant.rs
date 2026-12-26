@@ -31,6 +31,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::Bound;
 
 use oleaph_storage::{Command, End, Prefix, Span, Spans};
 
@@ -136,6 +137,14 @@ impl Tenant {
     pub(super) fn whose(key: &[u8]) -> Option<Self> {
         let number = key.first_chunk::<NUMBER>()?;
         Some(Self(u64::from_be_bytes(*number)))
+    }
+
+    /// The tenant that holds all of `span`: its own keys, its record or its
+    /// fence.
+    pub(super) fn spanning(span: &Span) -> Option<Self> {
+        let tenant = Self::whose(span.start())?;
+        let (first, end) = (Bound::Included(span.start()), span.end().bound());
+        tenant.all().holds(first, end).then_some(tenant)
     }
 
     /// The command that brings a shard the next chunk of it, on its way

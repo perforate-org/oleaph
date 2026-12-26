@@ -128,6 +128,16 @@ impl Foresight {
         }
     }
 
+    /// What `ingress`, which this node is to sign at `now`, asks, with the
+    /// request it carries, if any, checked.
+    pub(super) fn asked(&self, ingress: &Ingress, now: Time) -> Asked {
+        let asked = Asked::of(ingress);
+        let when = (moment(now), &self.trust);
+        let name = self.name.as_deref();
+        let _good = name.is_some_and(|name| asked.foretells(name, when));
+        asked
+    }
+
     /// The signatures that the order of `docket` carries, to check as of
     /// `time`.
     pub(super) fn carried(&self, docket: &Docket, time: Time) -> Vec<Due<'static>> {
@@ -308,6 +318,20 @@ mod tests {
     }
 
     #[test]
+    fn the_request_a_node_signs_for_is_checked_before_it_waits() {
+        let checked = |ingress: &Ingress| foresight().asked(ingress, START).is_checked();
+        assert!(checked(&asking(&key(1), 1)));
+        assert!(!checked(&ingress(1, 1, b"put".to_vec())), "none to check");
+        let nameless = Foresight {
+            name: None,
+            ..foresight()
+        };
+        let unknown = nameless.asked(&asking(&key(1), 1), START);
+        assert!(!unknown.is_checked(), "whom it is for is not known yet");
+        assert!(unknown.request().is_some());
+    }
+
+    #[test]
     fn as_many_are_signed_together_as_travel_together() {
         let mut foresight = foresight();
         let asked = |seen: &Foresight| {
@@ -322,7 +346,9 @@ mod tests {
         let batches = |seen: &Foresight| {
             let desk = Desk::default();
             for _ in 0..count {
-                let _charge = desk.put(asking(&key(1), 100), oneshot::channel().0);
+                let ingress = asking(&key(1), 100);
+                let wants = Asked::of(&ingress);
+                let _charge = desk.put((ingress, wants), oneshot::channel().0);
             }
             desk.sign(&caller(), &shard(), seen).len()
         };

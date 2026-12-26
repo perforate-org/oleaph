@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use oleaph_crypto::Principal;
 use oleaph_storage::{
-    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome,
+    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Span,
 };
 
 pub(crate) use self::credence::Credence;
@@ -103,6 +103,24 @@ pub trait Rules: fmt::Debug + Send + Sync {
         None
     }
 
+    /// Whether a guest of the shard's members may read what `kv` holds of
+    /// each of `spans`: someone the members' operators do not know, who
+    /// speaks for `guest`, if it showed whom.
+    ///
+    /// # Errors
+    ///
+    /// When the rules do not let it, for the reason given, or `kv` cannot be
+    /// read. It is always so, even of no spans, for rules that do not say
+    /// otherwise: a shard takes no guests then.
+    fn shows(
+        &self,
+        _kv: &FieldedState,
+        _guest: Option<Principal>,
+        _spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        Err(guestless().into())
+    }
+
     /// What they read `command`, which came with no proofs, by. Commands they
     /// read [apart](Sight::Apart) from one another may apply in several
     /// threads at once.
@@ -171,6 +189,11 @@ impl Disallowed {
     }
 }
 
+/// Why a shard that takes no guests shows one nothing.
+fn guestless() -> Disallowed {
+    Disallowed::new("the shard takes no guests")
+}
+
 /// What a shard reads its commands as.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum Commands {
@@ -234,6 +257,20 @@ impl Commands {
         match self {
             Self::KeyValue => None,
             Self::Ruled(rules) => rules.quota(),
+        }
+    }
+
+    /// Whether a guest that speaks for `guest`, if it showed whom, may read
+    /// `spans` of `kv`, as [`Rules::shows`] tells.
+    pub(crate) fn shows(
+        &self,
+        kv: &FieldedState,
+        guest: Option<Principal>,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        match self {
+            Self::KeyValue => Err(guestless().into()),
+            Self::Ruled(rules) => rules.shows(kv, guest, spans),
         }
     }
 
@@ -394,13 +431,39 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::grounds::Grounds;
-    use super::{Asker, Commands, Credence, DECISIONS_KEPT, Proofs, Unread};
+    use super::{
+        Arc, Asker, Commands, Credence, DECISIONS_KEPT, Disallowed, Proofs, Rules, Undone, Unread,
+    };
     use crate::fixture::ingress;
     use crate::order::Asked;
     use crate::replica::terms::{Setting, Terms};
 
     fn sender() -> Principal {
         Principal::from_bytes(b"sender").unwrap()
+    }
+
+    /// Rules that do not say what a guest reads.
+    #[derive(Debug)]
+    struct Plain;
+
+    impl Rules for Plain {
+        fn read(
+            &self,
+            _kv: &FieldedState,
+            _signed: (Principal, Deadline),
+            _command: &[u8],
+        ) -> Result<Command, Undone<Disallowed>> {
+            Ok(Command::Kv(WriteBatch::new()))
+        }
+    }
+
+    #[test]
+    fn a_shard_takes_no_guests_unless_its_rules_say_what_they_read() {
+        let kv = FieldedState::default();
+        for commands in [Commands::KeyValue, Commands::Ruled(Arc::new(Plain))] {
+            let shown = commands.shows(&kv, Some(sender()), &[]);
+            assert!(matches!(shown, Err(Undone::Refused(_))), "{shown:?}");
+        }
     }
 
     /// Why the shard refuses `command` at `now`; nothing when it takes it

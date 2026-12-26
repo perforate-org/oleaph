@@ -53,7 +53,7 @@ use oleaph_bft::{
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, Deadline, FieldedState, PagedError, WriteBatch};
+use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBatch};
 
 use crate::NamespaceName;
 use crate::whole;
@@ -1318,6 +1318,17 @@ impl Rules for Tenants {
         told(asked(command).and_then(|ask| self.answer(kv, (sender, now), ask)))
     }
 
+    /// Which namespaces there are, whose each is and where: whoever looks for
+    /// one by its name reads that.
+    fn shows(
+        &self,
+        _kv: &FieldedState,
+        _guest: Option<Principal>,
+        _spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        Ok(())
+    }
+
     /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`], [`Ask::Lapse`],
     /// [`Ask::Weigh`] or [`Ask::Unload`], changes on `proofs` of what shards
     /// hold. Nothing else is asked on proofs.
@@ -1345,7 +1356,7 @@ mod tests {
     use oleaph_bft::{Errand, Rules as _, Tenancy, Tenant, Undone, Writers, second_of};
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
-    use oleaph_storage::{Deadline, FieldedState, Version};
+    use oleaph_storage::{Deadline, FieldedState, Span, Version};
 
     use super::{Ask, Phase, Tenants};
     use crate::NamespaceName;
@@ -1401,6 +1412,12 @@ mod tests {
     fn refused(kv: &mut FieldedState, sender: &str, asked: &Ask, why: &str) {
         let refusal = ask(kv, sender, asked);
         assert!(refusal.contains(why), "{refusal}");
+    }
+
+    #[test]
+    fn whoever_asks_reads_the_directory() {
+        let shown = Tenants::new([principal("sam")]).shows(&directory(), None, &[Span::FULL]);
+        assert!(shown.is_ok(), "{shown:?}");
     }
 
     #[test]

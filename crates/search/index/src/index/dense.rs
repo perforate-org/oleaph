@@ -127,6 +127,30 @@ impl Encoder {
     }
 }
 
+/// How far a query's embedding moves [`toward`] others: they count so much
+/// for each 1 that it counts. 1 did as well on products, and took 0.007
+/// nDCG@10 from questions to an encyclopedia.
+const TOWARD: f32 = 0.5;
+
+/// The embedding `query` moved toward the mean of `rows`, embeddings as
+/// little-endian `f32`s (Rocchio's relevance feedback).
+#[expect(
+    clippy::float_arithmetic,
+    reason = "embeddings are vectors of floats, and this adds some"
+)]
+pub(super) fn toward(query: &[f32], rows: &[impl AsRef<[u8]>]) -> Vec<f32> {
+    let count = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+    let share = TOWARD / f32::from(count.max(1));
+    let mut moved = query.to_vec();
+    for row in rows {
+        let (values, _) = row.as_ref().as_chunks();
+        for (sum, value) in moved.iter_mut().zip(values) {
+            *sum = share.mul_add(f32::from_le_bytes(*value), *sum);
+        }
+    }
+    moved
+}
+
 fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, EmbedError> {
     texts
         .iter()
@@ -150,7 +174,7 @@ pub(super) mod tests {
 
     use oleaph_infer::{Digest, Embedder, ModelFile};
 
-    use super::Encoder;
+    use super::{Encoder, toward};
 
     /// The tiny random model `oleaph-infer`'s tests use.
     const TINY: &[u8] = include_bytes!("../../../infer/tests/tiny.glevemb1");
@@ -170,6 +194,16 @@ pub(super) mod tests {
             path,
             Digest::of(image),
         ))?))
+    }
+
+    #[test]
+    fn a_query_moves_by_half_the_mean_of_others() {
+        let row = |values: [f32; 2]| values.map(f32::to_le_bytes).concat();
+        let query = [1.0, 0.0];
+        let rows = [row([1.0, 4.0]), row([3.0, 0.0])];
+        assert_eq!(toward(&query, &rows), [2.0, 1.0]);
+        assert_eq!(toward(&query, &rows[..1]), [1.5, 2.0], "one alone");
+        assert_eq!(toward(&query, &rows[..0]), query, "toward none");
     }
 
     #[test]

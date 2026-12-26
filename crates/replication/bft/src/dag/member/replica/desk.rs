@@ -42,13 +42,17 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    /// Puts `ingress` after the others, for `sender` to hear what became
-    /// of it. The first has to see that they are
+    /// Puts `ingress`, which asks `asked`, after the others, for `sender` to
+    /// hear what became of it. The first has to see that they are
     /// [signed](Self::sign).
-    pub(super) fn put(&self, ingress: Ingress, sender: oneshot::Sender<Settled>) -> Charge {
+    pub(super) fn put(
+        &self,
+        (ingress, asked): (Ingress, Asked),
+        sender: oneshot::Sender<Settled>,
+    ) -> Charge {
         let draft = Draft {
-            asked: Asked::of(&ingress),
             ingress,
+            asked,
             sender,
         };
         let mut drafts = self.drafts.lock();
