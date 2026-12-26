@@ -9,7 +9,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use oleaph_shard::Shard;
-use oleaph_storage::Interpreted;
+use oleaph_storage::{Interpreted, Searchable};
 
 use super::{Asking, Chosen, FOUND, JUDGED, SEARCH, put_count};
 
@@ -21,13 +21,18 @@ pub const MOST_HITS: u16 = 100;
 #[non_exhaustive]
 pub enum Quality {
     /// As the namespace declares: judged when it is searchable as
-    /// [`Judged`](oleaph_storage::Searchable::Judged), fast otherwise.
+    /// [`Judged`](oleaph_storage::Searchable::Judged), reranked when as
+    /// [`Reranked`](oleaph_storage::Searchable::Reranked), fast otherwise.
     #[default]
     Declared,
     /// By how well each matches the query in words and in meaning, as the
     /// index fuses them: fast, but no passage is read.
     Fast,
-    /// As above, and then by a judge that reads the best passages together
+    /// As above, and then by a small model that reads the best passages of
+    /// each shard beside the query, on the CPU of the node that searches
+    /// it: a fraction of a second, on nodes that have such a model.
+    Reranked,
+    /// As [`Quality::Fast`], and then by a judge that reads the best passages together
     /// and orders them by how likely each answers the query: seconds, on
     /// any node that runs a judge (a decision model on a GPU), which need
     /// hold none of the namespace's shards.
@@ -35,21 +40,34 @@ pub enum Quality {
 }
 
 impl Quality {
-    /// Its name, as a person or a model asks for it: `declared`, `fast`
-    /// or `judged`.
+    /// Its name, as a person or a model asks for it: `declared`, `fast`,
+    /// `reranked` or `judged`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Declared => "declared",
             Self::Fast => "fast",
+            Self::Reranked => "reranked",
             Self::Judged => "judged",
+        }
+    }
+
+    /// How deep the nodes that search a namespace searchable as `declared`
+    /// rank what they find; `None` when a judge ranks it after them.
+    pub(crate) const fn depth(self, declared: Option<Searchable>) -> Option<Depth> {
+        match (self, declared) {
+            (Self::Judged, _) | (Self::Declared, Some(Searchable::Judged)) => None,
+            (Self::Reranked, _) | (Self::Declared, Some(Searchable::Reranked)) => {
+                Some(Depth::Reranked)
+            }
+            (Self::Fast | Self::Declared, _) => Some(Depth::Found),
         }
     }
 }
 
 /// A name that is no [`Quality`]'s.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("a search is ranked as declared, fast or judged")]
+#[error("a search is ranked as declared, fast, reranked or judged")]
 #[non_exhaustive]
 pub struct UnknownQuality;
 
@@ -57,12 +75,28 @@ impl std::str::FromStr for Quality {
     type Err = UnknownQuality;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        [Self::Declared, Self::Fast, Self::Judged]
+        [Self::Declared, Self::Fast, Self::Reranked, Self::Judged]
             .into_iter()
             .find(|quality| quality.name() == name)
             .ok_or(UnknownQuality)
     }
 }
+
+/// How a shard's node ranks what a [`Search`] finds in its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Depth {
+    /// As the index finds it, by words and meaning.
+    Found,
+    /// The best of it by reading each beside the query, with the node's
+    /// reranker.
+    Reranked,
+}
+
+/// The tag of [`Depth::Found`].
+const AS_FOUND: u8 = 0;
+/// The tag of [`Depth::Reranked`].
+const RERANKED: u8 = 1;
 
 /// A search of the passages one shard's replica indexed, for those that
 /// best match a query in words or in meaning.
@@ -70,17 +104,25 @@ impl std::str::FromStr for Quality {
 pub struct Search {
     query: String,
     most: u16,
+    depth: Depth,
 }
 
 impl Search {
     /// The `most` passages that best match `query`, at most
-    /// [`MOST_HITS`].
+    /// [`MOST_HITS`], as the index ranks them.
     #[must_use]
     pub fn new(query: impl Into<String>, most: u16) -> Self {
         Self {
             query: query.into(),
             most: most.min(MOST_HITS),
+            depth: Depth::Found,
         }
+    }
+
+    /// The same search, ranked as deep as `depth` says.
+    #[must_use]
+    pub fn at(self, depth: Depth) -> Self {
+        Self { depth, ..self }
     }
 
     /// What it searches for.
@@ -95,11 +137,21 @@ impl Search {
         self.most
     }
 
-    /// Writes its tag, then `bytes(query) u16(most)`.
+    /// How deep the node ranks what it finds.
+    #[must_use]
+    pub const fn depth(&self) -> Depth {
+        self.depth
+    }
+
+    /// Writes its tag, then `bytes(query) u16(most) u8(depth)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(SEARCH);
         put_bytes(out, self.query.as_bytes())?;
         out.extend_from_slice(&self.most.to_le_bytes());
+        out.push(match self.depth {
+            Depth::Found => AS_FOUND,
+            Depth::Reranked => RERANKED,
+        });
         Ok(())
     }
 
@@ -110,7 +162,12 @@ impl Search {
         if most > MOST_HITS {
             return Err(DecodeError::Invalid);
         }
-        Ok(Self { query, most })
+        let depth = match reader.read::<u8>()? {
+            AS_FOUND => Depth::Found,
+            RERANKED => Depth::Reranked,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { query, most, depth })
     }
 }
 
@@ -358,8 +415,8 @@ mod tests {
     use oleaph_shard::Shard;
 
     use super::{
-        FOUND, Hit, JUDGED, Judging, MOST_HITS, MOST_JUDGED, Placed, Quality, Search, put_found,
-        put_judged, read_found, read_judged,
+        Depth, FOUND, Hit, JUDGED, Judging, MOST_HITS, MOST_JUDGED, Placed, Quality, Search,
+        put_found, put_judged, read_found, read_judged,
     };
 
     /// What follows the tag `out` starts with.
@@ -372,14 +429,24 @@ mod tests {
         let search = Search::new("tea", 500);
         assert_eq!((search.query(), search.most()), ("tea", MOST_HITS));
         assert_eq!(Search::new("tea", 3).most(), 3);
-        let mut out = Vec::new();
-        search.encode(&mut out).unwrap();
-        let mut reader = Reader::new(after_tag(&out));
-        assert_eq!(Search::decode(&mut reader), Ok(search));
+        for depth in [Depth::Found, Depth::Reranked] {
+            let search = search.clone().at(depth);
+            assert_eq!(search.depth(), depth);
+            let mut out = Vec::new();
+            search.encode(&mut out).unwrap();
+            let mut reader = Reader::new(after_tag(&out));
+            assert_eq!(Search::decode(&mut reader), Ok(search));
+            if let Some(last) = out.last_mut() {
+                *last = 2;
+            }
+            let mut unknown = Reader::new(after_tag(&out));
+            assert!(Search::decode(&mut unknown).is_err(), "no such depth");
+        }
         // One past the limit, as a peer could write it.
         let mut over = vec![3, 0, 0, 0];
         over.extend_from_slice(b"tea");
         over.extend_from_slice(&(MOST_HITS + 1).to_le_bytes());
+        over.push(0);
         assert!(Search::decode(&mut Reader::new(&over)).is_err());
     }
 
@@ -392,6 +459,7 @@ mod tests {
         );
         assert_eq!("judged".parse(), Ok(Quality::Judged));
         assert_eq!("fast".parse(), Ok(Quality::Fast));
+        assert_eq!("reranked".parse(), Ok(Quality::Reranked));
         assert_eq!("declared".parse(), Ok(Quality::Declared));
         assert!("best".parse::<Quality>().is_err());
     }

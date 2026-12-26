@@ -350,6 +350,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)
+        | Reply::Proof(_)
         | Reply::Certified(_)
         | Reply::Uncertified
         | Reply::Listed(_)

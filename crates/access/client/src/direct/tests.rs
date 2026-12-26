@@ -28,8 +28,8 @@ use parking_lot::Mutex;
 
 use super::{Direct, Next, Watched};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Place, Procedure,
-    Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Hit, Indexed, Indexing, Place,
+    Procedure, Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
 };
 use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};
@@ -1765,6 +1765,40 @@ fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
         .now_or_never()
         .unwrap();
     assert_eq!(as_text.unwrap()[0].key(), b"apple", "fast as declared");
+}
+
+#[test]
+fn a_reranked_search_has_each_shard_rank_deeper() {
+    let deep = Search::new("tea", 1).at(Depth::Reranked);
+    let cases = [
+        (Quality::Reranked, oleaph_storage::Searchable::Text, &deep),
+        (
+            Quality::Declared,
+            oleaph_storage::Searchable::Reranked,
+            &deep,
+        ),
+        (
+            Quality::Fast,
+            oleaph_storage::Searchable::Reranked,
+            &Search::new("tea", 1),
+        ),
+    ];
+    for (quality, declared, asked) in cases {
+        let mut shards = found_on_two();
+        shards.searchable = Some(declared);
+        let found = Direct::new(&shards)
+            .search(NamespaceId::DEFAULT, &Search::new("tea", 1), quality)
+            .now_or_never()
+            .unwrap();
+        assert_eq!(found.unwrap()[0].key(), b"apple", "the best of all");
+        let call = Call::Search(asked.clone());
+        assert_eq!(
+            *shards.calls.lock(),
+            vec![call.clone(), call],
+            "{quality:?}"
+        );
+        assert!(shards.judged.lock().is_empty(), "no judge");
+    }
 }
 
 #[test]

@@ -27,6 +27,7 @@ fn installs() -> impl Strategy<Value = Install> {
         prop_oneof![
             Just(Searchable::Not),
             Just(Searchable::Text),
+            Just(Searchable::Reranked),
             Just(Searchable::Judged)
         ]
         .prop_map(Install::Searchable),

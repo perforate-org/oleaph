@@ -33,10 +33,11 @@ mod view;
 mod voucher;
 
 pub use catalog::{Catalog, Filling, Listed, Listing, MOST_LISTED, Refused, Resume};
+pub use chunks::auditing::{Auditing, Audits, Doubts, Seed};
 pub use chunks::depot::{Depot, Leaving};
 pub use chunks::following::Following;
-pub use chunks::marking::{GRACE, Marking, Marks};
-pub use chunks::mending::{Mended, Mending, Unmended};
+pub use chunks::marking::{GRACE, Marked, Marking, Marks};
+pub use chunks::mending::{Mended, Mending};
 pub use entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, NotATag, Upload,
 };
