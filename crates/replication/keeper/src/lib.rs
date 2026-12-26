@@ -40,6 +40,7 @@ pub use copies::{Brought, Copies, Kept};
 pub use head::Holds;
 pub use keeper::{Keeper, Report};
 pub use place::audit::{Finding, Mended};
+pub use place::pruning::{Pruned, prune};
 pub use place::{Files, Place};
 pub use tending::{Carried, Checked, carry, check};
 pub use trouble::Trouble;
