@@ -100,7 +100,7 @@ impl Two {
     fn run(&self, call: &Call) -> Apart {
         let digest = Digest::component(b"doing");
         let kv = self.sides[0].state.kv();
-        let kept = Kept::installed(kv.procedure(digest), kv.fuel(), digest);
+        let kept = Kept::installed(kv.procedure(digest), kv.allowance(), digest);
         let kept = kept.reaching(Some(Access::Write));
         let mut scout = Scout::default();
         for _ in 0..64 {

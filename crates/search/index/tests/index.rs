@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fs;
 use std::sync::Arc;
 
-use oleaph_index::{Applied, Encoder, Index, IndexError};
+use oleaph_index::{Applied, Embedded, Encoder, Index, IndexError};
 use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_storage::Version;
 use proptest::prelude::*;
@@ -31,6 +31,12 @@ fn delete(key: &str) -> (Vec<u8>, Option<Vec<u8>>) {
     (key.as_bytes().to_vec(), None)
 }
 
+/// Embeds every passage `index` has left to embed.
+fn embed(index: &Index) -> Result<(), IndexError> {
+    while index.embed()? == Embedded::Some {}
+    Ok(())
+}
+
 /// The keys of the documents `query` finds, best first.
 fn found(index: &Index, query: &str) -> Result<Vec<String>, IndexError> {
     Ok(index
@@ -42,7 +48,7 @@ fn found(index: &Index, query: &str) -> Result<Vec<String>, IndexError> {
 
 #[test]
 fn a_document_is_found_by_its_words_until_it_changes() {
-    let mut index = Index::new(Encoder::Lexical);
+    let index = Index::new(Encoder::Lexical);
     assert!(index.is_empty(), "a new index holds nothing");
     let applied = index
         .apply(
@@ -91,7 +97,7 @@ fn a_document_is_found_by_its_words_until_it_changes() {
 
 #[test]
 fn a_batch_at_or_below_the_watermark_changes_nothing() {
-    let mut index = Index::new(Encoder::Lexical);
+    let index = Index::new(Encoder::Lexical);
     assert_eq!(
         index.apply(Version::new(5), [put("a", "apple")]).unwrap(),
         Applied::Indexed
@@ -110,7 +116,7 @@ fn a_batch_at_or_below_the_watermark_changes_nothing() {
 
 #[test]
 fn a_hit_names_its_passage() {
-    let mut index = Index::new(Encoder::Lexical);
+    let index = Index::new(Encoder::Lexical);
     let long = format!(
         "{}\n{}",
         "filler words here. ".repeat(20),
@@ -130,7 +136,7 @@ fn a_hit_names_its_passage() {
 
 #[test]
 fn embeddings_find_what_words_find_and_follow_changes() {
-    let mut index = Index::new(tiny().unwrap());
+    let index = Index::new(tiny().unwrap());
     assert_eq!(
         index
             .apply(
@@ -143,6 +149,9 @@ fn embeddings_find_what_words_find_and_follow_changes() {
             .unwrap(),
         Applied::Indexed
     );
+    assert_eq!(found(&index, "harbour").unwrap(), ["ship"], "words at once");
+    embed(&index).unwrap();
+    assert_eq!(found(&index, "harbour").unwrap().len(), 2, "then the rest");
     let hits = index.search("the ship opened the harbour", 2).unwrap();
     assert_eq!(
         hits.first().map(oleaph_index::Hit::key),
@@ -161,7 +170,7 @@ fn embeddings_find_what_words_find_and_follow_changes() {
 
 #[test]
 fn embeddings_find_passages_that_share_no_word_with_the_query() {
-    let mut index = Index::new(tiny().unwrap());
+    let index = Index::new(tiny().unwrap());
     assert_eq!(
         index
             .apply(
@@ -174,6 +183,7 @@ fn embeddings_find_passages_that_share_no_word_with_the_query() {
             .unwrap(),
         Applied::Indexed
     );
+    embed(&index).unwrap();
     let mut keys = found(&index, "opened signal").unwrap();
     keys.sort();
     assert_eq!(keys, ["nerve", "ship"], "words find each through one word");
@@ -182,7 +192,7 @@ fn embeddings_find_passages_that_share_no_word_with_the_query() {
         2,
         "the embedding ranks the other too"
     );
-    let mut lexical = Index::new(Encoder::Lexical);
+    let lexical = Index::new(Encoder::Lexical);
     assert_eq!(
         lexical
             .apply(
@@ -204,7 +214,7 @@ fn embeddings_find_passages_that_share_no_word_with_the_query() {
 
 #[test]
 fn nothing_is_found_in_nothing_or_by_nothing() {
-    let mut index = Index::new(Encoder::Lexical);
+    let index = Index::new(Encoder::Lexical);
     assert_eq!(found(&index, "apple").unwrap(), Vec::<String>::new());
     assert_eq!(
         index.apply(Version::new(1), [put("a", "apple")]).unwrap(),
@@ -215,7 +225,7 @@ fn nothing_is_found_in_nothing_or_by_nothing() {
 
 #[test]
 fn scores_fall_with_rank() {
-    let mut index = Index::new(Encoder::Lexical);
+    let index = Index::new(Encoder::Lexical);
     assert_eq!(
         index
             .apply(
@@ -238,6 +248,67 @@ fn scores_fall_with_rank() {
     assert_eq!(scores, [1 << 24, 0]);
 }
 
+#[test]
+fn searches_batches_and_merges_go_on_together() {
+    let index = Index::new(Encoder::Lexical);
+    let last = 200_u64;
+    let batch = |at: u64| {
+        // Both documents say the same version, so a search that sees half a
+        // batch sees two versions.
+        ["left", "right"].map(|key| put(key, &format!("both v{at}")))
+    };
+    assert_eq!(
+        index.apply(Version::new(1), batch(1)).unwrap(),
+        Applied::Indexed
+    );
+    std::thread::scope(|scope| {
+        let writing = scope.spawn(|| {
+            for at in 2..=last {
+                assert_eq!(
+                    index.apply(Version::new(at), batch(at)).unwrap(),
+                    Applied::Indexed
+                );
+            }
+        });
+        let tidying = scope.spawn(|| {
+            while index.watermark() < Version::new(last) {
+                index.tidy().unwrap();
+            }
+        });
+        while !writing.is_finished() {
+            let texts: Vec<String> = index
+                .search("both", 10)
+                .unwrap()
+                .iter()
+                .map(|hit| hit.text().to_owned())
+                .collect();
+            assert_eq!(texts.len(), 2, "each document once: {texts:?}");
+            assert_eq!(texts.first(), texts.last(), "of one version");
+        }
+        writing.join().unwrap();
+        tidying.join().unwrap();
+    });
+    index.tidy().unwrap();
+    assert_eq!(index.len(), 2);
+    assert_eq!(found(&index, &format!("v{last}")).unwrap().len(), 2);
+}
+
+#[test]
+fn settling_takes_any_number_of_documents() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = |count: u32| {
+        (0..count).map(|n| (n.to_be_bytes().to_vec(), format!("same w{n}").into_bytes()))
+    };
+    index.settle(Version::new(1), documents(2500)).unwrap();
+    assert_eq!(index.len(), 2500);
+    index.settle(Version::new(2), documents(1200)).unwrap();
+    assert_eq!(index.len(), 1200, "the rest are gone");
+    assert!(index.search("w1200", 1).unwrap().is_empty(), "of those");
+    assert_eq!(index.search("w1199", 1).unwrap().len(), 1);
+    index.settle(Version::new(3), []).unwrap();
+    assert!(index.is_empty(), "nothing is left");
+}
+
 /// A change to one of a few documents, each a few words of a small
 /// vocabulary.
 fn change() -> impl Strategy<Value = (u8, Option<Vec<u8>>)> {
@@ -250,13 +321,13 @@ const WORDS: [&str; 6] = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// After any batches (more than enough to merge segments), a word finds
-    /// exactly the documents that hold it now.
+    /// After any batches, some of them settled rather than applied and some
+    /// tidied after, a word finds exactly the documents that hold it now.
     #[test]
-    fn a_word_finds_exactly_the_documents_holding_it(batches in prop::collection::vec(prop::collection::vec(change(), 1..4), 1..24)) {
-        let mut index = Index::new(Encoder::Lexical);
+    fn a_word_finds_exactly_the_documents_holding_it(batches in prop::collection::vec((prop::collection::vec(change(), 1..4), any::<bool>(), any::<bool>()), 1..24)) {
+        let index = Index::new(Encoder::Lexical);
         let mut model: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        for (at, batch) in (1..).zip(batches) {
+        for (at, (batch, settled, tidied)) in (1..).zip(batches) {
             let changes: Vec<(Vec<u8>, Option<Vec<u8>>)> = batch
                 .into_iter()
                 .map(|(doc, words)| {
@@ -272,8 +343,20 @@ proptest! {
                 })
                 .collect();
             // A key changed twice in a batch takes its last value; so does the model.
-            assert_eq!(index.apply(Version::new(at), changes).unwrap(), Applied::Indexed);
+            if settled {
+                let documents = model.iter().map(|(key, words)| {
+                    let text: Vec<&str> = words.iter().filter_map(|&w| WORDS.get(usize::from(w)).copied()).collect();
+                    (key.clone().into_bytes(), text.join(" ").into_bytes())
+                });
+                index.settle(Version::new(at), documents).unwrap();
+            } else {
+                assert_eq!(index.apply(Version::new(at), changes).unwrap(), Applied::Indexed);
+            }
+            if tidied {
+                index.tidy().unwrap();
+            }
         }
+        prop_assert_eq!(index.len(), model.values().filter(|words| !words.is_empty()).count());
         for (number, word) in (0..).zip(WORDS) {
             let expected: Vec<String> = model.iter().filter(|(_, words)| words.contains(&number)).map(|(key, _)| key.clone()).collect();
             let mut got = found(&index, word).map_err(|error| TestCaseError::fail(error.to_string()))?;

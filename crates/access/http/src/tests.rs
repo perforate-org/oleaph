@@ -2,16 +2,18 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
+use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
 use oleaph_query::{Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Value};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
+use oleaph_storage::{
+    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, Standing, serve};
+use super::{Apps, Door, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -100,6 +102,9 @@ fn site() -> AppName {
 /// into the Unix epoch.
 const NOW: u64 = 1_800_000_000_000;
 
+/// The namespace of `games`, the one that anyone may search.
+const GAMES: NamespaceId = NamespaceId::new(7);
+
 /// The namespace of `open`, the one that anyone may query.
 const OPEN: NamespaceId = NamespaceId::new(8);
 
@@ -126,17 +131,17 @@ impl Apps for Echo {
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         match name {
-            "games" => Some(NamespaceId::new(7)),
+            "games" => Some(GAMES),
             "open" => Some(OPEN),
             _ => None,
         }
     }
 
-    async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Face {
+    async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Faced {
         if *app == site() || *app == socket::chat() {
-            Face::Handler
+            Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
-            Face::Procedures
+            Faced::new(Face::Procedures, Bodies::DEFAULT)
         }
     }
 
@@ -161,6 +166,9 @@ impl Apps for Echo {
         if call.home() == b"app/site/" {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
+            }
+            if let Some(response) = objects::pointing(&args) {
+                return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
             }
             let headers = vec![
                 ("x-handled".into(), b"yes".to_vec()),
@@ -218,8 +226,12 @@ impl Apps for Echo {
         Ok(Answered::Passages(hits))
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
-        namespace == OPEN
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
+        namespace
+            == match door {
+                Door::Queries => OPEN,
+                Door::Searches => GAMES,
+            }
     }
 
     /// The query and its parameters, or why there is no answer.
@@ -319,6 +331,7 @@ async fn a_get_of_search_answers_what_it_found() {
     for (target, status) in [
         ("/games/_search?q=down", "503"),
         ("/other/_search?q=tea", "404"),
+        ("/open/_search?q=tea", "403"),
     ] {
         let failed = exchange(&apps, &request("GET", target, "")).await;
         assert!(
@@ -349,6 +362,7 @@ async fn a_post_to_ask_answers_the_question() {
         ("down", "/games/_ask", "503"),
         ("tea?", "/games/_ask?quality=best", "400"),
         ("tea?", "/other/_ask", "404"),
+        ("tea?", "/open/_ask", "403"),
         ("", "/games/_ask", "400"),
     ] {
         let failed = exchange(&apps, &request("POST", target, body)).await;
@@ -408,7 +422,7 @@ async fn a_post_answers_the_query_of_an_open_namespace() {
 #[tokio::test]
 async fn what_cannot_be_called_answers_why() {
     let apps = Arc::new(Echo::default());
-    let too_long = "x".repeat(MOST_BODY + 1);
+    let too_long = "x".repeat(Bodies::DEFAULT.request() + 1);
     for (request, status) in [
         (request("POST", "/games/shop/buy", "fail"), "422"),
         (request("POST", "/games/shop/buy", "down"), "503"),
@@ -424,6 +438,23 @@ async fn what_cannot_be_called_answers_why() {
             "{status}: {response}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_request_is_as_large_as_its_app_takes() {
+    let apps = Arc::new(Echo::default());
+    let ask = async |target: &str, bytes: usize| {
+        let answer = exchange(&apps, &request("POST", target, &"x".repeat(bytes))).await;
+        answer.lines().next().unwrap().to_owned()
+    };
+    let most = Bodies::DEFAULT.request();
+    assert_eq!(ask("/games/shop/buy", most).await, "HTTP/1.1 200 OK");
+    assert_eq!(ask("/games/site/", 3 << 20).await, "HTTP/1.1 201 Created");
+    let too_long = "HTTP/1.1 413 Payload Too Large";
+    assert_eq!(ask("/games/shop/buy", most + 1).await, too_long);
+    assert_eq!(ask("/games/site/", (3 << 20) + 1).await, too_long);
+    // What names no app takes the default.
+    assert_eq!(ask("/games/_ask", most + 1).await, too_long);
 }
 
 #[tokio::test]
