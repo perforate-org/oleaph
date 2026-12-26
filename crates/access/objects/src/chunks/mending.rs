@@ -31,24 +31,8 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::NamespaceId;
 
 use super::depot::Depot;
-use super::marking::{GRACE, Marking};
-use crate::catalog::{Catalog, Refused};
-use crate::store::keys::Keys;
-
-/// How many chunks are pulled, or let go of, at once.
-const AT_ONCE: usize = 4;
-
-/// Why a namespace's chunks were not mended.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unmended {
-    /// The catalog was not read whole.
-    #[error("the catalog was not read: {0}")]
-    Unread(#[from] Refused),
-    /// The depot was not read or swept.
-    #[error("the chunks kept were not read: {0}")]
-    Depot(#[from] io::Error),
-}
+use super::marking::{GRACE, Marked};
+use super::{AT_ONCE, blocking};
 
 /// What mending a namespace's chunks came to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -167,20 +151,19 @@ impl<'a, S: Shards> Mending<'a, S> {
         Self { shards, depot, me }
     }
 
-    /// Mends the chunks of `namespace` at `now`: sweeps, pulls and lets
-    /// go, as the module says.
+    /// Mends the chunks of the namespace of `marked`, which that names:
+    /// sweeps, pulls and lets go, as the module says.
     ///
     /// # Errors
     ///
-    /// [`Unmended`], when nothing was pulled or let go of. A chunk that
-    /// could not be is counted instead.
-    pub async fn mend(&self, namespace: NamespaceId, now: SystemTime) -> Result<Mended, Unmended> {
-        // What an old catalog does not name yet would be swept.
-        let catalog = Catalog::new(Keys::current(self.shards, namespace));
-        let marks = Arc::new(Marking::of(&catalog).mark(now).await?);
-        let before = now.checked_sub(GRACE).unwrap_or(SystemTime::UNIX_EPOCH);
+    /// When the depot was not read or swept, and nothing was pulled or let go
+    /// of. A chunk that could not be is counted instead.
+    pub async fn mend(&self, marked: &Marked) -> io::Result<Mended> {
+        let (namespace, marks) = (marked.namespace(), marked.marks());
+        let before = marked.at().checked_sub(GRACE);
+        let before = before.unwrap_or(SystemTime::UNIX_EPOCH);
         let (swept, kept) = {
-            let (depot, marks) = (Arc::clone(self.depot), Arc::clone(&marks));
+            let (depot, marks) = (Arc::clone(self.depot), Arc::clone(marks));
             blocking(move || {
                 let swept = depot.sweep(namespace, &marks, before)?;
                 Ok((swept, depot.kept(namespace)?))
@@ -335,16 +318,6 @@ async fn counted(
             }
         })
         .await
-}
-
-/// Carries `work`, which reads or writes files, out off the runtime's
-/// threads.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(io::Error::other)?
 }
 
 #[cfg(test)]
