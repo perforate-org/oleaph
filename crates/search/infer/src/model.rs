@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use glev_infer::assets::Layout;
+
 use crate::digest::Digest;
 
 /// A model file and the digest its bytes must have.
@@ -70,6 +72,22 @@ impl ModelFile {
         Ok(bytes)
     }
 
+    /// What `load` makes of the tokenizer and the weight pack in the file, a
+    /// `GLEVEMB1` image: both behind one header.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`]; [`LoadError::Malformed`] when the bytes are no
+    /// such image, or `load` refuses them.
+    pub(crate) fn image<T>(
+        &self,
+        load: impl FnOnce(&[u8], &[u8]) -> Result<T, String>,
+    ) -> Result<T, LoadError> {
+        let image = self.read()?;
+        let (tokenizer, pack) = parts(&image)?;
+        load(tokenizer, pack).map_err(LoadError::Malformed)
+    }
+
     /// Whether `found` is the expected digest.
     fn expect(&self, found: Digest) -> Result<(), LoadError> {
         if found == self.digest {
@@ -82,6 +100,26 @@ impl ModelFile {
             })
         }
     }
+}
+
+/// The tokenizer and the weight pack of a `GLEVEMB1` image.
+fn parts(image: &[u8]) -> Result<(&[u8], &[u8]), LoadError> {
+    let malformed = || LoadError::Malformed("not a GLEVEMB1 image".into());
+    let (header, _) = image.split_first_chunk().ok_or_else(malformed)?;
+    let layout = Layout::parse(header).map_err(LoadError::Malformed)?;
+    if u64::try_from(image.len()) != Ok(layout.image_len()) {
+        return Err(LoadError::Malformed(
+            "the image's length is not the one its header gives".into(),
+        ));
+    }
+    let part = |(start, len): (u64, u64)| {
+        let start = usize::try_from(start).ok()?;
+        let end = start.checked_add(usize::try_from(len).ok()?)?;
+        image.get(start..end)
+    };
+    let tokenizer = part(layout.tokenizer()).ok_or_else(malformed)?;
+    let pack = part(layout.pack()).ok_or_else(malformed)?;
+    Ok((tokenizer, pack))
 }
 
 /// Why a model could not be loaded.

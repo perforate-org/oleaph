@@ -23,9 +23,13 @@ use super::super::{
 };
 use super::super::{Chunk, ChunkName, Part, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
-use super::super::{Hit, Search};
+use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
 use super::{left, neighbors_of, vertex};
+
+fn depth() -> impl Strategy<Value = Depth> {
+    prop_oneof![Just(Depth::Found), Just(Depth::Reranked)]
+}
 
 fn look() -> impl Strategy<Value = Look> {
     let (label, direction) = (
@@ -306,7 +310,8 @@ fn call() -> impl Strategy<Value = Call> {
             Span::FULL,
             Span::new("a", End::Before("b".into())).unwrap()
         ])),
-        (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
+        (".{0,8}", 0..=200_u16, depth())
+            .prop_map(|(query, most, depth)| Call::Search(Search::new(query, most).at(depth))),
         (any::<u64>(), window()).prop_map(|(at, window)| Call::Scan {
             at: Version::new(at),
             window,

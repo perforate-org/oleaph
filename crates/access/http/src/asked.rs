@@ -470,7 +470,10 @@ mod tests {
         for (uri, why) in [
             ("/notes/_search", "no q"),
             ("/notes/_search?q=tea&most=many", "most is a number"),
-            ("/notes/_search?q=tea&quality=best", "fast or judged"),
+            (
+                "/notes/_search?q=tea&quality=best",
+                "fast, reranked or judged",
+            ),
             ("/notes/_search?q=tea&key=a", "another field"),
             ("/notes/_search?q=%FF", "not UTF-8"),
         ] {

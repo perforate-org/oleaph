@@ -114,6 +114,8 @@ const ONLY_APPS: u8 = 1;
 const TEXT: u8 = 1;
 /// The record of [`Searchable::Judged`].
 const JUDGED: u8 = 2;
+/// The record of [`Searchable::Reranked`].
+const RERANKED: u8 = 3;
 
 /// The apps installed in each namespace, the namespaces only apps
 /// write, and the fuel, the heap and the bodies of those whose calls may use other
@@ -850,6 +852,7 @@ fn outcalls_key(namespace: NamespaceId) -> Vec<u8> {
 const fn searchable_of(record: u8) -> Result<Searchable, DecodeError> {
     match record {
         TEXT => Ok(Searchable::Text),
+        RERANKED => Ok(Searchable::Reranked),
         JUDGED => Ok(Searchable::Judged),
         _ => Err(DecodeError::Invalid),
     }
@@ -859,6 +862,7 @@ const fn searchable_of(record: u8) -> Result<Searchable, DecodeError> {
 /// [`Searchable::Not`] has none, so is never recorded.
 const fn record_of(searchable: Searchable) -> u8 {
     match searchable {
+        Searchable::Reranked => RERANKED,
         Searchable::Judged => JUDGED,
         Searchable::Text | Searchable::Not | _ => TEXT,
     }

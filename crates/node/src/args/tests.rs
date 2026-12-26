@@ -147,6 +147,24 @@ fn a_node_embeds_with_the_model_its_digest_names() {
 }
 
 #[test]
+fn a_node_reranks_with_the_model_its_digest_names() {
+    let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let Ok(Invocation::Run(settings)) = parse(args(&format!(
+        "{run} --reranker {digest}=models/rank.glevemb1"
+    ))) else {
+        panic!("parses");
+    };
+    let model = oleaph_infer::ModelFile::new("models/rank.glevemb1", digest.parse().unwrap());
+    assert_eq!(settings.reranker(), Some(&model));
+    assert_eq!(settings.embedder(), None, "another model");
+    let Ok(Invocation::Run(without)) = parse(args(run)) else {
+        panic!("parses");
+    };
+    assert_eq!(without.reranker(), None, "none unless asked");
+}
+
+#[test]
 fn a_node_keeps_pieces_when_it_offers_room() {
     let run = "run --id 4 --dir d --listen [::1]:1";
     let keeper = |rest: &str| match parse(args(&format!("{run} {rest}"))) {

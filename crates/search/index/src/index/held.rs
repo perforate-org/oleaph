@@ -93,10 +93,9 @@ impl Held {
         Ok(keys.first().ok_or(DecodeError::Invalid)?.to_vec())
     }
 
-    /// The first of the passages of the document that the passage `docid` is
-    /// of.
-    pub(super) fn first_beside(&self, docid: u32) -> u32 {
-        self.passages_of(self.part.holder_of(docid)).start
+    /// The passages of the document that the passage `docid` is of.
+    pub(super) fn beside(&self, docid: u32) -> Range<u32> {
+        self.passages_of(self.part.holder_of(docid))
     }
 
     /// Whether `other` holds the same part, whatever was deleted from each.

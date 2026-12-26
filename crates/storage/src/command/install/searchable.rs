@@ -21,6 +21,11 @@ pub enum Searchable {
     /// or the strings of a JSON document.
     Text,
     /// As [`Searchable::Text`], and a search that does not say how to
+    /// rank is reranked: each shard's node reads the best passages with a
+    /// small model on its CPU, which takes a fraction of a second and a
+    /// node that has one.
+    Reranked,
+    /// As [`Searchable::Text`], and a search that does not say how to
     /// rank is judged: a node's judge reads the best passages and orders
     /// them by how likely each answers, which takes seconds and a node
     /// that runs one.
@@ -30,7 +35,7 @@ pub enum Searchable {
 /// Text that names no [`Searchable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("searchable is `text`, `judged` or `none`")]
+#[error("searchable is `text`, `reranked`, `judged` or `none`")]
 pub struct BadSearchable;
 
 impl FromStr for Searchable {
@@ -40,18 +45,20 @@ impl FromStr for Searchable {
         match name {
             "none" => Ok(Self::Not),
             "text" => Ok(Self::Text),
+            "reranked" => Ok(Self::Reranked),
             "judged" => Ok(Self::Judged),
             _ => Err(BadSearchable),
         }
     }
 }
 
-/// `none`, `text` or `judged`.
+/// `none`, `text`, `reranked` or `judged`.
 impl fmt::Display for Searchable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Not => "none",
             Self::Text => "text",
+            Self::Reranked => "reranked",
             Self::Judged => "judged",
         })
     }
@@ -63,6 +70,8 @@ const NOT: u8 = 0;
 const TEXT: u8 = 1;
 /// The tag of [`Searchable::Judged`].
 const JUDGED: u8 = 2;
+/// The tag of [`Searchable::Reranked`].
+const RERANKED: u8 = 3;
 
 impl Searchable {
     /// Appends its tag.
@@ -70,6 +79,7 @@ impl Searchable {
         out.push(match self {
             Self::Not => NOT,
             Self::Text => TEXT,
+            Self::Reranked => RERANKED,
             Self::Judged => JUDGED,
         });
     }
@@ -79,6 +89,7 @@ impl Searchable {
         match reader.read::<u8>()? {
             NOT => Ok(Self::Not),
             TEXT => Ok(Self::Text),
+            RERANKED => Ok(Self::Reranked),
             JUDGED => Ok(Self::Judged),
             other => Err(DecodeError::Tag(other)),
         }
@@ -93,13 +104,18 @@ mod tests {
 
     #[test]
     fn it_reads_back_and_spells_itself() {
-        for searchable in [Searchable::Not, Searchable::Text, Searchable::Judged] {
+        for searchable in [
+            Searchable::Not,
+            Searchable::Text,
+            Searchable::Reranked,
+            Searchable::Judged,
+        ] {
             let mut out = Vec::new();
             searchable.encode(&mut out);
             assert_eq!(Searchable::decode(&mut Reader::new(&out)), Ok(searchable));
             assert_eq!(searchable.to_string().parse(), Ok(searchable));
         }
-        assert_eq!(Searchable::decode(&mut Reader::new(&[3])).ok(), None);
+        assert_eq!(Searchable::decode(&mut Reader::new(&[4])).ok(), None);
         assert_eq!("yes".parse::<Searchable>().ok(), None);
     }
 }
