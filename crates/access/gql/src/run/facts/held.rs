@@ -11,15 +11,15 @@ use oleaph_graph::{
     Vgp, is_named,
 };
 
-use super::Broken;
-use super::fault::Fault;
-use super::graph::{Distance, Graph, Page, Paged, RecordOf};
 use crate::catalog::bond::Bond;
 use crate::catalog::columns::{Cell, Laying};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::Taken;
 use crate::row::element::{Edge, Owner};
+use crate::run::Broken;
+use crate::run::fault::Fault;
+use crate::run::graph::{Distance, Graph, Page, Paged, RecordOf};
 
 /// Something to know of a vertex or an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -567,7 +567,7 @@ impl Read {
 
     /// What was read elsewhere: the `labels` of vertices that are there, and
     /// all that is in `records`, whatever the graph has it in.
-    pub(super) fn told(
+    pub(in crate::run) fn told(
         labels: impl IntoIterator<Item = (GlobalVertexId, Vec<NodeLabel>)>,
         records: impl IntoIterator<Item = (Owner, Option<Vec<u8>>)>,
     ) -> Self {

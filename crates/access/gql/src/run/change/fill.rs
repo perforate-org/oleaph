@@ -11,11 +11,11 @@ use crate::catalog::index::{Building, Carriers};
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
-use crate::run::changed::Changes;
 use crate::run::facts::Facts;
+use crate::run::facts::changed::Changes;
+use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::held::Want;
 
 /// The changes that give each of `vertices` the entry that it is to have in
 /// the index that is `building` by `catalog`, by what `graph` has. One that is not there any

@@ -617,6 +617,8 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   など)、配列(`array_append`、`array_position` など)のよく使う関数があり、PostgreSQL と同じ
   答えを返す。`::text` や `||` で文字列にした値の書き方も同じになる。`to_char` の数の書式の
   `EEEE`・`RN`・`V` と、`random` などはまだない。
+- ウィンドウ関数(`row_number`、`rank`、`lag`、`first_value`、`ntile` など)と、集計の `OVER` が
+  使える。`PARTITION BY`・`ORDER BY`・`WINDOW` 句と、`ROWS`・`RANGE`・`GROUPS` の枠を書ける。
 - `psql` の `\d` や ORM が表の形を読むシステム表(`pg_catalog` と `information_schema`)にも答える。
 - まだ支えていないもの: 認証と TLS、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 

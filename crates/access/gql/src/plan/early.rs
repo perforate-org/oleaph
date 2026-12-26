@@ -38,7 +38,7 @@ impl Lifted {
     /// `steps`, after which `columns` are read, of rows that have vertices in
     /// `began`.
     fn all(&mut self, steps: Vec<Step>, columns: &[Slot], began: &BTreeSet<Slot>) -> Vec<Step> {
-        let steps = self.before(steps, columns);
+        let steps = self.before(steps, columns, began);
         self.one_by_one(steps, began)
     }
 
@@ -54,8 +54,9 @@ impl Lifted {
     }
 
     /// `steps`, after which `columns` are read, those that look at many rows
-    /// after a [`Step::Project`] of what they want.
-    fn before(&mut self, steps: Vec<Step>, columns: &[Slot]) -> Vec<Step> {
+    /// after a [`Step::Project`] of what they want, of rows that have vertices
+    /// in `began`.
+    fn before(&mut self, steps: Vec<Step>, columns: &[Slot], began: &BTreeSet<Slot>) -> Vec<Step> {
         let mut ahead = VecDeque::from(steps);
         let mut out: Vec<Step> = Vec::with_capacity(ahead.len());
         while let Some(mut step) = ahead.pop_front() {
@@ -72,6 +73,15 @@ impl Lifted {
             } else if let Step::Fold { by, folds, .. } = &mut step {
                 self.lift_all(by);
                 self.lift_folds(folds.iter_mut().map(|(_, fold)| fold));
+                out.push(self.project(&mut step, &mut ahead, columns));
+            } else if let Step::Window(window) = &mut step {
+                self.lift_all(window.values());
+                self.lift_folds(window.folds());
+                // No row goes, so that what is read of it later is read where
+                // it is now.
+                let filled = out.iter().flat_map(Step::places);
+                let there = began.iter().copied().chain(filled).collect();
+                self.lift_later(&mut ahead, &there);
                 out.push(self.project(&mut step, &mut ahead, columns));
             } else if let Step::Sort(keys) = &mut step {
                 self.lift_all(keys.iter_mut().map(|(key, _)| key));
@@ -93,7 +103,7 @@ impl Lifted {
             for expr in step.exprs() {
                 self.reuse(expr);
             }
-            is_sorted = matches!(step, Step::Sort(_)) || (is_sorted && step.keeps_order());
+            is_sorted = step.sorts() || (is_sorted && step.keeps_order());
             if step.is_by_row() && !is_sorted {
                 out.extend(self.apart(&mut step, &vertices));
             }
@@ -180,6 +190,27 @@ impl Lifted {
         }
     }
 
+    /// [`Self::lift`]s each property of what `there` is that the steps `ahead`
+    /// read of the same rows.
+    fn lift_later(&mut self, ahead: &mut VecDeque<Step>, there: &BTreeSet<Slot>) {
+        for expr in read_after(ahead) {
+            self.lift_properties(expr, there);
+        }
+    }
+
+    /// [`Self::lift`]s each property that `expr` reads of what `there` is.
+    fn lift_properties(&mut self, expr: &mut Expr, there: &BTreeSet<Slot>) {
+        if let Expr::Property(of, _) = expr
+            && is_one_of(of, there)
+        {
+            self.lift(expr);
+            return;
+        }
+        for child in expr.children() {
+            self.lift_properties(child, there);
+        }
+    }
+
     /// Where the value of `expr` is put.
     fn find(&self, expr: &Expr) -> Option<Slot> {
         let same = self.values.iter().find(|(_, value)| value == expr);
@@ -224,6 +255,23 @@ impl Lifted {
         values.extend(wanted.into_iter().map(|slot| (slot, Expr::Bound(slot))));
         Step::Project(values, Repeats::Kept)
     }
+}
+
+/// What the steps `ahead` compute of rows that are there before them, up to the
+/// first that may make others of them.
+fn read_after(ahead: &mut VecDeque<Step>) -> Vec<&mut Expr> {
+    let mut exprs = Vec::new();
+    for step in ahead {
+        let is_last = matches!(step, Step::Project(..) | Step::Fold { .. });
+        let is_of_these = is_last || step.sorts() || matches!(step, Step::Filter(_));
+        if is_of_these {
+            exprs.extend(step.exprs());
+        }
+        if is_last || !is_of_these {
+            break;
+        }
+    }
+    exprs
 }
 
 /// `step`, in a step for each condition if it has several: a row may go
@@ -306,10 +354,12 @@ pub(super) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
 
 #[cfg(test)]
 mod tests {
+    use leaph_gql::ast::{WindowFrame, WindowFunction};
     use oleaph_data::PropertyId;
 
     use super::early;
     use crate::plan::expr::{Expr, Order, Property};
+    use crate::plan::window::{Made, Window};
     use crate::plan::{Listed, Repeats, Slot, Step};
 
     /// `of`, put where they are.
@@ -383,6 +433,59 @@ mod tests {
         assert_eq!(after_scans([kept, sort()]), "Project Project Sort");
         let distinct = Step::Project(vec![(b, read(a))], Repeats::Dropped);
         assert_eq!(after_scans([distinct]), "Project Project");
+    }
+
+    /// Rows numbered in the order of what is read of the first place, the
+    /// number put in `to`.
+    fn numbered(to: Slot) -> Step {
+        let made = Made {
+            function: WindowFunction::RowNumber,
+            frame: WindowFrame::standard(),
+        };
+        Step::Window(Box::new(Window {
+            by: Vec::new(),
+            order: vec![(read(Slot::FIRST), Order::default())],
+            made: vec![(to, made)],
+        }))
+    }
+
+    #[test]
+    fn what_is_read_past_a_window_is_worked_out_before_it() {
+        let [a, b, c] = slots();
+        let number = c.next();
+        let reading = |steps: Vec<Step>| {
+            let steps = early(scans().into_iter().chain(steps).collect(), &[]);
+            let past = steps
+                .into_iter()
+                .skip_while(|step| !matches!(step, Step::Window(_)));
+            let exprs = past.flat_map(|mut step| {
+                let shown = step.exprs().into_iter().map(|expr| format!("{expr:?}"));
+                shown.collect::<Vec<_>>()
+            });
+            exprs.filter(|expr| expr.contains("Property")).count()
+        };
+        let both = |of: Slot| Step::Project(vec![(a, all(&[b, of]))], Repeats::Kept);
+        assert_eq!(
+            after_scans([numbered(number), both(c)]),
+            "Let Let Let Project Window Project"
+        );
+        assert_eq!(reading(vec![numbered(number), both(c)]), 0);
+        // Past a condition, an order and another window as well.
+        let filter = || Step::Filter(vec![read(b)]);
+        let sort = || Step::Sort(vec![(read(c), Order::default())]);
+        let another = numbered(number.next());
+        let steps = vec![numbered(number), another, filter(), sort(), both(c)];
+        assert_eq!(reading(steps), 0);
+        // What the window makes is not there before it.
+        assert_eq!(reading(vec![numbered(number), both(number)]), 1);
+        // Neither is what others find after it, nor are the rows the same then.
+        let scan = Step::Scan(number.next(), Listed::Every);
+        assert_eq!(reading(vec![numbered(number), scan, filter()]), 1);
+        let anew = Step::Project(
+            vec![(a, Expr::Bound(b)), (b, Expr::Bound(a))],
+            Repeats::Kept,
+        );
+        assert_eq!(reading(vec![numbered(number), anew, filter()]), 1);
     }
 
     #[test]

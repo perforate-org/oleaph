@@ -4,6 +4,7 @@ use leaph_gql::value::ValueBinaryError;
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
+use leaph_gql_eval::window::WindowError;
 
 use crate::catalog::index::entry::Unordered;
 use crate::catalog::system::Untold;
@@ -19,6 +20,9 @@ pub enum Fault {
     /// An aggregate.
     #[error("{0}")]
     Aggregate(AggregateError),
+    /// What was to be made of the rows around one.
+    #[error("{0}")]
+    Window(WindowError),
     /// Values that an order was asked of and have none.
     #[error("{0}")]
     Incomparable(Incomparable),
@@ -105,6 +109,16 @@ impl From<ExprEvaluationError> for Fault {
 impl From<AggregateError> for Fault {
     fn from(error: AggregateError) -> Self {
         Self::Aggregate(error)
+    }
+}
+
+impl From<WindowError> for Fault {
+    fn from(error: WindowError) -> Self {
+        if let WindowError::Incomparable(error) = error {
+            Self::Incomparable(error)
+        } else {
+            Self::Window(error)
+        }
     }
 }
 

@@ -15,7 +15,7 @@ pub use self::newcomers::Newcomers;
 use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::index::entry::Place;
 use crate::catalog::mark::Mark;
-use crate::run::changed::{Changes, Shift, is_new};
+use crate::run::facts::changed::{Changes, Shift, is_new};
 use crate::run::graph::RecordOf;
 
 /// The numbers that new vertices get, by what they went by before.

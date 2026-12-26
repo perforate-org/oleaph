@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::Numbers;
-use crate::run::changed::Changes;
+use crate::run::facts::changed::Changes;
 
 /// The vertices that a query adds, each with those that its new edges lead
 /// to or from, or that the query held when there are none.

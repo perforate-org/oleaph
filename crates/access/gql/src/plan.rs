@@ -16,6 +16,7 @@ pub(crate) mod ranked;
 pub(crate) mod returned;
 mod seek;
 mod start;
+pub(crate) mod window;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
@@ -24,6 +25,7 @@ use self::change::{Change, Merge};
 use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::lower::Ending;
+use self::window::Window;
 use crate::catalog::index::readable::Readable;
 
 /// The place of a variable in the rows of one query. No two variables of
@@ -384,6 +386,9 @@ pub(crate) enum Step {
     },
     /// Rows of these alone.
     Project(Vec<(Slot, Expr)>, Repeats),
+    /// The same rows, each with what is made of the rows around it, those of
+    /// a part after another and in its order.
+    Window(Box<Window>),
     /// The rows in order.
     Sort(Vec<(Expr, Order)>),
     /// Some of the rows, by their number.
@@ -435,12 +440,18 @@ impl Step {
             Self::Fold { .. }
             | Self::Leading(_)
             | Self::Project(_, Repeats::Dropped)
+            | Self::Window(_)
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Combine { .. }
             | Self::Change(_)
             | Self::Merge(..) => false,
         }
+    }
+
+    /// Whether the rows that it makes are in an order.
+    pub(crate) const fn sorts(&self) -> bool {
+        matches!(self, Self::Sort(_) | Self::Window(_))
     }
 
     /// Whether what it makes of rows in order is in the same order, if it
@@ -472,6 +483,7 @@ impl Step {
                 exprs
             }
             Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
+            Self::Window(window) => window.exprs(),
             Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),
             Self::Leading(leading) => leading.by.iter_mut().map(|(key, _)| key).collect(),
             Self::Slice { skip, most } => [skip, most].into_iter().flatten().collect(),
@@ -518,6 +530,7 @@ impl Step {
             | Self::Fold { .. }
             | Self::Alike { .. }
             | Self::Project(..)
+            | Self::Window(_)
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Change(_) => Vec::new(),
@@ -565,6 +578,7 @@ impl Step {
                 let folds = folds.iter().map(|(slot, _)| *slot);
                 folds.chain([*times]).collect()
             }
+            Self::Window(window) => window.places().collect(),
             Self::Alike { of, times } => of.iter().copied().chain(*times).collect(),
             Self::Project(columns, _) => columns.iter().map(|(slot, _)| *slot).collect(),
             Self::Combine { columns, .. } => columns

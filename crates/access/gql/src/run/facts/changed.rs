@@ -6,6 +6,7 @@ use lara_graph::{EdgeLabel, NodeId, NodeLabel};
 use oleaph_data::Record;
 use oleaph_graph::{EdgeValue, Ends, GlobalVertexId, Vgp};
 
+use super::held::Properties;
 use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::columns::Laying;
 use crate::catalog::index::entry::{Place, Seen, Unordered, Upkeep};
@@ -15,14 +16,13 @@ use crate::catalog::numbers::{Form, as_named};
 use crate::row::element::{Edge, Owner};
 use crate::run::fault::Fault;
 use crate::run::graph::RecordOf;
-use crate::run::held::Properties;
 
 /// The partition of the vertices a query adds, until they are given a place
 /// in the graph: none has this number.
 const NEW: Vgp = Vgp::new(u16::MAX);
 
 /// Whether no partition of the graph is `partition`.
-pub(super) fn is_nowhere(partition: Vgp) -> bool {
+pub(in crate::run) fn is_nowhere(partition: Vgp) -> bool {
     partition == NEW
 }
 
@@ -32,7 +32,7 @@ pub(crate) fn is_new(vertex: GlobalVertexId) -> bool {
 }
 
 /// The `nth` vertex a query adds, if it may add so many.
-pub(super) fn new_vertex(nth: usize) -> Option<GlobalVertexId> {
+pub(in crate::run) fn new_vertex(nth: usize) -> Option<GlobalVertexId> {
     let nth = u32::try_from(nth).ok()?;
     Some(GlobalVertexId::new(NEW, NodeId::new(nth)))
 }
@@ -113,7 +113,10 @@ impl Changes {
     }
 
     /// As [`Self::filling`], of edges.
-    pub(super) fn entering(mark: Mark, entered: Vec<(Numbered, Place)>) -> Result<Self, Fault> {
+    pub(in crate::run) fn entering(
+        mark: Mark,
+        entered: Vec<(Numbered, Place)>,
+    ) -> Result<Self, Fault> {
         one_each(entered.iter().map(|(_, place)| place))?;
         Ok(Self {
             entered,
@@ -138,7 +141,7 @@ impl Changes {
     /// # Errors
     ///
     /// [`Fault::Taken`] when two have a value that only one may.
-    pub(super) fn filling(
+    pub(in crate::run) fn filling(
         mark: Mark,
         gained: impl IntoIterator<Item = (GlobalVertexId, Place)>,
     ) -> Result<Self, Fault> {
@@ -762,8 +765,8 @@ mod tests {
     };
     use crate::catalog::columns::Laying;
     use crate::catalog::index::{Indexes, Purpose, Sharing};
+    use crate::run::facts::held::Properties;
     use crate::run::fault::Fault;
-    use crate::run::held::Properties;
 
     #[test]
     fn there_are_changes_as_soon_as_there_is_one_of_any_kind() {

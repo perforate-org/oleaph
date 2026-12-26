@@ -37,6 +37,8 @@ pub(crate) enum State {
     BadPosition,
     /// A recursive query that reads itself where it may not.
     Recursion,
+    /// What is made of the rows around one, where or of what it may not be.
+    Window,
     /// Something else needs it.
     Depended,
     /// Rows are to name some by what is no key of them.
@@ -52,6 +54,12 @@ pub(crate) enum State {
     OutOfRange,
     TooLong,
     DivisionByZero,
+    /// No reach that a frame of rows has.
+    Frame,
+    /// Parts that no rows are told into.
+    Parts,
+    /// A place that no row has.
+    Place,
     NullValue,
     /// An edge whose ends it may not go between, or that would lose one.
     ForeignKey,
@@ -108,6 +116,7 @@ impl State {
             Self::Generated => "428C9",
             Self::BadPosition => "42P10",
             Self::Recursion => "42P19",
+            Self::Window => "42P20",
             Self::Depended => "2BP01",
             Self::Unreferred => "42830",
             Self::TooLarge => "54000",
@@ -117,6 +126,9 @@ impl State {
             Self::OutOfRange => "22003",
             Self::TooLong => "22001",
             Self::DivisionByZero => "22012",
+            Self::Frame => "22013",
+            Self::Parts => "22014",
+            Self::Place => "22016",
             Self::NullValue => "23502",
             Self::ForeignKey => "23503",
             Self::Unique => "23505",

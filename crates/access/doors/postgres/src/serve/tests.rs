@@ -286,6 +286,18 @@ fn what_fails_says_why_and_leaves_nothing() {
                     "WITH RECURSIVE r AS (SELECT k FROM r UNION SELECT k FROM t) SELECT * FROM r",
                     "error 42P19, idle",
                 ),
+                (
+                    "SELECT k FROM t WHERE rank() OVER (ORDER BY k) = 1",
+                    "error 42P20, idle",
+                ),
+                ("SELECT upper(v) OVER () FROM t", "error 42809, idle"),
+                ("SELECT rank() OVER w FROM t", "error 42704, idle"),
+                (
+                    "SELECT sum(k) OVER (ORDER BY k ROWS -1 PRECEDING) FROM t",
+                    "error 22013, idle",
+                ),
+                ("SELECT ntile(0) OVER () FROM t", "error 22014, idle"),
+                ("SELECT nth_value(k, 0) OVER () FROM t", "error 22016, idle"),
                 ("SELECT CAST(k AS money) FROM t", "error 42704, idle"),
                 ("SHOW nothing", "error 42704, idle"),
                 // What another has is only known at the end, and then those

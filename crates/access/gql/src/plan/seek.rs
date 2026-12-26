@@ -124,6 +124,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Fold { .. }
             | Step::Alike { .. }
             | Step::Project(..)
+            | Step::Window(_)
             | Step::Sort(_)
             | Step::Slice { .. }
             | Step::Combine { .. }

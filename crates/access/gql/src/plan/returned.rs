@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use leaph_gql::ast::AggregateFunc;
+use leaph_gql::ast::{AggregateFunc, WindowFunction};
 
 use super::expr::{Expr, Fold, Function};
 use super::{Slot, Step};
@@ -59,6 +59,14 @@ fn put(step: &Step, slot: Slot) -> Option<BTreeSet<Slot>> {
     } else if let Step::Fold { folds, .. } = step {
         let fold = folds.iter().find(|(to, _)| *to == slot);
         fold.map(|(_, fold)| collected(fold))
+    } else if let Step::Window(window) = step {
+        let (_, made) = window.made.iter().find(|(to, _)| *to == slot)?;
+        if let WindowFunction::Aggregate(fold) = &made.function {
+            return Some(collected(fold));
+        }
+        let mut from = BTreeSet::new();
+        made.function.for_each(|value| from.extend(passed(value)));
+        Some(from)
     } else if let Step::Project(columns, _) = step {
         let column = columns.iter().find(|(to, _)| *to == slot);
         Some(column.map(|(_, value)| passed(value)).unwrap_or_default())
@@ -75,4 +83,49 @@ pub(crate) fn before(steps: &[Step], after: BTreeSet<Slot>) -> BTreeSet<Slot> {
         let from = after.flat_map(|slot| put(step, slot).unwrap_or_else(|| BTreeSet::from([slot])));
         from.collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use leaph_gql::ast::{AggregateFunc, WindowFrame, WindowFunction};
+
+    use super::before;
+    use crate::plan::expr::{Expr, Fold};
+    use crate::plan::window::{Made, Window};
+    use crate::plan::{Repeats, Slot, Step};
+
+    #[test]
+    fn what_a_window_makes_of_values_passes_them_on() {
+        let a = Slot::FIRST;
+        let (b, c) = (a.next(), a.next().next());
+        let from = |function, after| {
+            let frame = WindowFrame::standard();
+            let window = Step::Window(Box::new(Window {
+                by: vec![Expr::Bound(a)],
+                order: Vec::new(),
+                made: vec![(c, Made { function, frame })],
+            }));
+            before(&[window], BTreeSet::from([after]))
+        };
+        let fold = |function| {
+            WindowFunction::Aggregate(Fold {
+                function,
+                value: Some(Expr::Bound(b)),
+                fraction: None,
+                repeats: Repeats::Kept,
+                filter: None,
+                order: Vec::new(),
+            })
+        };
+        let first = || WindowFunction::FirstValue(Expr::Bound(b));
+        let of_b = BTreeSet::from([b]);
+        assert_eq!(from(first(), c), of_b);
+        assert_eq!(from(fold(AggregateFunc::Collect), c), of_b);
+        assert!(from(fold(AggregateFunc::Count), c).is_empty());
+        assert!(from(WindowFunction::RowNumber, c).is_empty());
+        // Every other place is as it was.
+        assert_eq!(from(first(), a), BTreeSet::from([a]));
+    }
 }

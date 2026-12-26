@@ -539,6 +539,15 @@ impl<'q> Terms<'q> {
 
     /// What the aggregate `expr` made of the group that the row stands for.
     fn aggregate(&mut self, expr: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
+        let fold = self.folded(expr, scope)?;
+        scope
+            .folded(fold)
+            .map(Expr::Bound)
+            .ok_or_else(|| Refused::unsupported("an aggregate outside a result"))
+    }
+
+    /// What is made of rows of `scope` by the aggregate `expr`.
+    pub(super) fn folded(&mut self, expr: &ast::Expr, scope: &Scope) -> Result<Fold, Refused> {
         let ExprKind::Aggregate {
             func,
             expr: value,
@@ -559,11 +568,7 @@ impl<'q> Terms<'q> {
             order: order_by.as_ref(),
         };
         // An aggregate of an aggregate stands for no group.
-        let fold = self.fold(&aggregate, &mut scope.within())?;
-        scope
-            .folded(fold)
-            .map(Expr::Bound)
-            .ok_or_else(|| Refused::unsupported("an aggregate outside a result"))
+        self.fold(&aggregate, &mut scope.within())
     }
 }
 

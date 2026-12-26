@@ -77,7 +77,7 @@ pub use run::change::fill::{fill, fill_edges, numbered_edges};
 pub use run::change::outline::Outline;
 pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
 pub use run::change::within::Extent;
-pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
+pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;

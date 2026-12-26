@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use leaph_gql::spelling;
 use oleaph_gql::{Broken, Fault, Text, Value};
 
 use crate::graph::{Failed, Held};
@@ -78,6 +79,25 @@ impl Asked {
         let [one, apart] = answers.unwrap_or_else(|error| panic!("{text}: {error}"));
         assert_eq!(one.rows(), apart.rows(), "{text}");
         one.rows().to_vec()
+    }
+
+    /// Each query in SQL of `answers` comes to the rows beside it, written as
+    /// `PostgreSQL` writes them.
+    pub(crate) fn agrees(&self, answers: &[(&str, &str)]) {
+        let mut wrong = Vec::new();
+        for (text, wanted) in answers {
+            let rows = self.sql(text);
+            let rows = rows.iter().map(|row| {
+                let row = row.iter().map(spelling::write);
+                let row = row.map(|value| value.unwrap_or_else(|| "NULL".to_owned()));
+                row.collect::<Vec<_>>().join(" | ")
+            });
+            let found = rows.collect::<Vec<_>>().join(" ; ");
+            if found != *wanted {
+                wrong.push(format!("{text}\n  wanted {wanted}\n  found  {found}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The rows that `text` in GQL comes to.

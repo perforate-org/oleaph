@@ -208,7 +208,7 @@ pub(super) fn held(folds: &[(Slot, Fold)], slot: Slot, rows: &[Row]) -> Result<u
 }
 
 /// What `fold` makes of no rows yet.
-fn accumulator(fold: &Fold) -> Result<Accumulator, Fault> {
+pub(super) fn accumulator(fold: &Fold) -> Result<Accumulator, Fault> {
     let duplicates = match fold.repeats {
         Repeats::Kept => Duplicates::Keep,
         Repeats::Dropped => Duplicates::Drop,
@@ -326,11 +326,23 @@ pub(super) fn fold(
 fn fold_group(sight: &Sight<'_>, fold: &Fold, slot: Slot, group: &[Row]) -> Result<Value, Fault> {
     let mut folded = accumulator(fold)?;
     for row in group {
-        if sight.all(fold.filter.as_slice(), row)? {
-            folded.update_times(&Operand { sight, fold, row }, times(slot, row))?;
-        }
+        add(sight, fold, (row, times(slot, row)), &mut folded)?;
     }
     Ok(folded.finish()?)
+}
+
+/// Adds `row`, which stands for so many, to what is `folded` of `fold`, if it
+/// counts.
+pub(super) fn add(
+    sight: &Sight<'_>,
+    fold: &Fold,
+    (row, times): (&Row, NonZeroU64),
+    folded: &mut Accumulator,
+) -> Result<(), Fault> {
+    if sight.all(fold.filter.as_slice(), row)? {
+        folded.update_times(&Operand { sight, fold, row }, times)?;
+    }
+    Ok(())
 }
 
 /// What one row gives to a fold.

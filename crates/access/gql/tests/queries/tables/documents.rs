@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use leaph_gql::spelling;
-
 use crate::graph::asked::Asked;
 
 const ITEM: &str = "CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT, price NUMERIC(10, 2), \
@@ -150,20 +148,7 @@ fn documents_and_rows_are_what_postgresql_makes_of_them() {
     let mut asked = Asked::default();
     asked.does(ITEM);
     asked.changes(ITEMS);
-    let mut wrong = Vec::new();
-    for (text, wanted) in ANSWERS {
-        let rows = asked.sql(text);
-        let rows = rows.iter().map(|row| {
-            let row = row.iter().map(spelling::write);
-            let row = row.map(|value| value.unwrap_or_else(|| "NULL".to_owned()));
-            row.collect::<Vec<_>>().join(" | ")
-        });
-        let found = rows.collect::<Vec<_>>().join(" ; ");
-        if found != *wanted {
-            wrong.push(format!("{text}\n  wanted {wanted}\n  found  {found}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    asked.agrees(ANSWERS);
 }
 
 #[test]

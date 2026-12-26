@@ -1,6 +1,9 @@
 //! What a query has read of the graph so far, all as of one moment, so that
 //! nothing is read twice.
 
+pub(crate) mod changed;
+pub(crate) mod held;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -14,9 +17,11 @@ use oleaph_graph::{
     EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
 };
 
+use self::changed::{Changed, Changes, Keeping, is_new};
+use self::held::{Properties, Read, Want};
 use super::Broken;
-use super::changed::{Changed, Changes, Keeping, is_new};
 use super::fault::Fault;
+use super::graph::{Graph, Listing};
 use crate::catalog::Catalog;
 use crate::catalog::bond::Numbered;
 use crate::catalog::by::By;
@@ -33,8 +38,6 @@ use crate::catalog::table::rules::{self, Breach, Doubt};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::graph::{Graph, Listing};
-use crate::run::held::{Properties, Read, Want};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
