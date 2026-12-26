@@ -314,6 +314,10 @@ impl Corner {
 impl Graph for Corner {
     type Error = Apart<fmt::Error>;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        vgp.get() == 1
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],
@@ -381,4 +385,12 @@ fn a_part_lists_no_index_and_says_not_to_go_by_it() {
     let listing = listing.unwrap().unwrap();
     assert_eq!(listing.entries, [Vec::new()]);
     assert_ne!(listing.mark, Mark::default());
+}
+
+#[test]
+fn what_is_seen_of_a_part_has_the_partitions_of_the_part() {
+    let visible = Catalog::default().visible(&Allowed::default());
+    let corner = Corner::default();
+    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    assert_eq!([1, 2].map(|vgp| viewed.has(Vgp::new(vgp))), [true, false]);
 }

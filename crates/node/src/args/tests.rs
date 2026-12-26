@@ -487,6 +487,11 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
     let there = Lodges::Move(ShardId::new(92));
     for (verb, to, lodges) in [
         ("open", "", Lodges::Open),
+        (
+            "open-for",
+            " 2vxsx-fae",
+            Lodges::OpenFor("2vxsx-fae".parse().unwrap()),
+        ),
         ("move", " 92", there),
         ("pay", " 70", Lodges::Pay(Credits::new(70))),
         ("balance", "", Lodges::Balance),
@@ -504,11 +509,20 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
     for (bad, error) in [
         (
             "",
-            UsageError::Missing("namespace (open | move | pay | balance | erase)"),
+            UsageError::Missing("namespace (open | open-for | move | pay | balance | erase)"),
         ),
         ("open", UsageError::Missing("open")),
         ("erase", UsageError::Missing("erase")),
         ("balance", UsageError::Missing("balance")),
+        ("open-for", UsageError::Missing("open-for")),
+        ("open-for shop", UsageError::Missing("open-for <name>")),
+        (
+            "open-for shop ann",
+            UsageError::Value {
+                option: "open-for",
+                value: "ann".to_owned(),
+            },
+        ),
         ("pay shop", UsageError::Missing("pay <name>")),
         ("move shop", UsageError::Missing("move <name>")),
         (

@@ -223,7 +223,7 @@ impl<'f> Sight<'f> {
     /// The second of `parts` where `slot` is the first.
     fn within(&self, slot: Slot, parts: &[Expr; 2], row: &Row) -> Result<Value, Fault> {
         let [value, body] = parts;
-        self.eval(body, &row.with(slot, self.eval(value, row)?))
+        self.eval(body, &row.with([(slot, self.eval(value, row)?)]))
     }
 
     /// Whether the second of `parts` is true of so many entries of the first,
@@ -244,7 +244,7 @@ impl<'f> Sight<'f> {
             return Err(Fault::NotAList);
         };
         let each = entries.into_iter();
-        let each = each.map(|entry| self.holds(holds, &row.with(slot, entry)));
+        let each = each.map(|entry| self.holds(holds, &row.with([(slot, entry)])));
         function::so_many(quantifier, each)
     }
 
