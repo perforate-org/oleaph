@@ -135,3 +135,30 @@ impl Databases for Namespaces {
         super::named(&self.client, name).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use rcgen::generate_simple_self_signed;
+
+    use super::{Certificate, Certified};
+
+    #[test]
+    fn a_certificate_of_no_use_is_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let [chain, key] = ["cert.pem", "key.pem"].map(|name| dir.path().join(name));
+        let made = generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+        fs::write(&chain, made.cert.pem()).unwrap();
+        fs::write(&key, made.signing_key.serialize_pem()).unwrap();
+        let mut certified = Certified::of(Certificate::new(chain.clone(), key)).unwrap();
+        assert!(certified.look().is_ok(), "nothing is new");
+        fs::write(&chain, "none").unwrap();
+        assert!(certified.look().is_err());
+        assert!(certified.look().is_ok(), "it is no news");
+        fs::remove_file(&chain).unwrap();
+        assert!(certified.look().is_ok(), "it is being replaced");
+        fs::write(&chain, made.cert.pem()).unwrap();
+        assert!(certified.look().is_ok(), "it is back");
+    }
+}

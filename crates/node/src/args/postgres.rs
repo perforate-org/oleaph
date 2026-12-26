@@ -66,6 +66,11 @@ pub(crate) struct Held {
 }
 
 impl Certificate {
+    /// The one in the file `chain`, whose key is in another.
+    pub(crate) const fn new(chain: PathBuf, key: PathBuf) -> Self {
+        Self { chain, key }
+    }
+
     /// What the files hold now.
     pub(crate) fn held(&self) -> io::Result<Held> {
         let read = |path: &PathBuf| {
@@ -161,7 +166,7 @@ impl Asked {
             (None, writers, open) => Guests::Known(Known::new(writers, open)),
         };
         let certificate = match (self.chain, self.key) {
-            (Some(chain), Some(key)) => Some(Certificate { chain, key }),
+            (Some(chain), Some(key)) => Some(Certificate::new(chain, key)),
             (None, None) => None,
             (Some(_), None) => return Err(UsageError::Without(CERTIFICATE, KEY)),
             (None, Some(_)) => return Err(UsageError::Without(KEY, CERTIFICATE)),
