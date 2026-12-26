@@ -1,0 +1,258 @@
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+
+use futures_util::FutureExt as _;
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_codec::Order;
+use oleaph_graph::{
+    AnyProperty, AnyRead, Ask, Ends, Failure, Found, GlobalVertexId, GraphRead, Neighbors,
+    PropertyValue, Refusal,
+};
+
+use super::{Met, View, Viewed};
+use crate::catalog::index::entry::Stretch;
+use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
+use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+use crate::catalog::{Catalog, Named};
+use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+
+#[test]
+fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
+    let name = Name::new("Person").unwrap();
+    let person = [Named::NodeLabel(name.clone())];
+    let catalog = Catalog::default().learn(&person).unwrap();
+    let label = catalog.node_label(&name).unwrap();
+    let permit = Permit::new(Selected::Nodes(name), Right::See);
+    let allowed: Allowed = std::iter::once(permit).collect();
+    let visible = catalog.visible(&allowed);
+
+    let vertex = |bits| GlobalVertexId::from_bits(bits).unwrap();
+    let vgp = vertex(1).vgp();
+    let absent = Refusal::Failed {
+        vgp,
+        failure: Failure::Missing,
+    };
+    let declined = Refusal::Failed {
+        vgp,
+        failure: Failure::Declined,
+    };
+    let met = Met {
+        nodes: BTreeMap::from([
+            (vertex(1), Ok(vec![label])),
+            (vertex(2), Ok(vec![NodeLabel::new(label.id() + 1)])),
+            (vertex(3), Err(absent)),
+            (vertex(4), Err(declined)),
+        ]),
+        edges: BTreeMap::new(),
+    };
+    let seen = [1, 2, 3, 4, 5].map(|bits| met.sees(&visible, vertex(bits)));
+    assert_eq!(
+        seen,
+        [Ok(true), Ok(false), Ok(false), Err(declined), Ok(false)]
+    );
+}
+
+#[test]
+fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
+    let [person, knows] = ["Person", "KNOWS"].map(|text| Name::new(text).unwrap());
+    let named = [
+        Named::NodeLabel(person.clone()),
+        Named::EdgeLabel(knows.clone()),
+    ];
+    let catalog = Catalog::default().learn(&named).unwrap();
+    let label = catalog.edge_label(&knows).unwrap();
+    let vertex = GlobalVertexId::from_bits(1).unwrap();
+    let out = Neighbors::new(vertex, label, Direction::Outgoing);
+    let wanted = |seen: &[Selected]| {
+        let permits = seen.iter().cloned();
+        let permits = permits.map(|of| Permit::new(of, Right::See));
+        View::new(&permits.collect(), &catalog).wanted(GraphRead::Degree(out))
+    };
+    let knows = Selected::Edges(knows);
+    let count = Some(GraphRead::Degree(out));
+    let each = Some(GraphRead::Neighbors(out));
+    assert_eq!(wanted(&[Selected::AllNodes, knows.clone()]), count);
+    assert_eq!(wanted(&[Selected::Nodes(person), knows]), each);
+    assert_eq!(wanted(&[Selected::AllNodes]), None);
+}
+
+/// A person, 1, who knows another, 2, and a spy, 3, who knows them too. All
+/// have the property 1.
+#[derive(Debug)]
+struct Ring {
+    spy: NodeLabel,
+    person: NodeLabel,
+    knows: [Ends; 3],
+}
+
+impl Ring {
+    /// What `read` finds here.
+    fn find(&self, read: GraphRead) -> Found {
+        let [person, _, spy] = self.knows;
+        let others = || vec![person.to(), spy.to()];
+        match read {
+            GraphRead::Neighbors(_) => Found::Neighbors(others()),
+            GraphRead::Edges(_) => {
+                Found::Edges(others().into_iter().map(|other| (other, None)).collect())
+            }
+            GraphRead::Degree(_) => Found::Degree(2),
+            GraphRead::Between(_) => Found::Between(vec![None]),
+            GraphRead::Property(..) => Found::Property(PropertyValue::of(&7_u64).ok()),
+            GraphRead::Labels(vertex) => {
+                let label = if vertex == spy.to() {
+                    self.spy
+                } else {
+                    self.person
+                };
+                Found::Labels(vec![label])
+            }
+            GraphRead::Incident(_, most) => {
+                let edges = self.knows.into_iter();
+                Found::Incident(edges.take(usize::try_from(most).unwrap()).collect())
+            }
+            GraphRead::Room(_) | _ => Found::nothing(&read),
+        }
+    }
+}
+
+impl Graph for Ring {
+    type Error = Infallible;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
+        let found = asks.iter().map(|ask| self.find(ask.read()));
+        Ok(found.map(|found| Ok(A::found(found).unwrap())).collect())
+    }
+
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
+        Ok(vec![None; records.len()])
+    }
+
+    async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
+        Ok(Vec::new())
+    }
+
+    async fn listing(&self, _: &[Stretch]) -> Result<Listing, Infallible> {
+        Ok(Listing {
+            mark: Mark::default(),
+            entries: Vec::new(),
+        })
+    }
+
+    async fn paged(&self, _: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        Ok(Vec::new())
+    }
+}
+
+/// Reads that no query of today makes are answered as if what is hidden were
+/// gone, too.
+#[test]
+fn every_read_leaves_out_what_is_hidden() {
+    let [person, spy, knows, name] =
+        ["Person", "Spy", "KNOWS", "name"].map(|text| Name::new(text).unwrap());
+    let named = [
+        Named::NodeLabel(person.clone()),
+        Named::NodeLabel(spy.clone()),
+        Named::EdgeLabel(knows.clone()),
+        Named::Property(name.clone()),
+    ];
+    let catalog = Catalog::default().learn(&named).unwrap();
+    let label = catalog.edge_label(&knows).unwrap();
+    let [person_label, spy_label] = [&person, &spy].map(|of| catalog.node_label(of).unwrap());
+    let vertex = |bits| GlobalVertexId::from_bits(bits).unwrap();
+    let [one, two, three] = [1, 2, 3].map(vertex);
+    let ends = |from, to| Ends::new(from, label, to);
+    let ring = Ring {
+        spy: spy_label,
+        person: person_label,
+        knows: [ends(one, two), ends(three, one), ends(one, three)],
+    };
+
+    let see = |of| Permit::new(of, Right::See);
+    let permits = [
+        see(Selected::Nodes(person.clone())),
+        Permit::new(
+            Selected::Nodes(person),
+            Right::Read(Extent::Property(name.clone())),
+        ),
+        see(Selected::Edges(knows)),
+    ];
+    let view = View::new(&permits.into_iter().collect(), &catalog);
+    let viewed = Viewed::new(&view, &ring);
+    let find = |read| {
+        let found = viewed.read(&[AnyRead::new(read)]).now_or_never().unwrap();
+        found.unwrap().remove(0)
+    };
+
+    let of = Neighbors::new(one, label, Direction::Outgoing);
+    let property = |at, number| GraphRead::Property(at, AnyProperty::new(number));
+    let name = catalog.property(&name).unwrap().get();
+    let value = PropertyValue::of(&7_u64).ok();
+    for (read, found) in [
+        (GraphRead::Neighbors(of), Found::Neighbors(vec![two])),
+        (GraphRead::Edges(of), Found::Edges(vec![(two, None)])),
+        (GraphRead::Degree(of), Found::Degree(1)),
+        (
+            GraphRead::Between(ends(one, two)),
+            Found::Between(vec![None]),
+        ),
+        (GraphRead::Between(ends(one, three)), Found::Between(vec![])),
+        (GraphRead::Labels(one), Found::Labels(vec![person_label])),
+        (
+            GraphRead::Incident(one, 1),
+            Found::Incident(vec![ends(one, two)]),
+        ),
+        (
+            GraphRead::Incident(one, 9),
+            Found::Incident(vec![ends(one, two)]),
+        ),
+        (property(one, name), Found::Property(value)),
+        (property(one, name + 1), Found::Property(None)),
+    ] {
+        assert_eq!(find(read), Ok(found), "{read:?}");
+    }
+    let gone = Refusal::Failed {
+        vgp: three.vgp(),
+        failure: Failure::Missing,
+    };
+    for read in [
+        GraphRead::Labels(three),
+        GraphRead::Incident(three, 9),
+        GraphRead::Between(ends(three, one)),
+        property(three, name),
+    ] {
+        assert_eq!(find(read), Err(gone), "{read:?}");
+    }
+}
+
+#[test]
+fn a_page_of_an_index_of_edges_tells_nothing_and_not_to_go_by_it() {
+    let one = GlobalVertexId::from_bits(1).unwrap();
+    let catalog = Catalog::default();
+    let view = View::new(&Allowed::default(), &catalog);
+    let ring = Ring {
+        spy: NodeLabel::new(1),
+        person: NodeLabel::new(1),
+        knows: [Ends::new(one, EdgeLabel::new(1), one); 3],
+    };
+    let viewed = Viewed::new(&view, &ring);
+    let page = Page {
+        partition: one.vgp(),
+        stretch: Stretch {
+            start: vec![1],
+            end: vec![2],
+        },
+        order: Order::Ascending,
+        most: 9,
+    };
+    let pages = [page.clone(), page];
+    let told = viewed.paged(&pages).now_or_never().unwrap().unwrap();
+    assert_eq!(told.len(), pages.len());
+    for nothing in told {
+        assert_eq!(nothing.entries, []);
+        assert_ne!(nothing.mark, view.catalog().mark(), "it is of no use");
+    }
+}

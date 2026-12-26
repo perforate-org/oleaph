@@ -33,6 +33,7 @@ pub use catalog::index::{
 };
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
+pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{Column, Need, Openness, Orphan, Rows, Table, Tables, Undeclared};
 pub use catalog::{Catalog, Named, Unnamed};
@@ -51,6 +52,7 @@ pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
+pub use query::viewed::{View, Viewed};
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Part, adapt, ends_from};
