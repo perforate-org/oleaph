@@ -3146,6 +3146,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "quinn",
+ "rustix",
  "rustls",
  "socket2",
  "tempfile",

@@ -4,9 +4,9 @@
 use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel,
-    Incoming, Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId, Outcalled,
-    Outcome, Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
+    Abort, Ahead, Barred, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face,
+    Fuel, Incoming, Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId,
+    Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{called, installed, shop};
@@ -250,13 +250,19 @@ fn requested(seed: u64, method: &str, fuel: u64) -> Call {
 }
 
 /// As [`requested`], of an app that meets the web as `face`.
-fn requested_of(face: Face, (seed, method, fuel): (u64, &str, u64)) -> Call {
+fn requested_of(face: Face, what: (u64, &str, u64)) -> Call {
+    requested_until(60_000, face, what)
+}
+
+/// As [`requested_of`], in a request that expires at `until`, in
+/// milliseconds.
+fn requested_until(until: u64, face: Face, (seed, method, fuel): (u64, &str, u64)) -> Call {
     let key = client(seed);
     let target = format!("/games/shop/tells?arg={fuel}");
     let request = RequestHead::new(
         (method, "node", &target),
         Vec::new(),
-        Deadline::from_millis(60_000),
+        Deadline::from_millis(until),
     )
     .sign(b"", Chain::direct(key.verifying_key()), &key)
     .unwrap();
@@ -328,6 +334,25 @@ fn a_request_for_another_call_or_namespace_proves_nothing() {
     let whole = || vec![Command::Call(requested(5, "POST", 1))];
     refused(&mut installed().named("bank"), whole(), "another call");
     refused(&mut installed(), whole(), "no name");
+}
+
+#[test]
+fn a_request_out_of_its_time_is_told_so() {
+    let told = |name: &str, until| {
+        let call = requested_until(until, Face::Procedures, (5, "POST", 1));
+        let mut ledger = installed().named(name);
+        let ended = settled(&mut ledger, 1, vec![Command::Call(call)]).remove(0);
+        let Settled::Disallowed(why) = ended else {
+            panic!("{ended:?}");
+        };
+        why.outcome()
+    };
+    // An hour ahead is as good as past: a shard takes neither.
+    let untimely = told("games", 3_600_000);
+    assert_eq!(untimely, Outcome::Aborted(Abort::Expired));
+    let elsewhere = told("bank", 60_000);
+    let barred = Outcome::Aborted(Abort::Barred(Barred::Unallowed));
+    assert_eq!(elsewhere, barred);
 }
 
 #[test]

@@ -1047,7 +1047,12 @@ async fn open(
     ));
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
-    let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut chartered, mut kept) = (Vec::new(), Vec::new());
+    let mut said = endpoint
+        .cramped()
+        .map(|cramped| cramped.to_string())
+        .into_iter()
+        .collect::<Vec<_>>();
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
         let started = bft(path, settings, credentials.clone(), quic.clone(), &tidings).await?;
