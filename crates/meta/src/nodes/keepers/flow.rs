@@ -85,7 +85,11 @@ impl Network {
     pub(super) fn carry(&mut self, from: Spot, to: Spot) -> u32 {
         let most = self.leaving(from);
         let mut total = 0_u32;
-        while total < most && self.search(from, to) {
+        // Each round carries some, or is the last.
+        for _ in 0..most {
+            if !self.search(from, to) {
+                break;
+            }
             let more = self.fill(from, to, most.saturating_sub(total));
             if more == 0 {
                 break;
@@ -107,7 +111,8 @@ impl Network {
     /// paths as short as the shortest: how much.
     fn fill(&mut self, from: Spot, to: Spot, most: u32) -> u32 {
         let mut total = 0_u32;
-        while total < most {
+        // Each path carries some, or is the last.
+        for _ in 0..most {
             self.passed = vec![Passed::Not; self.leaving.len()];
             let more = self.walk(from.0, to.0, most.saturating_sub(total));
             if more == 0 {
