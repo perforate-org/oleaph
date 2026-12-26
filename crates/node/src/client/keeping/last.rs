@@ -4,10 +4,11 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_raft::{Archive, Audit, Check, Deadline, Held};
+use oleaph_shard::ShardId;
 use oleaph_vault::Excerpt;
 
 use crate::args::moment::Moment;
-use crate::charter::chronicle::{Chronicle, Joined};
+use crate::charter::chronicle::{Chronicle, Joined, Lasting};
 use crate::restore::{Unrestored, unsound};
 
 /// The files of an archive that give back its last moment.
@@ -39,6 +40,17 @@ fn near(checks: &[Check], from: Deadline) -> impl Iterator<Item = String> {
     near.filter_map(unsound)
 }
 
+/// What the record of the BFT shard `shard` lost before `last`, in words.
+fn gap(shard: ShardId, last: Lasting) -> Option<String> {
+    let until = Moment::before(last.until);
+    match last.joined {
+        Joined::Whole => None,
+        Joined::Broken => Some(format!(
+            "{shard} (bft) may not restore at {until}: heights before it are missing"
+        )),
+    }
+}
+
 /// The files of `archive` that give back its last moment: `None` when it has
 /// none yet, or none right now, but in a few rounds.
 ///
@@ -66,13 +78,7 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>, Unrestored> {
         };
         since.push(last.since.map(|began| Moment::from(began).deadline()));
         shown = shown.max(Some(Moment::before(last.until).deadline()));
-        if last.joined == Joined::Broken {
-            let shard = chronicle.shard();
-            let until = Moment::before(last.until);
-            doubts.push(format!(
-                "{shard} (bft) may not restore at {until}: heights before it are missing"
-            ));
-        }
+        doubts.extend(gap(chronicle.shard(), last));
     }
     let Some(at) = at.or(shown) else {
         return Ok(None);
@@ -90,10 +96,12 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>, Unrestored> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use oleaph_bft::Time;
     use oleaph_raft::{Archive, Check, Deadline, Verdict};
     use oleaph_shard::ShardId;
 
-    use super::{last, marked, near};
+    use super::{gap, last, marked, near};
+    use crate::charter::chronicle::{Joined, Lasting};
 
     #[test]
     fn what_was_marked_shortly_before_counts() {
@@ -114,6 +122,21 @@ mod tests {
         assert_eq!(doubts.len(), 2, "{doubts:?}");
         assert!(doubts[0].ends_with("lost by 10"), "{doubts:?}");
         assert!(doubts[1].ends_with("lost by 11"), "{doubts:?}");
+    }
+
+    #[test]
+    fn heights_that_are_missing_raise_a_doubt() {
+        let lasting = |joined| Lasting {
+            since: None,
+            until: Time::new(1_000_000_000),
+            joined,
+        };
+        assert_eq!(gap(ShardId::FIRST, lasting(Joined::Whole)), None);
+        let doubt = gap(ShardId::FIRST, lasting(Joined::Broken)).unwrap();
+        assert!(
+            doubt.ends_with(": heights before it are missing"),
+            "{doubt}"
+        );
     }
 
     #[test]
