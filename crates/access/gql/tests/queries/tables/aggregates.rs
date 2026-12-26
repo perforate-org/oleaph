@@ -59,7 +59,11 @@ const ANSWERS: &[(&str, &str)] = &[
 #[test]
 fn numbers_spread_and_have_bits_as_in_postgresql() {
     let mut asked = Asked::default();
-    TABLES.iter().for_each(|table| asked.does(table));
-    ROWS.iter().for_each(|rows| asked.changes(rows));
+    for table in TABLES {
+        asked.does(table);
+    }
+    for rows in ROWS {
+        asked.changes(rows);
+    }
     asked.agrees(ANSWERS);
 }

@@ -179,7 +179,11 @@ const ANSWERS: &[(&str, &str)] = &[
 #[test]
 fn joins_keep_the_rows_that_postgresql_does() {
     let mut asked = Asked::default();
-    TABLES.iter().for_each(|table| asked.does(table));
-    ROWS.iter().for_each(|rows| asked.changes(rows));
+    for table in TABLES {
+        asked.does(table);
+    }
+    for rows in ROWS {
+        asked.changes(rows);
+    }
     asked.agrees(ANSWERS);
 }
