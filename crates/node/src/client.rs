@@ -6,6 +6,7 @@
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 pub mod chunks;
+pub mod copies;
 pub mod daemon;
 mod faces;
 pub mod keeping;

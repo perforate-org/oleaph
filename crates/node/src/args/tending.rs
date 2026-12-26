@@ -3,12 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
-use oleaph_keeper::Files;
+use oleaph_keeper::{Files, Place};
 use oleaph_objects::PlaceName;
 
-use crate::args::keeping::Listed;
+use crate::args::keeping::{Listed, Places};
 use crate::args::{UsageError, read};
 
 /// Between which places copies are carried.
@@ -48,6 +50,67 @@ impl Carrying {
         let mut places = self.places.open()?;
         let from = taken(&mut places, &self.from)?;
         Ok((from, taken(&mut places, &self.to)?))
+    }
+}
+
+/// Which places are pruned, and what stays there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pruning {
+    places: Places,
+    /// All of them, if empty.
+    at: BTreeSet<PlaceName>,
+    /// How many days back the moments lie that stay, if told.
+    days: Option<NonZeroU32>,
+}
+
+impl Pruning {
+    /// How many days back one can go unless told.
+    const DAYS: u32 = 90;
+
+    /// Reads the arguments after `prune`.
+    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+        let list = args.next().map(PathBuf::from);
+        let (mut seal, mut at, mut days) = (None, BTreeSet::new(), None);
+        while let Some(arg) = args.next() {
+            let mut value = |option| args.next().ok_or(UsageError::Missing(option));
+            match arg.as_str() {
+                "--seal" => seal = Some(value("--seal")?.into()),
+                "--days" => {
+                    let told = value("--days")?;
+                    days = Some(read("--days", &told, |text| text.parse().ok())?);
+                }
+                "at" => at.extend([place("at", &mut args)?]),
+                _ => return Err(UsageError::Option(arg)),
+            }
+        }
+        Ok(Self {
+            places: Places::new(list, seal)?,
+            at,
+            days,
+        })
+    }
+
+    /// The places.
+    ///
+    /// # Errors
+    ///
+    /// When the places or the keys do not read, or one is not among them.
+    pub fn open(&self) -> io::Result<Vec<Place>> {
+        let mut places = self.places.open()?;
+        let is_named = |name: &PlaceName| places.iter().any(|place| place.name() == name);
+        if let Some(unknown) = self.at.iter().find(|name| !is_named(name)) {
+            return Err(none(unknown));
+        }
+        places.retain(|place| self.at.is_empty() || self.at.contains(place.name()));
+        Ok(places)
+    }
+
+    /// The first of the moments that stay, as of `now`.
+    #[must_use]
+    pub fn since(&self, now: SystemTime) -> SystemTime {
+        let days = self.days.map_or(Self::DAYS, NonZeroU32::get);
+        let days = Duration::from_secs(86_400).saturating_mul(days);
+        now.checked_sub(days).unwrap_or(SystemTime::UNIX_EPOCH)
     }
 }
 
@@ -126,16 +189,22 @@ fn place(
 fn taken(places: &mut Vec<Files>, name: &PlaceName) -> io::Result<Files> {
     let mut found = places.extract_if(.., |files| files.name() == name);
     let files = found.next();
-    files.ok_or_else(|| io::Error::other(format!("there is no other place named {name}")))
+    files.ok_or_else(|| none(name))
+}
+
+/// The error that `name` is that of none of the places left.
+fn none(name: &PlaceName) -> io::Error {
+    io::Error::other(format!("there is no other place named {name}"))
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::{Duration, SystemTime};
 
     use oleaph_keeper::Files;
 
-    use super::{Carrying, Checking};
+    use super::{Carrying, Checking, Pruning};
     use crate::args::UsageError;
 
     /// A file that names the places `a`, `b` and `c`.
@@ -170,6 +239,36 @@ mod tests {
             assert!(carry(wrong).is_err(), "{wrong}");
         }
         assert!(Carrying::parse(std::iter::empty()).is_err());
+    }
+
+    #[test]
+    fn places_are_pruned_of_what_is_older_than_some_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = list(dir.path());
+        let seal = dir.path().join("seal");
+        std::fs::write(&seal, "01".repeat(32)).unwrap();
+        let prune = |line: &str| {
+            let line = line.replace("SEAL", seal.to_str().unwrap());
+            Pruning::parse(args(&list, &line))
+        };
+        let shown = |line| {
+            let places = prune(line).unwrap().open().unwrap().into_iter();
+            places.map(|place| place.name().to_string()).collect()
+        };
+        let shown: [String; 2] = ["--seal SEAL", "at c --seal SEAL at a"].map(shown);
+        assert_eq!(shown, ["abc", "ac"]);
+        assert!(prune("--seal SEAL at d").unwrap().open().is_err());
+
+        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(24 * 365);
+        let kept = |line| now.duration_since(prune(line).unwrap().since(now)).unwrap();
+        let day = Duration::from_hours(24);
+        assert_eq!(kept("--seal SEAL"), day * 90);
+        assert_eq!(kept("--seal SEAL --days 7"), day * 7);
+        assert_eq!(prune("at a"), Err(UsageError::Missing("--seal")));
+        for wrong in ["--days 0", "--days", "at", "a", "--seal"] {
+            assert!(prune(&format!("--seal SEAL {wrong}")).is_err(), "{wrong}");
+        }
+        assert!(Pruning::parse(std::iter::empty()).is_err());
     }
 
     #[test]

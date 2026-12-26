@@ -203,6 +203,8 @@ fn a_reference_comes_and_goes() {
     asked.changes("DELETE FROM person WHERE team > 2");
     asked.does(refer);
     asked.sql_fails(refer, "own");
+    // Nor is it called as a key is.
+    asked.sql_fails(&refer.replace("own", "person_pkey"), "person_pkey");
     asked.change_fails("INSERT INTO person VALUES (14, 3)", "by own that");
 
     // What it needs stays.

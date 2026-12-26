@@ -25,12 +25,11 @@ fn with(apps: &[(&str, &[u8])]) -> Shape {
     }
 }
 
-/// The bodies of the versions these tests record, but not `lost`.
-fn found(digest: Digest) -> Option<Vec<u8>> {
+/// Whether `digest` is of a version these tests record, but not `lost`.
+fn ready(digest: Digest) -> bool {
     [b"shop 1".as_slice(), b"shop 2", b"cart"]
         .into_iter()
-        .find(|body| Digest::component(body) == digest)
-        .map(<[u8]>::to_vec)
+        .any(|body| Digest::component(body) == digest)
 }
 
 #[test]
@@ -39,7 +38,7 @@ fn a_shard_that_has_what_the_records_say_changes_nothing() {
         writers: Writers::Apps,
         ..with(&[("shop", b"shop 1"), ("cart", b"cart")])
     };
-    assert_eq!(changes(shape.clone(), &shape, found), []);
+    assert_eq!(changes(shape.clone(), &shape, ready), []);
 }
 
 #[test]
@@ -47,15 +46,15 @@ fn a_missing_or_older_app_is_installed_and_an_unrecorded_one_removed() {
     let recorded = with(&[("shop", b"shop 2"), ("cart", b"cart")]);
     let installed = with(&[("shop", b"shop 1"), ("old", b"old")]);
     assert_eq!(
-        changes(recorded, &installed, found),
+        changes(recorded, &installed, ready),
         [
-            Install::App {
+            Install::Version {
                 app: app("cart"),
-                body: b"cart".to_vec(),
+                digest: Digest::component(b"cart"),
             },
-            Install::App {
+            Install::Version {
                 app: app("shop"),
-                body: b"shop 2".to_vec(),
+                digest: Digest::component(b"shop 2"),
             },
             Install::Removal(app("old")),
         ]
@@ -63,8 +62,8 @@ fn a_missing_or_older_app_is_installed_and_an_unrecorded_one_removed() {
 }
 
 #[test]
-fn a_version_whose_body_is_not_found_waits() {
-    let made = changes(with(&[("shop", b"lost")]), &with(&[]), found);
+fn a_version_that_is_not_ready_waits() {
+    let made = changes(with(&[("shop", b"lost")]), &with(&[]), ready);
     assert_eq!(made, []);
 }
 
@@ -79,11 +78,11 @@ fn other_writers_fuel_destinations_and_search_follow_the_apps() {
         ..with(&[("shop", b"shop 1")])
     };
     assert_eq!(
-        changes(recorded, &with(&[]), found),
+        changes(recorded, &with(&[]), ready),
         [
-            Install::App {
+            Install::Version {
                 app: app("shop"),
-                body: b"shop 1".to_vec(),
+                digest: Digest::component(b"shop 1"),
             },
             Install::Writers(Writers::Apps),
             Install::Fuel(Fuel::new(7)),
@@ -108,7 +107,7 @@ fn grants_follow_their_records_and_none_recorded_takes_them_away() {
     let recorded = granted(&[("cart", "read:users/"), ("shop", "write:orders/")]);
     let installed = granted(&[("cart", "read:users/"), ("old", "read:a")]);
     assert_eq!(
-        changes(recorded.clone(), &installed, found),
+        changes(recorded.clone(), &installed, ready),
         [
             Install::Grants {
                 app: app("old"),
@@ -121,7 +120,7 @@ fn grants_follow_their_records_and_none_recorded_takes_them_away() {
         ]
     );
     assert_eq!(
-        changes(recorded.clone(), &recorded, found),
+        changes(recorded.clone(), &recorded, ready),
         [],
         "as recorded"
     );
@@ -145,7 +144,7 @@ fn curbs_follow_the_meta_shards_judgement_and_none_frees() {
         ..with(&[])
     };
     assert_eq!(
-        changes(recorded, &installed, found),
+        changes(recorded, &installed, ready),
         [
             Install::Curb {
                 app: app("cart"),
