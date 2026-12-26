@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
+use leaph_gql::ast::SetOp;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
@@ -342,17 +343,7 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Slice { skip, most } => self.slice([skip, most], rows.into_owned()).await,
             Step::Combine { how, with, columns } => {
                 let others = within.steps(self, 0, with, began.to_vec()).await?;
-                let others = others.iter().map(|other| {
-                    let columns = columns.iter();
-                    Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
-                });
-                let slots: Vec<_> = columns.iter().map(|(here, _)| *here).collect();
-                Ok(group::combine(
-                    *how,
-                    &slots,
-                    rows.into_owned(),
-                    others.collect(),
-                ))
+                Ok(combined(*how, columns, rows.into_owned(), &others))
             }
         }
     }
@@ -649,6 +640,17 @@ const fn entries(value: &Value) -> Option<&[Value]> {
     } else {
         None
     }
+}
+
+/// `rows` and `others` as one set, where `columns` says in which places each
+/// has the same column.
+fn combined(how: SetOp, columns: &[(Slot, Slot)], rows: Vec<Row>, others: &[Row]) -> Vec<Row> {
+    let others = others.iter().map(|other| {
+        let columns = columns.iter();
+        Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
+    });
+    let slots: Vec<_> = columns.iter().map(|(here, _)| *here).collect();
+    group::combine(how, &slots, rows, others.collect())
 }
 
 /// `rows` without the lists that `unnested` has them leave.
