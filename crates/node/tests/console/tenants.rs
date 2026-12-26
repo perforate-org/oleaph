@@ -67,6 +67,17 @@ fn letting(
     clients: &[String],
     (agent, quota): (Option<&str>, &str),
 ) -> (Console, [String; 3]) {
+    let stewards = std::iter::once("OWN").chain(agent);
+    let stewards: Vec<_> = stewards.map(|who| format!("steward {who}")).collect();
+    chartering(dir, clients, (&stewards.join("\n"), quota))
+}
+
+/// The same, where the directory's charter has the lines `rules`.
+fn chartering(
+    dir: &Path,
+    clients: &[String],
+    (rules, quota): (&str, &str),
+) -> (Console, [String; 3]) {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
     let charter = |name: &str, shard: u64, lines: &str| {
@@ -76,9 +87,7 @@ fn letting(
         file.to_str().unwrap().to_owned()
     };
     let own = principal_of(dir);
-    let stewards = std::iter::once(own.as_str()).chain(agent);
-    let stewards: Vec<_> = stewards.map(|who| format!("steward {who}")).collect();
-    let directory = charter("directory", 90, &stewards.join("\n"));
+    let directory = charter("directory", 90, &rules.replace("OWN", &own));
     let shared = format!("shared 90 {}", quota.replace("OWN", &own));
     let [east, west] =
         [("east", 91), ("west", 92)].map(|(name, shard)| charter(name, shard, &shared));
@@ -146,10 +155,41 @@ fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
 }
 
 #[test]
+fn where_openers_are_named_only_they_open_namespaces() {
+    let [node, ann, cashier] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &cashier].map(|dir| key_of(dir.path()));
+    let [hers, theirs] = [&ann, &cashier].map(|dir| principal_of(dir.path()));
+    let rules = format!("steward OWN\nopener {theirs}");
+    let paid = format!("100 0\nprepaid {theirs} 1 0 1");
+    let (mut console, charters) = chartering(node.path(), &keys, (&rules, &paid));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+
+    let lodge = |who: &tempfile::TempDir, args: &[&str]| lodge(who.path(), &charters, args);
+    let refused = (false, "oleaph: the directory refused".to_owned());
+    assert_eq!(lodge(&ann, &["open", "shop"]), refused);
+    assert_eq!(lodge(&ann, &["open-for", "shop", &hers]), refused);
+    let own = console.ask("tenant 90 open shop", 1);
+    assert!(own.contains("may not open namespaces here"), "{own}");
+
+    let opened = (true, format!("ok: shop is open for {hers}"));
+    assert_eq!(lodge(&cashier, &["open-for", "shop", &hers]), opened);
+    let told = (true, "ok: 500 credits were paid for shop in all".to_owned());
+    assert_eq!(lodge(&cashier, &["pay", "shop", "500"]), told);
+    let put = |who: &tempfile::TempDir| {
+        let (_, shown) = ask(who.path(), &charters, ("shop", &["put", "a", "apple"]));
+        shown
+    };
+    let wrote = put(&ann);
+    assert!(wrote.starts_with("committed at"), "{wrote}");
+    let stolen = put(&cashier);
+    assert!(stolen.starts_with("refused: "), "{stolen}");
+}
+
+#[test]
 fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    // Two credits a command, and none for what is held, which grows by the
-    // second: a write leaves what holding is to cost for 30 days.
+    // Two credits a command, and one for each GiB held for a second: five hold
+    // a namespace of a few bytes, which counts as 2 KiB, for 30 days.
     let quota = "100 0\nprepaid OWN 2 1 30";
     let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, quota));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -159,7 +199,7 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let unpaid = "refused: too little is left of what was paid for the namespace";
     let refused = ask(&["put", "a", "apple"]);
     assert!(refused.starts_with(unpaid), "{refused}");
-    let broke = "0 credits left of 0 paid, 0 of them kept to hold its 0 bytes: \
+    let broke = "0 credits left of 0 paid, 5 of them kept to hold it and its 0 bytes: \
                  takes no writes until more is paid";
     assert_eq!(
         lodge(ann.path(), &["balance", "shop"]),
@@ -174,10 +214,10 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
             "oleaph: the shard's namespaces do not pay this client".to_owned()
         )
     );
-    let paid = lodge(node.path(), &["pay", "shop", "3"]);
+    let paid = lodge(node.path(), &["pay", "shop", "8"]);
     assert_eq!(
         paid,
-        (true, "ok: 3 credits were paid for shop in all".to_owned())
+        (true, "ok: 8 credits were paid for shop in all".to_owned())
     );
     let written = ask(&["put", "a", "apple"]);
     assert!(written.starts_with("committed at"), "{written}");
@@ -190,11 +230,12 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let free: Vec<_> = free.collect();
     std::fs::write(&charters[2], free.join("\n")).unwrap();
     let (told, balance) = lodge(ann.path(), &["balance", "shop"]);
-    assert!(told && balance.contains("left of 3 paid"), "{balance}");
+    assert!(told && balance.contains("left of 8 paid"), "{balance}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// A credit lasts a byte for a second, and nobody is given time to pay.
+/// A credit lasts a byte for a second, the namespace itself is 2,048 of them,
+/// and nobody is given time to pay.
 #[test]
 fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
     let node = tempfile::tempdir().unwrap();
@@ -203,7 +244,7 @@ fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
     let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
     assert!(lodge(&["open", "shop"]).0, "opened");
-    assert!(lodge(&["pay", "shop", "100"]).0, "paid");
+    assert!(lodge(&["pay", "shop", "40000"]).0, "paid");
     let put = ask(node.path(), &charters, ("shop", &["put", "a", "apple"])).1;
     assert!(put.starts_with("committed at"), "{put}");
     let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
@@ -230,7 +271,7 @@ fn a_value_that_expired_costs_its_namespace_nothing_more() {
     let held = || {
         let (told, balance) = lodge(&["balance", "shop"]);
         assert!(told, "{balance}");
-        let bytes = balance.split("to hold its ").nth(1);
+        let bytes = balance.split("to hold it and its ").nth(1);
         bytes
             .and_then(|bytes| bytes.split(' ').next())
             .unwrap_or_default()

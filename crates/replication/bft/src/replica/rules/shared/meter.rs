@@ -569,7 +569,8 @@ mod tests {
     }
 
     /// 7 credits a unit, one for each GiB held for a second, and a day of that
-    /// kept: 86400 of 2^30 bytes, a credit for each 12428 or a part of them.
+    /// kept: 86400 of 2^30 bytes, a credit for each 12428 or a part of them. A
+    /// namespace itself counts as 2048.
     const PRICES: Prices = Prices::new(7, 1, 1);
 
     /// Says in `kv` that `paid` was paid for `SHOP` in all.
@@ -628,22 +629,22 @@ mod tests {
         let mut kv = shard();
         let one = |command: &Command, bytes| [(command.clone(), bytes)];
         let write = write(SHOP);
-        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [unpaid()]);
+        assert_eq!(priced(&mut kv, (0, &one(&write, 1)), 0), [unpaid()]);
         // A unit, and a credit for the day that one byte would be held.
         pay(&mut kv, 7);
-        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [unpaid()]);
+        assert_eq!(priced(&mut kv, (0, &one(&write, 1)), 0), [unpaid()]);
         pay(&mut kv, 8);
-        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 12_427), [None]);
+        assert_eq!(priced(&mut kv, (0, &one(&write, 1)), 10_379), [None]);
         assert_eq!(cost(&kv), 7);
-        // It holds 12427 bytes: one more is a second credit to keep.
+        // With itself it holds 12427 bytes: one more is a second credit to keep.
         pay(&mut kv, 7 + 8);
-        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [unpaid()]);
+        assert_eq!(priced(&mut kv, (0, &one(&write, 1)), 0), [unpaid()]);
         pay(&mut kv, 7 + 9);
-        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [None]);
+        assert_eq!(priced(&mut kv, (0, &one(&write, 1)), 0), [None]);
         // What it keeps pays for making room, but for no more than there is.
         pay(&mut kv, 2 * 7 + 7);
         let both = [(write, 1), (remove.clone(), 1), (remove, 1)];
-        let judged = priced(&mut kv, (1, &both), 0);
+        let judged = priced(&mut kv, (0, &both), 0);
         assert_eq!(judged, [unpaid(), None, unpaid()]);
         assert_eq!(cost(&kv), 3 * 7);
     }
@@ -665,12 +666,15 @@ mod tests {
         let mut kv = shard();
         pay(&mut kv, 1 << 40);
         let write = [(write(SHOP), 0), (write(SHOP), 0)];
-        assert_eq!(priced(&mut kv, (10, &write), 1 << 30), [None, None]);
-        assert_eq!(cost(&kv), 2 * 7, "nothing held before");
+        assert_eq!(
+            priced(&mut kv, (10, &write), (1 << 30) - 2048),
+            [None, None]
+        );
+        assert_eq!(cost(&kv), 2 * 7 + 1, "only itself before");
         assert_eq!(priced(&mut kv, (15, &write), 0), [None, None]);
-        assert_eq!(cost(&kv), 4 * 7 + 5, "five seconds, once");
+        assert_eq!(cost(&kv), 4 * 7 + 1 + 5, "five seconds, once");
         assert_eq!(priced(&mut kv, (15, &write[..1]), 0), [None]);
-        assert_eq!(cost(&kv), 5 * 7 + 5, "for no second twice");
+        assert_eq!(cost(&kv), 5 * 7 + 1 + 5, "for no second twice");
     }
 
     #[test]
@@ -687,7 +691,7 @@ mod tests {
     fn what_was_paid_while_a_height_ran_stays_paid() {
         let mut kv = shard();
         pay(&mut kv, 100);
-        let mut meter = Meter::new(&kv, 1, QUOTA.priced(PRICES)).unwrap();
+        let mut meter = Meter::new(&kv, 0, QUOTA.priced(PRICES)).unwrap();
         meter.charge(&kv, &write(SHOP), 0).unwrap();
         pay(&mut kv, 200);
         let batch = meter.close(&kv, &Grown::default()).unwrap();

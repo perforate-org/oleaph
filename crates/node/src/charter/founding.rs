@@ -17,7 +17,6 @@ use oleaph_client::{Chunk, ChunkName};
 use oleaph_consensus::NodeId;
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::{Listings, Registry};
-use oleaph_meta::tenants::Tenants;
 use oleaph_objects::Depot;
 use oleaph_raft::Held;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
@@ -243,8 +242,8 @@ pub fn ledger(charter: &Charter, founding: Option<Parted>) -> io::Result<Ledger>
         Keeps::Shared(rules) => ledger
             .ruled(Arc::new(*rules))
             .listed(Arc::new(Listings::new())),
-        Keeps::Directory(stewards) => ledger
-            .ruled(Arc::new(Tenants::new(stewards.iter().copied())))
+        Keeps::Directory(tenants) => ledger
+            .ruled(Arc::new(tenants.clone()))
             .listed(Arc::new(Listings::new())),
         Keeps::Data | _ => ledger.listed(Arc::new(Listings::new())),
     })

@@ -725,7 +725,8 @@ fn lapse(directory: &mut Side, side: &Side) -> Settled {
 #[test]
 fn a_namespace_that_nobody_pays_for_is_erased_where_it_is() {
     let (mut directory, _, _) = three();
-    // A credit a second for each byte, and a day to pay what is owed.
+    // A credit a second for each byte, and for each of the 2048 it counts as
+    // itself, and a day to pay what is owed.
     let till = Till::new(
         Principal::of(&steward().verifying_key()),
         Prices::new(1, 1 << 30, 0),
@@ -734,7 +735,7 @@ fn a_namespace_that_nobody_pays_for_is_erased_where_it_is() {
     let [mut east, mut west] = [(EAST, WEST), (WEST, EAST)]
         .map(|(here, other)| Side::new(here, &[DIRECTORY, other], Arc::new(paid)));
     run(&directory, &mut east, 0);
-    let deposit = Deposit::new(SHOP, Credits::new(99)).to_bytes();
+    let deposit = Deposit::new(SHOP, Credits::new(20_000)).to_bytes();
     done(&east.settle(&steward(), deposit, None));
     let one = WriteBatch::new().put(SHOP.key(b"a"), "1");
     done(&write(&mut east, one));

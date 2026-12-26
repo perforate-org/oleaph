@@ -447,6 +447,27 @@ fn a_namespace_is_its_owner_s_alone() {
 }
 
 #[test]
+fn a_namespace_opened_for_another_is_that_one_s_alone() {
+    let town = Town::new();
+    let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
+    let [hers, his] = [1, 2].map(|seed| principal(&key(seed)));
+    assert_eq!(ready(bob.open_for(&name("shop"), hers)), Ok(()));
+    assert_eq!(ready(bob.open_for(&name("shop"), hers)), Ok(()), "again");
+    let stolen = ready(bob.open_for(&name("shop"), his));
+    assert_eq!(stolen, Err(Unopened::Taken), "not his now");
+    assert_eq!(ready(bob.open(&name("shop"))), Err(Unopened::Taken));
+
+    // Its shard holds it already.
+    let held = Residence::tenancy(town.ledgers.lock()[&EAST].kv(), SHOP);
+    assert!(held.unwrap().is_some(), "it is there");
+    let shop = ready(ann.resolve(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()));
+    let seen = ready(bob.resolve(&name("shop"))).unwrap();
+    assert!(put(&bob, seen, "a", "ash").is_err(), "nor written to");
+}
+
+#[test]
 fn an_erased_namespace_goes_by_its_name_no_more() {
     let town = Town::new();
     let ann = client(&town, 1);
