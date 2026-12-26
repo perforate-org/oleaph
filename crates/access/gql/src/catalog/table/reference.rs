@@ -240,6 +240,17 @@ mod tests {
         let [long, short] = ["long", "short"].map(|name| vec![name.to_owned()]);
         assert_eq!(referring(&after, rows), [long, short]);
         assert_eq!(after.unserved(), []);
+        let town = Rows::Nodes(after.node_label(&name("town")).unwrap());
+        // Those are the ones to clear, and not what someone asked for.
+        let asked = (Sharing::Many, Phase::Ready);
+        let (sizes, id) = asked_for(&after, ("sizes", &["size"]), rows, asked);
+        let all = sizes.advance(id, Phase::Leaving).unwrap();
+        let spared = all.spared(rows.carriers());
+        let called = spared
+            .iter()
+            .map(|one| all.indexes().get(*one).unwrap().name());
+        assert!(called.eq([&name("short")]), "{spared:?}");
+        assert_eq!(all.spared(town.carriers()), []);
     }
 
     #[test]
@@ -279,7 +290,7 @@ mod tests {
 
     /// `catalog` with the index `called` of `columns` of `rows`, as `sharing`
     /// says and at `phase`.
-    fn asked(
+    fn asked_for(
         catalog: &Catalog,
         (called, columns): (&str, &[&str]),
         rows: Rows,
@@ -315,13 +326,13 @@ mod tests {
         let stays = ("short".to_owned(), Phase::Ready);
         let goes = |called: &str| (called.to_owned(), Phase::Leaving);
 
-        let (lands, first) = asked(&homes, ("lands", &["land"]), home, plain);
+        let (lands, first) = asked_for(&homes, ("lands", &["land"]), home, plain);
         let alone = referring(&lands);
         assert_eq!(alone.unserved(), []);
         assert_eq!(after(&alone, first), stays);
         // Another one does for the reference as soon as it is ready.
         let more = |phase| {
-            asked(
+            asked_for(
                 &alone,
                 ("more", &["land", "size"]),
                 home,
@@ -333,7 +344,7 @@ mod tests {
         assert_eq!(after(&more(Phase::Ready), first), goes("lands"));
         // One of another column or of another table does for no reference.
         for (column, rows) in [("size", home), ("land", town)] {
-            let (other, id) = asked(&alone, ("other", &[column]), rows, plain);
+            let (other, id) = asked_for(&alone, ("other", &[column]), rows, plain);
             assert_eq!(after(&other, id), goes("other"), "{column}");
         }
         // One that is not ready, or that keeps values apart, is not kept.
@@ -341,7 +352,7 @@ mod tests {
             (Sharing::Many, Phase::Building),
             (Sharing::One, Phase::Ready),
         ] {
-            let (other, id) = asked(&homes, ("other", &["land"]), home, so);
+            let (other, id) = asked_for(&homes, ("other", &["land"]), home, so);
             assert_eq!(after(&referring(&other), id), goes("other"), "{so:?}");
         }
     }
