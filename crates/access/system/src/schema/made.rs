@@ -222,14 +222,13 @@ impl<'c> Source<'c> {
         Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
     }
 
-    /// The index that sees to `key`: the one of its name, unless someone had
-    /// made another before.
+    /// The index that sees to `key`, by whatever name: there is one at most.
     fn keeper(&self, key: &Key) -> Option<IndexId> {
-        let indexes = self.catalog.each_index().filter(|(_, index)| {
+        let mut indexes = self.catalog.each_index();
+        let kept = indexes.find(|(_, index)| {
             let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
             is_one && index.carriers() == self.rows.carriers() && index.by().is_as(key.by())
         });
-        let kept = indexes.min_by_key(|(_, index)| index.name() != key.name());
         kept.map(|(id, _)| id)
     }
 
