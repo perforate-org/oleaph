@@ -35,6 +35,16 @@ impl Inventory {
         self.manifest.chunks().iter().chain(&self.keys)
     }
 
+    /// Whether `part` is what a part named `name` holds.
+    #[must_use]
+    pub fn is_named(name: &ChunkHash, part: &[u8]) -> bool {
+        let is_subtree = || {
+            let twig = Twig::over(&read_leaves(part).ok()?, Fielded::named)?;
+            Some(twig.hash() == Digest::new(*name.as_bytes()))
+        };
+        ChunkHash::of(part) == *name || is_subtree().unwrap_or(false)
+    }
+
     /// Writes its manifest, then the names of the parts of its keys after
     /// their count, `u32`.
     ///

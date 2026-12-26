@@ -185,14 +185,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Directory::new(dir.path().to_owned());
         let files = Files::new("here".parse().unwrap(), Arc::new(vault.clone()));
-        let mut visit = Visit::begin(&files, "bucket/copy".to_owned()).unwrap();
+        let mut visit = Visit::begin(&files, "copy/one".to_owned()).unwrap();
         let opened = visit.looked;
         visit.stand(&files, opened + before(FRESH)).unwrap();
         assert_eq!(visit.looked, opened, "there was no need");
         visit.stand(&files, opened + FRESH).unwrap();
         assert_eq!(visit.looked, opened + FRESH);
         let marked = opened + (FRESH + FRESH);
-        vault.put("bucket/copy/mark", "00", &[]).unwrap();
+        vault.put("copy/one/mark", "00", &[]).unwrap();
         let refused = visit.stand(&files, marked);
         assert!(matches!(refused, Err(Trouble::Marked)), "{refused:?}");
         let late = visit.stand(&files, opened + (FRESH + ROUND));
@@ -204,7 +204,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Directory::new(dir.path().to_owned());
         let files = Files::new("here".parse().unwrap(), Arc::new(vault));
-        let folder = "bucket/copy";
+        let folder = "copy/one";
         let mark = Mark::put(&files, folder).unwrap();
         let refused = Visit::begin(&files, folder.to_owned());
         assert!(matches!(refused, Err(Trouble::Marked)), "{refused:?}");

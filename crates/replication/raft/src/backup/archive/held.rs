@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use oleaph_shard::NamespaceId;
+use oleaph_vault::Excerpt;
 
 use crate::backup::archive::format::Digest;
 use crate::backup::archive::{Archive, Broken, Result, hex, named, number};
@@ -76,6 +77,24 @@ impl Held {
         Ok(self.0.vault.holds(HELD, &name)?)
     }
 
+    /// Adds those to `excerpt` that a shard may have named at `since` or
+    /// after, or ever, if that is not given.
+    ///
+    /// # Errors
+    ///
+    /// When the archive cannot be read.
+    pub fn named(&self, since: Option<SystemTime>, excerpt: &mut Excerpt) -> Result<()> {
+        let gone = self.0.vault.dated(GONE)?.into_iter();
+        let gone = gone.filter(|(_, marked)| since.is_some_and(|since| *marked < since));
+        let gone: BTreeSet<String> = gone.map(|(name, _)| name).collect();
+        for name in self.0.vault.names(HELD)? {
+            if !gone.contains(&name) {
+                excerpt.add(HELD, name, is_named);
+            }
+        }
+        Ok(())
+    }
+
     /// The chunk of `namespace` whose hash is `hash`, unless it is not
     /// there, or damaged.
     ///
@@ -138,11 +157,17 @@ fn read(name: &str) -> Option<(NamespaceId, Digest)> {
     Some((NamespaceId::new(namespace), hash.into()))
 }
 
+/// Whether `chunk` is the one that [`file`] named `name` for.
+fn is_named(name: &str, chunk: &[u8]) -> bool {
+    read(name).is_some_and(|(_, hash)| *blake3::hash(chunk).as_bytes() == hash)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
 
     use oleaph_shard::NamespaceId;
+    use oleaph_vault::Excerpt;
 
     use super::Held;
     use crate::backup::archive::Archive;
@@ -194,5 +219,43 @@ mod tests {
         let name = super::file(one, &a);
         std::fs::write(root.path().join(super::HELD).join(name), "c").unwrap();
         assert_eq!(held.get(one, &a).unwrap(), None, "damaged");
+    }
+
+    #[test]
+    fn an_excerpt_has_the_chunks_named_since_a_moment() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Held::of(Archive::new(root.path().to_owned()));
+        let one = NamespaceId::new(1);
+        held.put(one, b"a").unwrap();
+        held.put(one, b"b").unwrap();
+        let b: [u8; 32] = blake3::hash(b"b").into();
+        let soon = SystemTime::UNIX_EPOCH;
+        assert_eq!(held.trim(one, |name| *name == b, soon).unwrap(), 0);
+        let marked = held.0.vault.dated(super::GONE).unwrap().remove(0).1;
+        let since_then = |since| {
+            let mut files = Excerpt::default();
+            held.named(since, &mut files).unwrap();
+            files
+        };
+        let all = [b"a", b"b"].map(|chunk| super::file(one, blake3::hash(chunk).as_bytes()));
+        let after = marked + Duration::from_secs(1);
+        for (since, names) in [
+            (None, &all[..]),
+            (Some(soon), &all),
+            (Some(marked), &all),
+            (Some(after), &all[1..]),
+        ] {
+            let files = since_then(since);
+            let has: Vec<_> = files.files().map(|(_, name, _)| name).collect();
+            let mut names: Vec<_> = names.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            assert_eq!(has, names, "{since:?}");
+        }
+
+        let vault = held.0.vault();
+        let read = |name| since_then(None).read(vault, super::HELD, name);
+        assert_eq!(read(&all[0]).unwrap(), b"a");
+        std::fs::write(root.path().join(super::HELD).join(&all[0]), "c").unwrap();
+        assert!(read(&all[0]).is_err(), "damaged");
     }
 }

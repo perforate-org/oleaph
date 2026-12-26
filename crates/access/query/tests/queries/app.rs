@@ -3,6 +3,7 @@
 //! both.
 
 mod edits;
+mod granted;
 mod named;
 mod sought;
 mod tables;
