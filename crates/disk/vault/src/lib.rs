@@ -10,6 +10,10 @@ use std::time::SystemTime;
 
 use oleaph_wal::disk;
 
+mod excerpt;
+
+pub use excerpt::{Excerpt, Proof};
+
 /// Files by folder and name: each is put whole or not at all, and whoever looks
 /// after it was put finds it.
 ///

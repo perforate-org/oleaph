@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use oleaph_shard::NamespaceId;
+use oleaph_vault::Excerpt;
 
 use crate::backup::archive::format::Digest;
 use crate::backup::archive::{Archive, Broken, Result, hex, named, number};
@@ -60,6 +61,24 @@ impl Held {
         self.0.vault.remove(GONE, &name)?;
         if !self.0.vault.holds(HELD, &name)? {
             self.0.vault.put(HELD, &name, chunk)?;
+        }
+        Ok(())
+    }
+
+    /// Adds those to `excerpt` that a shard may have named at `since` or
+    /// after, or ever, if that is not given.
+    ///
+    /// # Errors
+    ///
+    /// When the archive cannot be read.
+    pub fn named(&self, since: Option<SystemTime>, excerpt: &mut Excerpt) -> Result<()> {
+        let gone = self.0.vault.dated(GONE)?.into_iter();
+        let gone = gone.filter(|(_, marked)| since.is_some_and(|since| *marked < since));
+        let gone: BTreeSet<String> = gone.map(|(name, _)| name).collect();
+        for name in self.0.vault.names(HELD)? {
+            if !gone.contains(&name) {
+                excerpt.add(HELD, name, is_named);
+            }
         }
         Ok(())
     }
@@ -124,6 +143,11 @@ fn read(name: &str) -> Option<(NamespaceId, Digest)> {
     let namespace = u32::try_from(number(namespace)?).ok()?;
     let hash = blake3::Hash::from_hex(hash).ok()?;
     Some((NamespaceId::new(namespace), hash.into()))
+}
+
+/// Whether `chunk` is the one that [`file`] named `name` for.
+fn is_named(name: &str, chunk: &[u8]) -> bool {
+    read(name).is_some_and(|(_, hash)| *blake3::hash(chunk).as_bytes() == hash)
 }
 
 #[cfg(test)]

@@ -88,6 +88,22 @@ fn value(backup: &Backup, shard: ShardId, key: &str) -> Option<Vec<u8>> {
     Some(value.into_owned())
 }
 
+/// What is left of `archive` once only what its last moment needs is kept, as
+/// of a trim that had it keep no other, and that moment: `None` when there is
+/// none.
+fn excerpted(archive: &Archive, root: &Path) -> Option<(Archive, Deadline)> {
+    let last = archive.last().unwrap()?;
+    let trimmed = Trim::of(archive.clone());
+    let long_after = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(1 << 33))?;
+    let _gone = trimmed.before(last.at, long_after).unwrap();
+    let left = Archive::new(root.to_owned());
+    for (folder, name, _) in last.files.files() {
+        let bytes = last.files.read(archive.vault(), folder, name).unwrap();
+        left.vault().put(folder, name, &bytes).unwrap();
+    }
+    Some((left, last.at))
+}
+
 /// What checking the bases of `shard` finds, one after the other.
 fn checks(archive: &Archive, shard: ShardId) -> Vec<Verdict> {
     let audit = Audit::of(archive.clone());
@@ -129,6 +145,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         let first = round(&stores, &archive, 2_000).await;
         assert_eq!(first, 2, "each shard's first");
         assert!(!archive.is_empty().unwrap());
+        assert!(archive.last().unwrap().is_none(), "its bases are too new");
         assert_eq!(
             archive.until().unwrap(),
             Some(Deadline::from_millis(2_000).before())
@@ -162,6 +179,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         put(&stores, right, "z", "four").await;
         let second = round(&stores, &archive, 6_000).await;
         assert_eq!(second, 1, "the new shard's alone");
+        assert!(archive.last().unwrap().is_none(), "that shard is too new");
         // The follower's trail holds nothing the archive does.
         at(7_000);
         put(&stores, right, "z", "five").await;
@@ -196,6 +214,12 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         for (rewound, held) in then.iter().zip(&now) {
             assert_eq!(rewound.shard(), held.shard());
         }
+        let dir = root.path().join("last");
+        let (last, at) = excerpted(&archive, &dir).expect("a last moment");
+        assert_eq!(at, Deadline::from_millis(7_999));
+        assert_eq!(last.until().unwrap(), archive.until().unwrap());
+        let alone: Vec<ShardState> = last.rewind(at).unwrap().shards().cloned().collect();
+        assert!(alone == then, "the files it names alone give it back");
         for store in stores {
             store.shutdown().unwrap();
         }
@@ -238,6 +262,7 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
             panic!("not restorable");
         };
         assert!(reason.contains("missing"), "{reason}");
+        assert!(archive.last().unwrap().is_none(), "the new base is later");
         let unsound = Audit::of(archive.clone()).unsound().unwrap();
         assert!(
             matches!(&*unsound, [Check { shard: ShardId::FIRST, from, to, .. }]

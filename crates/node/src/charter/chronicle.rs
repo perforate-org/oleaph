@@ -43,8 +43,9 @@ use std::time::{Duration, SystemTime};
 use oleaph_bft::dag::{Inventory, Lineage, Picture, Replay, Rewind, Stretch, Unfounded};
 use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
-use oleaph_raft::{Archive, Broken, Trimmed};
+use oleaph_raft::{Archive, Broken, Last, Trimmed};
 use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_vault::{Excerpt, Proof};
 
 const PAGE: Format = Format::new(*b"OLHP", 1);
 const STATE: Format = Format::new(*b"OLHS", 1);
@@ -218,6 +219,26 @@ impl Covered {
     pub(crate) const fn until(self) -> Time {
         self.until
     }
+}
+
+/// What the last files of a chronicle give back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lasting {
+    /// When the state was kept that they go on from: none, when they go back
+    /// to the shard's beginning.
+    pub since: Option<Time>,
+    /// The time before which they leave no moment out.
+    pub until: Time,
+    pub joined: Joined,
+}
+
+/// Whether the heights of some pages follow each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Joined {
+    /// All of them.
+    Whole,
+    /// Some between them were never sent: no moment past those comes back.
+    Broken,
 }
 
 impl Chronicle {
@@ -449,6 +470,59 @@ impl Chronicle {
         })
     }
 
+    /// Adds the files to `files` that give back the last moment it does, if it
+    /// gives any: which ones they give back.
+    ///
+    /// # Errors
+    ///
+    /// When the record cannot be read.
+    pub(crate) fn last(&self, files: &mut Excerpt) -> Result<Option<Lasting>, Broken> {
+        let Some(covered) = self.covered()? else {
+            return Ok(None);
+        };
+        let pages = self.pages()?;
+        let mut states = self.states()?.into_iter();
+        let kept = states.rfind(|kept| kept.time <= covered.until);
+        let first = kept.map_or(Height::ZERO, |kept| kept.height);
+        let pages: Vec<_> = pages.into_iter().filter(|page| page.last > first).collect();
+        let framed: Proof = |_, framed| Format::is_whole(framed);
+        let mut add = |kind, name: String| files.add(&self.folder(kind), name, framed);
+        if let Some(kept) = kept {
+            add("state", kept.to_string());
+        }
+        for page in &pages {
+            add("page", page.to_string());
+        }
+        for epoch in self.epochs()? {
+            add("epoch", format!("{:016x}", epoch.get()));
+        }
+        let vault = self.archive.vault();
+        for (kind, name) in [VOUCHERS, HANDED] {
+            if (kept.is_none() || (kind, name) != HANDED)
+                && vault.holds(&self.folder(kind), name)?
+            {
+                add(kind, name.to_owned());
+            }
+        }
+        if let Some(kept) = kept {
+            let folder = self.folder("part");
+            for part in self.state(kept)?.parts() {
+                files.add(&folder, part.to_string(), is_part);
+            }
+        }
+        let spans = pages.iter().map(|page| (page.after.get(), page.last.get()));
+        let last = pages.last().map_or(first, |page| page.last);
+        Ok(Some(Lasting {
+            since: kept.map(|kept| kept.time),
+            until: covered.until,
+            joined: if Last::reached(first.get(), spans) >= last.get() {
+                Joined::Whole
+            } else {
+                Joined::Broken
+            },
+        }))
+    }
+
     /// Who decided each epoch of the shard, whose first `vouchers` decided.
     ///
     /// # Errors
@@ -579,6 +653,12 @@ impl Chronicle {
 /// The number that `name` writes in hexadecimal digits.
 fn number(name: &str) -> Option<u64> {
     u64::from_str_radix(name, 16).ok()
+}
+
+/// Whether `part` is the part of a state that is called `name`.
+fn is_part(name: &str, part: &[u8]) -> bool {
+    let name = blake3::Hash::from_hex(name).map(|hash| ChunkHash::new(hash.into()));
+    name.is_ok_and(|hash| Inventory::is_named(&hash, part))
 }
 
 #[cfg(test)]

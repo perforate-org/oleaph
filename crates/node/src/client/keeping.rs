@@ -5,14 +5,21 @@ use std::io::{self, Write as _};
 use std::time::{Duration, SystemTime};
 
 use oleaph_join::resolve;
-use oleaph_keeper::{Brought, Copies, Keeper, Kept, Report};
-use oleaph_objects::{Catalog, Copied, Copying, Keys, ObjectKey, PlaceName, Refused};
+use oleaph_keeper::{Archiving, Brought, Copies, Holds, Identity, Keeper, Kept, Report};
+use oleaph_objects::{
+    Catalog, Copied as Fared, Copying, Keys, ObjectKey, PlaceName, Refused, Store,
+};
 use oleaph_raft::Deadline;
 use tokio::time::MissedTickBehavior;
 
 use crate::NodeError;
-use crate::args::keeping::{Assigning, Bringing, Pace, Rounds, Showing};
+use crate::args::keeping::{Assigning, Bringing, Copied, Pace, Rounds, Showing, Target};
 use crate::args::moment::Moment;
+use crate::client::keeping::archivist::{Archivist, off};
+use crate::restore;
+
+mod archivist;
+mod last;
 
 /// Has a bucket copied to where `assigning` tells, if it does, and says where
 /// it is copied to.
@@ -44,27 +51,60 @@ pub async fn keep(assigning: &Assigning) -> Result<String, NodeError> {
     Ok(lines.join("\n"))
 }
 
-/// Copies the buckets of a namespace as `rounds` tells: once, and says how
+/// Copies the buckets of a namespace, or an archive, as `rounds` tells: once, and says how
 /// each fared, or again and again until the process ends, each time showing
 /// it.
 ///
 /// # Errors
 ///
 /// When the places cannot be told, it cannot join the cluster, or, told to
-/// copy once, some bucket is not copied to a place.
+/// copy once, something is not copied to a place.
 pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
     let places = rounds.places().open()?;
-    let joining = rounds.joining();
-    let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
-    let catalog = Catalog::new(Keys::of(&client, namespace));
-    let mut keeper = Keeper::new(catalog, joining.namespace().to_string(), places);
-    let pace = match rounds.pace() {
+    match rounds.copied() {
+        Copied::Buckets(joining) => {
+            let (_endpoint, client) = joining.entry().join().await?;
+            let namespace = resolve(&client, joining.namespace()).await?;
+            let catalog = Catalog::new(Keys::of(&client, namespace));
+            let named = joining.namespace().to_string();
+            turn(Keeper::new(catalog, named, places), rounds.pace()).await
+        }
+        Copied::Archive(place, name) => {
+            let archiving = Archiving::new(name.clone(), places);
+            let archive = place.open()?;
+            turn(Archivist { archiving, archive }, rounds.pace()).await
+        }
+    }
+}
+
+/// Something that copies in rounds.
+trait Turns {
+    /// Does a round as of `now`, and says how it fared: an error when
+    /// something is not copied to a place.
+    async fn turn(&mut self, now: SystemTime) -> Result<Result<String, String>, NodeError>;
+
+    /// Until when each place is paid for, of those that know.
+    async fn paid(&self) -> Vec<(PlaceName, io::Result<SystemTime>)>;
+}
+
+impl<S: Store> Turns for Keeper<S> {
+    async fn turn(&mut self, now: SystemTime) -> Result<Result<String, String>, NodeError> {
+        Ok(told(&self.round(now).await.map_err(refused)?))
+    }
+
+    async fn paid(&self) -> Vec<(PlaceName, io::Result<SystemTime>)> {
+        Self::paid(self).await
+    }
+}
+
+/// Has `turns` do its rounds at `pace`, as [`keeper`] says.
+async fn turn(mut turns: impl Turns, pace: Pace) -> Result<String, NodeError> {
+    let pace = match pace {
         Pace::Once => {
             let now = SystemTime::now();
-            let reports = keeper.round(now).await.map_err(refused)?;
-            let unpaid = unpaid(keeper.paid().await, now);
-            return told(&reports)
+            let told = turns.turn(now).await?;
+            let unpaid = unpaid(turns.paid().await, now);
+            return told
                 .map(|shown| shown + &unpaid)
                 .map_err(|shown| NodeError::Uncopied(shown + &unpaid));
         }
@@ -77,10 +117,10 @@ pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
         // What fails now is tried again: the next round copies what this one
         // did not.
         let now = SystemTime::now();
-        match keeper.round(now).await {
-            Ok(reports) => {
-                let shown = told(&reports).unwrap_or_else(|shown| shown);
-                let unpaid = unpaid(keeper.paid().await, now);
+        match turns.turn(now).await {
+            Ok(told) => {
+                let shown = told.unwrap_or_else(|shown| shown);
+                let unpaid = unpaid(turns.paid().await, now);
                 writeln!(io::stdout(), "{shown}{unpaid}")?;
             }
             Err(error) => writeln!(io::stderr(), "oleaph: {error}")?,
@@ -108,22 +148,32 @@ pub async fn kept(showing: &Showing) -> Result<String, NodeError> {
 /// # Errors
 ///
 /// When the places cannot be told, it cannot join the cluster, no place has
-/// the copy, or the bucket cannot be written.
+/// the copy, the bucket or the archive cannot be written, or not every file of
+/// the archive comes back.
 pub async fn bring(bringing: &Bringing) -> Result<String, NodeError> {
     let from = bringing.from();
     let copies = Copies::at(from.places().open()?);
-    let joining = bringing.joining();
-    let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
-    let catalog = Catalog::new(Keys::of(&client, namespace));
-    let brought = copies
-        .bring(
-            (bringing.copy(), from.at().map(objects_moment)),
-            (&catalog, bringing.to()),
-            SystemTime::now(),
-        )
-        .await?;
-    Ok(format!("{}: {}", bringing.to(), Told(&brought)))
+    let copy = (bringing.copy(), from.at().map(objects_moment));
+    match bringing.to() {
+        Target::Bucket(joining, bucket) => {
+            let (_endpoint, client) = joining.entry().join().await?;
+            let namespace = resolve(&client, joining.namespace()).await?;
+            let catalog = Catalog::new(Keys::of(&client, namespace));
+            let to = (&catalog, bucket);
+            let brought = copies.bring(copy, to, SystemTime::now()).await?;
+            Ok(format!("{bucket}: {}", Told(&brought)))
+        }
+        Target::Archive(place) => {
+            let archive = place.open()?;
+            let brought = copies.bring_archive(copy, archive.shared()).await?;
+            let shown = Told(&brought).to_string();
+            if !brought.lacking.is_empty() || !brought.differing.is_empty() {
+                return Err(NodeError::Unbrought(shown));
+            }
+            let covered = off(move || restore::covered(archive)).await??;
+            Ok(format!("{shown}\nit gives back {covered}"))
+        }
+    }
 }
 
 /// The error of a namespace whose buckets answered with `refused`.
@@ -188,9 +238,9 @@ fn unpaid(paid: Vec<(PlaceName, io::Result<SystemTime>)>, now: SystemTime) -> St
 /// Something, as an operator is told of it.
 struct Told<'a, T>(&'a T);
 
-impl fmt::Display for Told<'_, Copied> {
+impl fmt::Display for Told<'_, Fared> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Copied {
+        let Fared {
             through,
             objects,
             bytes,
@@ -206,6 +256,19 @@ impl fmt::Display for Told<'_, Copied> {
     }
 }
 
+impl fmt::Display for Told<'_, Holds> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let holds = self.0;
+        let through = read_moment(holds.through);
+        let what = match holds.of {
+            Identity::Archive { .. } => "files",
+            Identity::Bucket { .. } | _ => "objects",
+        };
+        let (objects, bytes) = (holds.objects, holds.bytes);
+        write!(f, "{objects} {what}, {bytes} bytes, as of {through}")
+    }
+}
+
 impl fmt::Display for Told<'_, Kept> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Kept {
@@ -214,15 +277,7 @@ impl fmt::Display for Told<'_, Kept> {
         write!(f, "{copy} at {place}: ")?;
         match holds {
             Ok(holds) => {
-                write!(
-                    f,
-                    "{} of {}, {} objects, {} bytes, as of {}",
-                    holds.bucket,
-                    holds.namespace,
-                    holds.objects,
-                    holds.bytes,
-                    read_moment(holds.through)
-                )?;
+                write!(f, "{}, {}", holds.of, Told(holds))?;
                 write!(f, "{}", Without(&holds.lacking))
             }
             Err(error) => write!(f, "{error}"),
@@ -340,7 +395,7 @@ mod tests {
         Copying::of(&catalog).keep(&photos, &places).await.unwrap();
         let mut keeper = Keeper::new(Catalog::new(store), "app".to_owned(), here(dir.path()));
         let _first = keeper.round(now).await.unwrap();
-        let copies = dir.path().join("bucket");
+        let copies = dir.path().join("copy");
         let [copy] = [std::fs::read_dir(copies).unwrap().next().unwrap().unwrap()];
         let bundles = copy.path().join("bundle");
         let [bundle] = [std::fs::read_dir(bundles).unwrap().next().unwrap().unwrap()];
@@ -420,7 +475,7 @@ mod tests {
             )
         );
 
-        let pages = dir.path().join("bucket").join(copy).join("page");
+        let pages = dir.path().join("copy").join(copy).join("page");
         for page in std::fs::read_dir(&pages).unwrap() {
             std::fs::write(page.unwrap().path(), b"").unwrap();
         }

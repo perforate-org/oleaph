@@ -129,10 +129,13 @@ pub enum NodeError {
     /// written.
     #[error(transparent)]
     Kept(#[from] oleaph_keeper::Trouble),
-    /// Some buckets are not copied to all places they are to be copied to:
-    /// how each of them fared.
+    /// Some buckets, or an archive, are not copied to all places they are to
+    /// be copied to: how each of them fared.
     #[error("not all is copied\n{0}")]
     Uncopied(String),
+    /// An archive did not come back whole from its copies: what of it did.
+    #[error("not all came back: it restores nothing for sure\n{0}")]
+    Unbrought(String),
     /// Some files of the copies at a place are not as they were put, or could
     /// not be read: what each place has.
     #[error("not all is whole\n{0}")]
