@@ -332,14 +332,20 @@ impl fmt::Display for Each<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     use oleaph_client::ChunkName;
-    use oleaph_keeper::{Copies, Files, Keeper, Place};
+    use oleaph_keeper::{Archiving, Copies, Files, Keeper, Place};
     use oleaph_objects::{BucketName, Catalog, Copying, Memory, Upload, When};
+    use oleaph_raft::Archive;
+    use oleaph_vault::{Directory, Ranged, Vault};
 
-    use super::{SOON, Told, objects_moment, told, unpaid};
+    use super::archivist::Archivist;
+    use super::{SOON, Told, objects_moment, told, turn, unpaid};
+    use crate::NodeError;
+    use crate::args::keeping::Pace;
     use crate::args::moment::Moment;
 
     /// A minute into 2027, and how it reads.
@@ -371,13 +377,89 @@ mod tests {
         assert_eq!(told(Ok(now + SOON)), soon);
         let gone = told(Ok(now - Duration::from_secs(60)));
         assert!(gone.contains("until 2027-01-01T00:00:00"), "{gone}");
-        let error = told(Err(std::io::Error::other("no answer")));
+        let error = told(Err(io::Error::other("no answer")));
         assert_eq!(error, "\nhere may be paid for or not: no answer");
+    }
+
+    /// A directory that was paid for until 1970.
+    #[derive(Debug)]
+    struct Owing(Directory);
+
+    impl Vault for Owing {
+        fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+            self.0.put(folder, name, bytes)
+        }
+
+        fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+            self.0.get(folder, name)
+        }
+
+        fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+            self.0.holds(folder, name)
+        }
+
+        fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+            self.0.names(folder)
+        }
+
+        fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+            self.0.dated(folder)
+        }
+
+        fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+            self.0.remove(folder, name)
+        }
+
+        fn place(&self, folder: &str, name: &str) -> String {
+            self.0.place(folder, name)
+        }
+    }
+
+    impl Ranged for Owing {
+        fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+            self.0.part(folder, name, range)
+        }
+
+        fn settle(&self) -> io::Result<()> {
+            self.0.settle()
+        }
+
+        fn paid(&self) -> io::Result<Option<SystemTime>> {
+            Ok(Some(SystemTime::UNIX_EPOCH))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_round_tells_of_a_place_that_is_not_paid_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = || {
+            let vault = Arc::new(Owing(Directory::new(dir.path().join("here"))));
+            let ring = Arc::new("01".repeat(32).parse().unwrap());
+            vec![Place::new(Files::new("here".parse().unwrap(), vault), ring)]
+        };
+        let owes = "\nhere is paid for until 1970-01-01T00:00:00.000000000Z: pay in more";
+        let catalog = Catalog::new(Memory::default());
+        let keeper = Keeper::new(catalog, "app".to_owned(), places());
+        let shown = turn(keeper, Pace::Once).await.unwrap();
+        assert_eq!(shown, format!("no bucket is to be copied{owes}"));
+
+        let archivist = Archivist {
+            archiving: Archiving::new("tokyo".to_owned(), places()),
+            archive: Archive::new(dir.path().join("archive")),
+        };
+        let NodeError::Uncopied(told) = turn(archivist, Pace::Once).await.unwrap_err() else {
+            panic!("nothing to copy yet");
+        };
+        assert!(
+            told.starts_with("the archive at here: not copied: "),
+            "{told}"
+        );
+        assert!(told.ends_with(owes), "{told}");
     }
 
     /// The place `here`, which is `dir`.
     fn here(dir: &std::path::Path) -> Vec<Place> {
-        let vault = Arc::new(oleaph_vault::Directory::new(dir.to_owned()));
+        let vault = Arc::new(Directory::new(dir.to_owned()));
         let ring = Arc::new("01".repeat(32).parse().unwrap());
         vec![Place::new(Files::new("here".parse().unwrap(), vault), ring)]
     }
