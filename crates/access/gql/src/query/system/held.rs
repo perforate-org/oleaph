@@ -32,17 +32,13 @@ pub(super) struct Held {
 
 /// The partition of the rows that carry `label`.
 const fn partition(label: NodeLabel) -> Vgp {
-    // The names are given their numbers from there on.
-    Vgp::new(label.id() & !GIVEN)
+    Vgp::new(label.id())
 }
 
 /// The label of the rows in `partition`.
 const fn label(partition: Vgp) -> NodeLabel {
-    NodeLabel::new(partition.get() | GIVEN)
+    NodeLabel::new(partition.get())
 }
-
-/// What sets the numbers apart that a catalog gives.
-const GIVEN: u16 = 1 << 15;
 
 /// The `nth` row of those that carry `label`.
 fn row(label: NodeLabel, nth: usize) -> Option<GlobalVertexId> {

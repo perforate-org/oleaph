@@ -41,6 +41,11 @@ ael.Component("cow") {
     statement = "Maps in memory whose clones share what they hold: of a state's keys, and of what it remembers for a while."
 }
 
+ael.Component("aside") {
+    title = "Threads for long reads"
+    statement = "Does work that takes long, such as running an app's call that only reads, off the threads a node answers on."
+}
+
 # --- Disk -------------------------------------------------------------------
 
 ael.Component("disk") {
@@ -378,6 +383,7 @@ impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**"
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
+impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }

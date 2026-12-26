@@ -390,6 +390,14 @@ pub fn is_beside_graph(key: &[u8]) -> bool {
         || is_numbers(key)
 }
 
+/// Whether `key` tells of a namespace's graph: it lies [beside
+/// it](is_beside_graph), or says [who sees what](grants) of it. What reads
+/// keys for people who may not see all of the graph passes these by.
+#[must_use]
+pub fn tells_of_graph(key: &[u8]) -> bool {
+    key.first() == Some(&MARK) && (is_beside_graph(key) || key == grants())
+}
+
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
 /// which a shard may split; `None` for a key that belongs to no group.
 #[must_use]
@@ -523,6 +531,7 @@ mod tests {
         assert_eq!(slot(&grants), Some(Slot::of(super::GRANTS)));
         assert_ne!(grants, super::catalog());
         assert!(!super::is_beside_graph(&grants));
+        assert!(super::tells_of_graph(&grants));
     }
 
     #[test]
@@ -530,6 +539,7 @@ mod tests {
         let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
         for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0"] {
             assert!(super::is_beside_graph(&own(rest)), "{rest:?}");
+            assert!(super::tells_of_graph(&own(rest)), "{rest:?}");
         }
         assert!(super::is_beside_graph(&super::catalog()));
         let numbers = super::numbers(b"s");
@@ -549,6 +559,7 @@ mod tests {
             b"app/shop/R".to_vec(),
         ] {
             assert!(!super::is_beside_graph(&key), "{key:?}");
+            assert_eq!(super::tells_of_graph(&key), key == super::grants());
         }
     }
 

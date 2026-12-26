@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Bodies, Fuel};
+use super::{Bodies, Fuel, ReadFuel};
 
 /// How much memory the call of an app may hold, a whole number of MiB from
 /// [`Heap::LEAST`] to [`Heap::MOST`].
@@ -101,33 +101,54 @@ impl fmt::Display for Heap {
     }
 }
 
-/// What a call of a script or an app may use on a shard: the instructions
-/// it may run, the memory an app's may hold, and how large the bodies of
-/// its requests and responses may be.
+/// What a call of a script or an app may use on a shard.
+///
+/// It is the instructions it may run, and those one that only reads may, the
+/// memory an app's may hold, and how large the bodies of its requests and
+/// responses may be.
 ///
 /// It is its shard's, set by the namespace, so that every replica runs a
 /// call within the same.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Allowance {
     fuel: Fuel,
+    read_fuel: ReadFuel,
     heap: Heap,
     bodies: Bodies,
 }
 
 impl Allowance {
     /// A shard's until its namespace says another: the default of each.
-    pub const DEFAULT: Self = Self::new(Fuel::DEFAULT, Heap::DEFAULT, Bodies::DEFAULT);
+    pub const DEFAULT: Self = Self::new(
+        Fuel::DEFAULT,
+        ReadFuel::DEFAULT,
+        Heap::DEFAULT,
+        Bodies::DEFAULT,
+    );
 
-    /// `fuel` to run, `heap` to hold, and `bodies` to take and give.
+    /// `fuel` to run, or `read_fuel` where a call only reads, `heap` to
+    /// hold, and `bodies` to take and give.
     #[must_use]
-    pub const fn new(fuel: Fuel, heap: Heap, bodies: Bodies) -> Self {
-        Self { fuel, heap, bodies }
+    pub const fn new(fuel: Fuel, read_fuel: ReadFuel, heap: Heap, bodies: Bodies) -> Self {
+        Self {
+            fuel,
+            read_fuel,
+            heap,
+            bodies,
+        }
     }
 
     /// How many instructions a call may run.
     #[must_use]
     pub const fn fuel(self) -> Fuel {
         self.fuel
+    }
+
+    /// How many instructions a call that only reads may run where no log
+    /// orders it.
+    #[must_use]
+    pub const fn read_fuel(self) -> ReadFuel {
+        self.read_fuel
     }
 
     /// How much memory a call of an app may hold.
@@ -148,6 +169,12 @@ impl Allowance {
         Self { fuel, ..self }
     }
 
+    /// The same, but for `read_fuel` to run where a call only reads.
+    #[must_use]
+    pub const fn reading(self, read_fuel: ReadFuel) -> Self {
+        Self { read_fuel, ..self }
+    }
+
     /// The same, but for `heap` to hold.
     #[must_use]
     pub const fn holding(self, heap: Heap) -> Self {
@@ -160,9 +187,10 @@ impl Allowance {
         Self { bodies, ..self }
     }
 
-    /// Appends the fuel, the heap, then the bodies.
+    /// Appends the fuel, that of reads, the heap, then the bodies.
     pub(super) fn encode(self, out: &mut Vec<u8>) {
         self.fuel.encode(out);
+        self.read_fuel.encode(out);
         self.heap.encode(out);
         self.bodies.encode(out);
     }
@@ -171,6 +199,7 @@ impl Allowance {
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             fuel: Fuel::decode(reader)?,
+            read_fuel: ReadFuel::decode(reader)?,
             heap: Heap::decode(reader)?,
             bodies: Bodies::decode(reader)?,
         })
@@ -182,7 +211,7 @@ mod tests {
     use oleaph_codec::Reader;
 
     use super::{Allowance, BadHeap, Heap};
-    use crate::command::install::{Bodies, Fuel};
+    use crate::command::install::{Bodies, Fuel, ReadFuel};
 
     #[test]
     fn a_heap_is_a_whole_number_of_mebibytes_within_bounds() {
@@ -206,11 +235,17 @@ mod tests {
     fn an_allowance_reads_back_and_changes_one_part_at_a_time() {
         let heap = Heap::new(300).unwrap();
         let bodies = Bodies::new(3, 5).unwrap();
+        let read_fuel = ReadFuel::new(Fuel::new(9)).unwrap();
         let allowance = Allowance::DEFAULT
             .burning(Fuel::new(7))
+            .reading(read_fuel)
             .holding(heap)
             .exchanging(bodies);
-        assert_eq!(allowance, Allowance::new(Fuel::new(7), heap, bodies));
+        assert_eq!(
+            allowance,
+            Allowance::new(Fuel::new(7), read_fuel, heap, bodies)
+        );
+        assert_eq!(allowance.read_fuel(), read_fuel);
         assert_eq!(allowance.bodies(), bodies);
         assert_eq!((allowance.fuel(), allowance.heap()), (Fuel::new(7), heap));
         assert_eq!(Allowance::default(), Allowance::DEFAULT);
