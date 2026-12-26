@@ -77,25 +77,7 @@ impl Part {
         for of_one in passages.chunk_by(|((a, _), ..), ((b, _), ..)| a == b) {
             writing.add(of_one)?;
         }
-        let Writing {
-            words,
-            whole,
-            starts,
-            facts,
-            ..
-        } = writing;
-        let mut bytes = Vec::new();
-        image::write(
-            &mut bytes,
-            Segments::new(&words.finish()?, &whole.finish()?, &starts),
-            passages
-                .iter()
-                .map(|(_, record, _)| Ok(Cow::Owned(record.encode()?))),
-            facts.into_iter().map(Ok),
-            (0..)
-                .zip(&passages)
-                .filter_map(|(docid, (_, _, row))| Some(Ok((docid, Vector::coded(row.as_ref()?))))),
-        )?;
+        let bytes = writing.finish(&passages)?;
         Self::open(Stored::Memory(bytes)).map(Some)
     }
 
@@ -146,21 +128,21 @@ impl Part {
         })
     }
 
-    /// Writes to `out` the image of a part of `documents`, by docid: each the
-    /// part it is in and its docid there. `words` is the segment of their
-    /// passages and `whole` that of the documents.
+    /// Writes to `out` the image of a part of `documents`, each its passages,
+    /// by docid. `words` is the segment of the passages and `whole` that of
+    /// the documents.
     pub(super) fn write(
         out: &mut dyn Write,
         (words, whole): (&[u8], &[u8]),
-        documents: &[(&Self, u32)],
+        documents: &[Vec<Passage<'_>>],
     ) -> Result<(), IndexError> {
         let mut starts = Vec::with_capacity(documents.len());
-        let mut passages = Vec::new();
-        for &(part, document) in documents {
-            starts.push(u32::try_from(passages.len()).map_err(io::Error::other)?);
-            passages.extend(part.passages_of(document).map(|docid| part.passage(docid)));
+        let mut count = 0_usize;
+        for passages in documents {
+            starts.push(u32::try_from(count).map_err(io::Error::other)?);
+            count = count.saturating_add(passages.len());
         }
-        let passages = passages.iter().copied();
+        let passages = documents.iter().flatten().copied();
         let segments = Segments::new(words, whole, &starts);
         // The few parts they come from, and each one's place among those.
         let mut parts: Vec<&Self> = Vec::new();
@@ -324,6 +306,23 @@ impl Writing {
         }
         self.whole.add(document)?;
         Ok(())
+    }
+
+    /// The image of the part of `passages`, which are those added.
+    fn finish(self, passages: &[Kept]) -> Result<Vec<u8>, IndexError> {
+        let mut bytes = Vec::new();
+        image::write(
+            &mut bytes,
+            Segments::new(&self.words.finish()?, &self.whole.finish()?, &self.starts),
+            passages
+                .iter()
+                .map(|(_, record, _)| Ok(Cow::Owned(record.encode()?))),
+            self.facts.into_iter().map(Ok),
+            (0..)
+                .zip(passages)
+                .filter_map(|(docid, (_, _, row))| Some(Ok((docid, Vector::coded(row.as_ref()?))))),
+        )?;
+        Ok(bytes)
     }
 }
 

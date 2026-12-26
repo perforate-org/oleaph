@@ -82,6 +82,11 @@ impl Held {
         self.part.passages_of(docid)
     }
 
+    /// The passages of the document `docid`, each by itself.
+    fn passages(&self, docid: u32) -> impl Iterator<Item = Passage<'_>> {
+        self.passages_of(docid).map(|passage| self.passage(passage))
+    }
+
     /// The key of the document that the passage `docid` is of.
     pub(super) fn key_of(&self, docid: u32) -> Result<Vec<u8>, IndexError> {
         let keys = self.part.keys_of(&[self.part.holder_of(docid)])?;
@@ -279,9 +284,9 @@ impl Merged {
         // keys' order.
         from.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let origins: Vec<(usize, u32)> = from.into_iter().map(|(_, origin)| origin).collect();
-        let documents: Vec<(&Part, u32)> = origins
+        let documents: Vec<Vec<Passage<'_>>> = origins
             .iter()
-            .filter_map(|&(input, docid)| Some((&*inputs.get(input)?.part, docid)))
+            .filter_map(|&(input, docid)| Some(inputs.get(input)?.passages(docid).collect()))
             .collect();
         let words: Vec<View<'_, Section>> = inputs.iter().map(Held::words).collect();
         let whole = inputs.iter().map(|held| held.documents_among(None));
