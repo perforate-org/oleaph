@@ -223,7 +223,7 @@ impl<T: PartialEq> Shift<T> {
 }
 
 /// What differs from the graph, but for what the vertices are now.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Changed {
     /// How many vertices were added, those that are gone again included.
     added: usize,
@@ -246,7 +246,7 @@ pub(super) struct Changed {
 
 /// Numbers for new edges, from the last down: those that the graph has are
 /// told apart from zero up, or carry a number of the lower half.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Unlike(u64);
 
 impl Default for Unlike {

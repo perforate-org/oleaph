@@ -22,6 +22,8 @@ mod kept;
 mod ledger;
 #[path = "console/objects.rs"]
 mod objects;
+#[path = "console/postgres.rs"]
+mod postgres;
 #[path = "console/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]

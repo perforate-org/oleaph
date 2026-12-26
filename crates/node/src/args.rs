@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -168,6 +168,10 @@
 //! <namespace>`, once for each, answers searches of a namespace's passages
 //! at `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever
 //! asks: they can show any passage it holds.
+//!
+//! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
+//! in SQL over the graphs of namespaces, each a database by its name: see
+//! [`oleaph_postgres`]. Whoever connects may read and write all of them.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
@@ -647,6 +651,7 @@ pub struct Settings {
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<Http>,
+    postgres: Option<SocketAddr>,
     s3: Option<S3>,
     keeper: Option<Keeper>,
     embedder: Option<ModelFile>,
@@ -825,6 +830,12 @@ impl Settings {
         self.http.as_ref()
     }
 
+    /// Where it answers the clients of `PostgreSQL`, if it does.
+    #[must_use]
+    pub const fn postgres(&self) -> Option<SocketAddr> {
+        self.postgres
+    }
+
     /// Where it answers S3 requests, and with which keys, if it does.
     #[must_use]
     pub const fn s3(&self) -> Option<&S3> {
@@ -978,11 +989,11 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut clients = Vec::new();
     let mut charters = Vec::new();
     let mut trusted = Vec::new();
-    let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
-    let mut heat = Heat::DEFAULT;
+    let mut ceilings = Ceilings::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
     let mut http = http::Asked::default();
+    let mut postgres = None;
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let mut embedder = None;
@@ -1002,14 +1013,9 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--client" => clients.push(read("--client", &value("--client")?, key)?),
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
-            "--split-above" => {
-                memory = read("--split-above", &value("--split-above")?, bytes)?;
+            "--split-above" | "--split-above-in-pages" | "--split-busier" => {
+                ceilings.note(&arg, value)?;
             }
-            "--split-above-in-pages" => {
-                let option = "--split-above-in-pages";
-                pages = read(option, &value(option)?, bytes)?;
-            }
-            "--split-busier" => heat = read("--split-busier", &value("--split-busier")?, busier)?,
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
             "--redis" => {
                 let at = read("--redis", &value("--redis")?, addr)?;
@@ -1029,6 +1035,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-apps" => http.apps(&value("--http-apps")?)?,
             "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
             "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
+            "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--room" => offer.room(&value("--room")?)?,
@@ -1059,10 +1066,11 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         clients,
         charters,
         trusted,
-        ceilings: Ceilings::new(memory, pages).heated(heat),
+        ceilings,
         metrics,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
+        postgres,
         s3: S3::of(s3, s3_keys)?,
         keeper: offer.of(id)?,
         embedder,
@@ -1458,6 +1466,29 @@ impl Ceilings {
     #[must_use]
     pub const fn heated(self, heat: Heat) -> Self {
         Self { heat, ..self }
+    }
+
+    /// Notes the `value` of `option`, `--split-above`,
+    /// `--split-above-in-pages` or `--split-busier`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--split-above" => {
+                self.memory = read("--split-above", &value("--split-above")?, bytes)?;
+            }
+            "--split-above-in-pages" => {
+                let paged = "--split-above-in-pages";
+                self.pages = read(paged, &value(paged)?, bytes)?;
+            }
+            "--split-busier" => {
+                self.heat = read("--split-busier", &value("--split-busier")?, busier)?;
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
     }
 
     /// How busy a shard gets before it may split, once another node could

@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
@@ -139,6 +140,7 @@ fn find_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
 /// What the query `parsed` finds, for `parameters`.
 fn found(parsed: &Parsed, parameters: &Parameters) -> Result<Answer, Error> {
     let catalog = names()?;
+    let parameters = &*parsed.timed(parameters, now);
     let query = oleaph_gql::Query::new(parsed, &catalog, parameters)?;
     let answered = async { query.run(&Beside).await?.answer(&catalog).await };
     let answered = answered.now_or_never().ok_or(Refusal::Declined)??;
@@ -157,6 +159,7 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
         return found(&parsed, parameters);
     }
     let mut catalog = names()?;
+    let parameters = &*parsed.timed(parameters, now);
     let edit = match Edit::new(&parsed, &catalog, parameters) {
         Err(Unfit::Refused(Refused::Unlearned(unlearned))) => {
             catalog = learn(&catalog, &unlearned)?;
@@ -173,6 +176,11 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     let (answered, changes) = edited.map_err(|broken| told(broken, &catalog))?;
     let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
     Ok(answer.placed(&change(&changes)?))
+}
+
+/// What time it is, for the whole of the call.
+fn now() -> Duration {
+    Duration::from_nanos(host::now())
 }
 
 /// `broken`, in the names of `catalog` where it knew numbers alone.

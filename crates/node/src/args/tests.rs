@@ -1110,3 +1110,24 @@ fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
     );
     assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
 }
+
+#[test]
+fn the_clients_of_postgresql_are_answered_where_it_says() {
+    let run = |options: &str| {
+        parse(args(&format!(
+            "run --id 4 --dir d --listen [::1]:1 {options}"
+        )))
+    };
+    let port = |options: &str| {
+        let Ok(Invocation::Run(settings)) = run(options) else {
+            panic!("{options} parses");
+        };
+        settings.postgres().map(|addr| addr.port())
+    };
+    assert_eq!(port("--postgres 127.0.0.1:5432"), Some(5432));
+    assert_eq!(port(""), None);
+    assert!(matches!(
+        run("--postgres here"),
+        Err(UsageError::Value { option: "--postgres", value }) if value == "here"
+    ));
+}
