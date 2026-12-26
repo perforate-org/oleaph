@@ -1,11 +1,12 @@
 //! Buckets in memory, copied to directories and brought back.
 
-use std::fs;
+use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
+use std::{fs, io};
 
 use oleaph_client::{Chunk, ChunkName};
 use oleaph_objects::{
@@ -13,7 +14,8 @@ use oleaph_objects::{
     Moment, ObjectKey, PlaceName, Put, Store, Upload, Uploads, When,
 };
 use oleaph_seal::Keyring;
-use oleaph_vault::{Directory, Vault as _};
+use oleaph_vault::{Directory, Ranged, Vault};
+use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use crate::page::{Laid, Object};
@@ -75,7 +77,7 @@ impl World {
     }
 
     fn place(&self, name: &str, ring: &Arc<Keyring>) -> Place {
-        let vault = Arc::new(Directory::new(self.path(name)));
+        let vault = Arc::new(Unhurried::at(Directory::new(self.path(name))));
         Place::new(Files::new(name.parse().unwrap(), vault), Arc::clone(ring))
     }
 
@@ -169,6 +171,106 @@ impl World {
             let other = chunks(catalog, &self.bucket, other).await;
             assert_eq!(one, other, "{key}");
         }
+    }
+}
+
+/// What was done to a file.
+#[derive(Debug, Clone)]
+enum Change {
+    Put(Vec<u8>),
+    Removed,
+}
+
+/// A place that takes what is put and removed only once it is settled: whoever
+/// does not wait for that finds it here, and others do not.
+#[derive(Debug)]
+struct Unhurried {
+    there: Directory,
+    /// The changes that wait, with the folder and name of the file of each.
+    waiting: Mutex<Vec<(String, String, Change)>>,
+}
+
+impl Unhurried {
+    const fn at(there: Directory) -> Self {
+        Self {
+            there,
+            waiting: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn change(&self, folder: &str, name: &str, change: Change) {
+        let change = (folder.to_owned(), name.to_owned(), change);
+        self.waiting.lock().push(change);
+    }
+}
+
+impl Vault for Unhurried {
+    fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.change(folder, name, Change::Put(bytes.to_vec()));
+        Ok(())
+    }
+
+    fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let waiting = self.waiting.lock().clone();
+        let mut last = waiting.into_iter().rev();
+        match last.find(|(of, named, _)| (&**of, &**named) == (folder, name)) {
+            Some((.., Change::Put(bytes))) => Ok(Some(bytes)),
+            Some((.., Change::Removed)) => Ok(None),
+            None => self.there.get(folder, name),
+        }
+    }
+
+    fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+        Ok(self.get(folder, name)?.is_some())
+    }
+
+    fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+        let mut names = BTreeSet::from_iter(self.there.names(folder)?);
+        let waiting = self.waiting.lock().clone();
+        for (_, name, change) in waiting.into_iter().filter(|(of, ..)| of == folder) {
+            let _changed = match change {
+                Change::Put(_) => names.insert(name),
+                Change::Removed => names.remove(&name),
+            };
+        }
+        Ok(names.into_iter().collect())
+    }
+
+    fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+        self.there.dated(folder)
+    }
+
+    fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+        self.change(folder, name, Change::Removed);
+        Ok(())
+    }
+
+    fn place(&self, folder: &str, name: &str) -> String {
+        self.there.place(folder, name)
+    }
+}
+
+impl Ranged for Unhurried {
+    fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+        let start = usize::try_from(range.0).map_err(io::Error::other)?;
+        let len = usize::try_from(range.1).map_err(io::Error::other)?;
+        let file = self.get(folder, name)?;
+        Ok(file.map(|file| file.into_iter().skip(start).take(len).collect()))
+    }
+
+    fn settle(&self) -> io::Result<()> {
+        let waiting = std::mem::take(&mut *self.waiting.lock());
+        for (folder, name, change) in waiting {
+            match change {
+                Change::Put(bytes) => self.there.put(&folder, &name, &bytes)?,
+                Change::Removed => self.there.remove(&folder, &name)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn paid(&self) -> io::Result<Option<SystemTime>> {
+        Ok(Some(at(77)))
     }
 }
 
@@ -468,7 +570,7 @@ async fn copies_open_with_their_key_alone() {
         panic!("it is there: {kept:?}");
     };
     let error = kept.holds.as_ref().unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
 #[tokio::test]
@@ -560,7 +662,7 @@ async fn a_damaged_page_leaves_the_one_before() {
     fs::create_dir_all(last).unwrap();
     let unread = world.list(None).await.remove(0);
     let kind = unread.holds.unwrap_err().kind();
-    assert_ne!(kind, std::io::ErrorKind::InvalidData, "it may be whole");
+    assert_ne!(kind, io::ErrorKind::InvalidData, "it may be whole");
 }
 
 #[tokio::test]
@@ -647,7 +749,7 @@ async fn a_page_under_another_name_is_none() {
     let later = page.with_file_name(format!("{:016x}-{file}", Moment::of(at(11)).millis()));
     fs::rename(&page, later).unwrap();
     let error = world.list(None).await.remove(0).holds.unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
 #[tokio::test]
@@ -991,4 +1093,66 @@ async fn nothing_goes_while_a_page_that_stays_cannot_be_read() {
     fs::create_dir_all(&last).unwrap();
     let failed = pruned(&world, "here", 20 + PERIOD).await;
     assert!(matches!(failed, Err(Trouble::Io(_))), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_bucket_is_copied_no_more_often_than_a_place_is_to_have_it() {
+    let world = World::copied_to(&["here", "there"]).await;
+    let hour = Duration::from_secs(3_600);
+    let hourly = files(&world, "here").every(hour);
+    let places = vec![
+        Place::new(hourly, ring("01")),
+        world.place("there", &ring("01")),
+    ];
+    let catalog = Catalog::new(world.store.clone());
+    let mut keeper = Keeper::new(catalog, "app".to_owned(), places);
+    let mut through = Vec::new();
+    for now in [10, 3_609, 3_610] {
+        world.put(&format!("a{now}"), body(1, 10), now).await;
+        for (place, fared) in round(&mut keeper, now).await {
+            through.push((now, place.to_string(), fared.unwrap().through));
+        }
+    }
+    through.sort();
+    let each = |now, first, second| {
+        let of = |place: &str, last| (now, place.to_owned(), Moment::of(at(last)));
+        [of("here", first), of("there", second)]
+    };
+    let expected = [
+        each(10, 10, 10),
+        each(3_609, 10, 3_609),
+        each(3_610, 3_610, 3_610),
+    ];
+    assert_eq!(through, expected.concat());
+    assert_eq!(world.files("here", "page").len(), 2);
+
+    // Another bucket of the same name has no copy yet.
+    for now in [10, 3_609, 3_610] {
+        let key = key(&format!("a{now}"));
+        world.catalog.delete(&world.bucket, &key).await.unwrap();
+    }
+    world.catalog.remove(&world.bucket).await.unwrap();
+    let anew = at(3_611);
+    world.catalog.create(&world.bucket, anew).await.unwrap();
+    let both = ["here", "there"].map(|place| place.parse().unwrap());
+    let copying = Copying::of(&world.catalog);
+    copying.keep(&world.bucket, &both.into()).await.unwrap();
+    let [here, there] = copied(&mut keeper, 3_612).await;
+    assert_eq!(
+        (here.bucket, there.bucket),
+        (Moment::of(anew), Moment::of(anew))
+    );
+}
+
+#[tokio::test]
+async fn a_keeper_tells_until_when_places_are_paid_for() {
+    let world = World::copied_to(&["here"]).await;
+    let paid = world.keeper().paid().await.into_iter();
+    let paid: Vec<_> = paid
+        .map(|(place, paid)| (place.to_string(), paid.unwrap()))
+        .collect();
+    assert_eq!(
+        paid,
+        ["here", "there"].map(|place| (place.to_owned(), at(77)))
+    );
 }

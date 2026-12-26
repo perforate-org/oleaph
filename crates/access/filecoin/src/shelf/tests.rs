@@ -4,7 +4,7 @@
 mod world;
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use oleaph_vault::{Ranged as _, Vault as _};
 
@@ -212,4 +212,14 @@ fn another_set_of_the_same_payer_is_another_place() {
     files.settle().unwrap();
     let other = world.open_as("filecoin://calibration/4/other");
     assert!(names(&other, "a").is_empty());
+}
+
+#[test]
+fn it_is_known_until_when_files_are_paid_for() {
+    let world = World::new(Chain::Quick);
+    let files = world.open();
+    assert_eq!(files.paid().unwrap(), None, "nothing is to be paid");
+    world.pay_until(4_354_200);
+    let new_year = UNIX_EPOCH.checked_add(Duration::from_secs(1_797_952_380));
+    assert_eq!(files.paid().unwrap(), new_year);
 }

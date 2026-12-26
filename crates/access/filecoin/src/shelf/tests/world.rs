@@ -20,6 +20,8 @@ const PAYEE: Address = Address::new([0x44; 20]);
 const VIEW: Address = Address::new([0x11; 20]);
 const VERIFIER: Address = Address::new([0x22; 20]);
 const REGISTRY: Address = Address::new([0x33; 20]);
+const PAYMENTS: Address = Address::new([0x55; 20]);
+const TOKEN: Address = Address::new([0x66; 20]);
 const KEY: &str = "0x1234567890123456789012345678901234567890123456789012345678901234";
 
 /// The number of the set on the chain.
@@ -65,6 +67,8 @@ struct State {
     orders: Vec<(Order, u8)>,
     sent: usize,
     asked: usize,
+    /// Until when the payer can pay, as the chain says it.
+    paid: Word,
 }
 
 /// Both of them.
@@ -95,6 +99,7 @@ impl World {
             orders: Vec::new(),
             sent: 0,
             asked: 0,
+            paid: [0xff; 32],
         }));
         let world = Arc::clone(&state);
         let _serving = thread::spawn(move || {
@@ -125,6 +130,11 @@ impl World {
     /// How often the chain was sent something, each time for a fee.
     pub(super) fn sent(&self) -> usize {
         self.0.lock().sent
+    }
+
+    /// Has the payer's money end at `epoch`.
+    pub(super) fn pay_until(&self, epoch: u64) {
+        self.0.lock().paid = word(epoch);
     }
 
     /// How often the chain was asked something.
@@ -357,6 +367,14 @@ impl State {
             VERIFIER.word().to_vec()
         } else if is(service, "serviceProviderRegistry()") {
             REGISTRY.word().to_vec()
+        } else if is(service, "paymentsContractAddress()") {
+            PAYMENTS.word().to_vec()
+        } else if is(service, "usdfcTokenAddress()") {
+            TOKEN.word().to_vec()
+        } else if is(PAYMENTS, "getAccountInfoIfSettled(address,address)") {
+            assert_eq!(args.word(0), Some(TOKEN.word()));
+            assert_eq!(args.word(1), Some(PAYER.word()));
+            [self.paid, word(1_u8), word(2_u8), word(3_u8)].concat()
         } else if is(REGISTRY, "getProviderWithProduct(uint256,uint8)") {
             assert_eq!((args.id(0), args.id(1)), (Some(4), Some(0)));
             self.provider()

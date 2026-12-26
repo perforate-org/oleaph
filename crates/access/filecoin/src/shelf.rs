@@ -75,8 +75,8 @@ struct Known {
     labels: BTreeMap<PieceCid, Label>,
     /// What the provider was handed, to be added, in order.
     waiting: Vec<(Instant, PieceCid)>,
-    /// The numbers of the pieces to be removed.
-    leaving: BTreeSet<u64>,
+    /// The numbers of the pieces to be removed, in order.
+    leaving: Vec<u64>,
 }
 
 impl Known {
@@ -235,15 +235,15 @@ impl Filecoin {
         let set = self.set(known)?;
         let set = set.ok_or_else(|| io::Error::other("the set of files is gone"))?;
         let domain = self.site.network().domain();
-        let leaving: Vec<u64> = leaving.into_iter().collect();
         for some in leaving.chunks(REMOVED) {
             let permit = domain.remove(self.signer()?, set.number, some);
             self.provider.remove(set.id, some, &permit)?;
+            self.wait(None, || {
+                let there = self.chain.pieces(set.id)?;
+                Ok(!there.iter().any(|(number, _)| some.contains(number)))
+            })?;
         }
-        self.wait(None, || {
-            let there = self.chain.pieces(set.id)?;
-            Ok(!there.iter().any(|(number, _)| leaving.contains(number)))
-        })
+        Ok(())
     }
 
     /// Waits until `done` says that the chain did what it was asked, of which
@@ -391,6 +391,13 @@ impl Ranged for Filecoin {
         let mut known = self.known.lock();
         self.add(&mut known)?;
         self.clear(&mut known)
+    }
+
+    /// From then on the provider is paid out of what was laid aside for that,
+    /// for about a month, and may let the files go after it.
+    fn paid(&self) -> io::Result<Option<SystemTime>> {
+        let until = self.chain.paid(self.account.payer())?;
+        Ok(until.and_then(|epoch| self.site.network().time(epoch)))
     }
 }
 

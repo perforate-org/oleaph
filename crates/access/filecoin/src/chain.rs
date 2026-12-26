@@ -3,6 +3,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hyper::Request;
 use hyper::body::Bytes;
@@ -16,6 +17,9 @@ use crate::signing::{Address, Domain, Entry, from_hex, hex, keccak};
 
 /// How many of a list are asked for at once: what a node answers in time.
 const PAGE: u64 = 100;
+
+/// How many seconds after one block the next one comes.
+const EPOCH: u64 = 30;
 
 /// The network whose chain is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,20 @@ impl Network {
             Self::Mainnet => 314,
             Self::Calibration => 314_159,
         }
+    }
+
+    /// When its chain began, in seconds of the clock of Unix.
+    const fn genesis(self) -> u64 {
+        match self {
+            Self::Mainnet => 1_598_306_400,
+            Self::Calibration => 1_667_326_380,
+        }
+    }
+
+    /// When the block numbered `epoch` comes.
+    pub(crate) fn time(self, epoch: u64) -> Option<SystemTime> {
+        let since = epoch.checked_mul(EPOCH)?.checked_add(self.genesis())?;
+        UNIX_EPOCH.checked_add(Duration::from_secs(since))
     }
 
     /// The contract `FilecoinWarmStorageService`, which tells the others.
@@ -120,6 +138,7 @@ pub(crate) struct Chain {
     fetcher: Arc<Fetcher>,
     /// Where the node is asked.
     node: String,
+    service: Address,
     contracts: Contracts,
 }
 
@@ -130,23 +149,38 @@ impl Chain {
         let mut chain = Self {
             fetcher,
             node,
+            service,
             contracts: Contracts {
                 view: service,
                 verifier: service,
                 registry: service,
             },
         };
-        let told = |name| {
-            let answer = chain.call(service, name, &[])?;
-            let address = Answer::new(&answer).word(0).as_ref().and_then(Address::of);
-            address.ok_or_else(|| odd(name))
-        };
         chain.contracts = Contracts {
-            view: told("viewContractAddress()")?,
-            verifier: told("pdpVerifierAddress()")?,
-            registry: told("serviceProviderRegistry()")?,
+            view: chain.told("viewContractAddress()")?,
+            verifier: chain.told("pdpVerifierAddress()")?,
+            registry: chain.told("serviceProviderRegistry()")?,
         };
         Ok(chain)
+    }
+
+    /// The address that the service tells when asked for `name`.
+    fn told(&self, name: &str) -> io::Result<Address> {
+        let answer = self.call(self.service, name, &[])?;
+        let address = Answer::new(&answer).word(0).as_ref().and_then(Address::of);
+        address.ok_or_else(|| odd(name))
+    }
+
+    /// The number of the block until which `payer` can pay for all that is kept
+    /// for them, if it ends.
+    pub(crate) fn paid(&self, payer: Address) -> io::Result<Option<u64>> {
+        let name = "getAccountInfoIfSettled(address,address)";
+        let token = self.told("usdfcTokenAddress()")?;
+        let args = [token, payer].map(|address| Value::Word(address.word()));
+        let answer = self.call(self.told("paymentsContractAddress()")?, name, &args)?;
+        let until = Answer::new(&answer).number(0).ok_or_else(|| odd(name))?;
+        // Who pays for nothing can do so for ever.
+        Ok(u64::try_from(until).ok())
     }
 
     /// The provider numbered `id`, also when it takes no more files.
