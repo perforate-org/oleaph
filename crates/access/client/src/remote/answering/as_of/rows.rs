@@ -101,7 +101,7 @@ impl Rows {
             return Err(Blind::Unfit(format!("{rows} rows in a call")));
         }
         Ok(Self {
-            going: fragment.begin().map_err(|error| unfit(&error))?,
+            going: Going::begin(fragment).map_err(|error| unfit(&error))?,
             turns: TURNS,
         })
     }

@@ -26,12 +26,12 @@ use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{
     ConveyanceCertificate, DivisionCertificate, Mutation, Refusal, Registry, Standing,
 };
-use oleaph_net::{BftReplica, Quic, Store, Wall};
+use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::Outcome;
 
 use crate::charter::Committees;
-use crate::client;
+use crate::{Net, client};
 
 /// Why a member of the registry's committee did not record a shard's
 /// changes.
@@ -71,15 +71,14 @@ const AT_ONCE: usize = 64;
 /// It learns them from this node's own replica of a shard, if it keeps
 /// one whose changes chain from what the registry records, as far as
 /// that replica went, or else from the shard's members, which it reaches through
-/// `quic` at the addresses the registry records, as `store` knows them.
+/// `net` at the addresses the registry records.
 ///
 /// # Errors
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
 pub(super) async fn record(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     registry: ShardId,
 ) -> Result<Vec<(ShardId, u64)>, Unrecorded> {
     let replica = committees
@@ -91,7 +90,7 @@ pub(super) async fn record(
     let shards = replica
         .read(|state| Registry::recorded_shards(state.kv()))
         .await??;
-    let client = client(store, quic);
+    let client = client(net);
     let mut recorded = Vec::new();
     for (shard, standing) in shards {
         let own = committees
@@ -132,9 +131,8 @@ pub(super) async fn record(
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
 pub(super) async fn reshape(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     registry: ShardId,
 ) -> Result<Vec<ShardId>, Unrecorded> {
     let replica = committees
@@ -146,7 +144,7 @@ pub(super) async fn reshape(
     let shards = replica
         .read(|state| Registry::recorded_shards(state.kv()))
         .await??;
-    let client = client(store, quic);
+    let client = client(net);
     let mut changed = Vec::new();
     // What a quorum of one side of a handover endorsed, until the other's
     // did too.

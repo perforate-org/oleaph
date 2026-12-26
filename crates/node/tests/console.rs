@@ -719,19 +719,13 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// Serves the default namespace to Redis clients through `oleaph redis`
-/// with the client key in `dir`, and talks RESP to it.
-fn redis_clients_read_and_write(dir: &str, peer: &str) {
+/// An `oleaph redis` that joins as `args` say, and where it serves
+/// `namespace` to Redis clients.
+fn redis(args: &[&str], namespace: &str) -> (Child, String) {
     let mut gateway = Command::new(OLEAPH)
-        .args([
-            "redis",
-            "--dir",
-            dir,
-            "--peer",
-            peer,
-            "--listen",
-            "127.0.0.1:0",
-        ])
+        .arg("redis")
+        .args(args)
+        .args(["--namespace", namespace, "--listen", "127.0.0.1:0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -741,9 +735,15 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         .unwrap();
     let addr = ready
         .trim()
-        .strip_prefix("serving default to Redis clients at ")
-        .unwrap_or_else(|| panic!("serving: {ready:?}"))
-        .to_owned();
+        .strip_prefix(&format!("serving {namespace} to Redis clients at "))
+        .unwrap_or_else(|| panic!("serving: {ready:?}"));
+    (gateway, addr.to_owned())
+}
+
+/// Serves the default namespace to Redis clients through `oleaph redis`
+/// with the client key in `dir`, and talks RESP to it.
+fn redis_clients_read_and_write(dir: &str, peer: &str) {
+    let (mut gateway, addr) = redis(&["--dir", dir, "--peer", peer], "default");
     // `a` was written as a plain key, not as a Redis key: Redis clients
     // do not see it.
     talk(
@@ -1208,7 +1208,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str) {
         "another operator's node, for that operator to sign"
     );
 
-    let (key, principal) = operator_of(dir);
+    let (key, _) = operator_of(dir);
     let operator = format!("registry 90\noperator {key}\n");
     std::fs::write(file, &operator).unwrap();
     assert_eq!(
@@ -1224,7 +1224,15 @@ fn enrol(console: &mut Console, dir: &Path, file: &str) {
     let admitting = operator_signs(dir, statement);
     std::fs::write(file, format!("{operator}{vouch}\n{admitting}\n")).unwrap();
     registered(console, file, "admitted");
-    let node = format!("registry 90\nnode 1 {enrolment} {principal} tokyo tokyo-1 8 32 1000\n");
+    record_node(console, dir, file, (1, &enrolment));
+}
+
+/// Records the node `id`, known by the key `enrolment`, in the registry s90
+/// through the registration `file`, as one of the operator whose keys `dir`
+/// keeps.
+fn record_node(console: &mut Console, dir: &Path, file: &str, (id, enrolment): (u64, &str)) {
+    let (_, principal) = operator_of(dir);
+    let node = format!("registry 90\nnode {id} {enrolment} {principal} tokyo tokyo-1 8 32 1000\n");
     std::fs::write(file, &node).unwrap();
     let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{node}{signature}\n")).unwrap();
@@ -1548,6 +1556,40 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
 }
 
 #[test]
+fn a_shard_follows_a_registry_that_only_other_nodes_keep() {
+    let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [mut registry, mut ledger] = apart(
+        (one.path(), 90, "registry"),
+        (two.path(), 40, "namespace 7 ledger"),
+    );
+    let file = one.path().join("registration");
+    let file = file.to_str().unwrap();
+    enrol(&mut registry, one.path(), file);
+    let enrolment = enrolment_key_of(two.path());
+    record_node(&mut registry, one.path(), file, (2, &enrolment));
+
+    // Each node vouches for the ledger's charter as the one member it is.
+    let charter = std::fs::read_to_string(two.path().join("charter")).unwrap();
+    let registration = format!("registry 90\n{charter}");
+    std::fs::write(file, &registration).unwrap();
+    let vouched = [&mut ledger, &mut registry].map(|node| node.ask(&format!("vouch {file}"), 1));
+    std::fs::write(file, format!("{registration}{}\n", vouched.join("\n"))).unwrap();
+    registered(&mut registry, file, "the ledger");
+
+    let vouchers = registry.ask("vouchers", 2);
+    amend(&mut ledger, two.path(), 0, &vouchers);
+    amend(&mut ledger, two.path(), 1, "follow 90");
+    let follows = |terms: &str| terms.contains(", follow s90 at ") && !terms.ends_with(" at 0");
+    let terms = awaited(&mut ledger, "follow", ("terms", 1), follows);
+    assert!(follows(&terms), "{terms}");
+    assert_eq!(ledger.ask("replace 40", 1), "none to replace", "read");
+    assert_eq!(ledger.ask("divide 40", 1), "none to split", "read too");
+    for console in [registry, ledger] {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+}
+
+#[test]
 fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let client_key = key_of(client_dir.path());
@@ -1650,6 +1692,31 @@ fn enter(console: &mut Console, file: &str, charter: &str) {
     let vouched = console.ask(&format!("vouch {file}"), 2);
     std::fs::write(file, format!("{registration}{vouched}\n")).unwrap();
     registered(console, file, "the ledger chartered, with its name");
+}
+
+/// Two nodes, 1 and 2, with their files in `one` and `two`, that each keep
+/// a shard alone, under a charter of the lines given. Each knows of the
+/// other's by its charter, and lets that node in as a client.
+fn apart(one: (&Path, u64, &str), two: (&Path, u64, &str)) -> [Console; 2] {
+    // Held until both are known, so that they are not the same.
+    let sockets = [(); 2].map(|()| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    let [first, second] = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+    let charter = |(dir, shard, lines): (&Path, u64, &str), listen: &str, id| {
+        let member = member_line(dir, shard, listen, (id, "alice"));
+        let file = dir.join("charter");
+        std::fs::write(&file, format!("shard {shard}\n{lines}\n{member}")).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let (own, other) = (charter(one, &first, 1), charter(two, &second, 2));
+    let start = |id, listen: &str, dir: &Path, (keeps, knows): (&str, &str), peer: &Path| {
+        let serving = ["--id", id, "--listen", listen, "--bft", keeps];
+        let knowing = ["--charter", knows, "--client", &key_of(peer)];
+        Console::start(&[&serving[..], &knowing].concat(), dir)
+    };
+    [
+        start("1", &first, one.0, (&own, &other), two.0),
+        start("2", &second, two.0, (&other, &own), one.0),
+    ]
 }
 
 /// Waits until the terms of `shards` of the three BFT shards the node

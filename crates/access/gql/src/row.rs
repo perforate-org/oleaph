@@ -5,7 +5,7 @@ pub(crate) mod element;
 use std::io;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_graph::GlobalVertexId;
 
 use crate::plan::Slot;
@@ -85,13 +85,6 @@ impl Row {
         let values = (0..reader.read::<u32>()?).map(|_| read_value(reader));
         values.collect::<Result<_, _>>().map(Self)
     }
-}
-
-/// Appends `count`.
-pub(crate) fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
-    let count = u32::try_from(count).map_err(io::Error::other)?;
-    out.extend_from_slice(&count.to_le_bytes());
-    Ok(())
 }
 
 /// Appends `value`, whatever it holds of the graph included.

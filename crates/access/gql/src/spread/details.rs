@@ -14,11 +14,11 @@ use std::io;
 use futures_util::future::try_join;
 use lara_graph::NodeLabel;
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_graph::{GlobalVertexId, NodeLabels, Vgp};
 
 use crate::row::element::{Element, Owner};
-use crate::row::{put_count, put_value, read_value};
+use crate::row::{put_value, read_value};
 use crate::run::facts::{Want, place};
 use crate::run::graph::Graph;
 use crate::run::shown::shows;

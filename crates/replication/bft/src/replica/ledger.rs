@@ -45,7 +45,7 @@ use super::rules::apps::{
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::{Grown, Meter, Quota, second_of};
 use super::rules::writers::{Admit, Writers};
-use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
+use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
@@ -1469,8 +1469,8 @@ impl Ledger {
     /// `grounds`, unless it settled before.
     ///
     /// Its sender is a writer, or it resolves a transaction whose deadline
-    /// passed, or it is a controller's change to what is installed: else it
-    /// changes nothing. An import needs no writer: its feeds let its
+    /// passed, or it is a controller's change to what is installed, or it only
+    /// [removes what expired](Reaps): else it changes nothing. An import needs no writer: its feeds let its
     /// operator in.
     fn take(
         &mut self,
@@ -1488,7 +1488,7 @@ impl Ledger {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         if self.writers.admit(sender) == Admit::Forbidden {
             self.write_gathered()?;
-            if !self.resolves(asked) && !self.installs(sender, asked) {
+            if !self.resolves(asked) && !self.installs(sender, asked) && !self.reaps(asked) {
                 self.keep(id, expiry, &Receipt::Forbidden);
                 return Ok(Settled::Forbidden(sender).into());
             }
@@ -1523,6 +1523,11 @@ impl Ledger {
     /// installed as one of its controllers, who need not write its data.
     fn installs(&self, sender: Principal, asked: &Asked) -> bool {
         self.terms.controls(sender) && asked.installs()
+    }
+
+    /// Whether `asked` only removes values that expired.
+    fn reaps(&self, asked: &Asked) -> bool {
+        self.commands == Commands::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
     }
 
     /// Whether `asked` aborts, at its primary here, a transaction across

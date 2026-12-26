@@ -1,5 +1,6 @@
 //! Rows that take a step together come to the same as one by one.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Mutex;
 
@@ -9,7 +10,7 @@ use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, Partitions, Refusal, SharedMemory, Vgp,
 };
 
-use super::{Placed, Stage, Standing, Unmoved, Way};
+use super::{Doubted, Placed, Stage, Standing, Unmoved, Way};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::Layouts;
 use crate::plan::{Along, Hop, Landing, Reach, Slot, Step, Taken};
@@ -112,8 +113,8 @@ impl Graph for Near {
         Ok(found.collect())
     }
 
-    async fn records(&self, _: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
-        Err(Apart::Everywhere)
+    async fn records(&self, all: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        Ok(vec![None; all.len()])
     }
 
     async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Self::Error> {
@@ -160,8 +161,18 @@ fn begun(starts: &[GlobalVertexId], unmoved: Unmoved) -> Way {
 
 /// Takes `way` on for `most`.
 fn go(way: &mut Way, near: &Near, steps: &[Step], most: usize) -> Stage {
+    doubting(way, near, steps, (most, BTreeSet::new))
+}
+
+/// As [`go`], where `near` took the vertices that `doubted` says for seen.
+fn doubting(
+    way: &mut Way,
+    near: &Near,
+    steps: &[Step],
+    (most, doubted): (usize, impl Doubted),
+) -> Stage {
     let run = Run::new(near, Layouts::default());
-    let Ok(stage) = way.go(run, steps, most).now_or_never().unwrap();
+    let Ok(stage) = way.go((run, doubted), steps, most).now_or_never().unwrap();
     stage
 }
 
@@ -331,4 +342,86 @@ fn a_row_that_took_no_step_yet_does_not_go_with_one_that_did() {
         (Standing::Whole, row),
     ];
     assert_eq!(ends(way, &steps), wanted);
+}
+
+#[test]
+fn of_rows_made_together_those_that_came_to_a_doubted_vertex_owe_a_look() {
+    let mut near = Near::new(Tells::Sooner);
+    let all = near.many(2, 1);
+    let there = near.add(THERE);
+    for from in &all {
+        near.link(*from, there);
+    }
+    let steps = hops(1);
+    let mut way = begun(&all, Unmoved::Torn);
+    let doubted = || BTreeSet::from([there]);
+    let stage = doubting(&mut way, &near, &steps, (usize::MAX, doubted));
+    assert_eq!((stage, near.told()), (Stage::Over, vec![2]));
+    let came = way.finish(&steps).rows.into_iter();
+    let came: Vec<_> = came.map(|(waits, placed)| (waits, placed.owes)).collect();
+    let owing = (Standing::Wanting(THERE), Some(there));
+    assert_eq!(came, [[(Standing::Done, None); 2], [owing; 2]].concat());
+}
+
+#[test]
+fn what_one_row_cannot_say_that_it_owes_does_not_stop_others() {
+    let mut near = Near::new(Tells::Sooner);
+    let all = near.many(3, 0);
+    // What is doubted for all of them together, and then for each.
+    let doubts = Mutex::new(vec![false, true, false, true]);
+    let doubted = || {
+        let is_doubted = doubts.lock().unwrap().pop().unwrap();
+        all.first()
+            .copied()
+            .filter(|_| is_doubted)
+            .into_iter()
+            .collect()
+    };
+    let steps = [Step::Filter(Vec::new())];
+    let mut way = begun(&all, Unmoved::Sent);
+    let stage = doubting(&mut way, &near, &steps, (usize::MAX, doubted));
+    assert_eq!(stage, Stage::Over);
+    let wanted = [
+        (Standing::Done, all[0]),
+        (Standing::Done, all[2]),
+        (Standing::Whole, all[1]),
+    ];
+    let wanted = wanted.map(|(waits, vertex)| (waits, path(&[vertex])));
+    assert_eq!(ends(way, &steps), wanted);
+}
+
+#[test]
+fn a_row_that_owes_a_look_takes_no_step_with_others_before() {
+    let mut near = Near::new(Tells::Sooner);
+    let all = near.many(3, 1);
+    let there = near.add(THERE);
+    let gone = GlobalVertexId::from_bits(all[2].to_bits() + 9).unwrap();
+    let steps = hops(1);
+    let owing = |start: GlobalVertexId, owes| Placed {
+        owes: Some(owes),
+        ..Placed::new(0, path(&[start]))
+    };
+    for (unmoved, waits) in [
+        (Unmoved::Sent, Standing::Wanting(THERE)),
+        (Unmoved::Torn, Standing::Whole),
+    ] {
+        let rows = vec![
+            Placed::new(0, path(&[all[0]])),
+            owing(all[1], all[1]),
+            owing(gone, gone),
+            owing(there, there),
+            Placed::new(0, path(&[all[2]])),
+        ];
+        let mut way = Way::new(rows, unmoved);
+        // Each step, each row made and each look counts.
+        assert_eq!(go(&mut way, &near, &steps, 2), Stage::Paused);
+        assert_eq!(near.told(), [1]);
+        assert_eq!(go(&mut way, &near, &steps, 1), Stage::Paused);
+        assert_eq!(near.told(), [0; 0]);
+        assert_eq!(go(&mut way, &near, &steps, usize::MAX), Stage::Over);
+        assert_eq!(near.told(), [1, 1]);
+        let mut wanted = led(&all, &all, 1);
+        wanted.push((waits, path(&[there])));
+        assert_eq!(ends(way, &steps), wanted);
+    }
 }

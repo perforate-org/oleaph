@@ -10,11 +10,15 @@
 //! too long, which the shard finds when it is told to look ([`Overdue`]).
 //! Anyone may bring any of these: a client that opens a namespace does
 //! not wait for this. The members of each committee bring what no one did,
-//! from the other's proofs ([`carry`]).
+//! from the other's proofs ([`carry`]). A namespace that moves, which nobody
+//! writes to meanwhile, a member of the directory brings all the way
+//! ([`Movers`]).
 //!
 //! One member brings them at a time, each in its turn by the clock, since
 //! what a second one brings only costs the shard a refusal. A member that
 //! does not when it should leaves it to the next.
+
+mod moving;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -27,14 +31,15 @@ use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable};
-use oleaph_net::{BftReplica, Quic, Store, Wall};
+use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
 
+pub use self::moving::{EVERY as MOVES_EVERY, Movers};
 use super::endorse::prove;
 use crate::charter::Committees;
 use crate::charter::directory::taken;
-use crate::client;
+use crate::{Net, client};
 
 /// How often a node looks for errands to bring, and how long a member's
 /// turn is.
@@ -89,14 +94,15 @@ pub enum Unbrought {
 /// what is on its way there, from the shards that gave it, and that some there
 /// are not paid for; to a directory, what it waits for of its namespaces, from
 /// their shards, that some ended there, that one of those became busy or full,
-/// and that one is busy, or about to be full, and another is not.
-/// To any other shard, nothing.
+/// and that one is busy, or about to be full, and another is not. What the
+/// directory moves then, [`Movers`] bring there. To any other shard, nothing.
+/// It reaches the others through `net`.
 ///
 /// # Errors
 ///
 /// [`Unbrought`]; what it brought before stays.
 pub async fn carry(
-    (store, quic): (&Store, &Quic),
+    net: Net<'_>,
     committees: &Committees,
     (shard, keeps): (ShardId, &Keeps),
 ) -> Result<usize, Unbrought> {
@@ -107,7 +113,7 @@ pub async fn carry(
         return Ok(0);
     }
     let bringing = Bringing {
-        client: client(store, quic),
+        client: client(net),
         committees,
         replica,
     };
@@ -118,16 +124,7 @@ pub async fn carry(
             let owe = bringing.overdue(*rules, now).await?;
             Ok(ran.saturating_add(landed).saturating_add(owe))
         }
-        Keeps::Directory(_) => {
-            let learnt = bringing.learnt().await?;
-            let seen = bringing.seen().await?;
-            let lapsed = bringing.lapsed(&seen).await?;
-            let weighed = bringing.weighed(&seen).await?;
-            let relieved = bringing.relief(&seen).await?;
-            let unloaded = bringing.unloading(&seen, now).await?;
-            let brought = [learnt, lapsed, weighed, relieved, unloaded];
-            Ok(brought.into_iter().fold(0, usize::saturating_add))
-        }
+        Keeps::Directory(_) => bringing.placing(now).await,
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
 }
@@ -145,7 +142,11 @@ fn turn(now: Deadline) -> Option<u64> {
 
 /// Whether it is the turn of `node` among `members`, which take turns of
 /// [`EVERY`], at `now`.
-fn on_turn(members: impl IntoIterator<Item = NodeId>, node: NodeId, now: Deadline) -> bool {
+pub(in crate::chores) fn on_turn(
+    members: impl IntoIterator<Item = NodeId>,
+    node: NodeId,
+    now: Deadline,
+) -> bool {
     let members: Vec<_> = members.into_iter().collect();
     let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
     turn(now)
@@ -185,6 +186,18 @@ struct Bringing<'node> {
 }
 
 impl Bringing<'_> {
+    /// Brings the directory all that it goes by, in its turn at `now`.
+    async fn placing(&self, now: Deadline) -> Result<usize, Unbrought> {
+        let learnt = self.learnt().await?;
+        let seen = self.seen().await?;
+        let lapsed = self.lapsed(&seen).await?;
+        let weighed = self.weighed(&seen).await?;
+        let relieved = self.relief(&seen).await?;
+        let unloaded = self.unloading(&seen, now).await?;
+        let brought = [learnt, lapsed, weighed, relieved, unloaded];
+        Ok(brought.into_iter().fold(0, usize::saturating_add))
+    }
+
     /// Brings the shard its next errands, as `directory` asks them, until
     /// there is none.
     async fn errands(&self, directory: ShardId) -> Result<usize, Unbrought> {

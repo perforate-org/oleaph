@@ -21,15 +21,13 @@ use oleaph_consensus::Replicated as _;
 use oleaph_crypto::SigningKey;
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Between;
-use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Command, Deadline, End, Hand, Span, Version};
 
 use super::endorse::{Unendorsed, read};
 use crate::charter::Committees;
-use crate::{client, transacting};
-use oleaph_join::Anchors;
+use crate::{Net, client, transacting};
 
 /// A handover of keys that both shards' operators agreed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,13 +125,12 @@ impl Wanted {
 ///
 /// [`Unendorsed`]; what it consented to before stays so.
 pub async fn consent(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     wanted: &Wanted,
 ) -> Result<(Vec<ShardId>, Deadline), Unendorsed> {
     let (from, to, until) = (wanted.from, wanted.to, wanted.by.moment());
-    let client = client(store, quic);
+    let client = client(net);
     let mut consented = Vec::new();
     let held = [from, to].into_iter().filter_map(|id| committees.get(&id));
     for replica in held {
@@ -195,15 +192,14 @@ pub enum Uncarried {
 ///
 /// [`Uncarried`]. The handover may then be open still, for a while.
 pub async fn carry(
-    (store, committees): (&Store, &Committees),
-    quic: &Quic,
-    (anchors, caller): (&Anchors, &SigningKey),
+    (net, committees): (Net<'_>, &Committees),
+    caller: &SigningKey,
     (name, shard): (&NamespaceName, ShardId),
 ) -> Result<(Conveyance, Version), Uncarried> {
     let replica = committees.get(&shard).ok_or(Uncarried::NoReplica(shard))?;
     let terms = replica.terms();
     let conveyance = terms.giving(shard).ok_or(Uncarried::Nothing(shard))?;
-    let client = transacting(store, quic, anchors)
+    let client = transacting(net)
         .map_err(|error| Uncarried::Unstarted(error.to_string()))?
         .signing(Signer::key(caller.clone()));
     let namespace = client

@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use super::{Console, SLOW_ROUNDS, alone, awaited, client, key_of, once, principal_of};
+use super::{
+    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis, talk,
+};
 
 /// The arguments `args` of a client with the keys in `who`, which is given
 /// `charters`.
@@ -211,6 +213,40 @@ fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Nobody reads it again: its member finds it.
+#[test]
+fn a_value_that_expired_costs_its_namespace_nothing_more() {
+    let node = tempfile::tempdir().unwrap();
+    let quota = "100 1000\nprepaid OWN 1 1073741824 30";
+    let (mut console, charters) = letting(node.path(), &[], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
+    assert!(lodge(&["open", "shop"]).0, "opened");
+    assert!(lodge(&["pay", "shop", "1000000000000"]).0, "paid");
+    let args = joins(node.path(), &charters, &[]);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (mut gateway, addr) = redis(&args, "shop");
+    talk(&addr, "SET lasts v\r\n", "+OK\r\n");
+    let held = || {
+        let (told, balance) = lodge(&["balance", "shop"]);
+        assert!(told, "{balance}");
+        let bytes = balance.split("to hold its ").nth(1);
+        bytes
+            .and_then(|bytes| bytes.split(' ').next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let lasting = held();
+    talk(&addr, "SET ends v\r\n", "+OK\r\n");
+    assert_ne!(held(), lasting, "it counts");
+    talk(&addr, "PEXPIRE ends 1\r\n", ":1\r\n");
+    let gone = console.rounds_until("reap", |_| held() == lasting);
+    assert!(gone, "{}, not {lasting}", held());
+    gateway.kill().unwrap();
+    let _status = gateway.wait().unwrap();
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn the_nodes_carry_what_opens_and_erases_a_namespace() {
     let dir = tempfile::tempdir().unwrap();
@@ -251,6 +287,27 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
 }
 
 #[test]
+fn nodes_that_share_no_shard_carry_errands_between_theirs() {
+    let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let steward = format!("steward {}", principal_of(one.path()));
+    let [mut directory, mut shard] =
+        apart((one.path(), 90, &steward), (two.path(), 91, "shared 90"));
+    let (ours, theirs) = (directory.ask("vouchers", 2), shard.ask("vouchers", 2));
+    believe(&mut directory, one.path(), (90, 0), &theirs);
+    believe(&mut shard, two.path(), (91, 0), &ours);
+    assert_eq!(directory.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(directory.ask("tenant 90 open shop", 1), "ok", "opens");
+    assert_eq!(directory.ask("tenant 90 erase 1", 1), "ok", "erases");
+    let left = awaited(&mut directory, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    for console in [directory, shard] {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+}
+
+#[test]
 fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     let (mut console, charters) = landlord(node.path(), &[key_of(ann.path())], None);
@@ -262,11 +319,16 @@ fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
 
     let owner = principal_of(ann.path());
     assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    // The next errands are ten seconds away.
+    drop(console.ask("after errand", 1));
     assert_eq!(console.ask("tenant 90 move 1 92", 1), "ok", "asked");
-    let moved = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("reap", BRINGS, |asked| {
+        shown = asked.ask("tenants 90", 1);
         shown.contains("s92 open")
     });
-    assert_eq!(moved, format!("t1 shop s92 open {owner}"), "moved");
+    assert!(is_moved, "at once: {shown}");
+    assert_eq!(shown, format!("t1 shop s92 open {owner}"), "moved");
     assert_eq!(ask(&["get", "a"]).lines().next(), Some("a = apple"));
     let changed = ask(&["put", "a", "pear"]);
     assert!(changed.starts_with("committed at"), "{changed}");
@@ -304,6 +366,11 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// How many of a node's shortest rounds, of a second, it may take to bring a
+/// namespace to where it goes: less than there is between two rounds of
+/// errands.
+const BRINGS: usize = 8;
+
 /// How many rounds of errands, of ten seconds, a node may take to see that a
 /// shard is busy, which it counts a minute at a time: one that never does fails
 /// the test well before a mutation test's clock runs out.
@@ -339,12 +406,12 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
         console.rounds_within("errand", SEES_BUSY, relieved)
     });
     assert!(is_relieved, "nobody moves either");
-    let moved = awaited(
-        &mut console,
-        "errand",
-        ("tenants 90", names.len()),
-        |shown| shown.contains("s92 open"),
-    );
+    let mut moved = String::new();
+    let is_moved = console.rounds_within("reap", BRINGS, |asked| {
+        moved = asked.ask("tenants 90", names.len());
+        moved.contains("s92 open")
+    });
+    assert!(is_moved, "at once: {moved}");
     assert_eq!(moved.matches("s91 open").count(), 1, "{moved}");
     for name in names {
         let shown = ask(ann.path(), &charters, (name, &["get", "a"])).1;
