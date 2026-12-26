@@ -125,6 +125,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。索引があれば、アプリからの問い合わせも索引で探す。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
 | `crates/procedures/engine` | GQL の実行器を 1 つの Wasm コンポーネントにしたもの(`oleaph-engine`)。実行器を自分の中に組み込めない言語のアプリが、自分のコンポーネントのカスタムセクション `oleaph:gql` に入れて持ち歩く。`build.sh` で作る |
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
+| `crates/access/system` | PostgreSQL のシステム表に答える(`oleaph-system`)。`pg_catalog` と `information_schema` の行を、カタログと接続の設定から、聞かれたときに作る。psql・ORM・移行の道具は、これで表の形を知る。シャードには何も聞かない |
 | `crates/host/fetch` | ほかのサーバーに HTTP(S) で聞く部品(`oleaph-fetch`)。S3 互換の置き場、Filecoin の事業者、アプリの outcall が使う |
 | `crates/access/doors/postgres` | PostgreSQL 互換の入口(`oleaph-postgres`): プロトコル 3 の読み書き、値と型の変換(テキストと 2 進)、取引。SQL は `oleaph-query` に渡す。1 文だけのときは取引を開かずに送る |
 | `crates/access/doors/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |

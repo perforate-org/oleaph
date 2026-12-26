@@ -5,7 +5,11 @@
 
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::Type;
+use leaph_sql::Column;
+use leaph_sql::catalog::ColumnType;
 use oleaph_gql::Value;
+pub(crate) use oleaph_system::Scalar;
+use oleaph_system::modifier;
 
 /// A type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,192 +19,133 @@ pub(crate) enum Kind {
     Many(Scalar),
 }
 
-/// A type whose values are no arrays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scalar {
-    Bool,
-    Bytes,
-    Int2,
-    Int4,
-    Int8,
-    Float4,
-    Float8,
-    Numeric,
-    Text,
-    Varchar,
-    /// Lists that are no arrays, and records.
-    Json,
-    /// JSON documents.
-    Jsonb,
-    Date,
-    Time,
-    TimeTz,
-    Timestamp,
-    TimestampTz,
-    Interval,
-    Uuid,
-}
-
-impl Scalar {
-    /// All of them, each with its number in `PostgreSQL`, that of its array
-    /// and how many bytes a value takes in binary, -1 where that differs.
-    const NUMBERS: [(Self, u32, u32, i16); 19] = [
-        (Self::Bool, 16, 1000, 1),
-        (Self::Bytes, 17, 1001, -1),
-        (Self::Int8, 20, 1016, 8),
-        (Self::Int2, 21, 1005, 2),
-        (Self::Int4, 23, 1007, 4),
-        (Self::Text, 25, 1009, -1),
-        (Self::Json, 114, 199, -1),
-        (Self::Float4, 700, 1021, 4),
-        (Self::Float8, 701, 1022, 8),
-        (Self::Varchar, 1043, 1015, -1),
-        (Self::Date, 1082, 1182, 4),
-        (Self::Time, 1083, 1183, 8),
-        (Self::Timestamp, 1114, 1115, 8),
-        (Self::TimestampTz, 1184, 1185, 8),
-        (Self::Interval, 1186, 1187, 16),
-        (Self::TimeTz, 1266, 1270, 12),
-        (Self::Numeric, 1700, 1231, -1),
-        (Self::Uuid, 2950, 2951, 16),
-        (Self::Jsonb, 3802, 3807, -1),
-    ];
-
-    fn numbers(self) -> (u32, u32, i16) {
-        let mut numbers = Self::NUMBERS.iter();
-        let numbers = numbers.find(|(scalar, ..)| *scalar == self);
-        // Each is among them, as a test says.
-        numbers.map_or((0, 0, 0), |(_, one, many, size)| (*one, *many, *size))
-    }
-
-    /// The type of the language that is closest to it.
-    pub(crate) fn declared(self) -> ValueType {
-        let keyword = Keyword::new("");
-        match self {
-            Self::Bool => ValueType::Bool { keyword },
-            Self::Bytes => ValueType::Bytes { max_length: None },
-            Self::Int2 => ValueType::Int16 { keyword },
-            Self::Int4 => ValueType::Int32 { keyword },
-            Self::Int8 => ValueType::Int64 { keyword },
-            Self::Float4 => ValueType::Float32 { keyword },
-            Self::Float8 => ValueType::Float64 { keyword },
-            Self::Numeric => ValueType::Decimal {
-                keyword,
-                precision: None,
-                scale: None,
-            },
-            Self::Uuid => ValueType::Uuid,
-            Self::Text | Self::Varchar => ValueType::String {
+/// The type of the language that is closest to `scalar`.
+pub(crate) fn declared(scalar: Scalar) -> ValueType {
+    let keyword = Keyword::new("");
+    match scalar {
+        Scalar::Bool => ValueType::Bool { keyword },
+        Scalar::Bytes => ValueType::Bytes { max_length: None },
+        Scalar::Int2 => ValueType::Int16 { keyword },
+        Scalar::Int4 => ValueType::Int32 { keyword },
+        Scalar::Int8 => ValueType::Int64 { keyword },
+        Scalar::Object | Scalar::Class | Scalar::Function | Scalar::Namespace | Scalar::Type => {
+            ValueType::Uint32 { keyword }
+        }
+        Scalar::Float4 => ValueType::Float32 { keyword },
+        Scalar::Float8 => ValueType::Float64 { keyword },
+        Scalar::Numeric => ValueType::Decimal {
+            keyword,
+            precision: None,
+            scale: None,
+        },
+        Scalar::Uuid => ValueType::Uuid,
+        Scalar::Text | Scalar::Varchar | Scalar::Char | Scalar::Letter | Scalar::Name => {
+            ValueType::String {
                 min_length: None,
                 max_length: None,
-            },
-            Self::Json => ValueType::AnyValue,
-            Self::Jsonb => ValueType::Json,
-            Self::Date => ValueType::Date,
-            Self::Time => ValueType::LocalTime { keyword },
-            Self::TimeTz => ValueType::ZonedTime { keyword },
-            Self::Timestamp => ValueType::LocalDateTime { keyword },
-            Self::TimestampTz => ValueType::DateTime,
-            Self::Interval => ValueType::Duration,
-        }
-    }
-
-    /// The one whose values are written as those of `declared`.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "what there is no type for is written as JSON"
-    )]
-    const fn of_type(declared: &ValueType) -> Self {
-        match declared {
-            ValueType::Bool { .. } => Self::Bool,
-            ValueType::Bytes { .. } | ValueType::Binary { .. } | ValueType::Varbinary { .. } => {
-                Self::Bytes
             }
-            ValueType::Int8 { .. } | ValueType::Int16 { .. } | ValueType::Uint8 { .. } => {
-                Self::Int2
-            }
-            ValueType::Int32 { .. } | ValueType::Uint16 { .. } => Self::Int4,
-            ValueType::Int64 { .. } | ValueType::Uint32 { .. } => Self::Int8,
-            ValueType::Float16 { .. } | ValueType::Float32 { .. } => Self::Float4,
-            ValueType::Float64 { .. } | ValueType::FloatPrecision { .. } => Self::Float8,
-            ValueType::IntPrecision { .. }
-            | ValueType::UintPrecision { .. }
-            | ValueType::Int128 { .. }
-            | ValueType::Int256 { .. }
-            | ValueType::Uint64 { .. }
-            | ValueType::Uint128 { .. }
-            | ValueType::Uint256 { .. }
-            | ValueType::Decimal { .. } => Self::Numeric,
-            ValueType::String { .. } | ValueType::Null => Self::Text,
-            ValueType::Char { .. } | ValueType::Varchar { .. } => Self::Varchar,
-            ValueType::Uuid => Self::Uuid,
-            ValueType::Json => Self::Jsonb,
-            ValueType::Date => Self::Date,
-            ValueType::Time | ValueType::LocalTime { .. } => Self::Time,
-            ValueType::ZonedTime { .. } => Self::TimeTz,
-            ValueType::LocalDateTime { .. } | ValueType::Timestamp => Self::Timestamp,
-            ValueType::DateTime | ValueType::ZonedDateTime { .. } => Self::TimestampTz,
-            ValueType::Duration
-            | ValueType::DurationYearToMonth
-            | ValueType::DurationDayToSecond => Self::Interval,
-            _ => Self::Json,
         }
+        Scalar::Json => ValueType::AnyValue,
+        Scalar::Jsonb => ValueType::Json,
+        Scalar::Date => ValueType::Date,
+        Scalar::Time => ValueType::LocalTime { keyword },
+        Scalar::TimeTz => ValueType::ZonedTime { keyword },
+        Scalar::Timestamp => ValueType::LocalDateTime { keyword },
+        Scalar::TimestampTz => ValueType::DateTime,
+        Scalar::Interval => ValueType::Duration,
+        Scalar::Int2Vector => listed(Scalar::Int2),
+        Scalar::ObjectVector => listed(Scalar::Object),
     }
+}
 
-    /// The one that `value`, which is not NULL, is written as.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "what there is no type for is written as JSON"
-    )]
-    fn of_value(value: &Value) -> Self {
-        match value {
-            Value::Bool(_) => Self::Bool,
-            Value::Bytes(_) => Self::Bytes,
-            Value::Int8(_) | Value::Int16(_) | Value::Uint8(_) => Self::Int2,
-            Value::Int32(_) | Value::Uint16(_) => Self::Int4,
-            Value::Int64(_) | Value::Uint32(_) => Self::Int8,
-            Value::Float32(_) => Self::Float4,
-            Value::Float64(_) => Self::Float8,
-            Value::Text(_) => Self::Text,
-            Value::Uuid(_) => Self::Uuid,
-            Value::Json(_) => Self::Jsonb,
-            Value::Date(_) => Self::Date,
-            Value::Time(_) | Value::LocalTime(_) => Self::Time,
-            Value::ZonedTime(..) => Self::TimeTz,
-            Value::LocalDateTime(..) => Self::Timestamp,
-            Value::DateTime(..) | Value::ZonedDateTime(..) => Self::TimestampTz,
-            Value::Duration(..) => Self::Interval,
-            value if value.is_numeric() => Self::Numeric,
-            _ => Self::Json,
-        }
+/// How long or precise the values of `ty` are, as `PostgreSQL` has it, those
+/// in an array too; -1 where that is not said.
+pub(crate) fn precision(ty: &Type) -> i32 {
+    match ty {
+        Type::NonNull(inner) | Type::TypedList(inner) => precision(inner),
+        Type::Scalar(scalar) => modifier(scalar),
+        Type::Record(_)
+        | Type::Path(_)
+        | Type::Node(_)
+        | Type::Edge(_)
+        | Type::Union(_)
+        | Type::Unknown
+        | Type::Never => -1,
     }
+}
 
-    /// Whether its values are numbers.
-    const fn is_number(self) -> bool {
-        matches!(
-            self,
-            Self::Int2 | Self::Int4 | Self::Int8 | Self::Float4 | Self::Float8 | Self::Numeric
-        )
+/// The type of the arrays of `entry`.
+pub(crate) fn listed(entry: Scalar) -> ValueType {
+    ValueType::List {
+        keyword: Keyword::new("LIST"),
+        element_type: Box::new(declared(entry)),
+        max_length: None,
     }
+}
 
-    /// One that has room for the values of both.
-    fn with(self, other: Self) -> Self {
-        if self == other {
-            self
-        } else if self.is_number() && other.is_number() {
-            let both = [self, other];
-            let whole = [Self::Int8, Self::Int4, Self::Int2];
-            if both.contains(&Self::Numeric) {
-                Self::Numeric
-            } else if both.iter().all(|one| whole.contains(one)) {
-                let widest = whole.into_iter().find(|one| both.contains(one));
-                widest.unwrap_or(self)
-            } else {
-                Self::Float8
-            }
+/// The one that `value`, which is not NULL, is written as.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "what there is no type for is written as JSON"
+)]
+fn written(value: &Value) -> Scalar {
+    match value {
+        Value::Bool(_) => Scalar::Bool,
+        Value::Bytes(_) => Scalar::Bytes,
+        Value::Int8(_) | Value::Int16(_) | Value::Uint8(_) => Scalar::Int2,
+        Value::Int32(_) | Value::Uint16(_) => Scalar::Int4,
+        Value::Int64(_) => Scalar::Int8,
+        Value::Uint32(_) => Scalar::Object,
+        Value::Float32(_) => Scalar::Float4,
+        Value::Float64(_) => Scalar::Float8,
+        Value::Text(_) => Scalar::Text,
+        Value::Uuid(_) => Scalar::Uuid,
+        Value::Json(_) => Scalar::Jsonb,
+        Value::Date(_) => Scalar::Date,
+        Value::Time(_) | Value::LocalTime(_) => Scalar::Time,
+        Value::ZonedTime(..) => Scalar::TimeTz,
+        Value::LocalDateTime(..) => Scalar::Timestamp,
+        Value::DateTime(..) | Value::ZonedDateTime(..) => Scalar::TimestampTz,
+        Value::Duration(..) => Scalar::Interval,
+        value if value.is_numeric() => Scalar::Numeric,
+        _ => Scalar::Json,
+    }
+}
+
+/// Whether the values of `scalar` are numbers.
+const fn is_number(scalar: Scalar) -> bool {
+    matches!(
+        scalar,
+        Scalar::Int2
+            | Scalar::Int4
+            | Scalar::Int8
+            | Scalar::Object
+            | Scalar::Float4
+            | Scalar::Float8
+            | Scalar::Numeric
+    )
+}
+
+/// One that has room for the values of both.
+fn wider(one: Scalar, other: Scalar) -> Scalar {
+    if one == other {
+        one
+    } else if is_number(one) && is_number(other) {
+        let both = [one, other];
+        let whole = [Scalar::Int8, Scalar::Int4, Scalar::Int2, Scalar::Object];
+        if both.contains(&Scalar::Numeric) {
+            Scalar::Numeric
+        } else if !both.iter().all(|each| whole.contains(each)) {
+            Scalar::Float8
+        } else if both.contains(&Scalar::Object) {
+            // It has a number that no shorter integer has room for.
+            Scalar::Int8
         } else {
-            Self::Text
+            let widest = whole.into_iter().find(|scalar| both.contains(scalar));
+            widest.unwrap_or(one)
         }
+    } else {
+        Scalar::Text
     }
 }
 
@@ -217,11 +162,12 @@ impl Kind {
 
     /// The one with the number `oid`, if this knows it.
     pub(crate) fn of_oid(oid: u32) -> Option<Self> {
-        Scalar::NUMBERS.iter().find_map(|(scalar, one, many, _)| {
-            if *one == oid {
-                Some(Self::One(*scalar))
+        Scalar::all().find_map(|scalar| {
+            let (one, many) = scalar.numbers();
+            if one == oid {
+                Some(Self::One(scalar))
             } else {
-                (*many == oid).then_some(Self::Many(*scalar))
+                (many == oid).then_some(Self::Many(scalar))
             }
         })
     }
@@ -229,7 +175,7 @@ impl Kind {
     /// How many bytes a value takes in binary; -1 when that differs.
     pub(crate) fn size(self) -> i16 {
         match self {
-            Self::One(scalar) => scalar.numbers().2,
+            Self::One(scalar) => scalar.size(),
             Self::Many(_) => -1,
         }
     }
@@ -251,11 +197,24 @@ impl Kind {
         }
     }
 
+    /// The one whose values are written as those of `column`, as far as that is
+    /// known.
+    pub(crate) fn of_column(column: &Column) -> Option<Self> {
+        match column.system {
+            Some(ColumnType::Name) => Some(Self::One(Scalar::Name)),
+            Some(ColumnType::Names) => Some(Self::Many(Scalar::Name)),
+            Some(ColumnType::Letter) => Some(Self::One(Scalar::Letter)),
+            Some(ColumnType::Int2Vector) => Some(Self::One(Scalar::Int2Vector)),
+            Some(ColumnType::ObjectVector) => Some(Self::One(Scalar::ObjectVector)),
+            _ => Self::of_type(&column.value_type),
+        }
+    }
+
     /// The one that all of `values` can be written as.
     pub(crate) fn of_values<'a>(values: impl Iterator<Item = &'a Value>) -> Self {
         let values = values.filter(|value| **value != Value::Null);
-        let kinds = values.map(Scalar::of_value);
-        Self::One(kinds.reduce(Scalar::with).unwrap_or(Scalar::Text))
+        let kinds = values.map(written);
+        Self::One(kinds.reduce(wider).unwrap_or(Scalar::Text))
     }
 }
 

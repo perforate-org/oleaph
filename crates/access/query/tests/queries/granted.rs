@@ -103,6 +103,40 @@ fn one_is_answered_as_if_there_were_what_they_may_see() {
 }
 
 #[test]
+fn the_system_tells_of_the_tables_that_one_may_see() {
+    SimRuntime::with_seed(68).block_on(async {
+        let cluster = cluster(68).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        for table in [
+            "CREATE TABLE person (name TEXT, ill TEXT)",
+            "CREATE TABLE doctor (name TEXT)",
+        ] {
+            let _made = queries.sql(HERE, table, &[]).await.unwrap();
+        }
+        for grant in [
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES person TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES person { name } TO PUBLIC",
+        ] {
+            say(&cluster, grant).await.unwrap();
+        }
+        let columns = "SELECT table_name, column_name FROM information_schema.columns \
+                       WHERE table_schema = 'public' AND column_name IN ('name', 'ill') \
+                       ORDER BY table_name, column_name";
+        let told = |answer: Result<oleaph_query::Answer, Unanswered>| {
+            let answer = answer.unwrap_or_else(|error| panic!("{error}"));
+            format!("{:?}", answer.rows())
+        };
+        let seen = told(queries.read_as(HERE, None, Text::sql(columns), &none).await);
+        let all = told(queries.read(HERE, Text::sql(columns), &none).await);
+        for (name, there) in [("person", "is"), ("ill", "is not"), ("doctor", "is not")] {
+            assert!(all.contains(name), "{all}");
+            assert_eq!(seen.contains(name), there == "is", "{seen}");
+        }
+    });
+}
+
+#[test]
 fn who_sees_what_is_for_one_who_may_write_to_say() {
     SimRuntime::with_seed(62).block_on(async {
         let cluster = cluster(62).await;

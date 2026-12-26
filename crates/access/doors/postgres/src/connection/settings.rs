@@ -44,7 +44,10 @@ const TOLD: [(&str, &str); 11] = [
 ];
 
 /// The other ones that it may ask for.
-const ASKED: [(&str, &str); 4] = [
+const ASKED: [(&str, &str); 6] = [
+    // Nothing is compiled before it runs.
+    ("jit", "off"),
+    ("default_table_access_method", "heap"),
     ("server_version_num", "160000"),
     ("transaction_isolation", "serializable"),
     ("default_transaction_isolation", "serializable"),
@@ -85,6 +88,20 @@ impl Settings {
     pub(super) fn told(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let told = TOLD.into_iter().chain([(APPLICATION, "")]);
         told.map(|(name, first)| (name, self.set.get(name).map_or(first, String::as_str)))
+    }
+
+    /// All of them, as a statement is told that asks about them.
+    pub(super) fn all(&self) -> Value {
+        let fixed = TOLD.into_iter().chain(ASKED);
+        let first = fixed.chain(IDLE.map(|name| (name, "")));
+        let mut all: BTreeMap<_, _> = first
+            .map(|(name, value)| (name.to_ascii_lowercase(), value))
+            .collect();
+        let set = self.set.iter();
+        all.extend(set.map(|(name, value)| (name.clone(), value.as_str())));
+        let all = all.into_iter();
+        let all = all.map(|(name, value)| (name, Value::Text(value.to_owned())));
+        Value::Record(all.collect())
     }
 
     /// The value of `name`.
@@ -141,8 +158,9 @@ impl Settings {
                 return Ok(Heard::Quiet);
             }
             let said = format!("{called} is always {only}");
-            // Times say their zone, so a client reads them right in any.
-            return if name == "timezone" {
+            // Times say their zone, so a client reads them right in any, and
+            // what is compiled is as fast as it is.
+            return if matches!(name.as_str(), "timezone" | "jit") {
                 Ok(Heard::Idle(Refusal::notice(said)))
             } else {
                 Err(Refusal::new(State::BadSetting, said))
@@ -206,7 +224,10 @@ fn is_same(name: &str, value: &str, only: &str) -> bool {
         "client_encoding" => matches!(value.as_str(), "utf8" | "unicode"),
         // The order of day and month is that of dates which are not ISO.
         "datestyle" => value.starts_with("iso"),
-        "timezone" => matches!(value.as_str(), "utc" | "gmt" | "etc/utc" | "0" | "z"),
+        "timezone" => matches!(
+            value.as_str(),
+            "utc" | "gmt" | "etc/utc" | "0" | "z" | "<+00>00"
+        ),
         _ => {
             let is_on = matches!(value.as_str(), "on" | "true" | "1" | "yes");
             let is_off = matches!(value.as_str(), "off" | "false" | "0" | "no");

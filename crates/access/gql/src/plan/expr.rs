@@ -9,6 +9,7 @@ use leaph_gql::ast::{
     UnaryOp, ValueType,
 };
 use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use oleaph_data::PropertyId;
 
 use super::Slot;
@@ -104,6 +105,10 @@ pub(crate) enum Function {
     Concat,
     /// One of JSON documents.
     Json(JsonFunction),
+    /// One that only `PostgreSQL` has.
+    Postgres(PostgresFunction),
+    /// One that says what the system's tables have of something.
+    System(CatalogFunction),
     /// `UPPER`.
     Upper,
     /// `LOWER`.
@@ -226,6 +231,15 @@ impl Expr {
     }
 }
 
+impl Fold {
+    /// The expressions it is made of.
+    pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
+        let keys = self.order.iter_mut().map(|(key, _)| key);
+        let parts = [&mut self.value, &mut self.fraction, &mut self.filter];
+        parts.into_iter().flatten().chain(keys).collect()
+    }
+}
+
 /// How the rows go that a key orders.
 pub(crate) type Order = leaph_gql_eval::sort_order::SortKey;
 
@@ -242,6 +256,8 @@ pub(crate) struct Fold {
     pub repeats: super::Repeats,
     /// The rows that count.
     pub filter: Option<Expr>,
+    /// The keys that they go in the order of, where that matters.
+    pub order: Vec<(Expr, Order)>,
 }
 
 #[cfg(test)]

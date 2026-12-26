@@ -2,9 +2,12 @@
 //! nothing is read twice.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use leaph_gql::Value;
+use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{Record, Value as _};
 use oleaph_graph::{
     EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels,
@@ -21,6 +24,7 @@ use crate::catalog::index::readable::Readable;
 use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
+use crate::catalog::system::{Lore, Untold};
 use crate::catalog::table::rules::{self, Breach};
 use crate::catalog::table::{Orphan, Rows, Tables};
 use crate::plan::{Along, Hop, Taken};
@@ -73,6 +77,8 @@ pub(crate) struct Facts {
     mark: Option<Mark>,
     /// The ids that new vertices are to get, where that is settled.
     numbers: Numbers,
+    /// What to ask of the system, for a query of its tables.
+    lore: Option<Arc<dyn Lore>>,
 }
 
 /// The ids that some new vertices are to get.
@@ -171,6 +177,24 @@ impl Facts {
             layouts,
             ..Self::default()
         }
+    }
+
+    /// Nothing, of the system's tables, of which `lore` can tell more.
+    pub(super) fn of_system(lore: Arc<dyn Lore>) -> Self {
+        Self {
+            lore: Some(lore),
+            ..Self::default()
+        }
+    }
+
+    /// What `function` of the system is for `arguments`.
+    pub(super) fn tell(
+        &self,
+        function: CatalogFunction,
+        arguments: &[Value],
+    ) -> Result<Value, Untold> {
+        let lore = self.lore.as_ref().ok_or(Untold::Elsewhere)?;
+        lore.tell(function, arguments)
     }
 
     /// Whether some of the edges `taken` may be there by another number than

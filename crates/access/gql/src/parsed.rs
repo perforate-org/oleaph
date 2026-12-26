@@ -21,7 +21,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, Shape, SqlError, Verb};
+use leaph_sql::{Effect, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::granting::Granting;
@@ -30,6 +30,8 @@ use self::kept::Kept;
 use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
+use crate::catalog::system::names;
+use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
@@ -58,6 +60,10 @@ pub enum Unfit {
     /// [index](Self::Indexing) is made or dropped.
     #[error("a text that changes a table goes by itself, from one who may write")]
     Defining(Defining),
+    /// It reads no graph, but what the system tells of the tables that there
+    /// are. That is no part of a transaction, nor of several queries at once.
+    #[error("a text that asks the system goes by itself")]
+    System(SystemQuery),
     /// It is no query: it says who sees what of the graph from now on, which
     /// is for one who may write to say, as of an [index](Self::Indexing).
     #[error("a text that grants or revokes goes by itself, from one who may write")]
@@ -169,6 +175,16 @@ impl Parsed {
         }
     }
 
+    /// What it sets of the connection that it comes by, by `set_config`: for
+    /// whoever holds that to see to, once it is answered.
+    #[must_use]
+    pub fn sets(&self) -> &[Set] {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => &[],
+            Body::Sql(sql) => sql.sets(),
+        }
+    }
+
     /// Whether it may ask what time it is, also by the default of a column.
     fn may_ask_the_time(&self) -> bool {
         self.is_edit() || said::asks_the_time(self.0.text.as_str())
@@ -230,7 +246,7 @@ impl Parsed {
             }
             Body::Sql(sql) => {
                 let sql = tables::plan(sql, catalog)?;
-                enlisted(&sql.plan, purpose, catalog, parameters)?
+                listed(&sql, purpose, catalog, parameters)?
             }
         })
     }
@@ -259,7 +275,7 @@ impl Parsed {
             }
             Body::Sql(sql) => {
                 let sql = tables::plan(sql, catalog)?;
-                let lowered = enlisted(&sql.plan, purpose, catalog, parameters)?;
+                let lowered = listed(&sql, purpose, catalog, parameters)?;
                 let scales = Scales::of(&sql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan).into_iter();
                 let columns = columns.zip(sql.columns);
@@ -421,14 +437,27 @@ fn time(since: Duration) -> Value {
     let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
     Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }
-/// The plan of SQL as [`lower::lower`] has it, which is to list what it finds.
-fn enlisted(
-    plan: &PhysicalPlan,
+
+/// The plan of `sql` as [`lower::lower`] has it, which is to list what it
+/// finds, unless it reads the tables of the system.
+fn listed(
+    sql: &tables::Planned,
     purpose: Purpose,
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Unfit> {
-    let mut lowered = lower::lower(plan, purpose, catalog, parameters)?;
+    let (purpose, catalog) = match sql.source {
+        Source::Own => (purpose, catalog),
+        Source::System => (Purpose::Read, names()),
+    };
+    let mut lowered = lower::lower(&sql.plan, purpose, catalog, parameters)?;
     lowered.plan = lowered.plan.enlisting();
-    Ok(lowered)
+    match sql.source {
+        Source::Own => Ok(lowered),
+        Source::System => {
+            let columns = sql.columns.iter().cloned();
+            let columns = columns.map(ResultColumn::new).collect();
+            Err(Unfit::System(SystemQuery::new(lowered.plan, columns)))
+        }
+    }
 }

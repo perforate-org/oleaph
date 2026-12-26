@@ -19,7 +19,7 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
-use self::preset::{Giving, Mint, Preset, Sequence};
+use self::preset::{Filling, Giving, Mint, Preset, Sequence};
 use self::source::Source;
 use super::index::{Carriers, Sharing};
 use super::layout::{Fixed, Layout, Unlaid};
@@ -195,8 +195,21 @@ impl Column {
     }
 
     /// The type of the values.
-    pub(crate) const fn kind(&self) -> &ValueType {
-        self.kind.says()
+    #[must_use]
+    pub fn kind(&self) -> &ValueType {
+        &self.kind
+    }
+
+    /// Whether each row has a value.
+    #[must_use]
+    pub const fn need(&self) -> Need {
+        self.need
+    }
+
+    /// What a row has that says nothing of it.
+    #[must_use]
+    pub fn filling(&self) -> Option<Filling<'_>> {
+        self.preset.as_ref().map(Preset::filling)
     }
 
     /// How its values would lie with an edge; `None` for those that take more
@@ -218,9 +231,9 @@ impl Column {
 
     /// What a row that says nothing of it computes for it, unless that is
     /// [made](Self::mint) for the row.
-    pub(crate) const fn preset(&self) -> Option<&Expr> {
+    pub(crate) fn preset(&self) -> Option<&Expr> {
         if let Some(Preset::Source(preset)) = &self.preset {
-            Some(preset.says())
+            Some(preset)
         } else {
             None
         }
@@ -404,8 +417,21 @@ impl Table {
     }
 
     /// The labels that an edge goes from and to, one pair of these.
-    pub(crate) fn ends(&self) -> &[(NodeLabel, NodeLabel)] {
+    #[must_use]
+    pub fn ends(&self) -> &[(NodeLabel, NodeLabel)] {
         &self.ends
+    }
+
+    /// What becomes of an edge when an end of it leaves.
+    #[must_use]
+    pub const fn orphan(&self) -> Orphan {
+        self.orphan
+    }
+
+    /// Whether what it says holds, but for a column that is only coming, and
+    /// it is not on its way out.
+    const fn is_standing(&self) -> bool {
+        matches!(self.stage, Stage::Settled | Stage::Widened(_))
     }
 
     /// The column for `property`.
@@ -599,6 +625,11 @@ impl Tables {
     /// Each table.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Rows, &Table)> {
         self.held.iter().map(|(rows, table)| (*rows, table))
+    }
+
+    /// Each that holds.
+    pub(super) fn standing(&self) -> impl Iterator<Item = (Rows, &Table)> {
+        self.iter().filter(|(_, table)| table.is_standing())
     }
 
     /// Whether whoever changes a vertex is to know all of it. Edges with ends
@@ -842,10 +873,10 @@ impl Tables {
     }
 }
 
-/// The one of `two` whose place is the next byte.
-fn choice<T: Copy>(reader: &mut Reader<'_>, two: [T; 2]) -> Result<T, DecodeError> {
+/// The one of `all` whose place is the next byte.
+fn choice<const N: usize, T: Copy>(reader: &mut Reader<'_>, all: [T; N]) -> Result<T, DecodeError> {
     let at = usize::from(reader.read::<u8>()?);
-    two.get(at).copied().ok_or(DecodeError::Invalid)
+    all.get(at).copied().ok_or(DecodeError::Invalid)
 }
 
 #[cfg(test)]
@@ -1237,6 +1268,17 @@ pub(crate) mod tests {
             assert_eq!(back.leaving(rows), [key]);
             assert_eq!(phase(&back, there), Phase::Ready);
         }
+    }
+
+    #[test]
+    fn a_table_is_told_of_while_what_it_says_holds() {
+        let there = |catalog: &Catalog| catalog.standing().count();
+        assert_eq!(there(&begun(&Catalog::default(), PERSON).0.unwrap()), 0);
+        let (person, _) = done(&Catalog::default(), PERSON);
+        assert_eq!(there(&person), 1);
+        let wider = begun(&person, "ALTER TABLE person ADD COLUMN height REAL");
+        assert_eq!(there(&wider.0.unwrap()), 1);
+        assert_eq!(there(&begun(&person, "DROP TABLE person").0.unwrap()), 0);
     }
 
     #[test]

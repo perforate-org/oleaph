@@ -43,11 +43,11 @@ fn a_statement_by_itself_is_done_and_told_of() {
                 ("DELETE FROM t WHERE k = 2", "DELETE 1, idle"),
                 (
                     "SELECT count(*) FROM t; SELECT 1 AS one",
-                    "gives [count:20], (1), SELECT 1, gives [one:20], (1), SELECT 1, idle",
+                    "gives [count:20], (1), SELECT 1, gives [one:23], (1), SELECT 1, idle",
                 ),
                 (
                     "SELECT CAST('2.5' AS NUMERIC(10, 2)) AS a, CAST('2.5' AS NUMERIC) AS b",
-                    "gives [a:1700 b:1700], (2.50 2.5), SELECT 1, idle",
+                    "gives [a:1700(655366) b:1700], (2.50 2.5), SELECT 1, idle",
                 ),
                 ("", "empty, idle"),
                 (" ; ", "empty, idle"),
@@ -58,6 +58,140 @@ fn a_statement_by_itself_is_done_and_told_of() {
             ],
         )
         .await;
+    });
+}
+
+#[test]
+fn the_system_tells_of_the_tables_there_are() {
+    over(3, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "SELECT relname, relnatts, relkind FROM pg_class WHERE oid = 't'::regclass",
+                    "gives [relname:19 relnatts:21 relkind:18], (t 2 r), SELECT 1, idle",
+                ),
+                // A name or a list from 0 on is shown as `PostgreSQL` does.
+                (
+                    "SELECT indrelid::regclass, indkey FROM pg_index \
+                     WHERE indrelid = 't'::regclass",
+                    "gives [indrelid:25 indkey:22], (t 1), SELECT 1, idle",
+                ),
+                (
+                    "SELECT atttypid FROM pg_attribute \
+                     WHERE attrelid = 't'::regclass AND attname = 'v'",
+                    "gives [atttypid:26], (25), SELECT 1, idle",
+                ),
+                (
+                    "SELECT pg_get_userbyid(datdba), current_setting('server_encoding') \
+                     FROM pg_database WHERE datname = current_database()",
+                    "gives [pg_get_userbyid:25 current_setting:25], (me UTF8), SELECT 1, idle",
+                ),
+                // Its name may begin with that of the database.
+                (
+                    "SELECT array_agg(attname) FROM pg_attribute WHERE attnum > 0 AND \
+                     attrelid = (quote_ident(current_database()) || '.public.t')::regclass",
+                    "gives [array_agg:1003], ({k,v}), SELECT 1, idle",
+                ),
+                ("SELECT 'other.public.t'::regclass", "error 42P01, idle"),
+                (
+                    "SELECT '\"pg_catalog\".\"int8\"'::regtype AS a, '\"int4\"'::regtype AS b",
+                    "gives [a:25 b:25], (bigint integer), SELECT 1, idle",
+                ),
+                ("SELECT 'none'::regclass", "error 42P01, idle"),
+                // It is asked between changes as well, and in either kind of
+                // transaction.
+                ("BEGIN", "BEGIN, within"),
+                ("INSERT INTO t VALUES (3, 'three')", "INSERT 0 1, within"),
+                (
+                    "SELECT count(*) FROM information_schema.tables \
+                     WHERE table_schema = 'public'",
+                    "gives [count:20], (1), SELECT 1, within",
+                ),
+                (
+                    "SELECT v FROM t WHERE k = 3",
+                    "gives [v:25], (three), SELECT 1, within",
+                ),
+                ("COMMIT", "COMMIT, idle"),
+                ("BEGIN READ ONLY", "BEGIN, within"),
+                (
+                    "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public'",
+                    "gives [count:20], (1), SELECT 1, within",
+                ),
+                ("COMMIT", "COMMIT, idle"),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_column_says_how_long_its_values_are() {
+    over(3, async |server| {
+        let mut client = Client::of(server).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "CREATE TABLE p (a VARCHAR(40) PRIMARY KEY, b NUMERIC(10, 2), c TEXT)",
+                    "CREATE TABLE, idle",
+                ),
+                (
+                    "SELECT * FROM p",
+                    "gives [a:1043(44) b:1700(655366) c:25], SELECT 0, idle",
+                ),
+                (
+                    "SELECT 1 AS a, 2147483648 AS b",
+                    "gives [a:23 b:20], (1 2147483648), SELECT 1, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_query_sets_what_the_connection_is_set_to() {
+    over(2, async |server| {
+        let mut client = Client::of(server).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "SELECT current_setting('jit') AS cur, set_config('jit', 'off', false) AS new",
+                    "gives [cur:25 new:25], (off off), SELECT 1, idle",
+                ),
+                (
+                    "SELECT set_config('search_path', 'public', false)",
+                    "gives [set_config:25], (public), SELECT 1, idle",
+                ),
+                (
+                    "SHOW search_path",
+                    "gives [search_path:25], (public), SHOW, idle",
+                ),
+                (
+                    "SELECT set_config('client_encoding', 'LATIN1', false)",
+                    "error 22023, idle",
+                ),
+                (
+                    "SELECT set_config('search_path', NULL, false)",
+                    "gives [set_config:25], (-), SELECT 1, idle",
+                ),
+                ("SHOW search_path", "gives [search_path:25], (), SHOW, idle"),
+                (
+                    "SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE",
+                    "SET, idle",
+                ),
+            ],
+        )
+        .await;
+        let given = "SELECT set_config('search_path', $1, false)";
+        let set = Asks::default().run(given, &[Some("mine")]).sync();
+        let _done = client.told(set).await;
+        let shown = client.sql("SHOW search_path").await;
+        assert_eq!(shown, "gives [search_path:25], (mine), SHOW, idle");
     });
 }
 
@@ -109,7 +243,7 @@ fn a_long_statement_is_followed_and_a_deep_one_is_refused() {
         let either = format!("SELECT k FROM t WHERE {either}");
         let nested = format!("SELECT {}1{}", "(".repeat(50_000), ")".repeat(50_000));
         let script = [
-            (&*sum, "gives [sum:20], (121), SELECT 1, idle"),
+            (&*sum, "gives [sum:23], (121), SELECT 1, idle"),
             (&*either, "gives [k:23], (1), SELECT 1, idle"),
             (&*nested, "error 54001, idle"),
         ];
@@ -341,7 +475,7 @@ fn a_value_is_of_the_type_that_its_place_wants() {
             .bind(("", ""), &[Some("x")])
             .describe("P")
             .execute("", 0);
-        let shown = "parsed, bound, gives [n:20 a:25], (3 x), SELECT 1, idle";
+        let shown = "parsed, bound, gives [n:23 a:25], (3 x), SELECT 1, idle";
         assert_eq!(client.told(vague.sync()).await, shown);
     });
 }
@@ -509,7 +643,7 @@ fn a_connection_that_makes_no_sense_ends() {
         let told = client
             .told(Asks::default().query("SELECT 1 AS a").garbage())
             .await;
-        assert_eq!(told, "gives [a:20], (1), SELECT 1, idle");
+        assert_eq!(told, "gives [a:23], (1), SELECT 1, idle");
         assert_eq!(client.until(b'Z').await, "error 08P01, left");
     });
 }

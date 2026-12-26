@@ -11,13 +11,13 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{
     PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
 };
+use leaph_sql::catalog::SystemSchema;
 use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::{Rows, Table};
-use crate::plan::lower::Refused;
 
 /// SQL that has a plan.
 pub(super) struct Planned {
@@ -27,9 +27,11 @@ pub(super) struct Planned {
     /// What SQL calls each column of the answer: some the same, which the
     /// plan names apart.
     pub columns: Vec<String>,
+    /// Whose tables it reads.
+    pub source: Source,
 }
 
-/// The plan of `sql` over the tables that `catalog` names.
+/// The plan of `sql` over the tables that `catalog` names, or the system's.
 pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned, Unfit> {
     let tables = &Named(catalog);
     let Lowered::Gql {
@@ -40,10 +42,10 @@ pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned
     else {
         return Err(SqlError::SchemaStatement.into());
     };
-    if source == Source::System {
-        return Err(Refused::Unsupported("a table of the system".to_owned()).into());
-    }
-    let plan = build_statement_plan_with_schema(&statement, None, tables)?;
+    let plan = match source {
+        Source::Own => build_statement_plan_with_schema(&statement, None, tables),
+        Source::System => build_statement_plan_with_schema(&statement, None, &SystemSchema),
+    }?;
     Ok(Planned {
         block: StatementBlock {
             span: Span::DUMMY,
@@ -52,6 +54,7 @@ pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned
         },
         plan,
         columns,
+        source,
     })
 }
 

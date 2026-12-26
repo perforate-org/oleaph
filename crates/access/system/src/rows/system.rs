@@ -1,0 +1,210 @@
+//! What `pg_catalog` keeps of what is declared.
+
+use oleaph_gql::{Sheet, Value};
+
+use super::OWNER;
+use crate::cell::Cell as _;
+use crate::kind::Kind;
+use crate::object::Oid;
+use crate::schema::constraint::Constraint;
+use crate::schema::relation::{Company, Relation, Shape};
+use crate::schema::{Home, Schema};
+
+/// What reads an array.
+pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
+
+/// What reads a row of a table.
+pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
+
+/// What `pg_class` is known by: it has all that is a relation.
+const CLASSES: Oid = Oid::new(1259);
+
+/// The rows of `table`, if it is of what is declared.
+pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
+    let relations = schema.relations();
+    Some(match table {
+        "pg_class" => relations
+            .map(|relation| {
+                let (indexes, ties) = company(relation, schema);
+                relation.row(OWNER, indexes, ties)
+            })
+            .collect(),
+        "pg_attribute" => relations
+            .flat_map(|relation| {
+                let columns = relation.columns().iter();
+                columns.map(|column| {
+                    let row = column.attribute(relation.id()).into_iter();
+                    row.chain([column.collation()])
+                })
+            })
+            .collect(),
+        "pg_attrdef" => relations
+            .flat_map(|relation| {
+                let columns = relation.columns().iter();
+                columns.filter_map(|column| column.filling(relation.id()))
+            })
+            .collect(),
+        "pg_index" => relations
+            .filter_map(|relation| match relation.shape() {
+                Shape::Index(index) => Some(index.row(relation.id())),
+                Shape::Table(..) | Shape::View | Shape::Sequence(_) => None,
+            })
+            .collect(),
+        "pg_sequence" => sequences(schema, |id, sequence| sequence.row(id)),
+        "pg_depend" => sequences(schema, |id, sequence| sequence.dependency(id, CLASSES)),
+        "pg_constraint" => schema.constraints().iter().map(Constraint::row).collect(),
+        "pg_type" => types(schema),
+        _ => return None,
+    })
+}
+
+/// Whether `relation` has indexes, and ties to other tables.
+pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, Company) {
+    let indexes = schema.declared().iter().filter(|other| {
+        let is_of =
+            |shape: &Shape| matches!(shape, Shape::Index(index) if index.table() == relation.id());
+        is_of(other.shape())
+    });
+    let ties = schema.constraints().iter();
+    let ties = ties.filter(|constraint| constraint.ties(relation.id()));
+    (Company::of(indexes), Company::of(ties))
+}
+
+/// What `row` makes of each sequence, by what it is known by.
+fn sequences<const COLUMNS: usize>(
+    schema: &Schema,
+    row: impl Fn(Oid, &crate::schema::sequence::Sequence) -> [(&'static str, Value); COLUMNS],
+) -> Sheet {
+    let relations = schema.declared().iter();
+    let rows = relations.filter_map(|relation| match relation.shape() {
+        Shape::Sequence(sequence) => Some(row(relation.id(), sequence)),
+        Shape::Table(..) | Shape::View | Shape::Index(_) => None,
+    });
+    rows.collect()
+}
+
+/// Which of the types of its category one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rank {
+    /// The one that others are best made.
+    First,
+    Other,
+}
+
+/// What sets one type apart from the others.
+#[derive(Debug)]
+struct Told {
+    id: Oid,
+    name: String,
+    home: Home,
+    /// How it is made: `b` of itself, `c` of columns.
+    made: char,
+    size: i16,
+    letters: [char; 3],
+    rank: Rank,
+    /// The table whose rows are of it.
+    relation: Oid,
+    /// What its arrays have, and the type of its arrays.
+    others: (Oid, Oid),
+    input: Oid,
+    collation: Oid,
+}
+
+impl Told {
+    /// `kind`, which `PostgreSQL` has of itself.
+    fn own(kind: Kind) -> Self {
+        let scalar = kind.scalar();
+        let of = |other: Option<Kind>| other.map_or(Oid::NONE, Kind::oid);
+        let (_, input) = kind
+            .element()
+            .map_or_else(|| scalar.input(), |_| ARRAY_INPUT);
+        Self {
+            id: kind.oid(),
+            name: kind.name(),
+            home: Home::System,
+            made: 'b',
+            size: kind.size(),
+            letters: kind.letters(),
+            rank: if kind.element().is_none() && scalar.is_preferred() {
+                Rank::First
+            } else {
+                Rank::Other
+            },
+            relation: Oid::NONE,
+            others: (of(kind.entry()), of(kind.array())),
+            input,
+            collation: scalar.collation(),
+        }
+    }
+
+    /// The type of the rows of a table, and that of arrays of them.
+    fn of_rows(relation: &Relation) -> Option<[Self; 2]> {
+        let Shape::Table(row, rows) = *relation.shape() else {
+            return None;
+        };
+        if row == Oid::NONE {
+            return None;
+        }
+        let one = Self {
+            id: row,
+            name: relation.name().to_owned(),
+            home: Home::Public,
+            made: 'c',
+            size: -1,
+            letters: ['d', 'x', 'C'],
+            rank: Rank::Other,
+            relation: relation.id(),
+            others: (Oid::NONE, rows),
+            input: ROW_INPUT.1,
+            collation: Oid::NONE,
+        };
+        let many = Self {
+            id: rows,
+            name: format!("_{}", relation.name()),
+            made: 'b',
+            letters: ['d', 'x', 'A'],
+            relation: Oid::NONE,
+            others: (row, Oid::NONE),
+            input: ARRAY_INPUT.1,
+            ..one
+        };
+        Some([one, many])
+    }
+
+    /// The row of `pg_type`.
+    fn row(self) -> [(&'static str, Value); 22] {
+        let [align, storage, category] = self.letters;
+        [
+            ("oid", self.id.cell()),
+            ("typname", self.name.cell()),
+            ("typnamespace", self.home.oid().cell()),
+            ("typowner", OWNER.cell()),
+            ("typlen", self.size.cell()),
+            ("typbyval", matches!(self.size, 1 | 2 | 4 | 8).cell()),
+            ("typtype", self.made.cell()),
+            ("typcategory", category.cell()),
+            ("typispreferred", (self.rank == Rank::First).cell()),
+            ("typisdefined", true.cell()),
+            ("typdelim", ','.cell()),
+            ("typrelid", self.relation.cell()),
+            ("typelem", self.others.0.cell()),
+            ("typarray", self.others.1.cell()),
+            ("typinput", self.input.cell()),
+            ("typalign", align.cell()),
+            ("typstorage", storage.cell()),
+            ("typnotnull", false.cell()),
+            ("typbasetype", Oid::NONE.cell()),
+            ("typtypmod", (-1_i32).cell()),
+            ("typndims", 0_i32.cell()),
+            ("typcollation", self.collation.cell()),
+        ]
+    }
+}
+
+/// The rows of `pg_type`.
+fn types(schema: &Schema) -> Sheet {
+    let declared = schema.declared().iter();
+    let declared = declared.filter_map(Told::of_rows).flatten();
+    let own = Kind::all().map(Told::own);
+    own.chain(declared).map(Told::row).collect()
+}

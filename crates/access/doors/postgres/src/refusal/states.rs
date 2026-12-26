@@ -5,7 +5,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_planner::PlannerError;
 use leaph_sql::SqlError;
 use oleaph_client::Error as Failure;
-use oleaph_gql::{NotStored, Refused, Undeclared, Unfit, Why};
+use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Untold, Why};
 use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
 
 use super::State;
@@ -158,7 +158,25 @@ impl From<&Fault> for State {
             Fault::NoMatch => Self::NullValue,
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
             Fault::Malformed(_) => Self::Internal,
+            Fault::Untold(why) => Self::from(why),
             _ => Self::Mistyped,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Untold> for State {
+    fn from(why: &Untold) -> Self {
+        match why {
+            Untold::Value(why) => Self::from(*why),
+            Untold::Missing(Missed::Relation, _) => Self::UndefinedTable,
+            Untold::Missing(Missed::Function, _) => Self::UndefinedFunction,
+            Untold::Missing(Missed::Schema, _) => Self::NoSchema,
+            Untold::Missing(Missed::Type | Missed::Setting, _) => Self::NoSetting,
+            _ => Self::Unsupported,
         }
     }
 }
@@ -210,7 +228,7 @@ mod tests {
     use leaph_sql::SqlError;
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
-    use oleaph_gql::{Name, NotStored, Refused, Undeclared, Unfit, Why};
+    use oleaph_gql::{Missed, Name, NotStored, Refused, Undeclared, Unfit, Untold, Why};
     use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
 
     use super::State;
@@ -252,6 +270,22 @@ mod tests {
             (Failure::Overread, State::TooLarge),
             (Failure::Unanswered, State::Unavailable),
         ]);
+    }
+
+    #[test]
+    fn what_the_system_does_not_tell_is_told_by_its_reason() {
+        all([
+            (Untold::Value(Wrong::DivisionByZero), State::DivisionByZero),
+            (Untold::Elsewhere, State::Unsupported),
+        ]);
+        let missing = [
+            (Missed::Relation, State::UndefinedTable),
+            (Missed::Function, State::UndefinedFunction),
+            (Missed::Schema, State::NoSchema),
+            (Missed::Type, State::NoSetting),
+            (Missed::Setting, State::NoSetting),
+        ];
+        all(missing.map(|(what, state)| (Untold::Missing(what, some()), state)));
     }
 
     #[test]

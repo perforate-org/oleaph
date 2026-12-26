@@ -7,6 +7,7 @@ pub(crate) mod mark;
 pub(crate) mod name;
 pub(crate) mod numbers;
 pub(crate) mod permit;
+pub(crate) mod system;
 pub(crate) mod table;
 pub(crate) mod visible;
 
@@ -17,7 +18,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{EdgeValue, Vgp};
 
-use self::index::entry::Stretch;
+use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::layout::{Layouts, packed};
@@ -201,6 +202,26 @@ impl Catalog {
         &self.indexes
     }
 
+    /// Each index of the graph.
+    pub fn each_index(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.indexes.iter()
+    }
+
+    /// The index called `name`.
+    #[must_use]
+    pub fn index_named(&self, name: &Name) -> Option<(IndexId, &Index)> {
+        self.indexes.named(name)
+    }
+
+    /// Where the entries come of something new that is `seen`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unordered`], as [`Indexes::upkeep`] says.
+    pub(crate) fn entered(&self, seen: Seen<'_>) -> Result<Vec<Place>, Unordered> {
+        Ok(self.indexes.upkeep(None, Some(seen))?.gained)
+    }
+
     /// Where the entries of index `id` lie, each stretch with a partition whose
     /// shard holds what it begins with; nowhere when there is no such index.
     #[must_use]
@@ -306,6 +327,11 @@ impl Catalog {
     /// What is declared of the graph.
     pub(crate) const fn tables(&self) -> &Tables {
         &self.tables
+    }
+
+    /// The tables that there are, but for those on their way in or out.
+    pub fn standing(&self) -> impl Iterator<Item = (Rows, &Table)> {
+        self.tables.standing()
     }
 
     /// Whether a column gives the numbers of the

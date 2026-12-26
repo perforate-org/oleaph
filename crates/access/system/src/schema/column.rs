@@ -1,0 +1,278 @@
+//! The columns of a table.
+
+use oleaph_gql::{Need, Value};
+
+use crate::cell::{Cell as _, NO, YES};
+use crate::kind::Kind;
+use crate::object::Oid;
+use crate::scalar::Scalar;
+
+/// A column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Column {
+    /// Which it is, from 1 on.
+    number: i16,
+    name: String,
+    kind: Kind,
+    need: Need,
+    filling: Option<Filling>,
+}
+
+/// What a row has in a column that it says nothing of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Filling {
+    /// What an expression comes to, which is an object by itself.
+    Default(Oid, String),
+    /// The next number.
+    Identity(Identity),
+}
+
+/// Whose numbers an identity has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Identity {
+    /// Always its own.
+    Always,
+    /// Its own where a row says none.
+    Default,
+}
+
+impl Identity {
+    /// Its letter in `pg_attribute`.
+    const fn letter(self) -> &'static str {
+        match self {
+            Self::Always => "a",
+            Self::Default => "d",
+        }
+    }
+
+    /// What a statement says that declares it.
+    const fn says(self) -> &'static str {
+        match self {
+            Self::Always => "ALWAYS",
+            Self::Default => "BY DEFAULT",
+        }
+    }
+}
+
+/// The largest whole number of `kind`.
+pub(crate) fn most(kind: Kind) -> i64 {
+    match kind.size() {
+        2 => 0x7fff,
+        4 => 0x7fff_ffff,
+        _ => i64::MAX,
+    }
+}
+
+impl Column {
+    /// One that a row may leave out.
+    pub(crate) const fn new(number: i16, name: String, kind: Kind) -> Self {
+        Self {
+            number,
+            name,
+            kind,
+            need: Need::Optional,
+            filling: None,
+        }
+    }
+
+    /// It, which a row has to have as `need` says.
+    pub(crate) fn needed(self, need: Need) -> Self {
+        Self { need, ..self }
+    }
+
+    /// It, where a row has `filling` that says nothing of it.
+    pub(crate) fn filled(self, filling: Option<Filling>) -> Self {
+        Self { filling, ..self }
+    }
+
+    /// Which it is, from 1 on.
+    pub(crate) const fn number(&self) -> i16 {
+        self.number
+    }
+
+    /// Its name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The type of its values.
+    pub(crate) const fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Whether each row has a value.
+    pub(crate) const fn need(&self) -> Need {
+        self.need
+    }
+
+    /// Its row of `pg_attribute`, as one of `relation`.
+    pub(crate) fn attribute(&self, relation: Oid) -> [(&'static str, Value); 21] {
+        let [align, storage, category] = self.kind.letters();
+        let size = self.kind.size();
+        let identity = self.identity().map_or("", Identity::letter);
+        [
+            ("attrelid", relation.cell()),
+            ("attname", self.name.as_str().cell()),
+            ("atttypid", self.kind.oid().cell()),
+            ("attlen", size.cell()),
+            ("attnum", self.number.cell()),
+            ("attcacheoff", (-1_i32).cell()),
+            ("atttypmod", self.kind.modifier().cell()),
+            ("attndims", i16::from(category == 'A').cell()),
+            ("attbyval", matches!(size, 1 | 2 | 4 | 8).cell()),
+            ("attalign", align.cell()),
+            ("attstorage", storage.cell()),
+            ("attcompression", "".cell()),
+            ("attnotnull", (self.need == Need::Required).cell()),
+            ("atthasdef", self.default().is_some().cell()),
+            ("atthasmissing", false.cell()),
+            ("attidentity", identity.cell()),
+            ("attgenerated", "".cell()),
+            ("attisdropped", false.cell()),
+            ("attislocal", true.cell()),
+            ("attinhcount", 0_i16.cell()),
+            ("attstattarget", (-1_i16).cell()),
+        ]
+    }
+
+    /// How its values are compared, which `pg_attribute` has too.
+    pub(crate) fn collation(&self) -> (&'static str, Value) {
+        ("attcollation", self.kind.scalar().collation().cell())
+    }
+
+    /// What an expression gives a row that says nothing of it.
+    fn default(&self) -> Option<(Oid, &str)> {
+        match &self.filling {
+            Some(Filling::Default(id, says)) => Some((*id, says)),
+            Some(Filling::Identity(_)) | None => None,
+        }
+    }
+
+    /// How it numbers its rows, if it is an identity.
+    const fn identity(&self) -> Option<Identity> {
+        match self.filling {
+            Some(Filling::Identity(identity)) => Some(identity),
+            Some(Filling::Default(..)) | None => None,
+        }
+    }
+
+    /// Its row of `pg_attrdef`, as one of `relation`.
+    pub(crate) fn filling(&self, relation: Oid) -> Option<[(&'static str, Value); 4]> {
+        let (id, says) = self.default()?;
+        Some([
+            ("oid", id.cell()),
+            ("adrelid", relation.cell()),
+            ("adnum", self.number.cell()),
+            // `pg_get_expr` shows it as it is.
+            ("adbin", says.cell()),
+        ])
+    }
+
+    /// Its row of `information_schema.columns`, but for what says where its
+    /// table is.
+    pub(crate) fn information(&self, database: &str) -> [(&'static str, Value); 28] {
+        let kind = self.kind;
+        let identity = self.identity();
+        let numbered = |value: &str| identity.map(|_| value.to_owned()).cell();
+        let is_array = kind.element().is_some();
+        let precise = Precision::of(kind);
+        let longest = kind.longest();
+        // A letter takes up to four bytes in UTF-8.
+        let bytes = longest.map(|longest| longest.saturating_mul(4));
+        let bytes = bytes.or_else(|| (kind == Kind::one(Scalar::Text)).then_some(1 << 30));
+        [
+            ("column_name", self.name.as_str().cell()),
+            ("ordinal_position", i32::from(self.number).cell()),
+            (
+                "column_default",
+                self.default().map(|(_, says)| says).cell(),
+            ),
+            (
+                "is_nullable",
+                if self.need == Need::Optional { YES } else { NO }.cell(),
+            ),
+            (
+                "data_type",
+                if is_array {
+                    "ARRAY".cell()
+                } else {
+                    kind.spoken().cell()
+                },
+            ),
+            ("character_maximum_length", longest.cell()),
+            ("character_octet_length", bytes.cell()),
+            ("numeric_precision", precise.digits.cell()),
+            ("numeric_precision_radix", precise.radix.cell()),
+            ("numeric_scale", precise.after.cell()),
+            ("datetime_precision", precise.of_time.cell()),
+            ("udt_catalog", database.cell()),
+            ("udt_schema", "pg_catalog".cell()),
+            ("udt_name", kind.name().cell()),
+            ("dtd_identifier", self.number.to_string().cell()),
+            ("is_self_referencing", NO.cell()),
+            ("is_identity", identity.map_or(NO, |_| YES).cell()),
+            ("identity_generation", identity.map(Identity::says).cell()),
+            ("identity_start", numbered("1")),
+            ("identity_increment", numbered("1")),
+            ("identity_maximum", numbered(&most(kind).to_string())),
+            ("identity_minimum", numbered("1")),
+            ("identity_cycle", NO.cell()),
+            ("is_generated", "NEVER".cell()),
+            ("is_updatable", YES.cell()),
+            ("domain_name", Value::Null),
+            ("collation_name", Value::Null),
+            ("generation_expression", Value::Null),
+        ]
+    }
+}
+
+/// How precise the values of a type are, as `information_schema` has it.
+#[derive(Debug, Default)]
+struct Precision {
+    digits: Option<i32>,
+    radix: Option<i32>,
+    after: Option<i32>,
+    of_time: Option<i32>,
+}
+
+impl Precision {
+    fn of(kind: Kind) -> Self {
+        let binary = |digits, after| Self {
+            digits: Some(digits),
+            radix: Some(2),
+            after,
+            of_time: None,
+        };
+        let timed = |of_time| Self {
+            of_time: Some(of_time),
+            ..Self::default()
+        };
+        if kind.element().is_some() {
+            return Self::default();
+        }
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "nothing else is more or less precise"
+        )]
+        match kind.scalar() {
+            Scalar::Int2 => binary(16, Some(0)),
+            Scalar::Int4 => binary(32, Some(0)),
+            Scalar::Int8 => binary(64, Some(0)),
+            Scalar::Float4 => binary(24, None),
+            Scalar::Float8 => binary(53, None),
+            Scalar::Numeric => Self {
+                digits: kind.digits().map(|(digits, _)| digits),
+                radix: Some(10),
+                after: kind.digits().map(|(_, after)| after),
+                of_time: None,
+            },
+            Scalar::Date => timed(0),
+            Scalar::Time
+            | Scalar::TimeTz
+            | Scalar::Timestamp
+            | Scalar::TimestampTz
+            | Scalar::Interval => timed(6),
+            _ => Self::default(),
+        }
+    }
+}
