@@ -10,6 +10,7 @@ pub mod daemon;
 mod faces;
 pub mod keeping;
 mod sql;
+pub mod tending;
 
 pub use sql::Sql;
 

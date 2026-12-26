@@ -1,5 +1,5 @@
 //! Copying buckets to places outside the cluster: which are to be copied
-//! where, what a copy reads of them, and what it did last.
+//! where, and what the last copy there held.
 //!
 //! | Key | Holds |
 //! |-----|-------|
@@ -11,18 +11,13 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::num::NonZeroU16;
 
-use oleaph_client::{Chunk, ChunkName};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::catalog::{Catalog, Refused, copied_of, keys_of, next_key, past, places_of};
-use crate::entry::{Body, Bucket, Entry, Moment};
-use crate::name::{BucketName, ObjectKey, PlaceName};
-use crate::store::{Put, Store, When};
-
-/// The most keys a scan of the catalog returns at once.
-const PAGE: usize = 1000;
+use crate::catalog::{Catalog, Refused, copied_of, past, places_of};
+use crate::entry::Moment;
+use crate::name::{BucketName, PlaceName};
+use crate::store::{PAGE, Put, Store, When};
 
 /// The byte a [`Copied`]'s encoding starts with: the version of its format.
 const FORMAT: u8 = 1;
@@ -192,110 +187,5 @@ impl<'c, S: Store> Copying<'c, S> {
         };
         let copied = Copied::decode(&record).map_err(|_| Refused::Corrupt)?;
         Ok(Some(copied).filter(|copied| copied.bucket == made))
-    }
-
-    /// The record of `bucket`, whoever owns it.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::NoSuchBucket`], [`Refused::Corrupt`], or the store failed.
-    pub async fn bucket(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
-        self.catalog.recorded(bucket).await
-    }
-
-    /// The first objects of `bucket` past `after`, or from the first on, in
-    /// order: none once there are no more.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::Corrupt`], or the store failed.
-    pub async fn objects(
-        &self,
-        bucket: &BucketName,
-        after: Option<&ObjectKey>,
-    ) -> Result<Vec<(ObjectKey, Entry)>, Refused> {
-        let start = keys_of(bucket, "");
-        let from = after.map_or_else(
-            || start.clone(),
-            |key| next_key(&keys_of(bucket, key.as_str())),
-        );
-        let found = self
-            .catalog
-            .store()
-            .scan(&from, &past(&start), PAGE)
-            .await?;
-        found
-            .iter()
-            .map(|(key, value)| {
-                let name = key.strip_prefix(start.as_slice()).ok_or(Refused::Corrupt)?;
-                let name = ObjectKey::of_bytes(name).map_err(|_| Refused::Corrupt)?;
-                Ok((name, Entry::decode(value).map_err(|_| Refused::Corrupt)?))
-            })
-            .collect()
-    }
-
-    /// The entry of `key` in `bucket`, if it holds an object.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::Corrupt`], or the store failed.
-    pub async fn object(
-        &self,
-        bucket: &BucketName,
-        key: &ObjectKey,
-    ) -> Result<Option<Entry>, Refused> {
-        let held = self
-            .catalog
-            .store()
-            .get(&keys_of(bucket, key.as_str()))
-            .await?;
-        held.map(|held| Entry::decode(&held).map_err(|_| Refused::Corrupt))
-            .transpose()
-    }
-
-    /// Where the body of `entry`, of an object of `bucket`, lies: the bodies
-    /// of its parts, each with its number, or the one body of an object put
-    /// whole. None is a [`Body::Parts`].
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::InvalidPart`] for a part that is gone, as those of an
-    /// object put over since may be, [`Refused::Corrupt`], or the store
-    /// failed.
-    pub async fn bodies(
-        &self,
-        bucket: &BucketName,
-        entry: &Entry,
-    ) -> Result<Vec<(Option<NonZeroU16>, Body)>, Refused> {
-        let Body::Parts(parts) = entry.body() else {
-            return Ok(vec![(None, entry.body().clone())]);
-        };
-        let mut bodies = Vec::new();
-        for (number, _) in parts.parts() {
-            let part = self
-                .catalog
-                .part_entry(bucket, parts.upload(), *number)
-                .await?;
-            if matches!(part.body(), Body::Parts(_)) {
-                return Err(Refused::Corrupt);
-            }
-            bodies.push((Some(*number), part.body().clone()));
-        }
-        Ok(bodies)
-    }
-
-    /// The chunk `name` of the body of the object at `key` in `bucket`, if
-    /// it is held.
-    ///
-    /// # Errors
-    ///
-    /// The store failed.
-    pub async fn chunk(
-        &self,
-        (bucket, key): (&BucketName, &ObjectKey),
-        name: ChunkName,
-    ) -> Result<Option<Chunk>, Refused> {
-        let at = keys_of(bucket, key.as_str());
-        Ok(self.catalog.store().chunk(&at, name).await?)
     }
 }
