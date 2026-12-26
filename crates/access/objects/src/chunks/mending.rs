@@ -1,30 +1,34 @@
-//! How the chunks a node keeps follow the replicas of their shards. A
-//! chunk lies outside its shard's history, so nothing brings it to a new
-//! replica but this: each node looks, now and then, at which chunks the
-//! catalog of a namespace names and who holds the shards of the objects
-//! they are of, and then
+//! How the chunks nodes keep, whole or in pieces, come to lie with those
+//! that are to keep them ([`Seats`]). A chunk lies outside its shard's
+//! history, so nothing brings it to a new replica, nor a piece to a keeper
+//! newly seated, but this: each node looks, now and then, at which chunks
+//! the catalog of a namespace names and who is to keep which part of each,
+//! and then
 //!
 //! - sweeps the chunks that nothing names ([`Depot::sweep`]),
-//! - pulls those it is to keep and lacks, as its replica is new, or missed
-//!   the put, or its disk lost them,
-//! - and lets go of those whose shards other nodes hold now, once every
-//!   one of these said that it has the chunk, or took it.
+//! - pulls the parts it is to keep and lacks, as its replica or seat is
+//!   new, or missed the put, or its disk lost them, or was handed the chunk
+//!   whole to cut its piece from,
+//! - and lets go of the parts it is not to keep, once every node that is to
+//!   keep a part of the chunk said that it has its own, or took it.
 //!
-//! What the node knows of who holds a shard may be old. Two nodes that
-//! each take the other for the holder do not both let go, as one that says
-//! that it has a chunk keeps it as one held then: `specs/mend/mend.qnt`
-//! checks that a named chunk outlasts what they do.
+//! What the node knows of who is to keep a chunk may be old. Two nodes that
+//! each take the other for a keeper do not both let go, as one that says
+//! that it has its part keeps it as one held then: `specs/mend/mend.qnt`
+//! checks that a named chunk outlasts what they do, and
+//! `specs/pieces/pieces.qnt` that one in pieces does while the seats
+//! change.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use oleaph_client::{ChunkName, Direct, Error, Shards};
+use oleaph_client::{ChunkName, Direct, Error, Part, Seats, Shards};
 use oleaph_consensus::NodeId;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::NamespaceId;
 
 use super::depot::Depot;
 use super::marking::{GRACE, Marking};
@@ -64,26 +68,27 @@ impl Mended {
         self.swept
     }
 
-    /// The chunks it lacked and has now.
+    /// The parts of chunks it lacked and has now.
     #[must_use]
     pub const fn pulled(&self) -> u64 {
         self.pulled
     }
 
-    /// The chunks it still lacks: no node it reached has them.
+    /// The parts it still lacks: the nodes it reached do not have enough of
+    /// their chunks.
     #[must_use]
     pub const fn lacking(&self) -> u64 {
         self.lacking
     }
 
-    /// The chunks it let go of, which the holders of their shards have.
+    /// The parts it let go of, as those that are to keep their chunks do.
     #[must_use]
     pub const fn left(&self) -> u64 {
         self.left
     }
 
-    /// The chunks it is not to keep and still does: a holder of their
-    /// shards did not say that it has them.
+    /// The parts it is not to keep and still does: one that is to keep a
+    /// part of their chunks did not say that it has it.
     #[must_use]
     pub const fn staying(&self) -> u64 {
         self.staying
@@ -96,16 +101,48 @@ impl Mended {
     }
 }
 
-/// Where the chunks named so belong, as far as a node knows.
+/// What a node is to do about a chunk.
+#[derive(Debug, Default)]
+struct Due {
+    /// The parts it is to keep, each with the key of an object that has it
+    /// keep them.
+    keep: BTreeMap<Part, Arc<[u8]>>,
+    /// Who else is to keep the chunk.
+    others: Others,
+}
+
+/// Who is to keep a chunk, as far as a node knows.
 #[derive(Debug)]
-enum Place {
-    /// On this node, which holds the shard of an object at this key.
-    Here(Arc<[u8]>),
-    /// On other nodes: a key in each shard they are to follow.
-    Away(Vec<Arc<[u8]>>),
-    /// No one knows who holds one of the shards.
+enum Others {
+    /// Those that are to for an object at each of these keys.
+    At(Vec<Arc<[u8]>>),
+    /// No one knows who is to for one of the objects.
     Unknown,
 }
+
+impl Default for Others {
+    fn default() -> Self {
+        Self::At(Vec::new())
+    }
+}
+
+impl Due {
+    /// Notes that `seats` are to keep the chunk for an object at `key`,
+    /// of whom `me` is this node.
+    fn note(&mut self, key: &Arc<[u8]>, seats: Option<&Seats>, me: NodeId) {
+        if let Some(part) = seats.and_then(|seats| seats.part_of(me)) {
+            let _key = self.keep.entry(part).or_insert_with(|| Arc::clone(key));
+        }
+        match (&mut self.others, seats) {
+            (Others::At(keys), Some(_)) => keys.push(Arc::clone(key)),
+            (others, None) => *others = Others::Unknown,
+            (Others::Unknown, Some(_)) => {}
+        }
+    }
+}
+
+/// A part of a chunk.
+type Piece = (ChunkName, Part);
 
 /// The mending of the chunks in a node's depot.
 #[derive(Debug)]
@@ -138,27 +175,34 @@ impl<'a, S: Shards> Mending<'a, S> {
             let (depot, marks) = (Arc::clone(self.depot), Arc::clone(&marks));
             blocking(move || {
                 let swept = depot.sweep(namespace, &marks, before)?;
-                Ok((swept, depot.names(namespace)?))
+                Ok((swept, depot.kept(namespace)?))
             })
             .await?
         };
-        let kept: BTreeSet<ChunkName> = kept.into_iter().collect();
-        let mut holding = BTreeMap::new();
         let (mut lacked, mut leaving) = (Vec::new(), Vec::new());
         for (name, _) in marks.iter() {
-            match self.place(namespace, marks.at(name), &mut holding) {
-                Place::Here(key) if !kept.contains(&name) => lacked.push((name, key)),
-                Place::Away(keys) if kept.contains(&name) => leaving.push((name, keys)),
-                Place::Here(_) | Place::Away(_) | Place::Unknown => {}
+            let due = self.due(namespace, name, marks.at(name));
+            let kept = kept.get(&name);
+            let is_kept = |part| kept.is_some_and(|kept| kept.contains(part));
+            let pulled = due.keep.iter().filter(|(part, _)| !is_kept(part));
+            lacked.extend(pulled.map(|(part, key)| ((name, *part), Arc::clone(key))));
+            // Nothing goes while no one knows who is to keep it.
+            if let Others::At(keys) = &due.others {
+                let gone = kept.into_iter().flatten();
+                let gone = gone.filter(|part| !due.keep.contains_key(part));
+                leaving.extend(gone.map(|part| ((name, *part), keys.clone())));
             }
         }
+        // Each in an order of its own, so that nodes that let go of parts of
+        // the same chunks do not all hand them over.
+        leaving.sort_by_cached_key(|((name, _), _)| turn(self.me, *name));
         let pulls = lacked
             .into_iter()
-            .map(|(name, key)| self.pull(namespace, key, name));
+            .map(|(piece, key)| self.pull(namespace, key, piece));
         let (pulled, lacking) = counted(pulls).await;
         let leaves = leaving
             .into_iter()
-            .map(|(name, keys)| self.leave(namespace, keys, name));
+            .map(|(piece, keys)| self.leave(namespace, keys, piece));
         let (left, staying) = counted(leaves).await;
         Ok(Mended {
             swept,
@@ -169,77 +213,83 @@ impl<'a, S: Shards> Mending<'a, S> {
         })
     }
 
-    /// Where a chunk of the objects of `namespace` at `keys` belongs, with
-    /// who holds each shard noted in `holding`.
-    fn place<'k>(
+    /// What this node is to do about the chunk of `namespace` named `name`,
+    /// of the objects at `keys`.
+    fn due<'k>(
         &self,
         namespace: NamespaceId,
+        name: ChunkName,
         keys: impl Iterator<Item = &'k Arc<[u8]>>,
-        holding: &mut BTreeMap<ShardId, Option<BTreeSet<NodeId>>>,
-    ) -> Place {
-        let mut shards = BTreeMap::new();
-        let mut unknown = None;
+    ) -> Due {
+        let direct = Direct::new(self.shards);
+        let mut noted = Vec::new();
+        let mut due = Due::default();
         for key in keys {
-            let holders = self.shards.locate(namespace, key).and_then(|shard| {
-                let _first = shards.entry(shard).or_insert(key);
-                holding
-                    .entry(shard)
-                    .or_insert_with(|| self.shards.holders(shard))
-                    .as_ref()
-                    .filter(|holders| !holders.is_empty())
-            });
-            match holders {
-                Some(holders) if holders.contains(&self.me) => return Place::Here(Arc::clone(key)),
-                Some(_) => {}
-                None => unknown = Some(Place::Unknown),
+            let seats = direct.seats(namespace, Some(key), name);
+            if !noted.contains(&seats) {
+                due.note(key, seats.as_ref(), self.me);
+                noted.push(seats);
             }
         }
-        unknown.unwrap_or_else(|| Place::Away(shards.into_values().cloned().collect()))
+        due
     }
 
-    /// Pulls the chunk of `namespace` named `name`, of the object at `key`,
-    /// from a node that has it.
+    /// Pulls `part` of the chunk of `namespace` named `name`, of the object
+    /// at `key`, from the nodes that have it, or can make it.
     async fn pull(
         &self,
         namespace: NamespaceId,
         key: Arc<[u8]>,
-        name: ChunkName,
+        (name, part): Piece,
     ) -> Result<Done, Failed> {
         let direct = Direct::new(self.shards);
-        let Some(chunk) = direct.chunk(namespace, &key, name).await? else {
+        let kept = Arc::clone(self.depot);
+        let own = blocking(move || kept.shares(namespace, name)).await?;
+        let pulled = direct.share(namespace, (&key, name), part, own).await?;
+        let Some(share) = pulled else {
             return Ok(Done::Not);
         };
         let depot = Arc::clone(self.depot);
-        blocking(move || depot.hold(namespace, &chunk)).await?;
+        blocking(move || depot.hold(namespace, &share)).await?;
         Ok(Done::Did)
     }
 
-    /// Lets go of the chunk of `namespace` named `name` once every holder
-    /// of the shards of the objects at `keys` has it, unless it is held in
-    /// the meantime.
+    /// Lets go of `part` of the chunk of `namespace` named `name` once every
+    /// node that is to keep a part of it for the objects at `keys` has it,
+    /// unless it is held in the meantime. Those that lack theirs are handed
+    /// it when this node has all of the chunk, and pull it themselves
+    /// otherwise.
     async fn leave(
         &self,
         namespace: NamespaceId,
         keys: Vec<Arc<[u8]>>,
-        name: ChunkName,
+        (name, part): Piece,
     ) -> Result<Done, Failed> {
         let direct = Direct::new(self.shards);
-        let Some(leaving) = self.depot.leave(namespace, name)? else {
+        let Some(leaving) = self.depot.leave(namespace, name, part)? else {
             return Ok(Done::Did);
         };
         for key in keys {
-            let lacking = direct.lacking(namespace, &key, name).await?;
-            if lacking.is_empty() {
-                continue;
-            }
             let depot = Arc::clone(self.depot);
-            let Some(chunk) = blocking(move || depot.chunk(namespace, name)).await? else {
-                return Ok(Done::Not);
+            let whole = async move {
+                // One that cannot be read is as one it does not have.
+                let read = blocking(move || depot.chunk(namespace, name)).await;
+                read.ok().flatten()
             };
-            direct.hand(&lacking, &chunk).await?;
+            direct.affirm(namespace, (&key, name), whole).await?;
         }
         Ok(if leaving.go()? { Done::Did } else { Done::Not })
     }
+}
+
+/// When the node `me` comes to the chunk named `name` among those it lets go
+/// of.
+fn turn(me: NodeId, name: ChunkName) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    let _hasher = hasher
+        .update(&me.get().to_le_bytes())
+        .update(name.as_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 /// Whether a chunk is where it belongs now.
@@ -284,4 +334,26 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use oleaph_client::ChunkName;
+    use oleaph_consensus::NodeId;
+
+    use super::turn;
+
+    #[test]
+    fn each_node_comes_to_the_chunks_in_an_order_of_its_own() {
+        let turns: BTreeSet<[u8; 32]> = [1, 2]
+            .into_iter()
+            .flat_map(|node| {
+                [b"one", b"two"].map(|bytes| (NodeId::new(node), ChunkName::of(bytes)))
+            })
+            .map(|(node, name)| turn(node, name))
+            .collect();
+        assert_eq!(turns.len(), 4);
+    }
 }

@@ -41,8 +41,8 @@ pub use client::{Carriage, Carried, Uncarried, Unopened, Unresolved};
 pub use client::{Client, Time};
 pub use direct::installs::Controller;
 pub use direct::{
-    Basis, Direct, Errand, Fate, Lacking, Moment, Next, Page, Returned, Snapshot, Tries, Unmade,
-    Watched,
+    Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake, Tries,
+    Unmade, Watched,
 };
 pub use flush::{Round, Unflushed, flush};
 pub use oleaph_graph::Step;
@@ -51,13 +51,13 @@ pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Faced,
     Hit, Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS,
-    MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Place,
-    Placed, Procedure, Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse,
-    Rehearsed, Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing,
-    Status, Swept, UnknownQuality, Walk, Walked, answer,
+    MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart,
+    Part, Piece, Place, Placed, Procedure, Progress, Quality, Query, Ranked, Ranking, Reach,
+    Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Slice,
+    Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, answer,
 };
 pub use shards::untold::{Task, Untold};
-pub use shards::{Ended, Error, Shards, Sought, Witnesses};
+pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft, patience};
 

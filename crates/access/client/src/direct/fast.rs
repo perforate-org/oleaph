@@ -19,7 +19,7 @@ use oleaph_consensus::{NodeId, Wait, Witnessed};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Outcome, WriteBatch};
 
-use crate::remote::{Call, Reply};
+use crate::remote::{Call, Reply, Request};
 use crate::shards::{Shards, Witnesses};
 
 /// What became of a write on the fast path, as far as the client heard.
@@ -107,7 +107,10 @@ pub(super) async fn send<S: Shards>(
             batch: batch.clone(),
         };
         heard.push(Either::Right(async move {
-            Heard::Witness(node, shards.call_on(shard, node, witness).await)
+            Heard::Witness(
+                node,
+                shards.ask_one(node, Request::Shard(shard, witness)).await,
+            )
         }));
     }
     let mut count = Count::default();
@@ -187,7 +190,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Ran(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
-        | Reply::Chunk(_)
+        | Reply::Shares(_)
         | Reply::NotLeader(_)
         | Reply::Discarded(_)
         | Reply::Refused(_)

@@ -2,7 +2,7 @@
 //! from its replica of a shard.
 //!
 //! ```text
-//! request = 1 map | 2 shard u64 call
+//! request = 1 map | 2 shard u64 call | 4 share namespace u32 sharing
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call
@@ -10,6 +10,7 @@
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 reshaped
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 graph as-of (as `remote/as_of.rs` writes them)
+//!         | 27 share sharing (as `remote/share.rs` writes it)
 //!         | 38 run bytes(queries)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
@@ -21,6 +22,7 @@
 //!         | 16 listed bytes | 17 successions bytes
 //!         | 18 reshaped bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
+//!         | 31 held name[32] | 32 shares
 //!         | 34 graph found | 35 unsettled | 41 ran bytes(report)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
@@ -66,7 +68,7 @@ mod moving;
 mod places;
 mod procedure;
 mod search;
-mod swept;
+mod share;
 
 pub use self::answering::answer;
 use self::answering::query;
@@ -78,6 +80,7 @@ pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
+pub use self::places::Swept;
 pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
@@ -87,12 +90,13 @@ pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
 };
-pub use self::swept::Swept;
+pub(crate) use self::share::Gathered;
+pub use self::share::{NotAPart, Part, Piece, Share, Sharing};
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
 const JUDGE: u8 = 3;
-const KEPT: u8 = 4;
+const SHARE: u8 = 4;
 
 const BEGIN: u8 = 1;
 const GET: u8 = 2;
@@ -119,8 +123,7 @@ const SEARCH: u8 = 23;
 const WATCH: u8 = 24;
 const ROUTE: u8 = 25;
 const CARDS: u8 = 26;
-const HOLD: u8 = 27;
-const CHUNK: u8 = 28;
+const SHARED: u8 = 27;
 const LATEST_GRAPH: u8 = 29;
 const AS_OF: u8 = 30;
 const MOVING: u8 = 31;
@@ -133,7 +136,6 @@ const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
 pub(in crate::remote) const LOCKED: u8 = 40;
-const AFFIRM: u8 = 41;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -165,7 +167,7 @@ const ROUTED: u8 = 28;
 const PROCEDURES: u8 = 29;
 const JUDGED: u8 = 30;
 const HELD: u8 = 31;
-const CHUNKED: u8 = 32;
+const SHARES: u8 = 32;
 const GRAPH: u8 = 33;
 const THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
@@ -246,10 +248,11 @@ pub enum Request {
     /// The passages of a judged search, for this node's judge to order: a
     /// [`Reply::Judged`].
     Judge(Judging),
-    /// The chunk of the namespace that has the name, whether or not the
-    /// node holds a replica of any shard of it: one whose replica left may
-    /// be the only one that has it still. Answered with [`Reply::Chunk`].
-    Kept(NamespaceId, ChunkName),
+    /// What to do about a chunk of the namespace, whether or not the node
+    /// holds a replica of any shard of it: a keeper holds none, and one whose
+    /// replica left may be the only one that has the chunk still. A node that
+    /// keeps no chunks answers [`Reply::NoReplica`].
+    Share(NamespaceId, Sharing),
 }
 
 /// A call on a replica of one shard, which its leader answers.
@@ -441,23 +444,10 @@ pub enum Call {
     /// Runs a call of an app ahead, writing nothing: a
     /// [`Reply::Rehearsed`], or a refusal of the version.
     Rehearse(Box<Rehearse>),
-    /// Has the node keep `chunk` of the shard's namespace beside its
-    /// replica of the shard, outside the shard's history: a
-    /// [`Reply::Held`] once it holds it durably. A node that keeps no
-    /// chunks, or holds no replica of the shard, answers
-    /// [`Reply::NoReplica`].
-    Hold(Chunk),
-    /// The chunk of the shard's namespace named so, if the node keeps it
-    /// beside its replica of the shard: a [`Reply::Chunk`]. A node that
-    /// keeps no chunks, or holds no replica of the shard, answers
-    /// [`Reply::NoReplica`].
-    Chunk(ChunkName),
-    /// Says that the node keeps the chunk of the shard's namespace named
-    /// so, once it read it whole: a [`Reply::Held`], from when on it keeps
-    /// it as one held now, or a [`Reply::Chunk`] of `None` when it has none,
-    /// or a bad one. A node that keeps no chunks, or holds no replica of
-    /// the shard, answers [`Reply::NoReplica`].
-    Affirm(ChunkName),
+    /// What to do about a chunk of the shard's namespace that the node is to
+    /// keep beside its replica of the shard. A node that keeps no chunks, or
+    /// holds no replica of the shard, answers [`Reply::NoReplica`].
+    Share(Sharing),
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT) as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -615,12 +605,12 @@ pub enum Reply {
     Ran(Vec<u8>),
     /// The answer to [`Call::Rehearse`].
     Rehearsed(Box<Rehearsed>),
-    /// The answer to [`Call::Hold`] and [`Call::Affirm`]: the node holds
-    /// the chunk so named.
+    /// The node holds what [`Sharing::Hold`] or [`Sharing::Affirm`] asked
+    /// it for, of the chunk so named.
     Held(ChunkName),
-    /// The answer to [`Call::Chunk`] and [`Request::Kept`]: the chunk, or
-    /// `None` when the node does not keep it.
-    Chunk(Option<Chunk>),
+    /// What the node has of what a [`Sharing`] asked it for: nothing, when
+    /// it has none of it.
+    Shares(Vec<Share>),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -680,10 +670,10 @@ impl Request {
                 out.push(JUDGE);
                 judging.encode(&mut out)?;
             }
-            Self::Kept(namespace, name) => {
-                out.push(KEPT);
+            Self::Share(namespace, sharing) => {
+                out.push(SHARE);
                 out.extend_from_slice(&namespace.get().to_le_bytes());
-                out.extend_from_slice(name.as_bytes());
+                sharing.encode(&mut out)?;
             }
         }
         Ok(out)
@@ -700,9 +690,9 @@ impl Request {
             MAP => Self::Map,
             SHARD => Self::Shard(ShardId::new(reader.read()?), Call::decode(&mut reader)?),
             JUDGE => Self::Judge(Judging::decode(&mut reader)?),
-            KEPT => Self::Kept(
+            SHARE => Self::Share(
                 NamespaceId::new(reader.read()?),
-                ChunkName::decode(&mut reader)?,
+                Sharing::decode(&mut reader)?,
             ),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -804,9 +794,7 @@ impl Call {
             | Self::Readiness(_)
             | Self::Run(_)
             | Self::Rehearse(_)
-            | Self::Hold(_)
-            | Self::Chunk(_)
-            | Self::Affirm(_)
+            | Self::Share(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -862,9 +850,10 @@ impl Call {
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
-            Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
-            Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
-            Self::Affirm(name) => chunk::put_name(out, AFFIRM, *name),
+            Self::Share(sharing) => {
+                out.push(SHARED);
+                sharing.encode(out)?;
+            }
             Self::Scan { at, window } => {
                 out.push(SCAN);
                 out.extend_from_slice(&at.get().to_le_bytes());
@@ -964,9 +953,7 @@ impl Call {
             | Self::Readiness(_)
             | Self::Run(_)
             | Self::Rehearse(_)
-            | Self::Hold(_)
-            | Self::Chunk(_)
-            | Self::Affirm(_)
+            | Self::Share(_)
             | Self::Digests(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => false,
@@ -1002,9 +989,7 @@ impl Call {
             FACE => query::read_app(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
-            HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
-            CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
-            AFFIRM => Ok(Self::Affirm(ChunkName::decode(reader)?)),
+            SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 window: Window::decode(reader)?,
@@ -1114,7 +1099,7 @@ impl Reply {
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
-            | Self::Chunk(_)
+            | Self::Shares(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Listed(_)
@@ -1226,9 +1211,9 @@ impl Reply {
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
-            Self::Chunk(found) => {
-                out.push(CHUNKED);
-                chunk::put_found(&mut out, found.as_ref())?;
+            Self::Shares(shares) => {
+                out.push(SHARES);
+                share::put_shares(&mut out, shares)?;
             }
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
@@ -1316,7 +1301,7 @@ impl Reply {
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
-            CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),
+            SHARES => Self::Shares(share::read_shares(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             LISTED => Self::Listed(reader.bytes()?.to_vec()),

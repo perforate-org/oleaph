@@ -10,6 +10,7 @@
 mod errand;
 mod noted;
 mod places;
+pub(super) mod placing;
 mod tries;
 
 use std::collections::BTreeMap;
@@ -27,8 +28,8 @@ use parking_lot::Mutex;
 pub use self::errand::{Errand, Fate, Returned};
 use self::noted::{Noted, Read};
 use self::places::Placed;
+use self::placing::draw;
 pub use self::tries::{Tries, Unmade};
-use super::placing::draw;
 use super::{Snapshot, answer_to, misrouted, outrun};
 use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::shards::{Error, Shards};

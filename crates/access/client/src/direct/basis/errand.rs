@@ -6,11 +6,11 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Deadline, Decided, Lock, Primary, Settling, TxnId};
 
+use super::placing::draw;
 use super::tries::Tries;
 use crate::across::LOCK_TTL;
 use crate::across::resolve::end;
 use crate::across::telling::caught_up;
-use crate::direct::placing::draw;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
 

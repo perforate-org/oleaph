@@ -77,7 +77,7 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
 
     async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
         self.direct
-            .chunk(self.namespace, key, name)
+            .chunk(self.namespace, Some(key), name)
             .await
             .map_err(|error| failed(&error))
     }

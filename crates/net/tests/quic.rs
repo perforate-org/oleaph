@@ -6,7 +6,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use oleaph_client::{
     Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator, Direct,
-    Error as ClientError, Hit, Reach as _, Reply, Request as ClientRequest, Search, Shards as _,
-    Sought, Transacted,
+    Error as ClientError, Hit, Part, Reach as _, Reply, Request as ClientRequest, Search,
+    Shards as _, Share, Sharing, Transacted,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
@@ -23,7 +23,8 @@ use oleaph_meta::{
     Answer, Ask as _, Call, Meta, MetaError, NamespaceName, Placement, Registry, Reported,
 };
 use oleaph_net::{
-    Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
+    Endpoint, Holding as _, Leading, Offer, Quic, Replica, Server, Steer, Steered, Store,
+    Unsearched, Wall,
 };
 use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
@@ -774,35 +775,63 @@ async fn a_leader_runs_the_queries_sent_to_it(client: &Quic, nodes: &BTreeMap<u6
     assert_eq!(after, none, "nothing runs them any more");
 }
 
-/// Chunks kept in memory, by namespace and name.
-#[derive(Debug, Default)]
-struct Kept(std::sync::Mutex<BTreeMap<(NamespaceId, ChunkName), Chunk>>);
+/// Parts of chunks kept in memory, by namespace and chunk.
+#[derive(Debug)]
+struct Kept {
+    kept: std::sync::Mutex<BTreeMap<(NamespaceId, ChunkName), Share>>,
+    offer: Offer,
+}
+
+impl Kept {
+    const fn new(offer: Offer) -> Self {
+        Self {
+            kept: std::sync::Mutex::new(BTreeMap::new()),
+            offer,
+        }
+    }
+}
 
 impl oleaph_net::Holding for Kept {
-    fn hold(&self, namespace: NamespaceId, chunk: &Chunk) -> std::io::Result<()> {
+    fn offer(&self) -> Offer {
+        self.offer
+    }
+
+    fn hold(&self, namespace: NamespaceId, share: &Share) -> std::io::Result<()> {
         let mut kept = self
-            .0
+            .kept
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        drop(kept.insert((namespace, chunk.name()), chunk.clone()));
+        drop(kept.insert((namespace, share.chunk()), share.clone()));
         drop(kept);
         Ok(())
     }
 
-    fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> std::io::Result<Option<Chunk>> {
+    fn give(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        part: Part,
+    ) -> std::io::Result<Option<Share>> {
+        let shares = self.shares(namespace, name)?;
+        Ok(shares.into_iter().find(|share| share.part() == part))
+    }
+
+    fn shares(&self, namespace: NamespaceId, name: ChunkName) -> std::io::Result<Vec<Share>> {
         let kept = self
-            .0
+            .kept
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        Ok(kept.get(&(namespace, name)).cloned())
+        Ok(kept.get(&(namespace, name)).cloned().into_iter().collect())
     }
 
     fn affirm(
         &self,
         namespace: NamespaceId,
         name: ChunkName,
+        part: Part,
     ) -> std::io::Result<Option<ChunkName>> {
-        Ok(self.chunk(namespace, name)?.map(|chunk| chunk.name()))
+        let given = self.give(namespace, name, part)?;
+        Ok(given.map(|share| share.chunk()))
     }
 }
 
@@ -857,7 +886,7 @@ async fn nodes_keep_chunks_once_given_a_place(
         Err(ClientError::Unheld { held: 0, needed: 2 }),
         "no node keeps chunks yet"
     );
-    let first = Arc::new(Kept::default());
+    let first = Arc::new(Kept::new(Offer::NoRoom));
     let keeps = Arc::clone(&first);
     nodes[&1].server.hold_with(keeps);
     assert_eq!(
@@ -865,7 +894,7 @@ async fn nodes_keep_chunks_once_given_a_place(
         Err(ClientError::Unheld { held: 1, needed: 2 }),
         "one of three"
     );
-    let second = Arc::new(Kept::default());
+    let second = Arc::new(Kept::new(Offer::NoRoom));
     let also = Arc::clone(&second);
     nodes[&2].server.hold_with(also);
     assert_eq!(
@@ -874,20 +903,26 @@ async fn nodes_keep_chunks_once_given_a_place(
         "two of three"
     );
     assert_eq!(
-        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        direct
+            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .await,
         Ok(Some(chunk.clone())),
         "fetched back"
     );
     assert_eq!(
         direct
-            .chunk(NamespaceId::DEFAULT, b"k", ChunkName::of(b"never held"))
+            .chunk(
+                NamespaceId::DEFAULT,
+                Some(b"k"),
+                ChunkName::of(b"never held")
+            )
             .await,
         Ok(None),
         "one never held"
     );
     assert!(
         first
-            .0
+            .kept
             .lock()
             .unwrap()
             .contains_key(&(NamespaceId::DEFAULT, chunk.name())),
@@ -895,18 +930,17 @@ async fn nodes_keep_chunks_once_given_a_place(
     );
     // A replica that lost what it held is handed it again once a read
     // finds it lacking.
-    first.0.lock().unwrap().clear();
+    first.kept.lock().unwrap().clear();
     assert_eq!(
-        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        direct
+            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .await,
         Ok(Some(chunk.clone())),
         "fetched from another"
     );
     assert_eq!(
-        first
-            .chunk(NamespaceId::DEFAULT, chunk.name())
-            .ok()
-            .flatten(),
-        Some(chunk.clone()),
+        first.shares(NamespaceId::DEFAULT, chunk.name()).unwrap(),
+        [Share::Whole(chunk.clone())],
         "held again"
     );
     // One that answers other bytes under the name is passed over, and
@@ -914,22 +948,21 @@ async fn nodes_keep_chunks_once_given_a_place(
     let other = Chunk::new(vec![9; 10]).unwrap();
     drop(
         first
-            .0
+            .kept
             .lock()
             .unwrap()
-            .insert((NamespaceId::DEFAULT, chunk.name()), other),
+            .insert((NamespaceId::DEFAULT, chunk.name()), Share::Whole(other)),
     );
     assert_eq!(
-        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        direct
+            .chunk(NamespaceId::DEFAULT, Some(b"k"), chunk.name())
+            .await,
         Ok(Some(chunk.clone())),
         "the bytes of the name"
     );
     assert_eq!(
-        first
-            .chunk(NamespaceId::DEFAULT, chunk.name())
-            .ok()
-            .flatten(),
-        Some(chunk.clone()),
+        first.shares(NamespaceId::DEFAULT, chunk.name()).unwrap(),
+        [Share::Whole(chunk.clone())],
         "set right"
     );
     replicas_say_whether_they_have_a_chunk(routed, nodes, (&second, &chunk)).await;
@@ -943,26 +976,41 @@ async fn replicas_say_whether_they_have_a_chunk(
     nodes: &BTreeMap<u64, Node>,
     (second, chunk): (&Kept, &Chunk),
 ) {
-    second.0.lock().unwrap().clear();
+    second.kept.lock().unwrap().clear();
     let name = chunk.name();
     let direct = Direct::new(routed);
-    let unsaid = direct.lacking(NamespaceId::DEFAULT, b"k", name).await;
+    let affirm = |whole| {
+        direct.affirm(
+            NamespaceId::DEFAULT,
+            (b"k", name),
+            std::future::ready(whole),
+        )
+    };
+    let unsaid = affirm(Some(chunk.clone())).await;
     assert_eq!(unsaid, Err(ClientError::Unanswered), "the third");
-    nodes[&3].server.hold_with(Arc::new(Kept::default()));
-    let lacking = direct.lacking(NamespaceId::DEFAULT, b"k", name).await;
-    let handed = direct.hand(&lacking.unwrap(), chunk).await;
-    assert_eq!(handed, Ok(()), "handed");
-    let none = direct.lacking(NamespaceId::DEFAULT, b"k", name).await;
-    assert!(none.unwrap().is_empty(), "none lacks it");
-    // Any node gives a chunk of a namespace it holds no shard of, which
-    // is that namespace's alone.
-    let left = NamespaceId::new(9);
-    second.hold(left, chunk).unwrap();
-    let others = BTreeSet::from([NodeId::new(1)]);
-    let sought = routed.elsewhere(left, name, &others).await;
-    assert_eq!(sought, Sought::Found(chunk.clone()), "kept still");
-    let nowhere = routed.elsewhere(NamespaceId::new(10), name, &others);
-    assert_eq!(nowhere.await, Sought::Nowhere, "another's");
+    nodes[&3].server.hold_with(Arc::new(Kept::new(Offer::Room)));
+    assert_eq!(affirm(Some(chunk.clone())).await, Ok(()), "handed");
+    assert_eq!(affirm(None).await, Ok(()), "none lacks it");
+    // Any node gives a chunk of a namespace it holds no shard of, which is
+    // that namespace's alone, and takes one only if it offers room.
+    let (left, whole) = (NamespaceId::new(9), Share::Whole(chunk.clone()));
+    second.hold(left, &whole).unwrap();
+    let ask = |id, namespace, sharing| {
+        routed.ask_one(
+            NodeId::new(id),
+            oleaph_client::Request::Share(namespace, sharing),
+        )
+    };
+    let kept = Some(Reply::Shares(vec![whole.clone()]));
+    assert_eq!(ask(2, left, Sharing::Any(name)).await, kept, "kept still");
+    let give = Sharing::Give(name, Part::Whole);
+    assert_eq!(ask(2, left, give).await, kept, "by its part");
+    let nowhere = ask(2, NamespaceId::new(10), Sharing::Any(name)).await;
+    assert_eq!(nowhere, Some(Reply::Shares(Vec::new())), "another's");
+    let hold = Sharing::Hold(whole);
+    let refused = ask(2, left, hold.clone()).await;
+    assert_eq!(refused, Some(Reply::NoReplica), "no room");
+    assert_eq!(ask(3, left, hold).await, Some(Reply::Held(name)), "room");
 }
 
 async fn client_requests() {

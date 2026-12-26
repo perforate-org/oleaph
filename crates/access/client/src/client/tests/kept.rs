@@ -1,59 +1,76 @@
-//! A chunk no replica of its shard has is asked of every other node.
+//! What a client asks of nodes about chunks, whether or not they hold a
+//! replica.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
+use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
+use oleaph_meta::Registry;
+use oleaph_meta::keepers::Layouts;
 use oleaph_shard::{NamespaceId, Shard};
 
 use super::{Node, Nodes, client, registry};
-use crate::remote::{Chunk, ChunkName, Reply, Request};
-use crate::shards::{Shards as _, Sought};
+use crate::Direct;
+use crate::remote::{ChunkName, Reply, Request, Sharing};
+use crate::shards::Shards as _;
 
-/// What asking every node but node 1 for the chunk of the bytes `wanted`
-/// comes to, and who was asked for it.
-fn sought(nodes: &[(u8, Node)], wanted: &[u8]) -> (Sought, BTreeSet<u64>) {
-    let entry: Vec<u8> = nodes.iter().map(|(id, _)| *id).collect();
-    let client = client(Nodes::new(nodes, registry(&[Shard::first()])), &entry);
-    let name = ChunkName::of(wanted);
-    let first = BTreeSet::from([NodeId::new(1)]);
-    let sought = client
-        .elsewhere(NamespaceId::DEFAULT, name, &first)
-        .now_or_never();
-    let requests = std::mem::take(&mut *client.reach.asked.lock());
-    let kept = Request::Kept(NamespaceId::DEFAULT, name);
-    let asked = requests.into_iter().filter(|(_, request)| *request == kept);
-    (sought.unwrap(), asked.map(|(id, _)| id.get()).collect())
+const HERE: NamespaceId = NamespaceId::DEFAULT;
+
+/// `registry`, with one layout, in which node `i` keeps piece `i` of 1+2 of
+/// every chunk.
+fn laid_out(registry: &Registry) -> Registry {
+    let mut out = Vec::new();
+    registry.encode(&mut out).unwrap();
+    // The version, and that there is no layout, now or before.
+    let at = out.len().saturating_sub(10);
+    out.truncate(at);
+    out.extend_from_slice(&1_u64.to_le_bytes());
+    out.extend_from_slice(&[1, 1, 2, 3, 0]);
+    out.extend((1_u64..=3).flat_map(u64::to_le_bytes));
+    let seats = (0..256).flat_map(|_| 0_u16..3);
+    out.extend(seats.flat_map(u16::to_le_bytes));
+    out.push(0);
+    Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
 #[test]
-fn any_node_that_has_a_chunk_still_gives_it() {
-    let chunk = Chunk::new(b"wanted".to_vec()).unwrap();
-    let other = Chunk::new(b"other".to_vec()).unwrap();
-    let has = |held: &Chunk| Node::says(Reply::Chunk(Some(held.clone())));
+fn a_client_asks_any_node_it_knows_about_a_chunk() {
     let nodes = [
-        (1, has(&chunk)),
-        (2, Node::Down),
-        (3, Node::says(Reply::Chunk(None))),
-        (4, has(&other)),
-        (5, Node::says(Reply::NoReplica)),
-        (6, has(&chunk)),
+        (1, Node::Down),
+        (2, Node::says(Reply::Shares(Vec::new()))),
+        (3, Node::says(Reply::NoReplica)),
     ];
-    let (found, asked) = sought(&nodes, b"wanted");
-    assert_eq!(found, Sought::Found(chunk));
-    assert_eq!(asked, [2, 3, 4, 5, 6].into(), "each but the one asked");
+    let client = client(Nodes::new(&nodes, registry(&[Shard::first()])), &[1, 2, 3]);
+    assert_eq!(client.nodes(), [1, 2, 3].map(NodeId::new).into());
+    let any = || Sharing::Any(ChunkName::of(b"wanted"));
+    let ask = |id| {
+        let asked = client.ask_one(NodeId::new(id), Request::Share(HERE, any()));
+        asked.now_or_never().unwrap()
+    };
+    let said: BTreeMap<u64, Option<Reply>> = (1..=4).map(|id| (id, ask(id))).collect();
+    let expected = [
+        (1, None),
+        (2, Some(Reply::Shares(Vec::new()))),
+        (3, Some(Reply::NoReplica)),
+        (4, None),
+    ];
+    assert_eq!(said, expected.into());
+    let asked = std::mem::take(&mut *client.reach.asked.lock());
+    let share = Request::Share(HERE, any());
+    assert_eq!(asked, [1, 2, 3].map(|id| (NodeId::new(id), share.clone())));
 }
 
 #[test]
-fn a_chunk_is_nowhere_only_once_every_node_says_so() {
-    let lacks = || Node::says(Reply::Chunk(None));
-    let none = || Node::says(Reply::NoReplica);
-    let (found, _) = sought(&[(1, Node::Down), (2, lacks()), (3, none())], b"wanted");
-    assert_eq!(found, Sought::Nowhere);
-    let (perhaps, _) = sought(&[(1, lacks()), (2, lacks()), (3, Node::Down)], b"wanted");
-    assert_eq!(perhaps, Sought::Unanswered, "one may have it");
-    let other = Chunk::new(b"other".to_vec()).unwrap();
-    let lies = Node::says(Reply::Chunk(Some(other)));
-    let (unproved, _) = sought(&[(2, lacks()), (3, lies)], b"wanted");
-    assert_eq!(unproved, Sought::Nowhere, "other bytes are not the chunk");
+fn a_client_learns_who_keeps_which_piece() {
+    let registry = laid_out(&registry(&[Shard::first()]));
+    let layouts = registry.clone().into_layouts();
+    let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
+    assert_eq!(*client.layouts(), Layouts::default(), "not yet");
+    assert!(client.learn().now_or_never().unwrap());
+    assert_eq!(*client.layouts(), layouts);
+    let name = ChunkName::of(b"wanted");
+    let seats = Direct::new(&client).seats(HERE, Some(b"k"), name).unwrap();
+    let pieces = [1, 2, 3, 4].map(|id| seats.part_of(NodeId::new(id)));
+    assert_eq!(pieces.map(|part| part.is_some()), [true, true, true, false]);
 }

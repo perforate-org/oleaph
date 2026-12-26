@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::{ChunkName, Client, Shards};
+use oleaph_client::{Chunk, ChunkName, Client, Direct, Shards};
+use oleaph_consensus::NodeId;
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Depot, Keys, Marking, Store};
 use oleaph_raft::{Archive, Broken, Held};
@@ -54,19 +55,109 @@ impl<S: Shards> Bodies<S> {
         Self { depot, client }
     }
 
-    /// Sends the chunks of `namespaces` to `archive`. What failed goes with
-    /// the next round.
+    /// Sends the chunks this node, `me`, keeps to `archive`: those of
+    /// `namespaces` it keeps whole, and those of whose keepers it is the
+    /// first, whatever part of them it keeps. What failed goes with the next
+    /// round.
     ///
     /// # Errors
     ///
     /// When they cannot be read, or the archive cannot be written.
-    pub fn send(
+    pub async fn send(
         &self,
         archive: Archive,
-        namespaces: &BTreeSet<NamespaceId>,
+        (me, namespaces): (NodeId, BTreeSet<NamespaceId>),
         reach: Reach,
     ) -> Result<(), Broken> {
-        send(&self.depot, &Held::of(archive), namespaces, reach)
+        let held = Held::of(archive);
+        let mut due = self.depot.fresh();
+        let sent = async {
+            due.extend(self.lacking(&held, reach).await?);
+            due.retain(|(namespace, name)| {
+                let keepers = Direct::new(&self.client).seats(*namespace, None, *name);
+                let first = keepers.map(|keepers| keepers.first());
+                first.map_or_else(|| namespaces.contains(namespace), |first| first == Some(me))
+            });
+            self.each(&held, &mut due).await
+        }
+        .await;
+        self.depot.renew(due);
+        sent
+    }
+
+    /// Sends each of `due` to `held`, and takes it out. One that cannot be
+    /// had now holds none of the others up.
+    async fn each(
+        &self,
+        held: &Held,
+        due: &mut BTreeSet<(NamespaceId, ChunkName)>,
+    ) -> Result<(), Broken> {
+        let mut had = Ok(());
+        for (namespace, name) in due.clone() {
+            let there = held.clone();
+            // One whose pieces moved is fresh with others, and there.
+            if blocking(move || there.keeps(namespace, name.as_bytes())).await? {
+                let _there = due.remove(&(namespace, name));
+                continue;
+            }
+            match self.whole(namespace, name).await {
+                Ok(Some(chunk)) => {
+                    let held = held.clone();
+                    blocking(move || held.put(namespace, chunk.as_bytes())).await?;
+                }
+                // One swept since is named by nothing.
+                Ok(None) => {}
+                Err(error) => {
+                    had = Err(error.into());
+                    continue;
+                }
+            }
+            let _sent = due.remove(&(namespace, name));
+        }
+        had
+    }
+
+    /// The chunk of `namespace` named `name`, from this node if it keeps it
+    /// whole, and else from those that keep its pieces.
+    async fn whole(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+    ) -> std::io::Result<Option<Chunk>> {
+        let depot = Arc::clone(&self.depot);
+        let kept = tokio::task::spawn_blocking(move || depot.chunk(namespace, name));
+        if let Some(chunk) = kept.await?? {
+            return Ok(Some(chunk));
+        }
+        let made = Direct::new(&self.client).chunk(namespace, None, name);
+        made.await.map_err(std::io::Error::other)
+    }
+
+    /// The chunks to send to `held` beside the fresh ones.
+    async fn lacking(
+        &self,
+        held: &Held,
+        reach: Reach,
+    ) -> Result<BTreeSet<(NamespaceId, ChunkName)>, Broken> {
+        if reach == Reach::Fresh {
+            return Ok(BTreeSet::new());
+        }
+        let (depot, held) = (Arc::clone(&self.depot), held.clone());
+        blocking(move || {
+            let there = held.hashes()?;
+            let mut lacking = BTreeSet::new();
+            for namespace in depot.namespaces()? {
+                let there = there.get(&namespace);
+                let names = depot.kept(namespace)?.into_keys();
+                lacking.extend(
+                    names
+                        .filter(|name| !there.is_some_and(|there| there.contains(name.as_bytes())))
+                        .map(|name| (namespace, name)),
+                );
+            }
+            Ok(lacking)
+        })
+        .await
     }
 
     /// Sees to the chunks of `archive` that are of `namespaces`: it gets those
@@ -153,63 +244,6 @@ async fn tended<S: Store>(
     Ok(())
 }
 
-/// Sends the chunks of `namespaces` in `depot` to `held`, and has `depot`
-/// give those that failed as fresh once more.
-fn send(
-    depot: &Depot,
-    held: &Held,
-    namespaces: &BTreeSet<NamespaceId>,
-    reach: Reach,
-) -> Result<(), Broken> {
-    let mut due = depot.fresh();
-    let sent = lacking(depot, held, reach).and_then(|lacking| {
-        due.extend(lacking);
-        due.retain(|(namespace, _)| namespaces.contains(namespace));
-        each(depot, held, &mut due)
-    });
-    depot.renew(due);
-    sent
-}
-
-/// Sends each of `due` in `depot` to `held`, and takes it out.
-fn each(
-    depot: &Depot,
-    held: &Held,
-    due: &mut BTreeSet<(NamespaceId, ChunkName)>,
-) -> Result<(), Broken> {
-    while let Some((namespace, name)) = due.first().copied() {
-        // One swept since is named by nothing.
-        if let Some(chunk) = depot.chunk(namespace, name)? {
-            held.put(namespace, chunk.as_bytes())?;
-        }
-        let _sent = due.pop_first();
-    }
-    Ok(())
-}
-
-/// The chunks of `depot` to send to `held` beside the fresh ones.
-fn lacking(
-    depot: &Depot,
-    held: &Held,
-    reach: Reach,
-) -> Result<BTreeSet<(NamespaceId, ChunkName)>, Broken> {
-    let mut lacking = BTreeSet::new();
-    if reach == Reach::Fresh {
-        return Ok(lacking);
-    }
-    let there = held.hashes()?;
-    for namespace in depot.namespaces()? {
-        let there = there.get(&namespace);
-        let names = depot.names(namespace)?.into_iter();
-        lacking.extend(
-            names
-                .filter(|name| !there.is_some_and(|there| there.contains(name.as_bytes())))
-                .map(|name| (namespace, name)),
-        );
-    }
-    Ok(lacking)
-}
-
 /// Whether `last` was less than `within` before `now`. A clock set back does
 /// what is asked early, which does no harm.
 #[must_use]
@@ -237,14 +271,16 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    use oleaph_client::{Call, Chunk, ChunkName, Reply, Shards};
+    use oleaph_client::{Call, Chunk, ChunkName, Direct, Reply, Request, Shards, Share, Sharing};
+    use oleaph_consensus::NodeId;
     use oleaph_meta::Assurance;
+    use oleaph_meta::keepers::{Keeper, Layouts, Room};
     use oleaph_objects::{Depot, Store as _, When};
     use oleaph_raft::{Archive, Held};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Deadline, TxnId};
 
-    use super::{Bodies, Reach, Those, WHOLE, lacking, send, tended};
+    use super::{Bodies, Reach, Those, WHOLE, tended};
     use crate::bodies::shelf::Shelf;
 
     /// No shard at all.
@@ -319,16 +355,81 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_round_sends_what_the_archive_lacks_of_the_namespaces_it_is_for() {
+    /// A cluster whose keepers are nodes 1 to `keepers`, each of which has
+    /// all of the chunk that `gives` is.
+    struct Keeping {
+        layouts: Arc<Layouts>,
+        gives: Option<Chunk>,
+    }
+
+    impl Keeping {
+        fn new(keepers: u64, gives: Option<Chunk>) -> Arc<Self> {
+            let room = Room::new(1).unwrap();
+            let keepers = (1..=keepers).map(|id| Keeper::new(NodeId::new(id), room, None));
+            let keepers: Vec<Keeper> = keepers.collect();
+            let layouts = Layouts::default().next(&keepers, &BTreeSet::new());
+            let layouts = Arc::new(layouts.unwrap_or_default());
+            Arc::new(Self { layouts, gives })
+        }
+    }
+
+    impl Shards for Keeping {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            Some(Assurance::Cft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            None
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::ZERO
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+
+        fn layouts(&self) -> Arc<Layouts> {
+            Arc::clone(&self.layouts)
+        }
+
+        fn nodes(&self) -> BTreeSet<NodeId> {
+            (1..=6).map(NodeId::new).collect()
+        }
+
+        async fn ask_one(&self, _node: NodeId, request: Request) -> Option<Reply> {
+            let Request::Share(_, Sharing::Give(_, part)) = request else {
+                return None;
+            };
+            let gives = self.gives.as_ref()?;
+            Some(Reply::Shares(Share::of(gives, [part])))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_round_sends_what_the_archive_lacks_of_the_namespaces_it_is_for() {
         let root = tempfile::tempdir().unwrap();
-        let depot = Depot::open(root.path().join("chunks")).unwrap();
-        let held = Held::of(Archive::new(root.path().join("archive")));
+        let depot = Arc::new(Depot::open(root.path().join("chunks")).unwrap());
+        let archive = Archive::new(root.path().join("archive"));
+        let held = Held::of(archive.clone());
         let (ours, other) = (NamespaceId::new(1), NamespaceId::new(2));
-        let all = BTreeSet::from([ours]);
+        let bodies = Bodies::new(Arc::clone(&depot), Keeping::new(0, None));
+        let send = async |reach| {
+            let of = (NodeId::new(1), BTreeSet::from([ours]));
+            bodies.send(archive.clone(), of, reach).await.unwrap();
+        };
         let put = |namespace, bytes: &[u8]| -> ChunkName {
             let chunk = Chunk::new(bytes.to_vec()).unwrap();
-            depot.hold(namespace, &chunk).unwrap();
+            depot.hold(namespace, &Share::Whole(chunk.clone())).unwrap();
             chunk.name()
         };
         let there = |name: &ChunkName| {
@@ -341,21 +442,102 @@ mod tests {
         // Held before the depot noted what is fresh.
         let old = put(ours, b"old");
         let _elsewhere = put(other, b"other");
-        send(&depot, &held, &all, Reach::Fresh).unwrap();
+        send(Reach::Fresh).await;
         assert!(!there(&old), "not fresh");
         let new = put(ours, b"new");
-        send(&depot, &held, &all, Reach::Fresh).unwrap();
+        send(Reach::Fresh).await;
         assert!(there(&new) && !there(&old));
         assert!(depot.fresh().is_empty(), "sent once");
-        let whole = |namespace| {
-            let lacking = lacking(&depot, &held, Reach::Whole).unwrap();
+        let whole = async |namespace| {
+            let lacking = bodies.lacking(&held, Reach::Whole).await.unwrap();
             let of = lacking.into_iter().filter(|(of, _)| *of == namespace);
             of.map(|(_, name)| name).collect::<Vec<_>>()
         };
-        assert_eq!(whole(ours), [old], "and none it holds");
-        send(&depot, &held, &all, Reach::Whole).unwrap();
+        assert_eq!(whole(ours).await, [old], "and none it holds");
+        send(Reach::Whole).await;
         assert!(there(&old));
-        assert!(whole(ours).is_empty());
+        assert!(whole(ours).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_first_keeper_of_a_chunk_sends_it_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let held = Held::of(archive.clone());
+        let ours = NamespaceId::new(1);
+        let chunk = Chunk::new(b"in pieces".to_vec()).unwrap();
+        let name = chunk.name();
+        let cluster = Keeping::new(6, Some(chunk.clone()));
+        let first = Direct::new(&cluster)
+            .seats(ours, None, name)
+            .unwrap()
+            .first()
+            .unwrap();
+        let mut senders = Vec::new();
+        for id in (1..=6).map(NodeId::new) {
+            let depot = Depot::open(root.path().join(id.get().to_string())).unwrap();
+            let _from_now_on = depot.fresh();
+            let piece = Share::of(&chunk, ["4+2.0".parse().unwrap()]);
+            depot.hold(ours, &piece[0]).unwrap();
+            let bodies = Bodies::new(Arc::new(depot), Arc::clone(&cluster));
+            let before = held.hashes().unwrap().len();
+            // It holds no shard of the namespace.
+            let of = (id, BTreeSet::new());
+            bodies
+                .send(archive.clone(), of, Reach::Fresh)
+                .await
+                .unwrap();
+            let after = held.hashes().unwrap().len();
+            senders.extend((after > before).then_some(id));
+        }
+        assert_eq!(senders, [first]);
+        let whole = held.get(ours, name.as_bytes()).unwrap();
+        assert_eq!(whole.as_deref(), Some(chunk.as_bytes()));
+
+        // One that cannot be made now goes with a later round.
+        let depot = Arc::new(Depot::open(root.path().join("late")).unwrap());
+        let _from_now_on = depot.fresh();
+        let late = Chunk::new(b"late".to_vec()).unwrap();
+        let piece = Share::of(&late, ["4+2.0".parse().unwrap()]);
+        depot.hold(ours, &piece[0]).unwrap();
+        let round = async |gives| {
+            let giving = Keeping::new(6, gives);
+            let of = (
+                Direct::new(&giving)
+                    .seats(ours, None, late.name())
+                    .unwrap()
+                    .first()
+                    .unwrap(),
+                BTreeSet::new(),
+            );
+            let bodies = Bodies::new(Arc::clone(&depot), giving);
+            bodies.send(archive.clone(), of, Reach::Fresh).await
+        };
+        assert!(round(None).await.is_err());
+        assert!(round(Some(late.clone())).await.is_ok());
+        assert!(held.get(ours, late.name().as_bytes()).unwrap().is_some());
+    }
+
+    /// A chunk the archive has is not made again for a piece that moved.
+    #[tokio::test]
+    async fn a_chunk_that_is_there_is_not_sent_again() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let ours = NamespaceId::new(1);
+        let chunk = Chunk::new(b"a chunk".to_vec()).unwrap();
+        let held = Held::of(archive.clone());
+        held.put(ours, chunk.as_bytes()).unwrap();
+        let depot = Arc::new(Depot::open(root.path().join("depot")).unwrap());
+        let _from_now_on = depot.fresh();
+        let piece = Share::of(&chunk, ["4+2.0".parse().unwrap()]);
+        depot.hold(ours, &piece[0]).unwrap();
+        // None of them would give a piece of it.
+        let keeping = Keeping::new(6, None);
+        let seats = Direct::new(&keeping).seats(ours, None, chunk.name());
+        let of = (seats.unwrap().first().unwrap(), BTreeSet::new());
+        let bodies = Bodies::new(Arc::clone(&depot), keeping);
+        let sent = bodies.send(archive, of, Reach::Fresh).await;
+        assert!(sent.is_ok() && depot.fresh().is_empty());
     }
 
     #[tokio::test]

@@ -558,9 +558,9 @@ fn a_client_writes_on_the_fast_path_where_the_namespace_says_so() {
     assert_eq!(replicas, all, "every replica witnesses");
     assert!(client.fast(plain.id()).is_none(), "not asked for");
     assert!(client.fast(bft.id()).is_none(), "unknown");
-    let asked = client.call_on(fast.id(), node(2), Call::Begin);
+    let asked = client.ask_one(node(2), Request::Shard(fast.id(), Call::Begin));
     assert_eq!(asked.now_or_never().flatten(), Some(reply), "that node");
-    let down = client.call_on(fast.id(), node(3), Call::Begin);
+    let down = client.ask_one(node(3), Request::Shard(fast.id(), Call::Begin));
     assert_eq!(down.now_or_never().flatten(), None, "down");
 }
 

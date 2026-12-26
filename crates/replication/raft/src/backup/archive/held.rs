@@ -56,12 +56,24 @@ impl Held {
     ///
     /// When the archive cannot be written.
     pub fn put(&self, namespace: NamespaceId, chunk: &[u8]) -> Result<()> {
-        let name = file(namespace, blake3::hash(chunk).as_bytes());
-        self.0.vault.remove(GONE, &name)?;
-        if !self.0.vault.holds(HELD, &name)? {
+        let hash = blake3::hash(chunk);
+        if !self.keeps(namespace, hash.as_bytes())? {
+            let name = file(namespace, hash.as_bytes());
             self.0.vault.put(HELD, &name, chunk)?;
         }
         Ok(())
+    }
+
+    /// Whether the chunk of `namespace` whose hash is `hash`, which a shard
+    /// names or will, is there: from then on it is as one put now.
+    ///
+    /// # Errors
+    ///
+    /// When the archive cannot be read or changed.
+    pub fn keeps(&self, namespace: NamespaceId, hash: &Digest) -> Result<bool> {
+        let name = file(namespace, hash);
+        self.0.vault.remove(GONE, &name)?;
+        Ok(self.0.vault.holds(HELD, &name)?)
     }
 
     /// The chunk of `namespace` whose hash is `hash`, unless it is not
@@ -169,10 +181,13 @@ mod tests {
         assert_eq!(trim(&[b], later), 0, "marked again");
         held.put(one, b"a").unwrap();
         assert_eq!(trim(&[b], later), 0, "put again, so marked again");
+        assert!(held.keeps(one, &a).unwrap(), "there");
+        assert_eq!(trim(&[b], later), 0, "asked for, so marked again");
         assert_eq!(left(one), Some(true));
         assert_eq!(trim(&[b], later), 1);
         assert_eq!((left(one), left(other)), (Some(false), Some(true)));
         assert_eq!(held.get(one, &a).unwrap(), None);
+        assert!(!held.keeps(one, &a).unwrap(), "gone");
         held.put(one, b"a").unwrap();
         assert_eq!(trim(&[b], later), 0, "no mark was left");
 

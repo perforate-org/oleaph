@@ -325,9 +325,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Readiness(_)
         | Call::Run(_)
         | Call::Rehearse(_)
-        | Call::Hold(_)
-        | Call::Chunk(_)
-        | Call::Affirm(_)
+        | Call::Share(_)
         | Call::Await { .. }
         | Call::Scan { .. }
         | Call::Parcel { .. }

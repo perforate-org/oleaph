@@ -32,7 +32,7 @@ use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
-use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
+use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
 use oleaph_objects::Depot;
@@ -1131,6 +1131,7 @@ async fn open(
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::chunks::Chunks::open(
         &settings.dir().join(bodies::CHUNKS),
+        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
     )?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
     let tidying = Arc::clone(&chunks).tidy(

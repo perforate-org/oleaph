@@ -15,9 +15,10 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Call, Chunk, ChunkName, Reply, Shards, Sought};
+use oleaph_client::{Call, ChunkName, Part, Reply, Request, Shards, Sharing};
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
+use oleaph_meta::keepers::{Keeper, Layouts, Room};
 use oleaph_objects::{
     BucketName, Catalog, Depot, Following, Keys, Mended, Mending, ObjectKey, Refused, Upload, When,
 };
@@ -56,6 +57,10 @@ struct Told {
     shards: BTreeMap<ShardId, KvState>,
     holders: BTreeMap<ShardId, BTreeSet<NodeId>>,
     down: BTreeSet<NodeId>,
+    layouts: Arc<Layouts>,
+    /// How the namespaces are kept: as crash fault tolerant ones, if nothing
+    /// is said.
+    assurance: Option<Assurance>,
     /// What [`HIGH`] holds once a node is given a chunk of [`MOVED`].
     late: Option<KvState>,
 }
@@ -68,7 +73,7 @@ impl Told {
     }
 }
 
-/// Six nodes, each with a depot, and the shards of two namespaces.
+/// Seven nodes, each with a depot, and the shards of two namespaces.
 #[derive(Debug)]
 struct World {
     told: Mutex<Told>,
@@ -86,7 +91,7 @@ impl World {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let depot = |id: u64| Depot::open(dir.path().join(id.to_string())).unwrap();
-        let depots = (1..=6).map(|id| (NodeId::new(id), Arc::new(depot(id))));
+        let depots = (1..=7).map(|id| (NodeId::new(id), Arc::new(depot(id))));
         let world = Self {
             depots: depots.collect(),
             told: Mutex::default(),
@@ -107,6 +112,36 @@ impl World {
     /// Has the client know that `ids` hold `shard`.
     fn place(&self, shard: ShardId, ids: &[u64]) {
         let _before = self.told().holders.insert(shard, nodes(ids));
+    }
+
+    /// Has nodes `ids` be the keepers of pieces, and everyone know it.
+    fn seat(&self, ids: &[u64]) {
+        let room = Room::new(10).unwrap();
+        let keepers = ids
+            .iter()
+            .map(|id| Keeper::new(NodeId::new(*id), room, None));
+        let keepers: Vec<Keeper> = keepers.collect();
+        let told = &mut *self.told();
+        let next = told.layouts.next(&keepers, &BTreeSet::new());
+        told.layouts = Arc::new(next.unwrap());
+    }
+
+    /// What each node keeps of the chunk `name`, in the order of the parts.
+    fn kept_parts(&self, namespace: NamespaceId, name: ChunkName) -> Vec<(String, u64)> {
+        let nodes = self.depots.iter().flat_map(|(id, depot)| {
+            let kept = depot.kept(namespace).unwrap().remove(&name);
+            let parts = kept.unwrap_or_default().into_iter();
+            parts.map(|part| (part.to_string(), id.get()))
+        });
+        let mut parts: Vec<(String, u64)> = nodes.collect();
+        parts.sort();
+        parts
+    }
+
+    /// Has the committee of [`LOW`] be the nodes `ids`.
+    fn elect(&self, ids: &[u64]) {
+        self.told().assurance = Some(Assurance::Bft);
+        self.place(LOW, ids);
     }
 
     fn down(&self, ids: &[u64]) {
@@ -132,7 +167,7 @@ impl World {
         chunks.iter().map(|chunk| ChunkName::of(chunk)).collect()
     }
 
-    /// The nodes that keep the chunk `name`.
+    /// The nodes that keep the chunk `name` whole.
     fn keep(&self, namespace: NamespaceId, name: ChunkName) -> Vec<u64> {
         let has = |depot: &Depot| depot.chunk(namespace, name).unwrap().is_some();
         let keep = self.depots.iter().filter(|(_, depot)| has(depot));
@@ -141,7 +176,7 @@ impl World {
 
     /// Has node `id` lose the chunk `name`, as a disk may.
     fn lose(&self, namespace: NamespaceId, id: u64, name: ChunkName) {
-        let leaving = self.depots[&NodeId::new(id)].leave(namespace, name);
+        let leaving = self.depots[&NodeId::new(id)].leave(namespace, name, Part::Whole);
         if let Some(leaving) = leaving.unwrap() {
             assert!(leaving.go().unwrap(), "lost");
         }
@@ -245,7 +280,7 @@ impl Shards for World {
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
-        Some(Assurance::Cft)
+        self.told().assurance.or(Some(Assurance::Cft))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -268,46 +303,44 @@ impl Shards for World {
         self.told().holders.get(&shard).cloned()
     }
 
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "one replica is asked of its chunks alone"
-    )]
-    async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
-        let namespace = if shard == MOVED { LEDGER } else { NOTES };
+    fn layouts(&self) -> Arc<Layouts> {
+        Arc::clone(&self.told().layouts)
+    }
+
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        self.depots.keys().copied().collect()
+    }
+
+    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        let (handed, namespace, sharing) = match request {
+            Request::Shard(MOVED, Call::Share(sharing)) => (Some(MOVED), LEDGER, sharing),
+            Request::Shard(shard, Call::Share(sharing)) => (Some(shard), NOTES, sharing),
+            Request::Share(namespace, sharing) => (None, namespace, sharing),
+            Request::Map | Request::Shard(..) | Request::Judge(_) | _ => return None,
+        };
         if self.told().down.contains(&node) {
             return None;
         }
         let depot = &self.depots[&node];
-        Some(match call {
-            Call::Hold(chunk) => {
-                depot.hold(namespace, &chunk).unwrap();
-                self.told().given(shard);
-                Reply::Held(chunk.name())
+        Some(match sharing {
+            Sharing::Hold(share) => {
+                depot.hold(namespace, &share).unwrap();
+                if let Some(shard) = handed {
+                    self.told().given(shard);
+                }
+                Reply::Held(share.chunk())
             }
-            Call::Chunk(name) => Reply::Chunk(depot.chunk(namespace, name).unwrap()),
-            Call::Affirm(name) => depot
-                .affirm(namespace, name)
+            Sharing::Give(name, part) => {
+                let given = depot.give(namespace, name, part).unwrap();
+                Reply::Shares(given.into_iter().collect())
+            }
+            Sharing::Affirm(name, part) => depot
+                .affirm(namespace, name, part)
                 .unwrap()
-                .map_or(Reply::Chunk(None), Reply::Held),
+                .map_or(Reply::Shares(Vec::new()), Reply::Held),
+            Sharing::Any(name) => Reply::Shares(depot.shares(namespace, name).unwrap()),
             _ => return None,
         })
-    }
-
-    async fn elsewhere(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        asked: &BTreeSet<NodeId>,
-    ) -> Sought {
-        let down = self.told().down.clone();
-        let others = self.depots.iter().filter(|(id, _)| !asked.contains(id));
-        let mut up = others.filter(|(id, _)| !down.contains(id));
-        let found: Option<Chunk> = up.find_map(|(_, depot)| depot.chunk(namespace, name).unwrap());
-        match found {
-            Some(chunk) => Sought::Found(chunk),
-            None if down.is_empty() => Sought::Nowhere,
-            None => Sought::Unanswered,
-        }
     }
 }
 
@@ -524,4 +557,125 @@ async fn keys_do_not_move_where_too_few_hold_their_chunks() {
     world.down(&[4, 5]);
     let refused = Following::begin(&world, (NOTES, LEDGER), &span).await;
     assert!(matches!(refused.err(), Some(Refused::Store(_))), "unheld");
+}
+
+/// The nodes that keep each piece of the code `4+2`, in order, if every node
+/// that keeps a part of the chunk `name` keeps the one piece alone.
+fn pieces(world: &World, name: ChunkName) -> BTreeSet<u64> {
+    let parts = world.kept_parts(NOTES, name);
+    let which: Vec<&str> = parts.iter().map(|(part, _)| part.as_str()).collect();
+    let all = ["4+2.0", "4+2.1", "4+2.2", "4+2.3", "4+2.4", "4+2.5"];
+    assert_eq!(which, all, "each once: {parts:?}");
+    parts.iter().map(|(_, id)| *id).collect()
+}
+
+/// Mends what every node keeps, twice, as what one hands over may let another
+/// go on.
+async fn mend_all(world: &World) {
+    for id in [1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4, 5, 6, 7] {
+        let _mended = world.mend(id).await;
+    }
+}
+
+#[tokio::test]
+async fn chunks_kept_whole_turn_into_pieces_once_there_are_keepers() {
+    let world = World::new();
+    let names = world.put(NOTES, "a", &[1, 2]).await;
+    world.seat(&[1, 2, 3, 4, 5, 6]);
+    mend_all(&world).await;
+    for name in &names {
+        assert_eq!(pieces(&world, *name).len(), 6, "on a node each");
+        assert!(world.keep(NOTES, *name).is_empty());
+    }
+    assert!(world.mend(1).await.is_whole());
+    // One leaves and another comes: its pieces are made anew.
+    world.down(&[2]);
+    world.seat(&[1, 3, 4, 5, 6, 7]);
+    let mended = world.mend(7).await;
+    assert_eq!((mended.pulled(), mended.lacking()), (2, 0));
+    let to: ObjectKey = "a".parse().unwrap();
+    let read = world.catalog(NOTES).get(&bucket(), &to).await.unwrap();
+    assert_eq!(read.size(), 2 << 20);
+    world.down(&[]);
+    mend_all(&world).await;
+    for name in names {
+        assert_eq!(pieces(&world, name), [1, 3, 4, 5, 6, 7].into());
+    }
+}
+
+#[tokio::test]
+async fn an_object_put_to_keepers_lies_in_pieces_at_once() {
+    let world = World::new();
+    world.seat(&[2, 3, 4, 5, 6, 7]);
+    let names = world.put(NOTES, "a", &[1]).await;
+    world.lose(NOTES, 1, names[0]);
+    let _mended = world.mend(2).await;
+    mend_all(&world).await;
+    assert_eq!(pieces(&world, names[0]).len(), 6);
+    assert_eq!(world.mend(2).await.lacking(), 0);
+}
+
+#[tokio::test]
+async fn a_piece_stays_until_every_other_is_where_it_is_to_be() {
+    let world = World::new();
+    world.seat(&[1, 2, 3, 4, 5, 6]);
+    let names = world.put(NOTES, "a", &[1]).await;
+    mend_all(&world).await;
+    world.seat(&[2, 3, 4, 5, 6, 7]);
+    let mended = world.mend(1).await;
+    assert_eq!(came(mended), [0, 0, 0, 1], "7 has none yet");
+    assert_eq!(came(world.mend(7).await), [1, 0, 0, 0]);
+    assert_eq!(came(world.mend(1).await), [0, 0, 1, 0]);
+    assert_eq!(pieces(&world, names[0]), [2, 3, 4, 5, 6, 7].into());
+}
+
+/// The nodes `ids`, in the order of the pieces of `code` that each has.
+fn in_order(code: &str, ids: &[u64]) -> Vec<(String, u64)> {
+    let pieces = ids.iter().zip(0..);
+    let pieces = pieces.map(|(id, at)| (format!("{code}.{at}"), *id));
+    pieces.collect()
+}
+
+#[tokio::test]
+async fn members_of_a_committee_cut_the_whole_into_a_piece_each() {
+    let world = World::new();
+    world.elect(&[1, 2, 3, 4]);
+    let names = world.put(NOTES, "a", &[1]).await;
+    let kept = || world.kept_parts(NOTES, names[0]);
+    assert_eq!(world.keep(NOTES, names[0]), [1, 2, 3], "a quorum");
+    // None lets go of the whole while one does not say that it has its piece.
+    world.down(&[4]);
+    assert_eq!(came(world.mend(1).await), [1, 0, 0, 1]);
+    assert_eq!(world.keep(NOTES, names[0]), [1, 2, 3]);
+    world.down(&[]);
+    // The last is handed the whole, and each cuts its piece once asked.
+    assert_eq!(came(world.mend(1).await), [0, 0, 1, 0]);
+    for id in 2..=4 {
+        assert_eq!(came(world.mend(id).await), [0, 0, 1, 0], "node {id}");
+    }
+    assert_eq!(kept(), in_order("2+2", &[1, 2, 3, 4]));
+    world.down(&[1, 2]);
+    let to: ObjectKey = "a".parse().unwrap();
+    let catalog = world.catalog(NOTES);
+    let object = catalog.get(&bucket(), &to).await.unwrap();
+    assert_eq!(object.size(), 1 << 20, "two are enough");
+}
+
+#[tokio::test]
+async fn pieces_follow_a_committee_whose_members_change() {
+    let world = World::new();
+    world.elect(&[1, 2, 3, 4]);
+    let names = world.put(NOTES, "a", &[1, 2]).await;
+    for committee in [&[1, 2, 3, 4][..], &[2, 3, 4, 5], &[1, 2, 3, 5, 6, 7]] {
+        world.elect(committee);
+        for id in (1..=7).chain(1..=7) {
+            let mended = world.mend(id).await;
+            assert_eq!(mended.lacking(), 0, "node {id} of {committee:?}");
+        }
+        let code = if committee.len() == 4 { "2+2" } else { "4+2" };
+        for name in &names {
+            let kept = world.kept_parts(NOTES, *name);
+            assert_eq!(kept, in_order(code, committee));
+        }
+    }
 }

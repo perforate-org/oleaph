@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_graph::Vgp;
+use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
@@ -22,20 +23,7 @@ use oleaph_storage::{
 };
 
 use self::untold::Untold;
-use crate::remote::{Call, Chunk, ChunkName, Judging, Placed, Reply};
-
-/// What came of looking for a chunk at the nodes that hold no replica of
-/// its shard: see [`Shards::elsewhere`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Sought {
-    /// One has it.
-    Found(Chunk),
-    /// None has it.
-    Nowhere,
-    /// None that answered has it, but one did not answer.
-    Unanswered,
-}
+use crate::remote::{Call, Judging, Placed, Reply, Request};
 
 /// The shards, as a client reaches them. [`Client`](crate::Client)
 /// reaches them over the network; a simulation reaches its replicas
@@ -123,28 +111,29 @@ pub trait Shards: Sync {
         None
     }
 
-    /// Makes `call` on the replica of `shard` on `node` alone, following
-    /// no leader it names: its reply, or `None` when it did not answer in
-    /// time.
-    fn call_on(
+    /// Makes `request` on `node` alone, following no leader it names: its
+    /// reply, or `None` when it did not answer in time, or keeps no replica
+    /// of the shard asked, as far as this client knows. A call on a shard is
+    /// for its replica there, and what concerns a chunk of a namespace is
+    /// for any node.
+    fn ask_one(
         &self,
-        _shard: ShardId,
         _node: NodeId,
-        _call: Call,
+        _request: Request,
     ) -> impl Future<Output = Option<Reply>> + Send {
         async { None }
     }
 
-    /// The chunk of `namespace` named `name`, from any node this client
-    /// knows but those of `asked`: one whose replica left may be the only
-    /// one that has it still.
-    fn elsewhere(
-        &self,
-        _namespace: NamespaceId,
-        _name: ChunkName,
-        _asked: &BTreeSet<NodeId>,
-    ) -> impl Future<Output = Sought> + Send {
-        async { Sought::Nowhere }
+    /// Who is to keep which piece of the chunks of crash fault tolerant
+    /// namespaces, as far as this client knows: no one, unless it learned
+    /// that there are keepers.
+    fn layouts(&self) -> Arc<Layouts> {
+        Arc::default()
+    }
+
+    /// Every node this client knows.
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        BTreeSet::new()
     }
 
     /// The shard `shard` and the newest version of it that the replica beside
@@ -239,22 +228,20 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::holders(self, shard)
     }
 
-    fn call_on(
+    fn ask_one(
         &self,
-        shard: ShardId,
         node: NodeId,
-        call: Call,
+        request: Request,
     ) -> impl Future<Output = Option<Reply>> + Send {
-        S::call_on(self, shard, node, call)
+        S::ask_one(self, node, request)
     }
 
-    fn elsewhere(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        asked: &BTreeSet<NodeId>,
-    ) -> impl Future<Output = Sought> + Send {
-        S::elsewhere(self, namespace, name, asked)
+    fn layouts(&self) -> Arc<Layouts> {
+        S::layouts(self)
+    }
+
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        S::nodes(self)
     }
 
     fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
@@ -477,7 +464,7 @@ impl Error {
             | Reply::Ran(_)
             | Reply::Rehearsed(_)
             | Reply::Held(_)
-            | Reply::Chunk(_)
+            | Reply::Shares(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)
@@ -508,13 +495,14 @@ mod tests {
     use oleaph_consensus::{FastId, NodeId};
     use oleaph_graph::Vgp;
     use oleaph_meta::Assurance;
+    use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
     use super::untold::Untold;
-    use super::{Ended, Error, Shards, Sought, Witnesses};
-    use crate::remote::{Call, ChunkName, Reply};
+    use super::{Ended, Error, Shards, Witnesses};
+    use crate::remote::{Call, Reply, Request};
 
     #[test]
     fn only_what_a_watch_says_changed_is_outdated() {
@@ -601,19 +589,19 @@ mod tests {
             Some(BTreeSet::from([NodeId::new(2)]))
         }
 
-        async fn call_on(&self, _shard: ShardId, _node: NodeId, _call: Call) -> Option<Reply> {
-            self.note("call_on");
+        async fn ask_one(&self, _node: NodeId, _request: Request) -> Option<Reply> {
+            self.note("ask_one");
             Some(Reply::NoReplica)
         }
 
-        async fn elsewhere(
-            &self,
-            _namespace: NamespaceId,
-            _name: ChunkName,
-            _asked: &BTreeSet<NodeId>,
-        ) -> Sought {
-            self.note("elsewhere");
-            Sought::Unanswered
+        fn layouts(&self) -> Arc<Layouts> {
+            self.note("layouts");
+            Arc::default()
+        }
+
+        fn nodes(&self) -> BTreeSet<NodeId> {
+            self.note("nodes");
+            BTreeSet::from([NodeId::new(4)])
         }
 
         fn finished(&self, _write: &Witnesses, _end: Ended) {
@@ -649,11 +637,11 @@ mod tests {
             Some(witnesses().id())
         );
         assert_eq!(noted.holders(shard).map(|nodes| nodes.len()), Some(1));
-        let on = noted.call_on(shard, NodeId::new(2), call()).now_or_never();
-        assert_eq!(on, Some(Some(Reply::NoReplica)));
-        let (name, asked) = (ChunkName::of(b"c"), BTreeSet::new());
-        let sought = noted.elsewhere(namespace, name, &asked).now_or_never();
-        assert_eq!(sought, Some(Sought::Unanswered));
+        assert_eq!(*noted.layouts(), Layouts::default());
+        assert_eq!(noted.nodes(), BTreeSet::from([NodeId::new(4)]));
+        let on = Request::Shard(shard, call());
+        let said = noted.ask_one(NodeId::new(2), on).now_or_never();
+        assert_eq!(said, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
         assert!(noted.untold().is_some());
         let told = noted.shared().map(|shards| shards.now());
@@ -672,8 +660,9 @@ mod tests {
                 "next_txn",
                 "fast",
                 "holders",
-                "call_on",
-                "elsewhere",
+                "layouts",
+                "nodes",
+                "ask_one",
                 "finished",
                 "untold",
                 "now",

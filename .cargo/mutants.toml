@@ -346,6 +346,8 @@ exclude_re = [
     # What an outline writes names each vertex and edge it is of, so that the
     # graph it is replayed over never lists any, nor reads pages of an index.
     "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
+    # Without keepers there is no layout: `Arc::default()` is the same one.
+    "replace Shards::layouts -> Arc<Layouts> with Arc::new\\(Default::default\\(\\)\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

@@ -31,7 +31,7 @@ use oleaph_graph::{
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, Unsettled, Version, Window};
 
-use super::swept::Swept;
+use super::places::Swept;
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
 const VERTEX: u8 = 1;
