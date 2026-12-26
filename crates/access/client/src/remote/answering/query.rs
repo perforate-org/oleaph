@@ -8,16 +8,17 @@
 //! ```
 
 use std::io;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
-use oleaph_shard::Look;
+use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, KvStateOn,
-    Language, Medium, Outcome, Readiness, Stamp, Unreadable, Version,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
+    Medium, Outcome, Readiness, Stamp, Unreadable, Version,
 };
 
-use super::held;
+use super::{answering, held_apart};
 use crate::remote::procedure::utf8;
 use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
 
@@ -125,41 +126,43 @@ impl Query {
     /// The answer of `replica`: what the call comes to on its state as of
     /// the version, as a call it applied would have, unless the client's
     /// moment is far from `clock`, the replica's.
-    pub(crate) async fn answer(&self, replica: &impl Replicated, clock: Deadline) -> Reply {
+    pub(crate) async fn answer(self, replica: &impl Replicated, clock: Deadline) -> Reply {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        held(
+        let query = Arc::new(self);
+        let asked = Arc::clone(&query);
+        held_apart(
             replica,
-            |held| self.call.fits(held),
+            move |held| asked.call.fits(held),
             |outcome: Option<Outcome>| {
                 outcome.map_or_else(
                     || Reply::Failed("a call that only reads asks for nothing".to_owned()),
                     Reply::Applied,
                 )
             },
-            |state| {
-                let kv = state.kv();
-                let look = state.look(self.at);
-                self.run((kv, look), &kv.opened(&self.call, state.shard().keys()))
+            move |state| {
+                let opened = state.kv().opened(&query.call, state.shard().keys());
+                query.run(state, &opened)
             },
         )
         .await
     }
 
-    /// What `call` comes to on `kv` as of the version: `None` when it asks
+    /// What `call` comes to on `state` as of the version: `None` when it asks
     /// for outcalls or publishes, which only a command does.
     fn run<M: Medium>(
         &self,
-        (kv, mut look): (&KvStateOn<M>, Look<'_>),
+        state: Reading<'_, M>,
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
+        let (kv, mut look) = (state.kv(), state.look(self.at));
         let mut view = match kv.view(self.at) {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
         let kept = match kv.resolve(call) {
-            Ok(kept) => kept,
+            Ok(kept) => answering(state, kept, call),
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());

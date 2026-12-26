@@ -162,6 +162,15 @@ impl Replicated for Fake {
         )))
     }
 
+    async fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send + 'static,
+    ) -> oleaph_consensus::Result<R> {
+        self.leads()?;
+        let copy = self.state.lock().unwrap().clone();
+        Ok(read(oleaph_shard::Reading::from(&copy).copied()))
+    }
+
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
         self.leads()?;
         Ok(moment.min(self.clock.lock().unwrap().before()))
@@ -892,7 +901,8 @@ fn a_script_meeting_a_prepared_transaction_or_another_shard_is_proposed() {
 }
 
 /// Scripts of one word on the key of the call's first name: `get` replies its
-/// value, `set` writes its first argument there, `fail` fails.
+/// value, `set` writes its first argument there, `runs` tells what it is given
+/// to run with, `fail` fails.
 struct Words;
 
 impl oleaph_storage::Interpret for Words {
@@ -914,6 +924,7 @@ impl oleaph_storage::Interpret for Words {
                 let value = session.value(&key).ok().flatten().unwrap_or_default();
                 oleaph_storage::Interpreted::Replied(value)
             }
+            b"runs" => oleaph_storage::Interpreted::Replied(crate::fixture::given(&body)),
             _ => oleaph_storage::Interpreted::Failed(b"-ERR\r\n".to_vec()),
         }
     }
@@ -1003,6 +1014,96 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
         ),
         "not this shard's key"
     );
+}
+
+/// What a call that came to `reply` replied.
+fn replied(reply: Reply) -> String {
+    let Reply::Applied(Outcome::Called { reply, .. }) = reply else {
+        panic!("not called: {reply:?}")
+    };
+    let oleaph_storage::Interpreted::Replied(bytes) = reply else {
+        panic!("no reply: {reply:?}")
+    };
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
+    use oleaph_storage::Access;
+    let replica = Fake::whole(Route::Here);
+    let runs = |access| script_call("runs", &[]).with_access(access);
+    let kept = runs(Access::Read).with_body(b"runs".to_vec());
+    let asked = |call| replied(ask(&replica, Call::Propose(Command::Call(call))));
+    assert_eq!(asked(kept), "1000000000 ByShard", "through the log");
+    let logged = applied(&replica);
+    assert_eq!(asked(runs(Access::Read)), "5000000000 ByCaller");
+    assert_eq!(asked(runs(Access::Write)), "1000000000 ByCaller", "a try");
+    assert_eq!(applied(&replica), logged, "neither writes");
+    let on_the_state = replica.read(|state| {
+        let call = runs(Access::Read);
+        super::answering::unwritten_call(state, &call, Deadline::ZERO)
+    });
+    let outcome = on_the_state.now_or_never().unwrap().unwrap();
+    let outcome = outcome.sure().unwrap();
+    assert_eq!(
+        replied(Reply::Applied(outcome)),
+        "1000000000 ByShard",
+        "the shard's writes wait for it"
+    );
+}
+
+#[test]
+fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
+    use oleaph_storage::{Access, Draft, Prepare, Primary, TxnId};
+    let replica = Fake::whole(Route::Here);
+    let asked = |name: &str, body: Option<&str>| {
+        let digest = oleaph_storage::Digest::of(b"get");
+        let names = vec![name.as_bytes().to_vec()];
+        let call = oleaph_storage::Call::new(digest, names, Vec::new()).with_access(Access::Read);
+        let call = body
+            .into_iter()
+            .fold(call, |call, body| call.with_body(body.into()));
+        ask(&replica, Call::Propose(Command::Call(call)))
+    };
+    let _registered = script_call("get", &[]);
+    // Names of one slot, where the body is kept.
+    let _kept = asked("{k}held", Some("get"));
+    let key = oleaph_storage::group::key(b"{k}held", b"");
+    let mut draft = Draft::new(applied(&replica));
+    draft.put(key, "x");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let primary = Primary::new(NamespaceId::DEFAULT, "{k}held");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::MAX, part).unwrap();
+    let _prepared = ask(&replica, Call::Propose(Command::Prepare(prepare)));
+    let held = applied(&replica);
+    let free = replied(asked("{k}free", None));
+    assert_eq!(free, "", "a key the transaction leaves alone");
+    let refused = asked("{k}held", None);
+    assert!(
+        matches!(
+            refused,
+            Reply::Applied(Outcome::Aborted(Abort::Locked { .. }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(applied(&replica), held, "neither wrote");
+    let is_answered = |access| {
+        let call = script_call("get", &["{k}free"]).with_access(access);
+        let on_the_state = replica
+            .read(move |state| super::answering::unwritten_call(state, &call, Deadline::ZERO));
+        let outcome = on_the_state.now_or_never().unwrap().unwrap();
+        outcome.sure().is_some()
+    };
+    assert!(is_answered(Access::Read), "without the log");
+    assert!(!is_answered(Access::Write), "it may write what is locked");
+}
+
+#[test]
+fn a_query_burns_what_a_call_that_only_reads_may() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let at = applied(&replica);
+    let given = queried(&replica, at, NOW, ("given", &[]));
+    assert_eq!(replied(given), "5000000000 ByCaller");
 }
 
 /// `replica`, with the app installed, whose body is `body`.

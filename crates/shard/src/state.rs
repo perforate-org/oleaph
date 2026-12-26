@@ -281,7 +281,7 @@ impl ShardStateOn<AnyMedium> {
             shard: self.shard.clone(),
             kv: self.kv.share()?,
             graph: self.graph.clone(),
-            past: Past::since(self.kv.version().get()),
+            past: self.past.clone(),
         })
     }
 }

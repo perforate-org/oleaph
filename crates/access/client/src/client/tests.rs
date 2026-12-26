@@ -13,17 +13,17 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, Span, TxnId, Version,
-    WriteBatch,
+    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, ReadFuel, Span,
+    TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use super::Unresolved;
-use super::{Client, ROUTE_TRIES, Time};
+use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, RUN_TIMEOUT, Time, once, whole};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, Reach, Reply, Request};
+use crate::remote::{Call, Query, Reach, Reply, Request};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
@@ -165,13 +165,16 @@ fn laid_with(
         out.extend_from_slice(&allowance.fuel().get().to_le_bytes());
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
+        put_bytes(&mut out, allowance.read_fuel().to_string().as_bytes()).unwrap();
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.heap().to_string().as_bytes()).unwrap();
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
         out.extend_from_slice(&[0; 20]);
     } else {
-        out.extend_from_slice(&[0; 40]);
+        out.extend_from_slice(&[0; 44]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -400,7 +403,7 @@ impl Reach for Nodes {
 /// A clock stopped at 10 ms, unless a test moves it on, that counts its
 /// pauses.
 #[derive(Debug, Default)]
-struct Stopped {
+pub(super) struct Stopped {
     pauses: Mutex<u32>,
     moved: Mutex<u64>,
     /// Waits longer than this last for good, if a test says so.
@@ -1603,7 +1606,7 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
 #[test]
 fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let digest = Digest::component(b"shop 1");
-    let allowance = Allowance::new(Fuel::new(7), Heap::MOST, Bodies::MOST);
+    let allowance = Allowance::new(Fuel::new(7), ReadFuel::MOST, Heap::MOST, Bodies::MOST);
     let registry = laid_with(
         &halves(),
         (&[1, 2, 3], &[]),
@@ -1679,4 +1682,25 @@ fn a_client_runs_apart_what_its_runtime_does() {
         client.untold().unwrap().apart(Box::pin(async {})).is_err(),
         "this one, nothing"
     );
+}
+
+/// A call that only reads may run for long, so it is waited for longer than
+/// one that writes, or that reads a few keys.
+#[test]
+fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
+    let call = |access| crate::fixture::call("get", &["a"]).with_access(access);
+    let limits = |asked: Call| {
+        let whole = whole(&asked);
+        (whole, once(&Request::Shard(ShardId::FIRST, asked)))
+    };
+    let through = |access| limits(Call::Propose(Command::Call(call(access))));
+    let query = Query::new(Version::ZERO, Deadline::ZERO, call(Access::Read)).unwrap();
+    assert_eq!(
+        limits(Call::Query(Box::new(query))),
+        (RUN_TIMEOUT, RUN_TIMEOUT)
+    );
+    assert_eq!(through(Access::Read), (RUN_TIMEOUT, RUN_TIMEOUT));
+    assert_eq!(through(Access::Write), (CALL_TIMEOUT, ASK_TIMEOUT));
+    assert_eq!(limits(Call::Begin), (CALL_TIMEOUT, ASK_TIMEOUT));
+    assert_eq!(once(&Request::Map), ASK_TIMEOUT);
 }

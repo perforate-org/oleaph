@@ -728,7 +728,7 @@ impl Call {
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session =
             Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
-        let running = Body::new(digest, &script, kept.allowance());
+        let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
         let interpreted = match self.callee {
             Callee::Web => match self
                 .args
@@ -1043,6 +1043,18 @@ pub struct Body<'body> {
     digest: Digest,
     bytes: &'body [u8],
     allowance: Allowance,
+    awaited: Awaited,
+}
+
+/// Who waits for a call to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Awaited {
+    /// Its shard, which applies nothing meanwhile.
+    ByShard,
+    /// Its caller alone: it runs on a copy of the shard's state, or away from
+    /// its shards.
+    ByCaller,
 }
 
 impl<'body> Body<'body> {
@@ -1053,7 +1065,20 @@ impl<'body> Body<'body> {
             digest,
             bytes,
             allowance,
+            awaited: Awaited::ByShard,
         }
+    }
+
+    /// The same, `awaited` so.
+    #[must_use]
+    pub const fn awaited_so(self, awaited: Awaited) -> Self {
+        Self { awaited, ..self }
+    }
+
+    /// Who waits for its call to end.
+    #[must_use]
+    pub const fn awaited(&self) -> Awaited {
+        self.awaited
     }
 
     /// How many instructions it may run: one that runs out fails.
@@ -1525,6 +1550,7 @@ pub struct Kept {
     digest: Option<Digest>,
     /// What it may do in the graph, if anything.
     graph: Option<Access>,
+    awaited: Awaited,
 }
 
 impl Kept {
@@ -1536,6 +1562,7 @@ impl Kept {
             allowance,
             digest: None,
             graph: None,
+            awaited: Awaited::ByShard,
         }
     }
 
@@ -1563,7 +1590,36 @@ impl Kept {
             allowance,
             digest: Some(digest),
             graph: None,
+            awaited: Awaited::ByShard,
         }
+    }
+
+    /// The same, for a call that its caller alone waits for.
+    #[must_use]
+    pub fn aside(self) -> Self {
+        Self {
+            awaited: Awaited::ByCaller,
+            ..self
+        }
+    }
+
+    /// The same, for a call of `access` that its caller alone waits for and
+    /// that goes through no log when it only reads: it may then burn
+    /// [`Allowance::read_fuel`].
+    #[must_use]
+    pub fn answering(self, access: Access) -> Self {
+        let allowance = match access {
+            Access::Read => self.allowance.burning(self.allowance.read_fuel().fuel()),
+            Access::Write => self.allowance,
+        };
+        Self { allowance, ..self }.aside()
+    }
+
+    /// What a call of an app runs, if it is one's and its body is kept.
+    #[must_use]
+    pub fn running(&self) -> Option<Body<'_>> {
+        let body = Body::new(self.digest?, self.body()?, self.allowance);
+        Some(body.awaited_so(self.awaited))
     }
 
     /// The body, if kept.

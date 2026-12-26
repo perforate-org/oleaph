@@ -5,16 +5,27 @@
 //! on one replica and not on another, so a call waits for room instead.
 //! So it does for memory: each takes all it may come to hold before it
 //! runs, so that none stops halfway for want of it.
+//!
+//! A shard applies nothing while it waits for a call, so those that only
+//! their callers wait for leave some of it to the others.
 
 use std::sync::{Condvar, Mutex, PoisonError};
 
-use oleaph_storage::Heap;
+use oleaph_storage::{Awaited, Body};
 
 use crate::limits::Limits;
 
-/// How many more calls may run at once, and what they may hold.
+/// Room for the calls that run at once.
 #[derive(Debug)]
 pub(crate) struct Slots {
+    all: Pool,
+    /// The most of it that calls take which only their callers wait for.
+    callers: Pool,
+}
+
+/// How many more calls may run at once, and what they may hold.
+#[derive(Debug)]
+struct Pool {
     room: Mutex<Room>,
     changed: Condvar,
     /// The bytes of all calls together: one that may hold more takes this,
@@ -65,7 +76,37 @@ impl Room {
 
 impl Slots {
     /// Room for the calls `limits` lets run at once.
-    pub(crate) const fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
+        Self {
+            all: Pool::new(limits),
+            callers: Pool::new(limits.for_callers()),
+        }
+    }
+
+    /// Room for the call of `body`, once there is and those that came before
+    /// have theirs: it is given back when dropped.
+    pub(crate) fn take(&self, body: &Body<'_>) -> Slot<'_> {
+        let memory = body.heap().bytes();
+        let caller = match body.awaited() {
+            Awaited::ByCaller => Some(self.callers.take(memory)),
+            Awaited::ByShard | _ => None,
+        };
+        Slot {
+            _caller: caller,
+            _all: self.all.take(memory),
+        }
+    }
+}
+
+/// Room for one call while it runs.
+#[derive(Debug)]
+pub(crate) struct Slot<'slots> {
+    _caller: Option<Place<'slots>>,
+    _all: Place<'slots>,
+}
+
+impl Pool {
+    const fn new(limits: Limits) -> Self {
         Self {
             room: Mutex::new(Room {
                 instances: limits.instances().get(),
@@ -78,10 +119,10 @@ impl Slots {
         }
     }
 
-    /// Room for one call that may hold `heap`, once there is and those that
-    /// came before have theirs: it is given back when dropped.
-    pub(crate) fn take(&self, heap: Heap) -> Slot<'_> {
-        let memory = heap.bytes().min(self.memory);
+    /// Room for one call that may hold `memory` bytes, once there is and those
+    /// that came before have theirs.
+    fn take(&self, memory: usize) -> Place<'_> {
+        let memory = memory.min(self.memory);
         let room = self.room.lock().unwrap_or_else(PoisonError::into_inner);
         // The number it takes as it comes, which it is first asked at.
         let mut number = None;
@@ -94,28 +135,25 @@ impl Slots {
             .taken(memory);
         // The next in turn may find room too.
         self.changed.notify_all();
-        Slot {
-            slots: self,
-            memory,
-        }
+        Place { pool: self, memory }
     }
 }
 
-/// Room for one call while it runs.
+/// Room of a pool that is taken: it is given back when dropped.
 #[derive(Debug)]
-pub(crate) struct Slot<'slots> {
-    slots: &'slots Slots,
+struct Place<'slots> {
+    pool: &'slots Pool,
     memory: usize,
 }
 
-impl Drop for Slot<'_> {
+impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.slots
+        self.pool
             .room
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .given_back(self.memory);
-        self.slots.changed.notify_all();
+        self.pool.changed.notify_all();
     }
 }
 
@@ -126,7 +164,7 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
-    use oleaph_storage::Heap;
+    use oleaph_storage::{Allowance, Awaited, Bodies, Body, Digest, Fuel, Heap, ReadFuel};
 
     use super::{Limits, Slots};
 
@@ -136,18 +174,27 @@ mod tests {
         Arc::new(Slots::new(Limits::new(mebibytes << 20, instances)))
     }
 
-    fn heap(mebibytes: u16) -> Heap {
-        Heap::new(mebibytes).unwrap()
+    /// The body of a call that its shard waits for, which may hold
+    /// `mebibytes`.
+    fn heap(mebibytes: u16) -> Body<'static> {
+        let heap = Heap::new(mebibytes).unwrap();
+        let allowance = Allowance::new(Fuel::DEFAULT, ReadFuel::DEFAULT, heap, Bodies::DEFAULT);
+        Body::new(Digest::component(b""), b"", allowance)
     }
 
-    /// Hears once a call that may hold `heap` took room from `slots` and
+    /// The same, of a call that its caller alone waits for.
+    fn asked(mebibytes: u16) -> Body<'static> {
+        heap(mebibytes).awaited_so(Awaited::ByCaller)
+    }
+
+    /// Hears once the call of `body` took room from `slots` and
     /// gave it back, on a thread of its own so that a wait that never ends
     /// fails the test.
-    fn taking(slots: &Arc<Slots>, heap: Heap) -> Receiver<()> {
+    fn taking(slots: &Arc<Slots>, body: Body<'static>) -> Receiver<()> {
         let (sent, taken) = mpsc::channel();
         let slots = Arc::clone(slots);
         let _taker = std::thread::spawn(move || {
-            drop(slots.take(heap));
+            drop(slots.take(&body));
             let _sent = sent.send(());
         });
         taken
@@ -166,7 +213,7 @@ mod tests {
         let slots = slots(8, 1);
         assert!(comes(&taking(&slots, heap(1))), "room for one");
         assert!(comes(&taking(&slots, heap(1))), "given back");
-        let held = slots.take(heap(1));
+        let held = slots.take(&heap(1));
         let waiter = taking(&slots, heap(1));
         assert!(waits(&waiter), "no instance is free");
         drop(held);
@@ -176,7 +223,7 @@ mod tests {
     #[test]
     fn a_call_waits_for_the_memory_it_may_hold() {
         let slots = slots(8, 9);
-        let held = slots.take(heap(5));
+        let held = slots.take(&heap(5));
         assert!(comes(&taking(&slots, heap(3))), "what is left");
         let waiter = taking(&slots, heap(4));
         assert!(waits(&waiter), "more than is left");
@@ -188,7 +235,7 @@ mod tests {
     #[test]
     fn a_call_that_may_hold_more_than_there_is_runs_alone() {
         let slots = slots(8, 9);
-        let held = slots.take(heap(1));
+        let held = slots.take(&heap(1));
         let large = taking(&slots, heap(100));
         assert!(waits(&large), "another runs");
         drop(held);
@@ -198,12 +245,24 @@ mod tests {
     #[test]
     fn a_call_does_not_pass_one_that_came_before() {
         let slots = slots(8, 9);
-        let held = slots.take(heap(4));
+        let held = slots.take(&heap(4));
         let large = taking(&slots, heap(8));
         assert!(waits(&large), "too large yet");
         let small = taking(&slots, heap(1));
         assert!(waits(&small), "its turn comes later");
         drop(held);
         assert!(comes(&large) && comes(&small), "one after another");
+    }
+    #[test]
+    fn calls_that_only_their_callers_wait_for_leave_room_for_a_shard_s() {
+        let slots = slots(8, 9);
+        let held = [slots.take(&asked(5)), slots.take(&asked(1))];
+        let waiter = taking(&slots, asked(1));
+        assert!(waits(&waiter), "three quarters are taken");
+        assert!(comes(&taking(&slots, heap(2))), "the rest is a shard's");
+        drop(held);
+        assert!(comes(&waiter), "freed");
+        let of_one = self::slots(8, 1);
+        assert!(comes(&taking(&of_one, asked(8))), "all there is to such");
     }
 }

@@ -5,7 +5,8 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_storage::{
-    AppName, Bodies, Destinations, Fuel, Grants, Heap, Install, Limits, Searchable, Sizes, Writers,
+    AppName, Bodies, Destinations, Fuel, Grants, Heap, Install, Limits, ReadFuel, Searchable,
+    Sizes, Writers,
 };
 
 /// The file of an app's body could not be read.
@@ -27,8 +28,10 @@ pub enum Installation {
     Removal(AppName),
     /// Who may write the namespace.
     Writers(Writers),
-    /// The fuel a call in the namespace may burn.
+    /// The fuel a call in the namespace may burn, if it may write.
     Fuel(Fuel),
+    /// The fuel a call in the namespace that only reads may burn.
+    ReadFuel(ReadFuel),
     /// How much memory the call of an app in the namespace may hold.
     Heap(Heap),
     /// How large the bodies of requests to the namespace's apps, and of
@@ -56,6 +59,7 @@ impl Installation {
             ("uninstall", [app]) => Self::Removal(app.parse().ok()?),
             ("writers", [writers]) => Self::Writers(writers.parse().ok()?),
             ("fuel", [fuel]) => Self::Fuel(fuel.parse().ok()?),
+            ("read-fuel", [fuel]) => Self::ReadFuel(fuel.parse().ok()?),
             ("memory", [heap]) => Self::Heap(heap.parse().ok()?),
             ("http", bodies) => Self::Bodies(bodies.join(" ").parse().ok()?),
             ("outcalls", places) => Self::Destinations(places.join(" ").parse().ok()?),
@@ -84,6 +88,7 @@ impl Installation {
             Self::Removal(app) => Install::Removal(app),
             Self::Writers(writers) => Install::Writers(writers),
             Self::Fuel(fuel) => Install::Fuel(fuel),
+            Self::ReadFuel(fuel) => Install::ReadFuel(fuel),
             Self::Heap(heap) => Install::Heap(heap),
             Self::Bodies(bodies) => Install::Bodies(bodies),
             Self::Destinations(destinations) => Install::Destinations(destinations),
