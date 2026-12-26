@@ -137,13 +137,22 @@ impl<'s, M: Keys> Part<'s, M> {
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt as _;
-    use oleaph_gql::{Graph as _, Page, Stretch};
+    use oleaph_gql::{Apart, Graph as _, Page, Stretch};
     use oleaph_graph::Vgp;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::group::Slot;
     use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
 
     use super::Part;
+
+    #[test]
+    fn a_shard_lists_no_vertices_for_the_whole_namespace() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let state = ShardState::new(whole, KvState::default());
+        let part = Part::new((&state).into(), Deadline::ZERO);
+        let listed = part.vertices(None).now_or_never().unwrap();
+        assert!(matches!(listed, Err(Apart::Everywhere)), "{listed:?}");
+    }
 
     #[test]
     fn the_entries_of_a_page_are_the_first_from_the_end_that_it_is_read_from() {

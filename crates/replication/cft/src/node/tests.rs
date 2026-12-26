@@ -13,6 +13,7 @@ use oleaph_wal::Options;
 use super::answer::{Lookout, channel};
 use super::disk::{self, Disk, Restart, Until};
 use super::imager::{Busy, Imager};
+use super::status::Status;
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
     Waiting, Wall,
@@ -878,6 +879,22 @@ fn bare_driver() -> Driver<Wire, Record> {
         Config::new(node(1), Patience::new(1, 2), 1, 1),
         &[1],
     ))
+}
+
+#[test]
+fn whoever_saw_a_replica_stand_otherwise_hears_how_it_stands() {
+    let mut driver = bare_driver();
+    let now = Status::of(&driver.core, driver.applied);
+    let earlier = Status::of(&driver.core, Index::new(9));
+    let [stale, current] = [earlier, now.clone()].map(|seen| {
+        let (answer, ticket) = channel(&asleep());
+        driver.watching.push((seen, answer));
+        ticket
+    });
+    driver.tell_change();
+    assert_eq!(stale.try_take(), Some(now));
+    assert!(current.try_take().is_none(), "nothing changed since");
+    assert_eq!(driver.watching.len(), 1, "it waits on");
 }
 
 #[test]
