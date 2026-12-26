@@ -20,11 +20,11 @@ use tempfile::TempDir;
 
 use crate::page::{Laid, Object};
 use crate::{
-    Brought, Carried, Checked, Copies, Files, Keeper, Kept, Mended, Place, Pruned, Trouble, carry,
-    check, prune,
+    Brought, Carried, Checked, Copies, Files, Identity, Keeper, Kept, Mended, Place, Pruned,
+    Trouble, carry, check, prune,
 };
 
-const MIB: usize = 1 << 20;
+pub(crate) const MIB: usize = 1 << 20;
 
 /// A cluster's buckets, and the places they are copied to.
 struct World {
@@ -34,12 +34,12 @@ struct World {
     bucket: BucketName,
 }
 
-fn at(seconds: u64) -> SystemTime {
+pub(crate) fn at(seconds: u64) -> SystemTime {
     let since = Duration::from_secs(1_800_000_000).saturating_add(Duration::from_secs(seconds));
     SystemTime::UNIX_EPOCH.checked_add(since).unwrap()
 }
 
-fn ring(digits: &str) -> Arc<Keyring> {
+pub(crate) fn ring(digits: &str) -> Arc<Keyring> {
     Arc::new(digits.repeat(32).parse().unwrap())
 }
 
@@ -48,7 +48,7 @@ fn key(key: &str) -> ObjectKey {
 }
 
 /// `len` bytes that no other seed has.
-fn body(seed: u8, len: usize) -> Vec<u8> {
+pub(crate) fn body(seed: u8, len: usize) -> Vec<u8> {
     let hasher = blake3::Hasher::new_keyed(&[seed; 32]);
     let mut bytes = vec![0; len];
     hasher.finalize_xof().fill(&mut bytes);
@@ -118,11 +118,11 @@ impl World {
 
     /// The files of the copy at `place` of `kind`.
     fn files(&self, place: &str, kind: &str) -> Vec<PathBuf> {
-        let copies = Directory::new(self.path(place)).names("bucket").unwrap();
+        let copies = Directory::new(self.path(place)).names("copy").unwrap();
         let [copy] = &copies[..] else {
             panic!("one copy: {copies:?}");
         };
-        let folder = self.path(place).join("bucket").join(copy).join(kind);
+        let folder = self.path(place).join("copy").join(copy).join(kind);
         let Ok(files) = fs::read_dir(folder) else {
             return Vec::new();
         };
@@ -184,14 +184,14 @@ enum Change {
 /// A place that takes what is put and removed only once it is settled: whoever
 /// does not wait for that finds it here, and others do not.
 #[derive(Debug)]
-struct Unhurried {
+pub(crate) struct Unhurried {
     there: Directory,
     /// The changes that wait, with the folder and name of the file of each.
     waiting: Mutex<Vec<(String, String, Change)>>,
 }
 
 impl Unhurried {
-    const fn at(there: Directory) -> Self {
+    pub(crate) const fn at(there: Directory) -> Self {
         Self {
             there,
             waiting: Mutex::new(Vec::new()),
@@ -378,14 +378,13 @@ async fn a_bucket_comes_back_from_its_places_alone() {
     };
     assert_eq!(one.copy, other.copy);
     let holds = one.holds.as_ref().unwrap();
-    assert_eq!(
-        (holds.namespace.as_str(), &holds.bucket),
-        ("app", &world.bucket)
-    );
-    assert_eq!(
-        (holds.created, holds.through),
-        (Moment::of(at(0)), Moment::of(at(10)))
-    );
+    let of = Identity::Bucket {
+        namespace: "app".to_owned(),
+        bucket: world.bucket.clone(),
+        created: Moment::of(at(0)),
+    };
+    assert_eq!((&holds.of, holds.through), (&of, Moment::of(at(10))));
+    assert_eq!(of.to_string(), "photos of app");
     assert_eq!((holds.objects, holds.lacking.len()), (5, 0));
 
     let (catalog, brought) = world.bring(None).await;
@@ -418,6 +417,7 @@ async fn a_round_puts_what_changed_alone() {
         .delete(&world.bucket, &key("a"))
         .await
         .unwrap();
+    world.put("b", body(4, 10), 21).await;
     world.put("c", body(3, MIB), 21).await;
     // One that has read nothing yet does the same.
     let [changed, _] = copied(&mut world.keeper(), 30).await;
@@ -1155,4 +1155,18 @@ async fn a_keeper_tells_until_when_places_are_paid_for() {
         paid,
         ["here", "there"].map(|place| (place.to_owned(), at(77)))
     );
+}
+
+#[tokio::test]
+async fn only_a_copy_of_an_archive_goes_in_one() {
+    let world = World::copied_to(&["here"]).await;
+    world.put("a", body(1, 10), 1).await;
+    let _copied = round(&mut world.keeper(), 10).await;
+    let copy = world.list(None).await.remove(0).copy;
+    let copies = Copies::at(world.places());
+    let to = Arc::new(Directory::new(world.path("archive")));
+    let brought = copies.bring_archive((&copy, None), to).await;
+    let error = brought.unwrap_err().to_string();
+    assert_eq!(error, "it is a copy of photos of app, not of an archive");
+    assert!(!world.path("archive").exists());
 }

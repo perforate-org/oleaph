@@ -15,8 +15,10 @@
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --archive <archive> --as <name> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph kept <places> --seal <file> [--at <moment>]
 //! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph bring <copy> from <places> --seal <file> [--at <moment>] --archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
@@ -69,6 +71,15 @@
 //! `oleaph bring` puts the objects of one, as of `--at` or as last copied,
 //! into a bucket: neither needs the cluster they came from. See
 //! [`oleaph_keeper`].
+//!
+//! With `--archive` they do the same for an archive that nodes send to with
+//! that option, whose moments go back a week: a copy has what of it gives its
+//! last moment back, with all that the cluster holds then, and stays until it
+//! is pruned. The keeper copies it every day unless told, and needs to reach
+//! the archive alone, not the cluster. `--as` tells it from other clusters', or
+//! other members' where each sends to its own. `oleaph bring` puts the files of
+//! a copy in an archive of its own, `--archive`, and says which moment `oleaph
+//! run --restore`, or `oleaph rewind` for a BFT shard, gives back from there.
 //!
 //! The keeper reads a little of each copy back with every round, and puts
 //! again what the place lost: all of a small one is read in a month. `oleaph
@@ -462,6 +473,19 @@ impl Joins {
             _ => return Ok(Taken::Other),
         }
         Ok(Taken::Taken)
+    }
+
+    /// An option that was given, if any was.
+    fn named(&self) -> Option<&'static str> {
+        [
+            self.dir.as_ref().map(|_| "--dir"),
+            self.peers.first().map(|_| "--peer"),
+            self.charters.first().map(|_| "--charter"),
+            self.namespace.as_ref().map(|_| "--namespace"),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
     }
 
     /// The joining the options describe: a directory, and a peer or a
