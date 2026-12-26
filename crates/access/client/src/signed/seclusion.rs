@@ -131,4 +131,15 @@ mod tests {
             assert_eq!(Tells::of(&call), Tells::Any, "{call:?}");
         }
     }
+
+    #[test]
+    fn a_guest_asks_for_each_key_once_in_any_order() {
+        let [a, b] = ["a", "b"].map(|key| Span::only(key.as_bytes()));
+        let asks = |spans: &[&Span]| Tells::Of(spans.iter().copied().cloned().collect()).spans();
+        assert_eq!(asks(&[]), Some(Vec::new()));
+        assert_eq!(asks(&[&b, &a]), Some(vec![a.clone(), b.clone()]));
+        assert_eq!(asks(&[&a, &b, &a]), None, "one of them twice");
+        assert_eq!(asks(&[&b, &Span::FULL]), None, "one of them within another");
+        assert_eq!(Tells::Any.spans(), None);
+    }
 }

@@ -568,6 +568,21 @@ fn a_guest_whose_namespace_is_not_there_yet_is_told_to_wait() {
 }
 
 #[test]
+fn a_guest_waits_for_a_namespace_on_its_way_that_it_is_not_shown_yet() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = guest(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    run_errands(&town);
+    let lodging = Lodging::new(&ann);
+    let landed = |taker| ready(lodging.landed(SHOP, [EAST, taker]));
+    assert_eq!(landed(WEST), Err(Unopened::Pending), "none of it came");
+    let nowhere = landed(ShardId::new(99));
+    assert_eq!(nowhere, Err(Unopened::Unanchored), "no use waiting");
+}
+
+#[test]
 fn an_erased_namespace_goes_by_its_name_no_more() {
     let town = Town::new();
     let ann = client(&town, 1);
