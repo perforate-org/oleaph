@@ -604,6 +604,26 @@ fn a_new_column_numbers_what_is_there_and_counts_anew_each_time() {
     });
 }
 
+/// How many columns the namespace keeps how far they counted.
+async fn counts_kept(cluster: &Cluster) -> usize {
+    // They lie apart, by the first three bytes of each.
+    let called = group::numbers(&[]).split_off(3);
+    let is_count = |(key, _): &(Vec<u8>, _)| {
+        let own = key.get(3..);
+        own.is_some_and(|own| own.starts_with(&called))
+    };
+    let mut counts = 0;
+    for (from, to) in [
+        (Vec::new(), End::Before(slot(MIDDLE))),
+        (slot(MIDDLE), End::Unbounded),
+    ] {
+        let half = Span::new(from, to).unwrap();
+        let half = Direct::new(cluster).range(HERE, &half).await.unwrap();
+        counts += half.iter().filter(|held| is_count(held)).count();
+    }
+    counts
+}
+
 #[test]
 fn each_column_that_numbers_rows_counts_by_itself_until_it_goes() {
     over(126, async |cluster| {
@@ -618,30 +638,12 @@ fn each_column_that_numbers_rows_counts_by_itself_until_it_goes() {
             let all = format!("SELECT {column} FROM item ORDER BY {column}");
             assert_eq!(numbers(&asked.sql(&all).await), [1, 2], "{column}");
         }
-        let kept = async || {
-            // They lie apart, by the first three bytes of each.
-            let called = group::numbers(&[]).split_off(3);
-            let is_count = |(key, _): &(Vec<u8>, _)| {
-                let own = key.get(3..);
-                own.is_some_and(|own| own.starts_with(&called))
-            };
-            let mut counts = 0;
-            for (from, to) in [
-                (Vec::new(), End::Before(slot(MIDDLE))),
-                (slot(MIDDLE), End::Unbounded),
-            ] {
-                let half = Span::new(from, to).unwrap();
-                let half = Direct::new(cluster).range(HERE, &half).await.unwrap();
-                counts += half.iter().filter(|held| is_count(held)).count();
-            }
-            counts
-        };
-        assert_eq!(kept().await, 2);
+        assert_eq!(counts_kept(cluster).await, 2);
         asked.does("ALTER TABLE item DROP COLUMN also").await;
-        assert_eq!(kept().await, 1);
+        assert_eq!(counts_kept(cluster).await, 1);
         asked.does("DELETE FROM item").await;
         asked.does("DROP TABLE item").await;
-        assert_eq!(kept().await, 0, "nothing is left of them");
+        assert_eq!(counts_kept(cluster).await, 0, "nothing is left of them");
     });
 }
 

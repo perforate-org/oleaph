@@ -68,6 +68,18 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// That of a namespace opened in `second`: it holds nothing since then.
+    pub(super) fn opened(second: u64) -> Self {
+        let stored = Stored {
+            second,
+            ..Stored::default()
+        };
+        Self {
+            stored,
+            ..Self::default()
+        }
+    }
+
     /// The units it ever used, which it is billed by.
     #[must_use]
     pub const fn total(self) -> u64 {
@@ -155,13 +167,13 @@ impl Stored {
     /// added up: one that held 5 bytes for 3 seconds held 15.
     #[must_use]
     pub fn held(self, second: u64) -> u128 {
-        self.held.saturating_add(self.since(second))
+        let since = u128::from(self.bytes).saturating_mul(self.since(second).into());
+        self.held.saturating_add(since)
     }
 
-    /// The same, but for the seconds before that was last counted.
-    pub(super) fn since(self, second: u64) -> u128 {
-        let seconds = u128::from(second.saturating_sub(self.second));
-        u128::from(self.bytes).saturating_mul(seconds)
+    /// How many seconds before `second` that was last counted.
+    pub(super) const fn since(self, second: u64) -> u64 {
+        second.saturating_sub(self.second)
     }
 
     /// The same, once it grew by `growth` in `second`.
