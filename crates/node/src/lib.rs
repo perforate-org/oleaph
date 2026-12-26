@@ -1357,6 +1357,7 @@ mod tests {
 
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
+    use oleaph_meta::tenants::Tenants;
     use oleaph_shard::ShardId;
 
     use super::{Awaited, Chore, divisible, told_of_room};
@@ -1374,7 +1375,7 @@ mod tests {
     fn a_shard_splits_unless_namespaces_share_it_or_it_lists_them() {
         let [ledger, directory, east] = [40, 90, 91].map(ShardId::new);
         let shared = BTreeMap::from([
-            (directory, Keeps::Directory(BTreeSet::new())),
+            (directory, Keeps::Directory(Tenants::new([]))),
             (east, Keeps::Shared(Shared::new(directory))),
         ]);
         let divided = divisible([ledger, directory, east].iter(), &shared);

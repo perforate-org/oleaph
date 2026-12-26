@@ -91,6 +91,17 @@ fn what_is_there_is_brought_to_another_type() {
 }
 
 #[test]
+fn a_column_with_an_index_holds_no_documents() {
+    let mut asked = items();
+    asked.does("CREATE TABLE note (no INTEGER PRIMARY KEY, said TEXT, title TEXT UNIQUE)");
+    asked.sql_fails(
+        "ALTER TABLE note ALTER COLUMN title TYPE JSONB",
+        "an index of a column of this type",
+    );
+    asked.does("ALTER TABLE note ALTER COLUMN said TYPE JSONB");
+}
+
+#[test]
 fn a_statement_makes_several_changes_or_none() {
     let mut asked = items();
     asked.sql_fails(

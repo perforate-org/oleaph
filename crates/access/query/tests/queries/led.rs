@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
-use oleaph_query::{Answer, Broken, Queries, Statement, Text, Unanswered, Value};
+use oleaph_query::{Answer, Broken, Queries, Statement, Text, Transaction, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::Cluster;
@@ -271,6 +271,28 @@ fn who_knows_the_indexes_does_not_read_of_them_again() {
         // One call finds out that nobody is, with the mark of the indexes.
         let nobody = "MATCH (a:Person {age: 5}) RETURN a.name";
         assert_eq!(led.calls_of(nobody).await, 1);
+    });
+}
+
+#[test]
+fn who_made_a_table_in_a_transaction_does_not_read_of_it_again() {
+    SimRuntime::with_seed(79).block_on(async {
+        let cluster = cluster(79).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        let mut making = Transaction::new(&queries, HERE);
+        let make = Text::sql("CREATE TABLE note (no INTEGER)");
+        drop(making.ask(make, &none).await.unwrap());
+        making.commit().await.unwrap();
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            let before = led.calls.load(Ordering::Relaxed);
+            let insert = "INSERT INTO note VALUES (1)";
+            drop(queries.sql(HERE, insert, &[]).await.unwrap());
+            calls.push(led.calls.load(Ordering::Relaxed) - before);
+        }
+        assert_eq!(calls[0], calls[1]);
     });
 }
 

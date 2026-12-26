@@ -606,6 +606,10 @@ impl Graph for Half<'_> {
 
     const DISTANCE: Distance = Distance::Near;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        shard(vgp) == self.shard
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],
