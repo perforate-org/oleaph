@@ -187,6 +187,11 @@ fn a_query_sets_what_the_connection_is_set_to() {
             ],
         )
         .await;
+        let given = "SELECT set_config('search_path', $1, false)";
+        let set = Asks::default().run(given, &[Some("mine")]).sync();
+        let _done = client.told(set).await;
+        let shown = client.sql("SHOW search_path").await;
+        assert_eq!(shown, "gives [search_path:25], (mine), SHOW, idle");
     });
 }
 

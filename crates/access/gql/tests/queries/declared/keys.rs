@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::Value;
+use oleaph_gql::{Direction, Nulls, Value};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -73,6 +73,58 @@ fn a_key_is_called_as_said_or_after_its_columns() {
     asked.does("CREATE INDEX IF NOT EXISTS one ON leaf (a, b)");
     asked.sql_fails("CREATE INDEX ON leaf (c)", "no column called c");
     asked.sql_fails("CREATE INDEX ON leaf (a, a)", "twice");
+}
+
+#[test]
+fn a_name_that_something_else_has_is_not_given_again() {
+    let after = |taking: &str, more: &str| {
+        let mut asked = Asked::default();
+        asked.does("CREATE TABLE a (x INTEGER, y INTEGER)");
+        asked.does("CREATE TABLE b (x INTEGER)");
+        asked.does(taking);
+        asked.does(more);
+        named(&asked)
+    };
+    for taking in [
+        "CREATE UNIQUE INDEX a_x_key ON b (x)",
+        "CREATE UNIQUE INDEX a_x_key ON a (y)",
+        "CREATE INDEX a_x_key ON a (x)",
+    ] {
+        let names = after(taking, "ALTER TABLE a ADD UNIQUE (x)");
+        assert_eq!(names, ["a_x_key", "a_x_key1"], "{taking}");
+    }
+    let within = "CREATE TABLE c (x INTEGER, y INTEGER, \
+                  CONSTRAINT c_x_key UNIQUE (y), UNIQUE (x))";
+    let both = after("CREATE INDEX a_y_idx ON a (y)", within);
+    assert_eq!(both, ["a_y_idx", "c_x_key", "c_x_key1"]);
+    for taking in [
+        "CREATE INDEX a_x_idx ON b (x)",
+        "CREATE INDEX a_x_idx ON a (y)",
+        "CREATE UNIQUE INDEX a_x_idx ON a (x)",
+    ] {
+        let names = after(taking, "CREATE INDEX ON a (x)");
+        assert_eq!(names, ["a_x_idx", "a_x_idx1"], "{taking}");
+    }
+}
+
+#[test]
+fn an_index_is_to_be_read_as_was_said() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE a (x INTEGER, y INTEGER, z INTEGER)");
+    asked.does("CREATE INDEX ON a (x, y DESC, z DESC NULLS LAST)");
+    let ways: Vec<_> = asked
+        .held()
+        .catalog()
+        .each_index()
+        .flat_map(|(_, index)| index.by().sorted().to_vec())
+        .map(|sorted| (sorted.direction, sorted.nulls))
+        .collect();
+    let said = [
+        (Direction::Ascending, Nulls::Last),
+        (Direction::Descending, Nulls::First),
+        (Direction::Descending, Nulls::Last),
+    ];
+    assert_eq!(ways, said);
 }
 
 #[test]

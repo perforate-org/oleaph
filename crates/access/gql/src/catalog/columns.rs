@@ -12,7 +12,7 @@
 //! partition ([`Mark`](crate::Mark)).
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, Change, FIRST_NAMED, GlobalVertexId, PropertyValue};
 
@@ -226,10 +226,9 @@ impl Columns {
 
     /// Appends `count u32 | (property u16 | kind u8)*`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(std::io::Error::other)?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for column in &self.0 {
-            encode_column(*column, out);
+        put_count(out, self.0.len())?;
+        for (property, fixed) in &self.0 {
+            encode_column((Some(*property), *fixed), out);
         }
         Ok(())
     }
@@ -238,7 +237,8 @@ impl Columns {
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut columns = Self::default();
         for _ in 0..reader.read::<u32>()? {
-            let column = decode_column(reader)?;
+            let (property, fixed) = decode_column(reader)?;
+            let column = (property.ok_or(DecodeError::Invalid)?, fixed);
             let longer = columns.with(std::iter::once(column));
             if longer == columns {
                 return Err(DecodeError::Invalid);

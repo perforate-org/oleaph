@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
+use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
 use self::changed::Changes;
@@ -187,6 +188,18 @@ impl<'run, G: Graph> Run<'run, G> {
     /// The newest mark of the graph that it met, if any.
     pub(crate) const fn mark(&self) -> Option<Mark> {
         self.known.facts().mark()
+    }
+
+    /// Those of `vertices` that are there.
+    pub(crate) async fn there(
+        &mut self,
+        vertices: &BTreeSet<GlobalVertexId>,
+    ) -> Result<BTreeSet<GlobalVertexId>, Broken<G::Error>> {
+        let there = self.known.settle(|sight| {
+            let there = vertices.iter().filter(|vertex| sight.has(**vertex));
+            Ok(there.copied().collect())
+        });
+        there.await
     }
 
     /// What `rows` come to after `steps`.

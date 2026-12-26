@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use super::name::Name;
 
@@ -102,8 +102,7 @@ impl Allowed {
     ///
     /// When there are more than a length can say.
     pub fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(std::io::Error::other)?;
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, self.0.len())?;
         for Permit { of, right } in &self.0 {
             match of {
                 Selected::AllNodes => out.push(0),
