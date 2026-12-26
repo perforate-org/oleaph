@@ -10,11 +10,11 @@ use oleaph_objects::{Body, Contents, Entry, Moment, ObjectKey, Refused, Store};
 use oleaph_seal::Keyring;
 
 use crate::keeper::line::Lines;
-use crate::page::name::Kind;
-use crate::page::state::{Objects, State};
+use crate::name::Kind;
 use crate::page::{Identity, Laid, Object, Placement};
 use crate::place::aside;
 use crate::sealed::bundle::Bundling;
+use crate::state::{Objects, State};
 use crate::trouble::Trouble;
 
 /// How many chunks are asked for at once.

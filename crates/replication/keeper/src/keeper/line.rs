@@ -10,14 +10,15 @@ use oleaph_client::ChunkName;
 use oleaph_objects::{Moment, ObjectKey, PlaceName};
 
 use crate::head::Head;
-use crate::page::name::{FileName, Kind, PageName, Sheet, hex};
-use crate::page::state::State;
+use crate::keeper::packing::repacked;
+use crate::name::{FileName, Kind, PageName, Sheet, hex};
 use crate::page::{Object, Placement};
 use crate::place::audit::{Drawn, Finding, Mended};
 use crate::place::visit::Visit;
 use crate::place::{Place, Shelf, aside};
 use crate::sealed::Writing;
 use crate::sealed::bundle::listed;
+use crate::state::State;
 use crate::trouble::Trouble;
 
 /// The copy of a bucket at one place.
@@ -81,7 +82,7 @@ impl Line {
             });
         }
         self.head = Head::find(&self.shelf, known, None)?;
-        let loose = self.head.as_ref().map(|head| head.loose(now));
+        let loose = self.head.as_ref().map(|head| repacked(head, now));
         self.loose = loose.unwrap_or_default();
         Ok(())
     }
@@ -162,6 +163,15 @@ impl Line {
     fn chunks(&self) -> impl Iterator<Item = (ChunkName, Placement)> {
         let named = self.head.iter().flat_map(|head| head.chunks());
         named.filter(|(_, placed)| self.shelf.bundles.contains(&placed.bundle))
+    }
+
+    /// Where the chunks of `lines` lie: those that stay there, and those that
+    /// one of them is to pack anew.
+    fn parted(lines: &[Self]) -> [BTreeMap<ChunkName, Placement>; 2] {
+        let loose: BTreeSet<_> = lines.iter().flat_map(|line| &line.loose).collect();
+        let chunks = lines.iter().flat_map(Self::chunks);
+        let (loose, stay) = chunks.partition(|(_, placed)| loose.contains(&placed.bundle));
+        [stay, loose]
     }
 
     /// Where the chunk `name` lies at this place, as its pages say, unless it
@@ -269,10 +279,7 @@ impl Lines {
     /// Where the chunks of the copies lie, at one place each at least: first
     /// those that stay there, then those that are to be packed anew.
     pub(crate) fn chunks(&self) -> [BTreeMap<ChunkName, Placement>; 2] {
-        let loose: BTreeSet<_> = self.going.iter().flat_map(|line| &line.loose).collect();
-        let chunks = self.going.iter().flat_map(Line::chunks);
-        let (loose, stay) = chunks.partition(|(_, placed)| loose.contains(&placed.bundle));
-        [stay, loose]
+        Line::parted(&self.going)
     }
 
     /// Notes that there is no copy at `place`, for `trouble`.

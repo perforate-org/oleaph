@@ -4,7 +4,7 @@
 use std::io;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::page::name::{Kind, hex};
+use crate::name::{Kind, hex};
 use crate::place::Files;
 use crate::trouble::Trouble;
 

@@ -7,11 +7,10 @@ use std::sync::Arc;
 use oleaph_client::ChunkName;
 use oleaph_objects::{BucketName, Moment, ObjectKey};
 
-use crate::page::name::{FileName, PageName};
-use crate::page::state::State;
+use crate::name::PageName;
 use crate::page::{Object, Page, Placement};
 use crate::place::Shelf;
-use crate::sealed::bundle::loose;
+use crate::state::State;
 
 /// How long a copy of a bucket that does not change goes without a page: a
 /// day, in milliseconds.
@@ -154,22 +153,18 @@ impl Head {
     /// Whether a page put at `now` is to say it all: those that follow take
     /// more than it would, are many to read one after the other, or have
     /// followed for long.
-    fn ends(&self, now: Moment) -> bool {
+    pub(crate) fn ends(&self, now: Moment) -> bool {
         let first = self.chain.first().unwrap_or(&self.name).through();
         self.since > self.whole
             || self.chain.len() >= FOLLOWING
             || now.millis().saturating_sub(first.millis()) >= FOLLOWED
     }
 
-    /// The bundles whose chunks are to be packed anew by a page put at `now`:
-    /// none, unless that is to say it all, as the pages before it need them.
-    pub(crate) fn loose(&self, now: Moment) -> BTreeSet<FileName> {
-        if !self.ends(now) {
-            return BTreeSet::new();
-        }
+    /// Where each chunk that an object needs lies.
+    pub(crate) fn needed(&self) -> impl Iterator<Item = Placement> {
         let objects = self.state.objects.values();
         let chunks: BTreeSet<_> = objects.flat_map(|object| object.chunks()).collect();
-        loose(chunks.iter().filter_map(|chunk| self.placed(chunk)))
+        chunks.into_iter().filter_map(|chunk| self.placed(&chunk))
     }
 
     /// The latest at `shelf` that is of `until` or before, if there is one.
@@ -232,9 +227,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{FOLLOWED, FOLLOWING, Head, QUIET};
-    use crate::page::name::{FileName, PageName};
-    use crate::page::state::State;
+    use crate::name::{FileName, PageName};
     use crate::page::{Identity, Laid, Object, Page, Placement};
+    use crate::state::State;
 
     /// Objects by key, each of a chunk that `chunk` tells from others.
     fn state(through: u64, objects: &BTreeMap<u8, u8>, lacking: &[u8]) -> State {
@@ -377,23 +372,19 @@ mod tests {
     }
 
     #[test]
-    fn bundles_are_loose_only_as_a_page_is_to_say_it_all() {
-        let mut state = state(1000, &[(1, 1), (2, 2)].into(), &[]);
-        let bundles = [1, 2].map(|id| FileName::of([id; 16], &[]));
-        for (placed, bundle) in state.placed.values_mut().zip(bundles) {
-            placed.bundle = bundle;
-        }
-        // What no object needs weighs nothing.
+    fn a_chunk_that_no_object_needs_is_not_needed() {
+        let mut state = state(1000, &[(1, 1), (2, 2), (3, 2)].into(), &[]);
+        let needed: BTreeSet<_> = state.placed.values().map(|placed| placed.at).collect();
         let unneeded = Placement {
-            bundle: FileName::of([3; 16], &[]),
-            at: 0,
+            bundle: FileName::of([0; 16], &[]),
+            at: 7,
             len: 1,
         };
-        state.placed.extend([(ChunkName::of(&[3]), unneeded)]);
+        state.placed.extend([(ChunkName::of(&[7]), unneeded)]);
         let head = put(None, state.whole(), 100);
-        let at = |now| head.loose(Moment::from_millis(1000 + now));
-        assert_eq!(at(FOLLOWED - 1), BTreeSet::new());
-        assert_eq!(at(FOLLOWED), bundles.into());
+        let found: Vec<_> = head.needed().map(|placed| placed.at).collect();
+        assert_eq!(found.len(), 2, "each once");
+        assert_eq!(BTreeSet::from_iter(found), needed);
     }
 
     #[test]

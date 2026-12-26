@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(shown, ["abc", "ac"]);
         assert!(prune("--seal SEAL at d").unwrap().open().is_err());
 
-        let now = SystemTime::now();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(24 * 365);
         let kept = |line| now.duration_since(prune(line).unwrap().since(now)).unwrap();
         let day = Duration::from_hours(24);
         assert_eq!(kept("--seal SEAL"), day * 90);

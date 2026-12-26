@@ -28,10 +28,11 @@
 mod copies;
 mod head;
 mod keeper;
+mod name;
 mod page;
 mod place;
-mod pruning;
 mod sealed;
+mod state;
 mod tending;
 mod trouble;
 
@@ -39,8 +40,8 @@ pub use copies::{Brought, Copies, Kept};
 pub use head::Holds;
 pub use keeper::{Keeper, Report};
 pub use place::audit::{Finding, Mended};
+pub use place::pruning::{Pruned, prune};
 pub use place::{Files, Place};
-pub use pruning::{Pruned, prune};
 pub use tending::{Carried, Checked, carry, check};
 pub use trouble::Trouble;
 

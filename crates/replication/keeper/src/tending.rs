@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::time::Instant;
 
-use crate::page::name::{Kind, Sheet};
+use crate::name::{Kind, Sheet};
 use crate::page::{COPIES, folder_of};
 use crate::place::audit::{Finding, Mended};
 use crate::place::visit::Visit;

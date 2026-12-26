@@ -19,6 +19,7 @@ use crate::trouble::Trouble;
 
 mod gathering;
 mod line;
+mod packing;
 
 /// How the copying of a bucket went at each of its places.
 #[derive(Debug)]

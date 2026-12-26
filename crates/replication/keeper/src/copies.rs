@@ -13,7 +13,7 @@ use oleaph_objects::{
 };
 
 use crate::head::{Head, Holds};
-use crate::page::name::PageName;
+use crate::name::PageName;
 use crate::page::{COPIES, Laid, Object, Placement, folder_of};
 use crate::place::{Place, Shelf, aside};
 use crate::sealed::bundle::Stretch;

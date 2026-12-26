@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use oleaph_objects::Moment;
 
-use crate::page::name::{FileName, Kind, PageName, Sheet};
+use crate::name::{FileName, Kind, PageName, Sheet};
 use crate::page::{COPIES, folder_of};
 use crate::place::visit::{Mark, SETTLED};
 use crate::place::{Place, Shelf, aside};
