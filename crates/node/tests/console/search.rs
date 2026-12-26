@@ -288,6 +288,73 @@ fn a_node_answers_searches_over_http() {
     assert!(missing.contains("no namespace diary"), "{missing}");
     let unjudged = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=judged", "");
     assert!(unjudged.contains("no judge answered"), "{unjudged}");
+    let unread = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=reranked", "");
+    assert!(unread.contains("this node has no reranker"), "{unread}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../search/infer/tests/ranker.glevemb1"
+    );
+    let digest = oleaph_infer::Digest::of(&fs::read(model).unwrap());
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--http-search",
+            "notes",
+            "--reranker",
+            &format!("{digest}={model}"),
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
+    drop(ask_for(
+        &mut console,
+        "put tea {\"title\":\"green\"} in notes",
+        1,
+        "ok",
+    ));
+    // The best by words alone scores 1, a fixed-point 2^24; read, less.
+    let best = r#""score":16777216"#;
+    let mut fast = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            fast = super::apps::http(&addr, "GET", "/notes/_search?q=green", "");
+            fast.contains(best)
+        }),
+        "never found: {fast}"
+    );
+    let asked = "/notes/_search?q=green&quality=reranked";
+    let reranked = super::apps::http(&addr, "GET", asked, "");
+    assert!(reranked.contains(r#""key":"tea""#), "{reranked}");
+    assert!(!reranked.contains(best), "{reranked}");
+    // Once the namespace is searchable as reranked, so is a search that does
+    // not say how to rank.
+    drop(ask_for(&mut console, "searchable notes reranked", 1, "ok"));
+    let mut declared = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            declared = super::apps::http(&addr, "GET", "/notes/_search?q=green", "");
+            declared.contains(r#""key":"tea""#) && !declared.contains(best)
+        }),
+        "never reranked as declared: {declared}"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }
 

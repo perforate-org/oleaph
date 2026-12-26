@@ -11,7 +11,7 @@ use oleaph_shard::ShardId;
 /// keeps of the shards it holds replicas of, outside their histories.
 pub trait Searching: Send + Sync + fmt::Debug {
     /// The hits of `search` in the index this node keeps of `shard`,
-    /// best first.
+    /// best first, ranked as deep as it asks.
     ///
     /// # Errors
     ///

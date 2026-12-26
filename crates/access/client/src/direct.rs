@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Interpreted,
-    KeyValue, KvOp, Order, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
-    Window, WriteBatch,
+    KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Span, Stamp, Version, Window,
+    WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -333,30 +333,27 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// The passages of `namespace` that best match `search`, best first,
     /// ranked as `quality` says. Each shard's leader answers from the index
     /// its node keeps, in one round a shard, and the hits of all are merged
-    /// by score. A judged search ([`Quality::Judged`], or
-    /// [`Quality::Declared`] in a namespace searchable as judged) then has
-    /// a node that runs a judge order the best [`MOST_JUDGED`] of every
+    /// by score. In a reranked search ([`Quality::Reranked`], or
+    /// [`Quality::Declared`] in a namespace searchable as reranked), that
+    /// node also reads the best of them to rank them. A judged search
+    /// ([`Quality::Judged`], or declared likewise) then has a node that runs a judge order the best [`MOST_JUDGED`] of every
     /// shard's together, in one more round.
     ///
     /// # Errors
     ///
     /// As [`Direct::get`], [`Error::Unanswered`] when a shard's leader
     /// keeps no index of it (the namespace is not searchable, or the
-    /// leader has not indexed it yet), and [`Error::Unjudged`] when a
-    /// judged search finds no judge.
+    /// leader has not indexed it yet), [`Error::Failed`] when a reranked
+    /// search meets a node that has no reranker, and [`Error::Unjudged`]
+    /// when a judged one finds no judge.
     pub async fn search(
         self,
         namespace: NamespaceId,
         search: &Search,
         quality: Quality,
     ) -> Result<Vec<Hit>, Error> {
-        let judged = match quality {
-            Quality::Judged => true,
-            Quality::Declared => self.shards.searchable(namespace) == Some(Searchable::Judged),
-            Quality::Fast => false,
-        };
-        if !judged {
-            return self.found(namespace, search).await;
+        if let Some(depth) = quality.depth(self.shards.searchable(namespace)) {
+            return self.found(namespace, &search.clone().at(depth)).await;
         }
         let candidates = self
             .found(namespace, &Search::new(search.query(), MOST_JUDGED))

@@ -181,15 +181,17 @@ impl Tool {
 
 /// The schema of the argument that says how a search ranks.
 fn quality() -> Value {
-    let names: Vec<&str> = [Quality::Fast, Quality::Judged]
+    let names: Vec<&str> = [Quality::Fast, Quality::Reranked, Quality::Judged]
         .into_iter()
         .map(Quality::name)
         .collect();
     json!({
         "type": "string",
         "enum": names,
-        "description": "fast ranks by words and meaning; judged also has a judge model read the \
-                        best passages and order them by how likely each answers, which takes \
+        "description": "fast ranks by words and meaning; reranked also has a small model read \
+                        the best passages beside the question, which takes a fraction of a \
+                        second and nodes that have one; judged has a judge model read them \
+                        together and order them by how likely each answers, which takes \
                         seconds and a node that runs one. Unless given, as the namespace \
                         declares.",
     })
@@ -236,7 +238,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
         .unwrap_or(&empty);
     let text = |name: &str| args.get(name).and_then(Value::as_str);
     let Ok(quality) = text("quality").map_or(Ok(Quality::Declared), str::parse::<Quality>) else {
-        return Called::Unknown("quality is fast or judged".to_owned());
+        return Called::Unknown("quality is fast, reranked or judged".to_owned());
     };
     let ran = match tool {
         Tool::Ask => {

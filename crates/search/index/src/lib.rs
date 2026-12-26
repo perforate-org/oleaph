@@ -17,6 +17,10 @@
 //! adds later, as the model is slow. [`Index::search`] ranks by both, fuses
 //! the scores and reranks by late interaction.
 //!
+//! [`Index::search_reranked`] goes on from there: a [`Reader`] reads the best
+//! of what was found beside the question, on the CPU, and ranks them by how
+//! well each answers it. Slower, and better.
+//!
 //! A word is indexed by its stem, without the accents of Latin letters, and
 //! Chinese, Japanese and Korean by pairs of characters. What a JSON object
 //! is called, the strings in its `title`, `name`, `headline` or `subject`,
@@ -36,9 +40,11 @@ mod facts;
 mod filter;
 mod index;
 mod passage;
+mod reader;
 mod text;
 
 pub use facts::MAX_FACT_BYTES;
 pub use filter::{Filter, Unordered};
 pub use index::{Applied, Embedded, Encoder, Hit, Index, IndexError};
 pub use passage::MAX_PASSAGE_CHARS;
+pub use reader::{Reader, Unread};
