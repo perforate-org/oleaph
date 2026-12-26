@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use futures_util::future::{try_join, try_join_all};
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use leaph_gql::value::uuid::Uuid;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
     AnyRead, Ask, EdgeValue, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead, NodeLabels,
@@ -20,6 +21,7 @@ use crate::catalog::Catalog;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::permit::Allowed;
+use crate::catalog::table::preset::{Sequence, Uuids};
 use crate::catalog::visible::Visible;
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 
@@ -76,7 +78,9 @@ impl View {
 ///
 /// It finds what a graph would that has nothing else. How long it takes
 /// may still tell something: a vertex is looked at before it is known to
-/// be hidden. A label that is hidden is not looked for at all.
+/// be hidden. A label that is hidden is not looked for at all. And edges
+/// alike that have a column stored inline are found in the order of what is
+/// in it, also where that is hidden.
 #[derive(Debug)]
 pub struct Viewed<'v, G> {
     view: &'v View,
@@ -405,13 +409,33 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         })
     }
 
+    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, G::Error> {
+        self.graph.numbers(sequence, count).await
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {
+        self.graph.uuids(uuids, count)
+    }
+
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
-        // An index of edges tells of those whose ends are hidden.
-        let none = Paged {
-            mark: self.unknown(),
-            entries: Vec::new(),
+        // An index of edges tells of those whose ends are hidden. Who asks for
+        // no entry wants to know whether the catalog is the newest.
+        let of_marks = pages.iter().filter(|page| page.most == 0);
+        let of_marks: Vec<_> = of_marks.map(|page| Page::nothing(page.partition)).collect();
+        let marked = if of_marks.is_empty() {
+            Vec::new()
+        } else {
+            self.graph.paged(&of_marks).await?
         };
-        Ok(vec![none; pages.len()])
+        let mut marks = marked.into_iter().map(|page| page.mark);
+        let told = pages.iter().map(|page| {
+            let mark = if page.most == 0 { marks.next() } else { None };
+            Paged {
+                mark: mark.unwrap_or_else(|| self.unknown()),
+                entries: Vec::new(),
+            }
+        });
+        Ok(told.collect())
     }
 }
 

@@ -9,6 +9,7 @@ use leaph_gql::ast::{
     self, AggregateFunc, ExprKind, Keyword, ListQuantifier, OrderByClause, StringFoldKind,
     TrimSpec, ValueType, WhenClause,
 };
+use leaph_gql::json::JsonFunction;
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_planner::plan::AggregateSpec;
@@ -17,6 +18,7 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
+use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
@@ -152,14 +154,25 @@ impl<'q> Terms<'q> {
     }
 
     /// The columns of the table of `rows` that have a default, with it.
-    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Expr)>, Refused> {
+    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Filler)>, Refused> {
         let table = self.catalog.table(rows);
         let columns = table.into_iter().flat_map(Table::columns);
-        let presets = columns.filter_map(|column| {
-            let preset = preset(column.preset()?, self.catalog, self.parameters);
-            Some(preset.map(|preset| (column.property(), preset)))
-        });
-        presets.collect()
+        let mut presets = Vec::new();
+        for column in columns {
+            let filler = match (column.mint(rows), column.preset()) {
+                (Some(mint), _) => Filler::Mint(mint, column.giving()),
+                (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
+                (None, None) => continue,
+            };
+            presets.push((column.property(), filler));
+        }
+        Ok(presets)
+    }
+
+    /// The refusal of a value for `property`, which numbers rows itself.
+    pub(super) fn numbered_already(&self, property: PropertyId) -> Refused {
+        let name = self.catalog.property_name(property);
+        Refused::Given(name.map(ToString::to_string).unwrap_or_default())
     }
 
     /// The label `name` of nodes, if the catalog has a number for it.
@@ -554,6 +567,15 @@ impl<'q> Terms<'q> {
     }
 }
 
+/// What a row is to have in a column that it says nothing of.
+#[derive(Debug)]
+pub(super) enum Filler {
+    /// What this is.
+    Value(Expr),
+    /// What is made for the row, whether or not it may say another.
+    Mint(Mint, Giving),
+}
+
 /// What `preset`, the default of a column, is for any row, by the names in
 /// `catalog`. It may ask what of `parameters` is not the query's.
 pub(crate) fn preset(
@@ -614,6 +636,16 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
         ExprKind::AllDifferent(of) => (F::AllDifferent, of.iter().collect()),
         ExprKind::Same(of) => (F::Same, of.iter().collect()),
         ExprKind::Concat(left, right) => (F::Concat, vec![left, right]),
+        ExprKind::FunctionCall {
+            name,
+            args,
+            distinct: false,
+        } => {
+            let [name] = name.parts.as_slice() else {
+                return None;
+            };
+            (F::Json(JsonFunction::named(name)?), args.iter().collect())
+        }
         ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
         ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {
             (F::List, of.iter().collect())

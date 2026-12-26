@@ -29,7 +29,7 @@ use crate::change::Change;
 use crate::change::intents::EdgeIntents;
 use crate::found::Finding;
 use crate::id::{Ends, GlobalVertexId, Vgp};
-use crate::intent::{Act, Carried, EdgeIntent, Pick};
+use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::ghosts::{Ghosts, View};
@@ -201,6 +201,10 @@ pub enum Error {
     /// that removes one says [`Removed::Absent`] instead.
     #[error("there is no such edge")]
     Absent,
+    /// There is an edge like the one to add, which is to have none
+    /// ([`EdgeIntent::alone`](crate::EdgeIntent::alone)).
+    #[error("there is such an edge already")]
+    Present,
     /// The vertex to remove has edges to partitions not held here, or not
     /// named with it: it takes a transaction across them all.
     #[error("{0} has edges beyond the partitions it would be removed from")]
@@ -228,6 +232,7 @@ impl From<Error> for Refusal {
             Error::ReservedProperty => Self::ReservedProperty,
             Error::Ghost(vertex) => Self::Ghost(vertex),
             Error::Absent => Self::Absent,
+            Error::Present => Self::Present,
             Error::Scattered(vertex) => Self::Scattered(vertex),
             Error::Crowded(vertex) => Self::Crowded(vertex),
             Error::Graph { vgp, source } => Self::Failed {
@@ -490,8 +495,10 @@ impl<M: Memory + Default> Partitions<M> {
         part.removals()
             .try_for_each(|removal| self.check_removal(removal))?;
         part.alike().try_for_each(|alike| {
-            let links = alike.partition_point(|intent| intent.pick().is_some());
-            self.check_alike(alike.get(..links).unwrap_or_default())
+            // What is left to add beside whatever is there needs none of it.
+            let last = alike.iter().rposition(EdgeIntent::goes_by_edges);
+            let bound = last.and_then(|last| alike.get(..=last));
+            self.check_alike(bound.unwrap_or_default())
         })?;
         let endings = Endings::of(part.iter(), promised);
         self.check_ends(&endings)?;
@@ -557,7 +564,7 @@ impl<M: Memory + Default> Partitions<M> {
             // refused edge leaves no ghost behind.
             held.check_vertices(intent)?;
             match intent.act() {
-                Act::Link(value) => held.link(intent, value.as_ref()),
+                Act::Link(value, _) => held.link(intent, value.as_ref()),
                 Act::Unlink(pick) => {
                     let mut effects = held.unlink(intent, &[pick])?;
                     Ok(effects.pop().unwrap_or_else(Effect::absent))
@@ -644,7 +651,7 @@ impl<M: Memory + Default> Partitions<M> {
     /// Takes away the edge of `link`, which failed in the partition `vgp`,
     /// where it was added before.
     fn take_back(&mut self, link: &EdgeIntent, vgp: Vgp) {
-        let Act::Link(value) = link.act() else {
+        let Act::Link(value, _) = link.act() else {
             return;
         };
         for before in link.vgps().filter(|before| *before < vgp) {
@@ -927,12 +934,14 @@ impl<M: Memory> Partitions<M> {
     }
 
     /// Whether `intent` can be carried out: its vertices are there, and
-    /// the edge, if it removes one.
+    /// the edge, if it removes one, or none like it, if it is to add the
+    /// only one.
     ///
     /// # Errors
     ///
     /// Why it cannot: as [`Self::carry_out`] would say, or
-    /// [`Error::Absent`] when there is no edge to remove.
+    /// [`Error::Absent`] when there is no edge to remove and
+    /// [`Error::Present`] when there is one like the one to add.
     pub fn check(&self, intent: &EdgeIntent) -> Result<(), Error> {
         self.check_alike(std::slice::from_ref(intent))
     }
@@ -958,17 +967,18 @@ impl<M: Memory> Partitions<M> {
         alike
             .iter()
             .try_for_each(|intent| self.check_vertices(intent))?;
-        let removal = alike.iter().find(|intent| intent.pick().is_some());
-        for (intent, vgp) in removal
+        let bound = alike.iter().find(|intent| intent.goes_by_edges());
+        for (intent, vgp) in bound
             .into_iter()
             .flat_map(|of| of.vgps().map(move |vgp| (of, vgp)))
         {
             let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
-            let mut carried = Carried::from_iter(partition.values(vgp, intent.ends()));
-            let mut picks = alike.iter().filter_map(EdgeIntent::pick);
-            if !picks.all(|pick| carried.take(pick).is_ok()) {
-                return Err(Error::Absent);
-            }
+            let carried = Carried::from_iter(partition.values(vgp, intent.ends()));
+            let undergone = carried.undergo(alike.iter().map(EdgeIntent::act));
+            undergone.map_err(|unfit| match unfit {
+                Unfit::Absent => Error::Absent,
+                Unfit::Present => Error::Present,
+            })?;
         }
         Ok(())
     }
@@ -1227,7 +1237,7 @@ impl<M: Memory> Partition<M> {
     /// edge may carry what `intent` adds one with.
     fn takes(&self, vgp: Vgp, vertex: GlobalVertexId, intent: &EdgeIntent) -> Result<(), Error> {
         self.vertex(vertex)?;
-        let Act::Link(value) = intent.act() else {
+        let Act::Link(value, _) = intent.act() else {
             return Ok(());
         };
         edges::check_value(&self.graph, intent.ends().label(), value.as_ref())
@@ -1345,7 +1355,7 @@ impl<M: Memory> Partition<M> {
         link: &EdgeIntent,
         last: &mut Option<(GlobalVertexId, NodeId)>,
     ) -> Option<(Joined, Option<EdgeValue>)> {
-        let Act::Link(value) = link.act() else {
+        let Act::Link(value, _) = link.act() else {
             return None;
         };
         let ends = link.ends();

@@ -1,15 +1,18 @@
 //! What a query runs over.
 
 use std::error::Error;
-use std::future::Future;
+use std::future::{Future, ready};
 
 use lara_graph::NodeLabel;
+use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
-use crate::catalog::index::entry::{Stretch, node_of};
+use crate::catalog::bond::Bond;
+use crate::catalog::index::entry::{Numbered, Stretch, node_of};
 use crate::catalog::mark::Mark;
+use crate::catalog::table::preset::{Sequence, Uuids};
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
 /// a key beside a vertex.
@@ -36,6 +39,17 @@ impl RecordOf {
         Self {
             beside: from,
             edge: Some(number),
+        }
+    }
+
+    /// Where the properties of `edge` are, unless it has none or has them with
+    /// it.
+    #[must_use]
+    pub const fn of(edge: &Bond) -> Option<Self> {
+        if let Bond::Numbered(Numbered { ends, number }) = edge {
+            Some(Self::edge(ends.from(), *number))
+        } else {
+            None
         }
     }
 
@@ -102,6 +116,18 @@ pub struct Page {
     pub most: u32,
 }
 
+impl Page {
+    /// No entry of `partition`: whoever asks for it learns of the mark.
+    pub(crate) fn nothing(partition: Vgp) -> Self {
+        Self {
+            partition,
+            stretch: Stretch::default(),
+            order: Order::Ascending,
+            most: 0,
+        }
+    }
+}
+
 /// What a graph has where a [`Page`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "a graph says both")]
@@ -149,6 +175,26 @@ pub trait Graph: Sync {
     /// What it has where each of `pages` is, in their order.
     fn paged(&self, pages: &[Page])
     -> impl Future<Output = Result<Vec<Paged>, Self::Error>> + Send;
+
+    /// The next `count` numbers of `sequence`, ascending, which nobody else
+    /// gets. One that nothing is written to keeps none, so any will do.
+    fn numbers(
+        &self,
+        _sequence: Sequence,
+        count: usize,
+    ) -> impl Future<Output = Result<Vec<i64>, Self::Error>> + Send {
+        ready(Ok((1..).take(count).collect()))
+    }
+
+    /// `count` new ones of `uuids`, which nobody else has. One that nothing is
+    /// written to keeps none, so any will do.
+    ///
+    /// # Errors
+    ///
+    /// Nothing random is to be had.
+    fn uuids(&self, _uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Self::Error> {
+        Ok(vec![Uuid::from_bytes([0; 16]); count])
+    }
 }
 
 #[cfg(test)]

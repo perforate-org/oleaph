@@ -30,6 +30,8 @@ pub(crate) enum Scalar {
     Varchar,
     /// Lists that are no arrays, and records.
     Json,
+    /// JSON documents.
+    Jsonb,
     Date,
     Time,
     TimeTz,
@@ -42,7 +44,7 @@ pub(crate) enum Scalar {
 impl Scalar {
     /// All of them, each with its number in `PostgreSQL`, that of its array
     /// and how many bytes a value takes in binary, -1 where that differs.
-    const NUMBERS: [(Self, u32, u32, i16); 18] = [
+    const NUMBERS: [(Self, u32, u32, i16); 19] = [
         (Self::Bool, 16, 1000, 1),
         (Self::Bytes, 17, 1001, -1),
         (Self::Int8, 20, 1016, 8),
@@ -61,6 +63,7 @@ impl Scalar {
         (Self::TimeTz, 1266, 1270, 12),
         (Self::Numeric, 1700, 1231, -1),
         (Self::Uuid, 2950, 2951, 16),
+        (Self::Jsonb, 3802, 3807, -1),
     ];
 
     fn numbers(self) -> (u32, u32, i16) {
@@ -86,11 +89,13 @@ impl Scalar {
                 precision: None,
                 scale: None,
             },
-            Self::Text | Self::Varchar | Self::Uuid => ValueType::String {
+            Self::Uuid => ValueType::Uuid,
+            Self::Text | Self::Varchar => ValueType::String {
                 min_length: None,
                 max_length: None,
             },
             Self::Json => ValueType::AnyValue,
+            Self::Jsonb => ValueType::Json,
             Self::Date => ValueType::Date,
             Self::Time => ValueType::LocalTime { keyword },
             Self::TimeTz => ValueType::ZonedTime { keyword },
@@ -128,6 +133,8 @@ impl Scalar {
             | ValueType::Decimal { .. } => Self::Numeric,
             ValueType::String { .. } | ValueType::Null => Self::Text,
             ValueType::Char { .. } | ValueType::Varchar { .. } => Self::Varchar,
+            ValueType::Uuid => Self::Uuid,
+            ValueType::Json => Self::Jsonb,
             ValueType::Date => Self::Date,
             ValueType::Time | ValueType::LocalTime { .. } => Self::Time,
             ValueType::ZonedTime { .. } => Self::TimeTz,
@@ -155,6 +162,8 @@ impl Scalar {
             Value::Float32(_) => Self::Float4,
             Value::Float64(_) => Self::Float8,
             Value::Text(_) => Self::Text,
+            Value::Uuid(_) => Self::Uuid,
+            Value::Json(_) => Self::Jsonb,
             Value::Date(_) => Self::Date,
             Value::Time(_) | Value::LocalTime(_) => Self::Time,
             Value::ZonedTime(..) => Self::TimeTz,

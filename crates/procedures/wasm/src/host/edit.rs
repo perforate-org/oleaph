@@ -5,16 +5,17 @@
 //! finds itself: whatever an app does, no index misses a record, and no value
 //! that only one may have is another's too.
 
+use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    BadName, Broken, Catalog, Changes, Fault, Graph, Listing, Name, Named, Newcomers, Numbers,
-    Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
+    BadName, Broken, Carrying, Catalog, Changes, Fault, Graph, Listing, Name, Named, Newcomers,
+    Numbers, Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
 };
-use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, Incident};
-use oleaph_storage::{Abort, Access, Call, Calling, Unread, group};
+use oleaph_graph::{Answer, Applied, Ask, Change, Found, GlobalVertexId, GraphRead, Incident};
+use oleaph_storage::{Abort, Access, Call, Calling, Unread, group, integer};
 
 use crate::host::oleaph::db::engine;
 use crate::host::oleaph::db::graph::Refusal;
@@ -23,6 +24,9 @@ use crate::host::reach::{MOST_READ, Served};
 /// How often numbers are drawn for new edges until none of them is another's:
 /// there are so many that the second time is one for a caller who tries.
 const DRAWS: u8 = 8;
+
+/// What an engine's draws are derived for.
+const DRAWN: &str = "oleaph 2026-12 draws of an engine";
 
 /// Why a read or a change was not served: the call cannot go on, or it is told
 /// of a refusal.
@@ -68,19 +72,51 @@ pub(super) fn learn(
     }))
 }
 
-/// Makes the changes of `outline`, before which there were `edits` others in
-/// the call: the nodes they add.
+/// Takes the next `count` numbers of `sequence`: the first of them.
+pub(super) fn numbers(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    (sequence, count): (&[u8], u32),
+) -> Served<i64> {
+    told(writes(call).and_then(|()| {
+        if !catalog(session)?.has_sequence(sequence) {
+            return Err(Refusal::Missing.into());
+        }
+        let key = group::numbers(sequence);
+        let held = session.read_beside(std::slice::from_ref(&key))?;
+        let taken = match held.into_iter().flatten().next() {
+            Some(taken) => integer(&taken).ok_or(Refusal::Declined)?,
+            None => 0,
+        };
+        let last = taken.checked_add(count.into()).ok_or(Refusal::Full)?;
+        session.write_beside([(key, Some(last.to_string().into_bytes()))])?;
+        Ok(taken.saturating_add(1))
+    }))
+}
+
+/// What the call draws after `draw` others.
+pub(super) fn draw(session: &Calling<'_, '_>, call: &Call, draw: u64) -> Result<[u8; 32], Refusal> {
+    let drawn = call.draws(session.now());
+    let drawn = drawn.map_err(|_too_large| Refusal::Declined)?;
+    let mut hasher = blake3::Hasher::new_derive_key(DRAWN);
+    let _so_far = hasher.update(drawn.bytes()).update(&draw.to_le_bytes());
+    Ok(hasher.finalize().into())
+}
+
+/// Makes the changes of `outline`, before which the call drew `draws` times:
+/// the nodes they add.
 pub(super) fn change(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    (outline, edits): (&Outline, u64),
+    (outline, draws): (&Outline, u64),
 ) -> Served<Vec<u64>> {
     told(writes(call).and_then(|()| {
         let changes = changes(session, outline)?;
         let unplaced = Numbers::new();
-        let seed = seed(session, call, (&changes, edits))?;
+        let carrying = carrying(session, &changes)?;
+        let seed = seed(session, call, (&changes, carrying, draws))?;
         // What is of another value now is so still when the nodes are there.
-        let foreseen = Settled::new(&changes, &unplaced, &seed).indexed();
+        let foreseen = Settled::new(&changes, (&unplaced, carrying), &seed).indexed();
         let held = held(session, foreseen.doubted())?;
         match foreseen.writes(&held) {
             Ok(_entries) => {}
@@ -88,7 +124,8 @@ pub(super) fn change(
             Err(_outdated) => return Err(session.stop(Abort::Redrawn).into()),
         }
         let numbers = place(session, &changes)?;
-        settle(session, &Settled::new(&changes, &numbers, &seed))?;
+        let settled = Settled::new(&changes, (&numbers, carrying), &seed);
+        settle(session, &settled)?;
         let placed = changes.added.iter();
         let placed = placed.filter_map(|added| numbers.get(&added.vertex));
         Ok(placed.map(|vertex| vertex.to_bits()).collect())
@@ -147,23 +184,48 @@ fn changes(session: &mut Calling<'_, '_>, outline: &Outline) -> Result<Changes, 
     })
 }
 
+/// What the new edges of `changes` are to carry, so that the graph has no two
+/// alike that carry their properties.
+fn carrying(session: &mut Calling<'_, '_>, changes: &Changes) -> Result<Carrying, Unserved> {
+    let nothing = Numbers::new();
+    let packed = Settled::new(changes, (&nothing, Carrying::Properties), &[]);
+    let packed: Vec<_> = packed.packed().collect();
+    let between: BTreeSet<_> = packed.iter().map(|(ends, _)| *ends).collect();
+    if between.is_empty() {
+        return Ok(Carrying::Properties);
+    }
+    let between = Vec::from_iter(between);
+    let reads: Vec<_> = between.iter().copied().map(GraphRead::Between).collect();
+    let found = session.read_graph_within(&reads, MOST_READ)?;
+    let found = found.ok_or(Refusal::Crowded)?.into_iter();
+    let mut there = Vec::new();
+    for (ends, finding) in between.into_iter().zip(found) {
+        // The changes themselves find a vertex that is gone.
+        if let Ok(Found::Between(values)) = finding {
+            let values = values.into_iter().flatten();
+            there.extend(values.map(|value| (ends, value)));
+        }
+    }
+    let is_there = packed.iter().any(|edge| there.contains(edge));
+    Ok(if is_there {
+        Carrying::Number
+    } else {
+        Carrying::Properties
+    })
+}
+
 /// What draws numbers for the edges of `changes` that no other edge of their
 /// nodes has.
 fn seed(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    (changes, edits): (&Changes, u64),
+    (changes, carrying, draws): (&Changes, Carrying, u64),
 ) -> Result<Vec<u8>, Unserved> {
-    let drawn = call.draws(session.now());
-    let mut seed = drawn
-        .map_err(|_too_large| Refusal::Declined)?
-        .bytes()
-        .to_vec();
-    seed.extend_from_slice(&edits.to_le_bytes());
+    let seed = draw(session, call, draws)?.to_vec();
     let nothing = Numbers::new();
-    for draw in 0..DRAWS {
-        let seed = [seed.as_slice(), &[draw]].concat();
-        let edges = Settled::new(changes, &nothing, &seed).numbered();
+    for again in 0..DRAWS {
+        let seed = [seed.as_slice(), &[again]].concat();
+        let edges = Settled::new(changes, (&nothing, carrying), &seed).numbered();
         let records: Vec<_> = edges.iter().map(RecordOf::key).collect();
         if session.read_beside(&records)?.iter().all(Option::is_none) {
             return Ok(seed);

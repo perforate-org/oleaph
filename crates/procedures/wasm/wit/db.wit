@@ -281,6 +281,13 @@ interface engine {
   }
   /// Gives each of `names` a number that has none: `catalog` tells which.
   learn: func(names: list<named>) -> result<_, refusal>;
+  /// The first of the next `count` numbers of `sequence`, the name of a
+  /// `Sequence` of `oleaph-gql` that the catalog has: the others follow it,
+  /// and nobody else gets them.
+  numbers: func(sequence: list<u8>, count: u32) -> result<s64, refusal>;
+  /// 32 bytes that no other call draws and this one draws once. Whoever knows
+  /// the call and its moment can tell them.
+  draw: func() -> result<list<u8>, refusal>;
   /// Changes the graph, its records and its indexes as `outline` says, an
   /// `Outline` of `oleaph-gql`: the nodes it adds, in its order. The database
   /// reads what is there now and keeps the indexes itself. A refusal changes

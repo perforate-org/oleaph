@@ -4,18 +4,22 @@ use std::collections::BTreeMap;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
+use leaph_gql::value::uuid::Uuid;
+use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
-    Column as Written, ColumnDefault, Mode, Nullability, OnDelete, OnExisting, OnMissing,
-    SchemaChange, Shape, Storage, Table as Declared, Uniqueness,
+    Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting,
+    OnMissing, SchemaChange, Shape, Storage as Kept, Table as Declared, Uniqueness,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
 use super::indexing::Otherwise;
 use super::tables::Named as Schema;
 use crate::catalog::index::Sharing;
+use crate::catalog::layout::Layout;
 use crate::catalog::name::Name;
+use crate::catalog::table::preset::{Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
-use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Table};
+use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Storage, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Refused};
@@ -140,12 +144,11 @@ impl Definition {
                 if !column.preset().is_none_or(is_timeless) {
                     return Err(refused("a new column whose default is the time"));
                 }
-                let rows = rows(catalog, &table);
-                Ok(
-                    rows.map_or(TableChange::Missing(table, Otherwise::Fails), |rows| {
-                        TableChange::Widen(rows, column)
-                    }),
-                )
+                let Some(rows) = rows(catalog, &table) else {
+                    return Ok(TableChange::Missing(table, Otherwise::Fails));
+                };
+                is_placed(rows, &column)?;
+                Ok(TableChange::Widen(rows, column))
             }
             SchemaChange::DropColumn(drop) => {
                 let (of, name) = (name(drop.table())?, name(drop.column())?);
@@ -211,6 +214,15 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     let unnamed = || refused("a table whose name has no number");
     let label = name(table.name())?;
     let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
+    let is_key = |column: &&Written| table.primary_key() == Some(column.name());
+    if table
+        .columns()
+        .iter()
+        .find(is_key)
+        .is_some_and(|key| has_documents(key.value_type()))
+    {
+        return Err(refused("a key of this type"));
+    }
     let columns = table
         .columns()
         .iter()
@@ -223,8 +235,11 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     };
     let declared = Table::new(columns.collect::<Result<_, _>>()?, key).opened(openness);
     let Shape::Edge(edge) = table.shape() else {
-        let rows = catalog.node_label(&label).map(Rows::Nodes);
-        return Ok((rows.ok_or_else(unnamed)?, declared));
+        let rows = Rows::Nodes(catalog.node_label(&label).ok_or_else(unnamed)?);
+        for column in declared.columns() {
+            is_placed(rows, column)?;
+        }
+        return Ok((rows, declared));
     };
     let pairs = edge.connections().iter();
     let pairs = pairs.map(|pair| Ok((node(pair.from())?, node(pair.to())?)));
@@ -232,9 +247,24 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
         OnDelete::Cascade => Orphan::Goes,
         _ => Orphan::Holds,
     };
+    let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
     let rows = catalog.edge_label(&label).map(Rows::Edges);
     let declared = declared.between(pairs.collect::<Result<_, Refused>>()?, orphan);
     Ok((rows.ok_or_else(unnamed)?, declared))
+}
+
+/// Nothing, if rows such as `rows` can have the values of `column` where it is
+/// to keep them.
+fn is_placed(rows: Rows, column: &Column) -> Result<(), Refused> {
+    match (column.storage(), rows) {
+        (Storage::Record, _) => Ok(()),
+        (Storage::Inline, Rows::Nodes(_)) => {
+            Err(refused("a column of nodes that is stored inline"))
+        }
+        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()])
+            .map(|_| ())
+            .map_err(|why| refused(&why.to_string())),
+    }
 }
 
 /// The column that `written` declares.
@@ -243,18 +273,23 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     reason = "leaph may come to say more than this knows"
 )]
 fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
-    if written.storage() != Storage::Record {
-        return Err(refused("a column that is stored inline"));
-    }
     let property = catalog.property(&name(written.name())?);
     let kind = written.value_type();
-    if !leaph_gql_eval::store::is_storable(kind) {
+    if !is_storable(kind) {
         return Err(refused("a column of this type"));
     }
     let kind = Source::new(kind).ok_or_else(|| refused("a column of this type"))?;
     let preset = match written.default() {
         None => None,
         Some(ColumnDefault::Value(value)) => Some(preset(value, written.value_type(), catalog)?),
+        Some(ColumnDefault::Generated(Generated::Serial)) => Some(Preset::number(Giving::Free)),
+        Some(ColumnDefault::Generated(Generated::Always)) => Some(Preset::number(Giving::Refused)),
+        Some(ColumnDefault::Generated(Generated::RandomUuid)) => {
+            Some(uuids(Uuids::Random, written.value_type())?)
+        }
+        Some(ColumnDefault::Generated(Generated::TimelyUuid)) => {
+            Some(uuids(Uuids::Timely, written.value_type())?)
+        }
         Some(_) => return Err(refused("a default that is made for each row")),
     };
     let need = match written.nullability() {
@@ -262,21 +297,53 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
         _ => Need::Optional,
     };
     let sharing = match written.uniqueness() {
+        Uniqueness::Unique if has_documents(written.value_type()) => {
+            return Err(refused("a unique column of this type"));
+        }
         Uniqueness::Unique => Sharing::One,
         _ => Sharing::Many,
     };
     let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
+    let storage = match written.storage() {
+        Kept::Inline => Storage::Inline,
+        _ => Storage::Record,
+    };
     let column = Column::new(property, kind).needed(need).shared(sharing);
+    let column = column.stored_in(storage);
     Ok(column.preset_to(preset))
 }
 
+/// Whether values of `kind` are JSON documents or lists of them, which no index
+/// has a place for.
+fn has_documents(kind: &ValueType) -> bool {
+    if let ValueType::NotNull(inner)
+    | ValueType::List {
+        element_type: inner,
+        ..
+    } = kind
+    {
+        return has_documents(inner);
+    }
+    *kind == ValueType::Json
+}
+
+/// New `uuids` as the default of a column that keeps values of `kind`: UUIDs,
+/// or texts that are long enough.
+fn uuids(uuids: Uuids, kind: &ValueType) -> Result<Preset, Refused> {
+    let some = Value::Uuid(Uuid::from_bytes([0; 16]));
+    store(some, kind)
+        .map(|_| Preset::Uuid(uuids))
+        .map_err(|error| refused(&format!("a default that is {error}")))
+}
+
 /// The default `value` of a column that keeps values of `kind`.
-fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Source<Expr>, Refused> {
+fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
     let preset = Source::new(value).ok_or_else(|| refused("a default of this form"))?;
     let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
     let made = constant(&lower::preset(value, catalog, &some_time)?);
     let made = made.map_err(|fault| refuse(&fault))?;
-    let kept = leaph_gql_eval::store::store(made, kind);
-    kept.map(|_| preset).map_err(|error| refuse(&error))
+    let kept = store(made, kind);
+    kept.map(|_| Preset::Source(preset))
+        .map_err(|error| refuse(&error))
 }

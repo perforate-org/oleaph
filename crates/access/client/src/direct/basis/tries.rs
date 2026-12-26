@@ -1,5 +1,6 @@
 //! How often a query is tried until its changes are made.
 
+use oleaph_gql::Carrying;
 use oleaph_gql::Unkept;
 use oleaph_storage::{Settling, Unsettled};
 
@@ -17,6 +18,10 @@ pub enum Unmade {
     /// again by the catalog as it is now.
     #[error("the indexes changed")]
     Outdated,
+    /// There is an edge like one that the changes add, which says of itself
+    /// only what it carries. The query may run again, for them to carry numbers.
+    #[error("there is an edge like this one")]
+    Alike,
     /// Another vertex has a value that only one may.
     #[error("another has this value, and only one may")]
     Taken,
@@ -51,6 +56,7 @@ impl From<Error> for Unmade {
 pub struct Tries {
     pauses: Pauses,
     settling: Settling,
+    carrying: Carrying,
 }
 
 impl Default for Tries {
@@ -58,6 +64,7 @@ impl Default for Tries {
         Self {
             pauses: pauses(),
             settling: Settling::default(),
+            carrying: Carrying::Properties,
         }
     }
 }
@@ -66,6 +73,11 @@ impl Tries {
     /// Where the vertices that the next one adds go.
     pub(super) const fn settling(&self) -> Settling {
         self.settling
+    }
+
+    /// What the edges that the next one adds carry.
+    pub(super) const fn carrying(&self) -> Carrying {
+        self.carrying
     }
 
     /// Waits for as long as to run the query again, which was `unmade`.
@@ -77,6 +89,10 @@ impl Tries {
         let error = match unmade {
             Unmade::Outrun(error) => error,
             Unmade::Outdated => Error::Contended,
+            Unmade::Alike => {
+                self.carrying = Carrying::Number;
+                return Ok(());
+            }
             Unmade::Taken | Unmade::Failed(_) => return Err(unmade),
         };
         if matches!(error, Error::Misrouted(_)) {

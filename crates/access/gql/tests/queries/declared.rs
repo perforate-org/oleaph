@@ -5,82 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Broken, Fault, ResultColumn, Value};
+use leaph_gql::value::uuid::Uuid;
+use oleaph_gql::{Answer, ResultColumn, Value};
 
-use crate::graph::{Failed, Held};
-
-/// A graph that has nothing at first, asked in the two languages.
-struct Asked(Held);
-
-impl Default for Asked {
-    fn default() -> Self {
-        Self(Held::new(&[], &[], &[]))
-    }
-}
-
-impl Asked {
-    /// Has what the SQL `text` defines done.
-    fn does(&mut self, text: &str) {
-        let done = self.0.define(text);
-        done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-    }
-
-    /// Has the change that `text` in GQL says made.
-    fn writes(&mut self, text: &str) {
-        let done = self.0.edit(text, &BTreeMap::new());
-        let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-        assert!(self.0.is_indexed_right(), "{text}");
-    }
-
-    /// Has the change that `text` in SQL says made.
-    fn changes(&mut self, text: &str) {
-        let done = self.0.sql_edit(text);
-        let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-        assert!(self.0.is_indexed_right(), "{text}");
-    }
-
-    /// The rows that `text` in SQL comes to, wherever it is asked.
-    fn sql(&self, text: &str) -> Vec<Vec<Value>> {
-        let answers = self.0.sql(text, &BTreeMap::new());
-        let [one, apart] = answers.unwrap_or_else(|error| panic!("{text}: {error}"));
-        assert_eq!(one.rows(), apart.rows(), "{text}");
-        one.rows().to_vec()
-    }
-
-    /// The rows that `text` in GQL comes to.
-    fn gql(&self, text: &str) -> Vec<Vec<Value>> {
-        let answer = self.0.gql(text, &BTreeMap::new());
-        let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
-        answer.rows().to_vec()
-    }
-
-    /// What the SQL `text` defines comes to nothing, as `why` says.
-    fn sql_fails(&mut self, text: &str, why: &str) {
-        let error = self.0.define(text);
-        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
-        let told = self.told(&error);
-        assert!(told.contains(why), "{text}: {told}");
-    }
-
-    /// `text` in GQL changes nothing, as `why` says.
-    fn gql_fails(&mut self, text: &str, why: &str) {
-        let error = self.0.edit(text, &BTreeMap::new());
-        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
-        let told = self.told(&error);
-        assert!(told.contains(why), "{text}: {told}");
-    }
-
-    /// `error` in words.
-    fn told(&self, error: &Failed) -> String {
-        if let Failed::Fault(Fault::Breach(breach))
-        | Failed::Broken(Broken::Fault(Fault::Breach(breach))) = error
-        {
-            assert!(!breach.to_string().is_empty(), "it is told by numbers too");
-            return breach.told(self.0.catalog());
-        }
-        error.to_string()
-    }
-}
+use crate::asked::Asked;
 
 fn text(text: &str) -> Value {
     Value::Text(text.to_owned())
@@ -246,14 +174,14 @@ fn an_edit_looks_at_the_ends_of_the_edges_that_it_has_to() {
     );
     for (text, fetched) in [
         // An edge that is there goes between its ends already.
-        ("MATCH ()-[e:knows]->() SET e.since = 5", 6),
+        ("MATCH ()-[e:knows]->() SET e.since = 5", 9),
         // Of a node that leaves a table, only edges of tables are held to.
         ("MATCH (t:thing) SET t:person, t.no = 3, t.name = 'It'", 2),
         ("MATCH (t:thing) REMOVE t:person", 4),
     ] {
-        let before = asked.0.fetched();
-        let _done = asked.0.edit(text, &BTreeMap::new()).unwrap();
-        assert_eq!(asked.0.fetched() - before, fetched, "{text}");
+        let before = asked.held().fetched();
+        let _done = asked.held_mut().edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(asked.held().fetched() - before, fetched, "{text}");
     }
 }
 
@@ -350,6 +278,386 @@ fn a_strict_table_has_nothing_but_its_columns() {
     assert_eq!(asked.sql("SELECT colour FROM painted"), [[text("red")]]);
 }
 
+/// The one whole number in each row that `text` in GQL comes to.
+fn numbers(asked: &Asked, text: &str) -> Vec<i64> {
+    let rows = asked.gql(text);
+    let numbers = rows.iter().map(|row| match row.as_slice() {
+        [Value::Int32(number)] => i64::from(*number),
+        other => panic!("{text}: {other:?}"),
+    });
+    numbers.collect()
+}
+
+/// This graph counts anew with each query, so that what one gives out twice
+/// shows.
+#[test]
+fn each_row_that_a_query_makes_has_a_number_of_its_own() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no SERIAL, name TEXT, also SERIAL)");
+    asked.does("CREATE EDGE TABLE near (FROM item TO item, no SERIAL)");
+    let all = "MATCH (i:item) RETURN i.no ORDER BY i.no";
+    for query in [
+        "INSERT (:item {name: 'a'}), (:item {name: 'b'}), (:item {name: 'c'})",
+        "FOR name IN ['a', 'b', 'c'] INSERT (:item {name: name})",
+        "INSERT (a:item)-[:near]->(b:item)-[:near]->(c:item)",
+        "INSERT (:new), (:new), (:new) NEXT MATCH (n:new) SET n:item",
+        "FOR name IN ['a', 'b', 'c'] MERGE (:item {name: name})",
+        "INSERT (:item {no: 1}), (:item {no: 2}), (:item {no: 3})",
+        "INSERT (:new {no: 1}), (:new {no: 2}), (:new {no: 3}) NEXT MATCH (n:new) SET n:item",
+    ] {
+        asked.writes(query);
+        assert_eq!(numbers(&asked, all), [1, 2, 3], "{query}");
+        let both = numbers(&asked, "MATCH (i:item) RETURN i.also ORDER BY i.also");
+        assert_eq!(both, [1, 2, 3], "{query}");
+        let edges = "MATCH ()-[e:near]->() RETURN e.no ORDER BY e.no";
+        let edges = numbers(&asked, edges);
+        assert!(edges.is_empty() || edges == [1, 2], "{edges:?}");
+        asked.writes("MATCH (n) DETACH DELETE n");
+    }
+    let merged = "MERGE (n:new) ON CREATE SET n:item";
+    asked.gql_fails(merged, "a MERGE that puts something into a table");
+}
+
+#[test]
+fn the_rows_of_a_query_are_numbered_as_it_orders_them() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no SERIAL, name TEXT, size INTEGER)");
+    asked.changes(
+        "INSERT INTO item (name, size) SELECT v.name, v.size \
+         FROM (VALUES ('c', 3), ('a', 1), ('b', 2)) AS v (name, size) ORDER BY v.size",
+    );
+    let all = "MATCH (i:item) RETURN i.no ORDER BY i.size";
+    assert_eq!(numbers(&asked, all), [1, 2, 3]);
+    asked.changes("INSERT INTO item (no, size) SELECT size + 10, size + 3 FROM item");
+    assert_eq!(numbers(&asked, all), [1, 2, 3, 11, 12, 13]);
+    let few = "SELECT t.name FROM (SELECT name, size FROM item ORDER BY size DESC LIMIT 4) AS t \
+               WHERE t.size < 4";
+    assert_eq!(asked.sql(few), [[text("c")]]);
+}
+
+#[test]
+fn a_column_that_numbers_for_good_takes_no_other_number() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER GENERATED ALWAYS AS IDENTITY, name TEXT)");
+    asked.writes("INSERT (:item {name: 'a'}), (:other)");
+    for query in [
+        "INSERT (:item {no: 5})",
+        "MERGE (:item {no: 5})",
+        "MATCH (o:other) SET o:item, o.no = 5",
+    ] {
+        asked.gql_fails(query, "the column no takes no value but its own");
+    }
+    let changed = "MATCH (i:item) SET i.no = 5";
+    asked.gql_fails(
+        changed,
+        "no of the table item is the number of a row for good",
+    );
+    asked.gql_fails("MATCH (i:item) REMOVE i.no", "may not be null");
+    asked.writes("MATCH (i:item) SET i.no = 1, i.name = 'b'");
+    assert_eq!(numbers(&asked, "MATCH (i:item) RETURN i.no"), [1]);
+}
+
+#[test]
+fn what_is_there_is_numbered_as_a_column_comes() {
+    let mut asked = Asked::default();
+    asked.writes("INSERT (:item), (:item {no: 7}), (:item), (:other)");
+    asked.does("CREATE TABLE item (no SERIAL)");
+    let all = "MATCH (i:item) RETURN i.no ORDER BY i.no";
+    assert_eq!(numbers(&asked, all), [1, 2, 7]);
+    let other = asked.gql("MATCH (o:other) RETURN o.no");
+    assert_eq!(other, [[Value::Null]]);
+}
+
+#[test]
+fn a_uuid_is_kept_as_one_or_as_the_text_that_shows_it() {
+    let mut asked = Asked::default();
+    let shown = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+    let given = Value::Uuid(shown.parse().unwrap());
+    // This graph makes but this one.
+    let made = Value::Uuid(Uuid::from_bytes([0; 16]));
+    asked.writes("INSERT (:item {no: 0}), (:other)");
+    asked.does(
+        "CREATE TABLE item (no INTEGER, id UUID DEFAULT gen_random_uuid(), \
+         also UUID DEFAULT uuidv7(), name TEXT DEFAULT uuidv4())",
+    );
+    asked.writes("INSERT (:item {no: 1})");
+    asked.changes(&format!(
+        "INSERT INTO item (no, id, also, name) VALUES (2, '{shown}', NULL, uuid '{shown}')"
+    ));
+    let spelt = text(&made.to_string());
+    let all = asked.sql("SELECT id, also, name FROM item ORDER BY no");
+    let anew = [made.clone(), made, spelt];
+    let as_given = [given.clone(), Value::Null, text(shown)];
+    assert_eq!(all, [anew.clone(), anew, as_given]);
+    for found in [
+        format!("SELECT id FROM item WHERE id = '{}'", shown.to_uppercase()),
+        format!(
+            "SELECT id FROM item WHERE id > '{}'",
+            shown.replace("a0", "90")
+        ),
+    ] {
+        assert_eq!(asked.sql(&found), [[given.clone()]], "{found}");
+    }
+    let found = format!("MATCH (i:item {{id: CAST('{shown}' AS UUID)}}) RETURN i.id");
+    assert_eq!(asked.gql(&found), [[given]]);
+    asked.gql_fails("MATCH (i:item) SET i.id = 'a0eebc99'", "id");
+    let merged = "MERGE (n:new) ON CREATE SET n:item";
+    asked.gql_fails(merged, "a MERGE that puts something into a table");
+    for (kind, why) in [("VARCHAR(35)", "too long"), ("INTEGER", "of another type")] {
+        let refused = format!("CREATE TABLE short (id {kind} DEFAULT gen_random_uuid())");
+        asked.sql_fails(&refused, why);
+    }
+}
+
+/// Two rows, of which the second lacks what may be lacking.
+fn with_two() -> Asked {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT, size INTEGER, at SERIAL)");
+    asked.changes("INSERT INTO item (no, name, size) VALUES (1, 'a', 10), (2, 'b', NULL)");
+    asked
+}
+
+/// The number, the name and the size of each item, as text.
+fn items(rows: &[Vec<Value>]) -> String {
+    let word = |value: &Value| {
+        if let Value::Int32(number) = value {
+            number.to_string()
+        } else if let Value::Text(text) = value {
+            text.clone()
+        } else {
+            assert_eq!(*value, Value::Null, "no other is in an item");
+            "-".to_owned()
+        }
+    };
+    let row = |row: &Vec<Value>| row.iter().map(word).collect::<Vec<_>>().join(" ");
+    rows.iter().map(row).collect::<Vec<_>>().join("; ")
+}
+
+#[test]
+fn a_row_that_conflicts_is_dropped_or_changes_the_one_that_is_there() {
+    let all = "SELECT no, name, size FROM item ORDER BY no";
+    for (query, returned, after) in [
+        (
+            "INSERT INTO item (no, name) VALUES (1, 'x'), (3, 'c'), (3, 'd') \
+             ON CONFLICT DO NOTHING RETURNING no, name",
+            "3 c",
+            "1 a 10; 2 b -; 3 c -",
+        ),
+        (
+            "INSERT INTO item (no, name) VALUES (2, 'x') ON CONFLICT (no) DO NOTHING RETURNING no",
+            "",
+            "1 a 10; 2 b -",
+        ),
+        (
+            "INSERT INTO item (no, name, size) VALUES (1, 'x', 5), (3, 'c', 7) \
+             ON CONFLICT (no) DO UPDATE SET name = excluded.name, size = item.size + excluded.size \
+             RETURNING no, name, size",
+            "1 x 15; 3 c 7",
+            "1 x 15; 2 b -; 3 c 7",
+        ),
+        (
+            "INSERT INTO item (no, name) VALUES (1, 'x'), (2, 'y') ON CONFLICT (no) \
+             DO UPDATE SET name = excluded.name WHERE item.size > 5 RETURNING no, name",
+            "1 x",
+            "1 x 10; 2 b -",
+        ),
+        (
+            "INSERT INTO item (no, name) SELECT no + 1, name FROM item WHERE no < 3 \
+             ON CONFLICT (no) DO UPDATE SET name = excluded.name RETURNING no, name",
+            "2 a; 3 b",
+            "1 a 10; 2 a -; 3 b -",
+        ),
+    ] {
+        let mut asked = with_two();
+        assert_eq!(items(&asked.returned(query)), returned, "{query}");
+        assert_eq!(items(&asked.sql(all)), after, "{query}");
+    }
+}
+
+#[test]
+fn a_node_that_conflicts_is_met_by_what_is_unique_of_it() {
+    let all = "SELECT no, name, size FROM item ORDER BY no";
+    for (query, after) in [
+        (
+            "FOR no IN [1, 3, 3] INSERT (:item {no: no, name: 'x'}) ON CONFLICT DO NOTHING",
+            "1 a 10; 2 b -; 3 x -",
+        ),
+        (
+            "FOR no IN [2, 3] INSERT (i:item {no: no, name: 'x'}) \
+             ON CONFLICT (no) DO UPDATE SET i.size = no",
+            "1 a 10; 2 b 2; 3 x -",
+        ),
+        // Without a value for what is unique there is nothing to conflict.
+        (
+            "MATCH (i:item) INSERT (:other {no: 1}) ON CONFLICT DO NOTHING",
+            "1 a 10; 2 b -",
+        ),
+    ] {
+        let mut asked = with_two();
+        asked.writes(query);
+        assert_eq!(items(&asked.sql(all)), after, "{query}");
+    }
+    let others = "MATCH (o:other) RETURN o.no";
+    let mut asked = with_two();
+    asked.writes("FOR n IN [1, 1] INSERT (:other {no: n}) ON CONFLICT DO NOTHING");
+    assert_eq!(asked.gql(others).len(), 2, "nothing of these is unique");
+}
+
+#[test]
+fn a_row_shares_no_key_of_several_and_a_null_with_none() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+    asked.changes("INSERT INTO item (no, name) VALUES (1, 'a'), (2, 'b')");
+    asked.writes(
+        "FOR i IN [{no: 1, name: 'z'}, {no: 9, name: 'b'}, {no: 3, name: 'c'}, \
+         {no: 4, name: 'c'}, {no: 4, name: 'd'}, {no: 5}, {no: 6}] \
+         INSERT (:item {no: i.no, name: i.name}) ON CONFLICT DO NOTHING",
+    );
+    let all = "SELECT no, name FROM item ORDER BY no";
+    assert_eq!(items(&asked.sql(all)), "1 a; 2 b; 3 c; 4 d; 5 -; 6 -");
+    let named = "INSERT INTO item (no, name) VALUES (7, 'c') \
+                 ON CONFLICT (name) DO UPDATE SET no = excluded.no";
+    asked.changes(named);
+    assert_eq!(items(&asked.sql(all)), "1 a; 2 b; 4 d; 5 -; 6 -; 7 c");
+}
+
+#[test]
+fn no_row_is_changed_twice_by_what_conflicts() {
+    let mut asked = with_two();
+    let twice = "comes to one node twice";
+    let update = "ON CONFLICT (no) DO UPDATE SET name = excluded.name";
+    for rows in ["(1, 'x'), (1, 'y')", "(3, 'x'), (3, 'y')"] {
+        let query = format!("INSERT INTO item (no, name) VALUES {rows} {update}");
+        asked.change_fails(&query, twice);
+    }
+    // What the condition leaves out is not changed.
+    asked.changes(&format!(
+        "INSERT INTO item (no, name) VALUES (1, 'x'), (1, 'y') {update} WHERE excluded.name = 'y'"
+    ));
+    assert_eq!(
+        items(&asked.sql("SELECT name FROM item ORDER BY no")),
+        "y; b"
+    );
+    asked.change_fails(
+        "INSERT INTO item (no, size) VALUES (1, 1) ON CONFLICT (size) DO NOTHING",
+        "size",
+    );
+    let numbers = numbers(&asked, "MATCH (i:item) RETURN i.at ORDER BY i.at");
+    assert_eq!(numbers, [1, 2], "a row that conflicts takes no number");
+}
+
+fn json(spelt: &str) -> Value {
+    Value::Json(spelt.parse().unwrap())
+}
+
+#[test]
+fn a_document_is_kept_and_asked_of_in_either_language() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE post (no INTEGER PRIMARY KEY, doc JSONB NOT NULL, tags JSON)");
+    asked.changes(
+        r#"INSERT INTO post VALUES
+            (1, '{"title": "a", "by": {"name": "Ann"}, "n": 2}', '["x", "y"]'),
+            (2, jsonb_build_object('title', 'b', 'n', 1.5), NULL)"#,
+    );
+    asked.writes("INSERT (:post {no: 3, doc: {title: 'c', n: 3}, tags: ['y']})");
+    for (query, rows) in [
+        (
+            "SELECT doc ->> 'title', doc -> 'n' FROM post ORDER BY no",
+            vec![
+                vec![text("a"), json("2")],
+                vec![text("b"), json("1.5")],
+                vec![text("c"), json("3")],
+            ],
+        ),
+        (
+            "SELECT no FROM post WHERE doc @> '{\"by\": {\"name\": \"Ann\"}}'",
+            vec![vec![Value::Int32(1)]],
+        ),
+        (
+            "SELECT no FROM post WHERE tags ? 'y' AND (doc -> 'n')::int4 > 2",
+            vec![vec![Value::Int32(3)]],
+        ),
+        (
+            "SELECT no FROM post ORDER BY doc -> 'n' DESC",
+            vec![
+                vec![Value::Int32(3)],
+                vec![Value::Int32(1)],
+                vec![Value::Int32(2)],
+            ],
+        ),
+        (
+            "SELECT doc #>> '{by,name}', doc - 'by' FROM post WHERE no = 1",
+            vec![vec![text("Ann"), json(r#"{"n": 2, "title": "a"}"#)]],
+        ),
+        (
+            "SELECT jsonb_agg(tags -> 5), jsonb_object_agg(doc ->> 'title', no) FROM post",
+            vec![vec![
+                json("[null, null, null]"),
+                json(r#"{"a": 1, "b": 2, "c": 3}"#),
+            ]],
+        ),
+        (
+            "SELECT jsonb_agg(no) FROM post WHERE no > 9",
+            vec![vec![Value::Null]],
+        ),
+        (
+            "SELECT count(*) FROM post GROUP BY tags -> 5 = tags -> 6",
+            vec![vec![Value::Int64(3)]],
+        ),
+    ] {
+        assert_eq!(asked.sql(query), rows, "{query}");
+    }
+    let rows = asked.gql(
+        "MATCH (p:post) WHERE p.doc.by.name = 'Ann' OR p.doc.n = 3 \
+         RETURN p.no, p.doc.title AS title, CAST(p.doc.n AS INT32) + 1 AS n ORDER BY p.no",
+    );
+    assert_eq!(
+        rows,
+        [
+            [Value::Int32(1), json("\"a\""), Value::Int64(3)],
+            [Value::Int32(3), json("\"c\""), Value::Int64(4)]
+        ]
+    );
+    asked.changes("UPDATE post SET doc = jsonb_set(doc, '{by,name}', '\"Bo\"') || '{\"n\": 7}'");
+    assert_eq!(
+        asked.sql("SELECT doc FROM post WHERE no = 1"),
+        [[json(r#"{"title": "a", "by": {"name": "Bo"}, "n": 7}"#)]]
+    );
+    asked.change_fails(
+        "INSERT INTO post VALUES (4, '{')",
+        "a value for doc of the table post",
+    );
+}
+
+#[test]
+fn an_index_has_no_place_for_a_document() {
+    let mut asked = Asked::default();
+    for (columns, why) in [
+        ("doc JSONB PRIMARY KEY", "a key of this type"),
+        (
+            "no INTEGER, doc JSON UNIQUE",
+            "a unique column of this type",
+        ),
+        (
+            "no INTEGER, doc JSON[] UNIQUE",
+            "a unique column of this type",
+        ),
+    ] {
+        asked.sql_fails(&format!("CREATE TABLE post ({columns})"), why);
+    }
+    asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT)");
+    asked.changes("INSERT INTO item VALUES (1, 'a'), (2, 'b')");
+    for (condition, rows) in [
+        ("no = CAST('1' AS JSON)", 1),
+        ("no = CAST('[1]' AS JSON)", 0),
+        ("no < CAST('2' AS JSON)", 1),
+        ("name = CAST('\"b\"' AS JSON)", 1),
+    ] {
+        let found = asked.gql(&format!("MATCH (i:item) WHERE i.{condition} RETURN i.name"));
+        assert_eq!(found.len(), rows, "{condition}");
+    }
+}
+
 /// How many digits after the point each column of `answer` shows.
 fn scales(answer: &Answer) -> Vec<u8> {
     answer.columns().iter().map(ResultColumn::scale).collect()
@@ -375,7 +683,7 @@ fn a_column_shows_the_digits_that_it_is_declared_with() {
         ),
         ("SELECT price * $1 FROM item", vec![2]),
     ] {
-        let [answer, apart] = asked.0.sql(text, &three).unwrap();
+        let [answer, apart] = asked.held().sql(text, &three).unwrap();
         assert_eq!(scales(&answer), wanted, "{text}");
         assert_eq!(apart.columns(), answer.columns(), "{text}");
     }
@@ -392,7 +700,7 @@ fn a_column_shows_the_digits_that_it_is_declared_with() {
         ("MATCH (i:item) RETURN i.price / 3 AS third", vec![0]),
         ("MATCH (i) RETURN i.price AS unknown", vec![0]),
     ] {
-        let answer = asked.0.gql(text, &three).unwrap();
+        let answer = asked.held().gql(text, &three).unwrap();
         let columns: Vec<_> = answer
             .columns()
             .iter()

@@ -4,13 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_codec::DecodeError;
-use oleaph_graph::GlobalVertexId;
 
-use super::{Link, Numbers, numbered};
+use super::{Link, Numbers, mark, numbered};
 use crate::catalog::index::Sharing;
 use crate::catalog::index::entry::{Numbered, Place};
 use crate::catalog::mark::Mark;
-use crate::run::changed::{Changes, Revised, is_new};
+use crate::run::changed::{Changes, Revised};
 
 /// Why an index cannot have what changes give it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,12 +31,6 @@ pub type Held = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// An entry: how many may have its value, its key, and what it keeps.
 type Entry = (Sharing, Vec<u8>, Vec<u8>);
-
-/// The mark of the partition of `vertex`, which has none before it has a
-/// number.
-fn mark(vertex: GlobalVertexId) -> Option<Vec<u8>> {
-    (!is_new(vertex)).then(|| Mark::key(vertex.vgp()))
-}
 
 /// The entries that changes take and add, and the marks of the partitions
 /// whose vertices they change.
@@ -64,8 +57,9 @@ impl Indexed {
             marks: vertices
                 .filter_map(mark)
                 .chain(changes.marked.iter().copied().map(Mark::key))
-                // An edge may be of a table, whatever it has.
-                .chain(links.iter().filter_map(|link| mark(link.ends.from())))
+                // An edge may be of a table, whatever it has, and who knows
+                // only an older one is to hear so at either end.
+                .chain(links.iter().flat_map(Link::marks))
                 .collect(),
             mark: changes.mark,
             lost: Vec::new(),
@@ -81,9 +75,8 @@ impl Indexed {
             indexed.turn(edge, &[], gained);
         }
         for unlinked in &changes.unlinked {
-            if let Some(number) = unlinked.number {
-                let ends = unlinked.ends;
-                indexed.turn(Numbered { ends, number }, &unlinked.lost, &[]);
+            if let Some(edge) = unlinked.edge.numbered() {
+                indexed.turn(edge, &unlinked.lost, &[]);
             }
         }
         for Revised { edge, upkeep, .. } in &changes.revised {

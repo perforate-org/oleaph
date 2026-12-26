@@ -9,6 +9,7 @@ mod names;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use leaph_gql::ast;
 use leaph_gql::ast::SetOp;
@@ -16,13 +17,13 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
-    AggregateSpec, EdgeLabelRef, InlineProcedureScope, MergeBy, PlanOp, ProjectColumn, VarLenSpec,
-    WcojEdge,
+    AggregateSpec, EdgeLabelRef, InlineProcedureScope, PlanOp, ProjectColumn, VarLenSpec, WcojEdge,
 };
 
 use self::expr::Terms;
 pub(crate) use self::expr::preset;
 use self::names::Scope;
+use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;
 use crate::catalog::{Catalog, Named};
 use crate::plan::early::early;
@@ -47,6 +48,9 @@ pub enum Refused {
     /// It names a variable that nothing binds.
     #[error("nothing binds the variable {0}")]
     Unbound(String),
+    /// It gives a value to a column that numbers rows itself.
+    #[error("the column {0} takes no value but its own")]
+    Given(String),
     /// It writes names that the catalog has no number for yet. It can be
     /// asked again once they are [learned](Catalog::learn).
     #[error("{} names are to be learned first", .0.len())]
@@ -65,11 +69,23 @@ impl Refused {
 pub(crate) struct Lowered {
     /// The plan.
     pub plan: Plan,
+    /// How the edges that it meets have their properties with them.
+    pub layouts: Layouts,
+    /// The labels of edges that it says, by their names.
+    pub edges: Vec<(EdgeLabel, Name)>,
     /// The names of it that the catalog has a number for.
     pub known: BTreeSet<Name>,
     /// Names the catalog has no number for. Nothing goes by them, unless
     /// the catalog is an old one.
     pub unknown: Vec<String>,
+}
+
+impl Lowered {
+    /// Whether the edges that it says go by the same numbers in `newer`.
+    pub(crate) fn holds_by(&self, newer: &Catalog) -> bool {
+        let mut edges = self.edges.iter();
+        edges.all(|(label, name)| newer.edge_label(name) == Some(*label))
+    }
 }
 
 /// What a plan is carried out for.
@@ -135,6 +151,11 @@ pub(crate) fn lower(
                 Purpose::Change(ending) => ending,
             },
         },
+        layouts: catalog.layouts(),
+        edges: known
+            .iter()
+            .filter_map(|name| Some((catalog.edge_label(name)?, name.clone())))
+            .collect(),
         known,
         unknown,
     })
@@ -274,7 +295,7 @@ impl Lower<'_> {
                 steps.push(self.slice(offset.as_ref(), count.as_ref(), scope)?);
             }
             PlanOp::Merge {
-                by: MergeBy::Pattern,
+                by,
                 matcher,
                 on_match,
                 on_create,
@@ -283,7 +304,7 @@ impl Lower<'_> {
                 let before = scope.clone();
                 let matcher = self.branch(matcher, scope)?;
                 let made = (on_create.as_slice(), before);
-                let merge = change::merge(&mut self.terms, on_match, made, scope)?;
+                let merge = change::merge(&mut self.terms, (by, on_match), made, scope)?;
                 steps.push(Step::Merge(matcher, Box::new(merge)));
             }
             other if other.is_dml() && self.purpose != Purpose::Read => {
@@ -722,10 +743,6 @@ fn refused(op: &PlanOp) -> Refused {
         PlanOp::Search { .. } | PlanOp::TextScan { .. } => "SEARCH",
         PlanOp::CallProcedure { .. } => "a call of a procedure",
         PlanOp::UseGraph { .. } => "USE",
-        PlanOp::Merge {
-            by: MergeBy::Keys { .. },
-            ..
-        } => "ON CONFLICT",
         PlanOp::Merge { .. }
         | PlanOp::InsertVertex { .. }
         | PlanOp::InsertEdge { .. }
@@ -742,12 +759,10 @@ fn refused(op: &PlanOp) -> Refused {
 mod tests {
     use std::collections::BTreeMap;
 
-    use leaph_gql::ast::ValueType;
     use leaph_gql::parser;
-    use leaph_gql::type_check::PropertySchema;
-    use leaph_gql_planner::{build_block_plan, build_block_plan_with_schema};
+    use leaph_gql_planner::build_block_plan;
 
-    use super::{Ending, Purpose, lower};
+    use super::{Purpose, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::Slot;
 
@@ -780,34 +795,5 @@ mod tests {
         let plan = build_block_plan(&block, None).unwrap();
         let lowered = lower(&plan, Purpose::Read, &catalog, &BTreeMap::new()).unwrap();
         assert_eq!(lowered.unknown, ["Ghost"]);
-    }
-    /// No two nodes of one label share an `id`.
-    struct UniqueIds;
-
-    impl PropertySchema for UniqueIds {
-        fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
-            Vec::new()
-        }
-
-        fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
-            Vec::new()
-        }
-
-        fn node_unique_properties(&self, _label: &str) -> Vec<String> {
-            vec!["id".to_owned()]
-        }
-    }
-
-    #[test]
-    fn an_insert_that_goes_by_a_unique_property_is_refused_by_name() {
-        let query = "INSERT (:Person {id: 1}) ON CONFLICT DO NOTHING";
-        let program = parser::parse(query).unwrap();
-        let block = program.transaction_activity.unwrap().body.unwrap();
-        let plan = build_block_plan_with_schema(&block, None, &UniqueIds).unwrap();
-        for purpose in [Purpose::Read, Purpose::Change(Ending::Silent)] {
-            let lowered = lower(&plan, purpose, &Catalog::default(), &BTreeMap::new());
-            let refused = lowered.err().unwrap().to_string();
-            assert!(refused.contains("ON CONFLICT"), "{refused}");
-        }
     }
 }

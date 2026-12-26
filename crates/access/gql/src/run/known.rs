@@ -11,6 +11,7 @@ use super::eval::Sight;
 use super::facts::{Facts, Read, Want};
 use super::fault::Fault;
 use super::graph::Graph;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::Expr;
 use crate::row::Row;
@@ -25,9 +26,10 @@ pub(crate) struct Known<'run, G> {
 }
 
 impl<'run, G: Graph> Known<'run, G> {
-    /// `graph`, of which nothing is known.
-    pub(super) fn new(graph: &'run G) -> Self {
-        Self::with(graph, Facts::default())
+    /// `graph`, of which nothing is known, whose edges have their properties
+    /// with them as `layouts` say.
+    pub(super) fn new(graph: &'run G, layouts: Layouts) -> Self {
+        Self::with(graph, Facts::laid(layouts))
     }
 
     /// `graph`, of which `facts` are known.
@@ -94,6 +96,25 @@ impl<'run, G: Graph> Known<'run, G> {
             asked.extend(missing.iter().copied());
             self.facts.learn(Read::of(self.graph, missing).await?)?;
         }
+    }
+
+    /// Those of `rows` for which each of `conditions` is true.
+    pub(crate) async fn filter(
+        &mut self,
+        conditions: &[Expr],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let kept = self
+            .settle(|sight| {
+                rows.iter()
+                    .map(|row| sight.all(conditions, row))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let rows = rows.into_iter().zip(kept);
+        Ok(rows
+            .filter_map(|(row, is_kept)| is_kept.then_some(row))
+            .collect())
     }
 }
 

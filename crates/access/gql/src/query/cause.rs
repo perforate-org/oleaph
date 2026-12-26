@@ -66,7 +66,9 @@ impl From<&Why> for Cause {
     fn from(why: &Why) -> Self {
         match why {
             Why::Value(..) => Self::Mistyped,
-            Why::Null(_) | Why::Undeclared(_) | Why::Ends | Why::Leaving => Self::Undeclared,
+            Why::Null(_) | Why::Fixed(_) | Why::Undeclared(_) | Why::Ends | Why::Leaving => {
+                Self::Undeclared
+            }
         }
     }
 }
@@ -159,6 +161,7 @@ mod tests {
         for (why, cause) in [
             (Why::Value(property, NotStored::Mistyped), Cause::Mistyped),
             (Why::Null(property), Cause::Undeclared),
+            (Why::Fixed(property), Cause::Undeclared),
             (Why::Undeclared(property), Cause::Undeclared),
             (Why::Ends, Cause::Undeclared),
             (Why::Leaving, Cause::Undeclared),

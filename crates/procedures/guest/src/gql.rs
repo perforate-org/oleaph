@@ -14,7 +14,7 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
     Allowed, Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline,
-    Page, Paged, Parsed, RecordOf, Stretch, Unnamed, View, Viewed,
+    Page, Paged, Parsed, RecordOf, Sequence, Stretch, Unnamed, Uuid, Uuids, View, Viewed,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -411,5 +411,17 @@ impl Graph for Beside {
             });
             each.collect()
         })
+    }
+
+    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, Refusal> {
+        let most = u32::try_from(count).map_err(|_too_many| Refusal::Crowded)?;
+        let first = host::numbers(&sequence.name(), most)?;
+        Ok((first..).take(count).collect())
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Refusal> {
+        let seed = host::draw()?.try_into();
+        let seed = seed.map_err(|_malformed| Refusal::Declined)?;
+        Ok(uuids.drawn(&seed, now(), count))
     }
 }

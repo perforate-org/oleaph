@@ -61,6 +61,10 @@ pub const MARK: u8 = 0xFF;
 /// the slot of.
 const CATALOG: &[u8] = b"catalog";
 
+/// What the key of the numbers of a sequence holds past its slot, before what
+/// tells it from others: the slot is that of both.
+const NUMBERS: &[u8] = b"numbers";
+
 /// As [`CATALOG`], of who sees what of the graph.
 const GRANTS: &[u8] = b"grants";
 
@@ -355,13 +359,35 @@ pub fn grants() -> Vec<u8> {
     reserved(Slot::of(GRANTS), GRANTS)
 }
 
-/// Whether `key` is one that a namespace keeps beside its graph: the record
-/// of a node or an edge, the mark of a partition's indexes, the names of the
-/// labels and the properties, or an entry of an index.
+/// The key a namespace keeps how many numbers of `sequence` were given under,
+/// by what tells it from others.
+#[must_use]
+pub fn numbers(sequence: &[u8]) -> Vec<u8> {
+    let name = [NUMBERS, sequence].concat();
+    reserved(Slot::of(&name), &name)
+}
+
+/// Whether `key` is one that [`numbers`] gives.
+fn is_numbers(key: &[u8]) -> bool {
+    let name = key
+        .get(SLOTTED..)
+        .and_then(|own| own.strip_prefix(&[ZERO, OWN]));
+    let sequence = name.and_then(|name| name.strip_prefix(NUMBERS));
+    sequence.is_some_and(|sequence| key == numbers(sequence))
+}
+
+/// Whether `key` is one that a namespace keeps beside its graph.
+///
+/// That is the record of a node or an edge, the mark of a partition's indexes,
+/// the names of the labels and the properties, how many numbers were given to
+/// rows, or an entry of an index.
 #[must_use]
 pub fn is_beside_graph(key: &[u8]) -> bool {
     let is_own = matches!(key, [MARK, _, _, ZERO, OWN, kind, ..] if BESIDE.contains(kind));
-    (is_own && slotted(key).is_some()) || key.starts_with(&INDEXED) || key == catalog()
+    (is_own && slotted(key).is_some())
+        || key.starts_with(&INDEXED)
+        || key == catalog()
+        || is_numbers(key)
 }
 
 /// Whether `key` tells of a namespace's graph: it lies [beside
@@ -516,6 +542,8 @@ mod tests {
             assert!(super::tells_of_graph(&own(rest)), "{rest:?}");
         }
         assert!(super::is_beside_graph(&super::catalog()));
+        let numbers = super::numbers(b"s");
+        assert!(super::is_beside_graph(&numbers));
         assert!(super::is_beside_graph(&[MARK, 0xFF, b'X', 1]));
         let past = [MARK, 0xFE, 0xFF, 0, 0, b'R'];
         for key in [
@@ -525,6 +553,7 @@ mod tests {
             super::grants(),
             key(b"R", b"R"),
             [&super::catalog()[..], b"s"].concat(),
+            [&numbers[..], b"s"].concat(),
             past.to_vec(),
             vec![MARK, 0xFF, b'Y'],
             b"app/shop/R".to_vec(),

@@ -36,10 +36,11 @@ on.
 `as` checks and types them, by the same `t` and a few types that only a query's
 values have: `t.number`, `t.bigint`, `t.decimal`, `t.plainDate`,
 `t.plainTime`, `t.plainDateTime`, `t.instant`, `t.zonedDateTime`,
-`t.zonedTime`, `t.duration`, `t.date`, `t.node`, `t.edge`, `t.path`,
-`t.list(...)`, `t.record(...)`, `t.nullable(...)` and `t.any`. A value of another type fails as a `DecodeError`.
-A `Decimal` has at least the digits after the point that its column is declared
-with: 2.5 is `2.50` in one of `DECIMAL(10, 2)`.
+`t.zonedTime`, `t.duration`, `t.date`, `t.uuid`, `t.json<T>()`, `t.node`,
+`t.edge`, `t.path`, `t.list(...)`, `t.record(...)`, `t.nullable(...)` and
+`t.any`. A value of another type fails as a `DecodeError`. A `Decimal` has at
+least the digits after the point that its column is declared with: 2.5 is
+`2.50` in one of `DECIMAL(10, 2)`.
 
 `@oleaph/data/wire` holds how queries and results lie as bytes, for the two
 packages alone.

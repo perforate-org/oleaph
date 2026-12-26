@@ -3,11 +3,12 @@
 //! Integers of up to 64 bits and floats are numbers, lists are arrays and
 //! records objects. What JSON has no form for is a string: wider integers,
 //! decimals, floats that are not finite, bytes (`0x` and their hexadecimal
-//! digits), dates and times.
+//! digits), dates and times. A JSON document is itself.
 
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
+use leaph_gql::value::json::{JsonRef, Node};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
@@ -143,7 +144,26 @@ pub fn written(value: &Value) -> Json {
                 .map(|(name, field)| (name.clone(), written(field)))
                 .collect()
         }
+        Value::Json(whole) => document(whole.root()),
         other => Json::String(other.to_string()),
+    }
+}
+
+/// `part` of a document. A number that JSON readers have no room for is a
+/// string.
+fn document(part: JsonRef<'_>) -> Json {
+    match part.node() {
+        Node::Null => Json::Null,
+        Node::Bool(is) => Json::Bool(is),
+        Node::Number(number) => {
+            let shown = number.to_string();
+            shown.parse().map_or(Json::String(shown), Json::Number)
+        }
+        Node::Text(text) => Json::String(text.to_owned()),
+        Node::Array(items) => items.map(document).collect(),
+        Node::Object(fields) => fields
+            .map(|(key, value)| (key.to_owned(), document(value)))
+            .collect(),
     }
 }
 
@@ -229,6 +249,7 @@ mod tests {
             Value::Bytes(vec![1, 255]),
             Value::List(vec![Value::Int64(1)]),
             Value::Record(vec![("a".to_owned(), Value::Text("b".to_owned()))]),
+            Value::Json(r#"{"a": [1, null, "b", 0.5, true], "c": 1e999}"#.parse().unwrap()),
         ];
         let columns = (0..row.len())
             .map(|at| format!("c{at}"))
@@ -241,6 +262,7 @@ mod tests {
             json!([[
                 null, true, -8, -16, -32, i64::MIN, 8, 16, 32, u64::MAX, 0.25, 0.5, "NaN", "inf",
                 "1267650600228229401496703205376", "0x01ff", [1], { "a": "b" },
+                { "a": [1, null, "b", 0.5, true], "c": "1e+999" },
             ]])
         );
     }

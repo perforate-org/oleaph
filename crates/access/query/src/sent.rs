@@ -4,6 +4,7 @@
 //! ```text
 //! sent   = errand count u32 (text count u32 (bytes(name) bytes(value))*)*
 //! report = 1 count u32 answer* | 2 outrun | 3 declined | 4 unknown
+//!        | 5 alike
 //! ```
 
 use std::collections::BTreeMap;
@@ -23,6 +24,7 @@ const DONE: u8 = 1;
 const OUTRUN: u8 = 2;
 const DECLINED: u8 = 3;
 const UNKNOWN: u8 = 4;
+const ALIKE: u8 = 5;
 
 /// `errand` and the queries `asked` that it runs, one after another.
 pub(crate) fn encode(errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
@@ -66,6 +68,9 @@ pub(crate) enum Report {
     Done(Vec<Answer>),
     /// Other work came first: nothing is changed, and they may run again.
     Outrun,
+    /// There are edges like those that they add: nothing is changed, and they
+    /// may run again for others that are told apart.
+    Alike,
     /// Nothing is changed. Whoever sent them does well to run them itself,
     /// which tells why if they cannot run at all.
     Declined,
@@ -85,6 +90,7 @@ impl Report {
                 out
             }
             Self::Outrun => vec![OUTRUN],
+            Self::Alike => vec![ALIKE],
             Self::Declined => vec![DECLINED],
             Self::Unknown => vec![UNKNOWN],
         })
@@ -99,6 +105,7 @@ impl Report {
                 Self::Done(answers.collect::<Result<_, _>>()?)
             }
             OUTRUN => Self::Outrun,
+            ALIKE => Self::Alike,
             DECLINED => Self::Declined,
             UNKNOWN => Self::Unknown,
             tag => return Err(DecodeError::Tag(tag)),
@@ -137,6 +144,7 @@ mod tests {
         for report in [
             Report::Done(vec![answer, Answer::default()]),
             Report::Outrun,
+            Report::Alike,
             Report::Declined,
             Report::Unknown,
         ] {

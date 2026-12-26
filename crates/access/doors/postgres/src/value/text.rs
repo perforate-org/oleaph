@@ -26,7 +26,7 @@ pub(super) fn write(kind: Kind, value: &Value) -> String {
             });
             format!("{{{}}}", entries.collect::<Vec<_>>().join(","))
         }
-        (Kind::One(Scalar::Json), value) => to_json(value),
+        (Kind::One(Scalar::Json | Scalar::Jsonb), value) => to_json(value),
         (_, value) => scalar(value),
     }
 }
