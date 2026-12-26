@@ -1467,12 +1467,12 @@ dependencies = [
 [[package]]
 name = "glev-decide"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 
 [[package]]
 name = "glev-embed"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -1483,7 +1483,7 @@ dependencies = [
 [[package]]
 name = "glev-general-router"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "glev-decide",
  "regex",
@@ -1495,7 +1495,7 @@ dependencies = [
 [[package]]
 name = "glev-infer"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "glev-kernels-pack",
  "glev-kernels-simd",
@@ -1508,7 +1508,7 @@ dependencies = [
 [[package]]
 name = "glev-judge"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "glev-decide",
  "serde_json",
@@ -1517,7 +1517,7 @@ dependencies = [
 [[package]]
 name = "glev-kernels-pack"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "serde",
  "serde_json",
@@ -1527,7 +1527,7 @@ dependencies = [
 [[package]]
 name = "glev-kernels-simd"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "glev-kernels-pack",
 ]
@@ -1535,7 +1535,7 @@ dependencies = [
 [[package]]
 name = "glev-student"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/glev?rev=5b3a505ff49e027366b6ce0f368e247225be3eac#5b3a505ff49e027366b6ce0f368e247225be3eac"
+source = "git+https://github.com/perforate-org/glev?rev=21711a79dddeba3badcab1c96212bbcbb2d69c39#21711a79dddeba3badcab1c96212bbcbb2d69c39"
 dependencies = [
  "glev-decide",
  "glev-embed",

@@ -191,6 +191,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)
+        | Reply::Proof(_)
         | Reply::NotLeader(_)
         | Reply::Discarded(_)
         | Reply::Refused(_)

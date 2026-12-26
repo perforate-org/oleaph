@@ -11,11 +11,12 @@
 //! share   = 0 bytes(chunk)
 //!         | 1 data u8 spare u8 index u8 name[32] len u32 hash[32]* bytes(piece)
 //! sharing = 1 hold share | 2 affirm name part | 3 give name part
-//!         | 4 any name
+//!         | 4 any name | 5 prove name part leaf
 //! shares  = count u8 share*
 //! ```
 //!
-//! There are as many hashes as the code has pieces.
+//! There are as many hashes as the code has pieces. What a leaf is, and the
+//! proof of one, [`sample`](super::sample) says.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -24,7 +25,8 @@ use std::{fmt, io};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_pieces::{Code, Index};
 
-use super::chunk::{self, Chunk, ChunkName, MOST_CHUNK};
+use super::sample::{Leaf, Proof, Root};
+use super::{Chunk, ChunkName, MOST_CHUNK, put_chunk, put_name};
 
 const WHOLE: u8 = 0;
 const PIECE: u8 = 1;
@@ -33,6 +35,7 @@ const HOLD: u8 = 1;
 const AFFIRM: u8 = 2;
 const GIVE: u8 = 3;
 const ANY: u8 = 4;
+const PROVE: u8 = 5;
 
 /// The BLAKE3 hash of a piece.
 type Hash = [u8; 32];
@@ -166,9 +169,21 @@ impl Piece {
     }
 
     /// The hash that the piece at `index` of the same chunk and code has.
-    #[must_use]
-    pub fn sibling(&self, index: Index) -> Option<&[u8; 32]> {
+    fn sibling(&self, index: Index) -> Option<&[u8; 32]> {
         self.cut.hashes.get(usize::from(index.get()))
+    }
+
+    /// What `part` of the same chunk is known by, if it is the chunk or was
+    /// cut with this one.
+    fn root(&self, part: Part) -> Option<Root> {
+        let len = usize::try_from(self.cut.len).ok()?;
+        match part {
+            Part::Whole => Some(Root::new(*self.chunk.as_bytes(), len)),
+            Part::Piece(code, index) if code == self.cut.code => {
+                Some(Root::new(*self.sibling(index)?, code.piece_len(len)))
+            }
+            Part::Piece(..) => None,
+        }
     }
 
     /// Writes it as the module says, after its tag.
@@ -276,6 +291,44 @@ impl Share {
         }
     }
 
+    /// What shows that whoever gives it has this, by its leaf `leaf`: `None`
+    /// when it has no such leaf.
+    #[must_use]
+    pub fn prove(&self, leaf: Leaf) -> Option<Proof> {
+        let bytes = match self {
+            Self::Whole(chunk) => chunk.as_bytes(),
+            Self::Piece(piece) => &piece.bytes,
+        };
+        Proof::of(leaf, bytes)
+    }
+
+    /// What to ask one that is to have `part` of the same chunk, for it to
+    /// show that it does, by the leaf that `draw`, which is any number as
+    /// likely as another, picks: `None` where [`root`](Self::root) is.
+    pub(crate) fn challenge(&self, part: Part, draw: u64) -> Option<Challenge> {
+        let root = self.root(part)?;
+        Some(Challenge {
+            chunk: self.chunk(),
+            part,
+            leaf: root.pick(draw),
+            root,
+        })
+    }
+
+    /// What `part` of the same chunk is known by to one that has this, and
+    /// trusts it: `None` for a piece of another code than this is of.
+    fn root(&self, part: Part) -> Option<Root> {
+        match (self, part) {
+            (Self::Piece(piece), _) => piece.root(part),
+            (Self::Whole(chunk), Part::Whole) => {
+                Some(Root::new(*chunk.name().as_bytes(), chunk.as_bytes().len()))
+            }
+            (Self::Whole(chunk), Part::Piece(code, _)) => {
+                Piece::cut(chunk, code).first()?.root(part)
+            }
+        }
+    }
+
     /// Writes it as the module says.
     ///
     /// # Errors
@@ -283,7 +336,7 @@ impl Share {
     /// None there are: a share is shorter than what fits.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
-            Self::Whole(chunk) => chunk::put_chunk(out, WHOLE, chunk),
+            Self::Whole(chunk) => put_chunk(out, WHOLE, chunk),
             Self::Piece(piece) => {
                 out.push(PIECE);
                 piece.encode(out)
@@ -306,50 +359,82 @@ impl Share {
     }
 }
 
+/// What one asks to be shown of a part that it does not have, and what it
+/// knows the answer by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Challenge {
+    chunk: ChunkName,
+    part: Part,
+    leaf: Leaf,
+    root: Root,
+}
+
+impl Challenge {
+    /// The question.
+    pub(crate) const fn question(&self) -> Sharing {
+        Sharing::Prove(self.chunk, self.part, self.leaf)
+    }
+
+    /// Whether `proof` shows that whoever made it has the part.
+    pub(crate) fn is_met_by(&self, proof: &Proof) -> bool {
+        self.root.is_shown_by(self.leaf, proof)
+    }
+}
+
 /// What is asked of a node about the parts of a chunk it keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Sharing {
-    /// To keep this. Answered with [`Reply::Held`](super::Reply::Held) once
+    /// To keep this. Answered with [`Reply::Held`](crate::Reply::Held) once
     /// it holds it durably.
     Hold(Share),
     /// To say that it keeps this part, once it read it whole, and to keep it
-    /// as one held now: a [`Reply::Held`](super::Reply::Held), or no
-    /// [`Reply::Shares`](super::Reply::Shares) when it has none, or a bad
+    /// as one held now: a [`Reply::Held`](crate::Reply::Held), or no
+    /// [`Reply::Shares`](crate::Reply::Shares) when it has none, or a bad
     /// one.
     Affirm(ChunkName, Part),
     /// This part, if it keeps it or can cut it from the whole: a
-    /// [`Reply::Shares`](super::Reply::Shares) of it, or of none.
+    /// [`Reply::Shares`](crate::Reply::Shares) of it, or of none.
     Give(ChunkName, Part),
     /// Whatever it has of the chunk: a
-    /// [`Reply::Shares`](super::Reply::Shares) of the chunk, or else of
+    /// [`Reply::Shares`](crate::Reply::Shares) of the chunk, or else of
     /// every piece.
     Any(ChunkName),
+    /// To show that it has this part, or the whole to cut it from, by a leaf
+    /// of it that it cannot know before: a [`Reply::Proof`](crate::Reply::Proof),
+    /// or no [`Reply::Shares`](crate::Reply::Shares) when it has none, or a
+    /// bad one.
+    Prove(ChunkName, Part, Leaf),
 }
 
 impl Sharing {
     /// Writes it as the module says.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Hold(share) => {
                 out.push(HOLD);
                 share.encode(out)?;
             }
             Self::Affirm(name, part) => {
-                chunk::put_name(out, AFFIRM, *name);
+                put_name(out, AFFIRM, *name);
                 part.encode(out);
             }
             Self::Give(name, part) => {
-                chunk::put_name(out, GIVE, *name);
+                put_name(out, GIVE, *name);
                 part.encode(out);
             }
-            Self::Any(name) => chunk::put_name(out, ANY, *name),
+            Self::Any(name) => put_name(out, ANY, *name),
+            Self::Prove(name, part, leaf) => {
+                put_name(out, PROVE, *name);
+                part.encode(out);
+                leaf.encode(out);
+            }
         }
         Ok(())
     }
 
     /// Reads what [`Sharing::encode`] wrote off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             HOLD => Share::decode(reader).map(Self::Hold),
             AFFIRM => Ok(Self::Affirm(
@@ -361,21 +446,14 @@ impl Sharing {
                 Part::decode(reader)?,
             )),
             ANY => ChunkName::decode(reader).map(Self::Any),
+            PROVE => Ok(Self::Prove(
+                ChunkName::decode(reader)?,
+                Part::decode(reader)?,
+                Leaf::decode(reader)?,
+            )),
             other => Err(DecodeError::Tag(other)),
         }
     }
-}
-
-/// Writes `shares`, of which there are no more than a node has of a chunk.
-pub(super) fn put_shares(out: &mut Vec<u8>, shares: &[Share]) -> io::Result<()> {
-    out.push(u8::try_from(shares.len()).map_err(io::Error::other)?);
-    shares.iter().try_for_each(|share| share.encode(out))
-}
-
-/// Reads what [`put_shares`] wrote.
-pub(super) fn read_shares(reader: &mut Reader<'_>) -> Result<Vec<Share>, DecodeError> {
-    let count: u8 = reader.read()?;
-    (0..count).map(|_| Share::decode(reader)).collect()
 }
 
 /// What was got of a chunk, until it makes the chunk.
@@ -452,7 +530,7 @@ mod tests {
     use oleaph_pieces::{Code, Index};
     use proptest::prelude::*;
 
-    use super::{Gathered, NotAPart, Part, Share, Sharing, put_shares, read_shares};
+    use super::{Gathered, NotAPart, Part, Share, Sharing};
     use crate::remote::{Chunk, ChunkName};
 
     fn code(data: u8, spare: u8) -> Code {
@@ -567,6 +645,34 @@ mod tests {
     }
 
     #[test]
+    fn what_one_has_tells_whether_another_has_its_part() {
+        let wanted = chunk(200);
+        let whole = Share::Whole(wanted.clone());
+        let [four, six] = [code(4, 2), code(6, 3)].map(|code| Share::of(&wanted, parts(code)));
+        // Whether what `theirs` shows of itself meets what `own` asks of it.
+        let shows = |own: &Share, theirs: &Share| {
+            let challenge = own.challenge(theirs.part(), 0)?;
+            let Sharing::Prove(name, part, leaf) = challenge.question() else {
+                return None;
+            };
+            assert_eq!((name, part), (own.chunk(), theirs.part()));
+            Some(challenge.is_met_by(&theirs.prove(leaf)?))
+        };
+        for theirs in four.iter().chain([&whole]) {
+            for own in [&whole, &four[0], &four[5]] {
+                assert_eq!(shows(own, theirs), Some(true), "{own:?} of {theirs:?}");
+            }
+        }
+        assert_eq!(shows(&four[0], &six[0]), None, "of another code");
+        assert_eq!(shows(&whole, &six[0]), Some(true));
+        let other = Share::of(&chunk(99), parts(code(4, 2)));
+        assert_eq!(shows(&four[0], &other[1]), Some(false), "of another chunk");
+        let challenge = four[0].challenge(four[1].part(), 0).unwrap();
+        let next = four[2].prove(challenge.leaf).unwrap();
+        assert!(!challenge.is_met_by(&next), "of the piece beside it");
+    }
+
+    #[test]
     fn a_piece_is_checked_as_it_is_read() {
         let wanted = chunk(200);
         let share = Share::of(&wanted, parts(code(4, 2))).swap_remove(1);
@@ -605,22 +711,27 @@ mod tests {
         fn shares_and_what_is_asked_of_them_roundtrip(
             bytes in prop::collection::vec(any::<u8>(), 1..300),
             data in 1_u8..9, spare in 0_u8..5, at in any::<prop::sample::Index>(),
+            draw in any::<u64>(),
         ) {
             let chunk = Chunk::new(bytes).unwrap();
             let shares = Share::of(&chunk, parts(code(data, spare)));
             let mut out = Vec::new();
-            put_shares(&mut out, &shares).unwrap();
+            shares.iter().try_for_each(|share| share.encode(&mut out)).unwrap();
             let mut reader = Reader::new(&out);
-            let read = read_shares(&mut reader);
-            prop_assert_eq!(read.as_ref(), Ok(&shares));
+            for share in &shares {
+                let read = Share::decode(&mut reader);
+                prop_assert_eq!(read.as_ref(), Ok(share));
+            }
             reader.finish().unwrap();
             let share = at.get(&shares).clone();
             let (name, part): (ChunkName, Part) = (chunk.name(), share.part());
+            let leaf = share.root(part).unwrap().pick(draw);
             for sharing in [
                 Sharing::Hold(share),
                 Sharing::Affirm(name, part),
                 Sharing::Give(name, part),
                 Sharing::Any(name),
+                Sharing::Prove(name, part, leaf),
             ] {
                 let mut wire = Vec::new();
                 sharing.encode(&mut wire).unwrap();

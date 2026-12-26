@@ -20,6 +20,16 @@ const TEXT_SHARE: f64 = 0.4;
 /// the fused ranking on MIRACL-ja, MIRACL-fr and MLDR-en (Gleaph ADR 0157).
 const RERANK_SHARE: f64 = 0.5;
 
+/// The share of a read passage's score that reading it gives; the score it
+/// was found with gives the rest. With hs-rerank-1, 0.65 and 0.8 ranked
+/// better than 0.5 and than reading alone, over questions to encyclopedias
+/// and to shops.
+const READ_SHARE: f64 = 0.8;
+
+/// What a reranker's log-odds are divided by: it is so sure of most that
+/// their likelihoods hardly differ.
+const DOUBT: f64 = 3.0;
+
 /// What a score of 1 is worth in a [`fixed`] score.
 const UNIT: f64 = 16_777_216.0;
 
@@ -98,6 +108,37 @@ pub(super) fn rerank<P>(window: Vec<Scored<P>>, late: &[Option<f32>]) -> Vec<Sco
     mixed
 }
 
+/// `read` (best first) as reading ranks them, by
+/// `(1 − READ_SHARE)·score + READ_SHARE·likelihood`, then `unread` in their
+/// order. `log_odds` holds how well each of `read` answers, in order; one
+/// without is scored by its score alone. Those read score in the upper half
+/// of `[0, 1]` and the others in the lower, so that several rankings merge
+/// by score. Ties keep their order.
+pub(super) fn read<P>(
+    read: Vec<Scored<P>>,
+    log_odds: &[Option<f32>],
+    unread: Vec<Scored<P>>,
+) -> Vec<Scored<P>> {
+    let mut ranked: Vec<Scored<P>> = read
+        .into_iter()
+        .zip(log_odds.iter().copied().chain(std::iter::repeat(None)))
+        .map(|((key, score), log_odds)| {
+            let mixed = log_odds.map_or(score, |log_odds| {
+                let likelihood = 1.0 / (1.0 + (-f64::from(log_odds) / DOUBT).exp());
+                READ_SHARE.mul_add(likelihood, (1.0 - READ_SHARE) * score)
+            });
+            (key, f64::midpoint(1.0, mixed))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.extend(
+        unread
+            .into_iter()
+            .map(|(key, score)| (key, f64::midpoint(0.0, score))),
+    );
+    ranked
+}
+
 /// `score`, on a `[0, 1]` scale, as a fixed-point number whose 1 is 2^24.
 #[expect(
     clippy::as_conversions,
@@ -146,7 +187,7 @@ impl Scale {
 
 #[cfg(test)]
 mod tests {
-    use super::{Scored, alone, fixed, hybrid, rerank};
+    use super::{Scored, alone, fixed, hybrid, read, rerank};
 
     fn scored(list: &[(&str, f64)]) -> Vec<Scored<Vec<u8>>> {
         list.iter()
@@ -217,6 +258,28 @@ mod tests {
         let window = scored(&[("a", 3.0), ("b", 2.0)]);
         let reranked = rerank(window, &[]);
         assert_eq!(order(&reranked), ["a", "b"]);
+    }
+
+    #[test]
+    fn reading_ranks_what_was_read_before_the_rest() {
+        let found = scored(&[("a", 1.0), ("b", 0.5), ("c", 0.0)]);
+        let rest = scored(&[("d", 0.9), ("e", 0.5)]);
+        // Likelihoods of 1/4, 1 and, for the one that was not read, none.
+        let third = -3.0 * 3_f32.ln();
+        let ranked = read(found, &[Some(third), Some(90.0), None], rest);
+        // b: (1 + 0.8·1 + 0.2·0.5)/2; a: (1 + 0.8/4 + 0.2)/2; c: (1 + 0)/2;
+        // the others half their scores.
+        let expected = [
+            ("b", 0.95),
+            ("a", 0.7),
+            ("c", 0.5),
+            ("d", 0.45),
+            ("e", 0.25),
+        ];
+        assert_eq!(order(&ranked), expected.map(|(key, _)| key));
+        for ((key, score), (_, wanted)) in ranked.iter().zip(expected) {
+            assert!((score - wanted).abs() < 1e-6, "{key:?}: {score}");
+        }
     }
 
     #[test]

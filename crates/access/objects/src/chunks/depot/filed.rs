@@ -22,6 +22,14 @@ use oleaph_codec::Format;
 /// What the file of a piece is.
 const PIECE: Format = Format::new(*b"OLPC", 1);
 
+/// What the system says of a file that the disk cannot read back: `EIO`.
+#[cfg(not(windows))]
+const UNREADABLE: i32 = 5;
+/// What the system says of a file that the disk cannot read back:
+/// `ERROR_CRC`.
+#[cfg(windows)]
+const UNREADABLE: i32 = 23;
+
 /// The name of a file: what it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Filed {
@@ -55,6 +63,7 @@ impl Filed {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Read::Absent),
+            Err(error) if error.raw_os_error() == Some(UNREADABLE) => return Ok(Read::Unread),
             Err(error) => return Err(error),
         };
         let share = match self.part {
@@ -101,6 +110,8 @@ pub(super) enum Read {
     Absent,
     /// Something else than its name says.
     Bad,
+    /// What the disk cannot read back, or not now.
+    Unread,
     /// This.
     Good(Share),
 }
