@@ -104,7 +104,8 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_gql::{Catalog, Named, Text};
+    use oleaph_gql::{Catalog, Granting, Named, Permit, Right, Selected, Text, Whom};
+    use oleaph_grants::Grants;
     use oleaph_shard::NamespaceId;
 
     use super::{Known, MOST_SHAPED};
@@ -117,6 +118,20 @@ mod tests {
         let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
         known.keep(NamespaceId::DEFAULT, &read);
         assert_eq!(known.get(NamespaceId::DEFAULT), read);
+    }
+
+    #[test]
+    fn who_sees_what_is_known_once_it_was_read() {
+        let known = Known::nothing();
+        assert_eq!(*known.granted(NamespaceId::DEFAULT), Grants::default());
+        let grant = Granting::Grant {
+            to: Whom::Everyone,
+            permits: vec![Permit::new(Selected::AllNodes, Right::See)],
+        };
+        let read = Arc::new(Grants::default().after(&grant).unwrap());
+        known.grant(NamespaceId::DEFAULT, &read);
+        assert_eq!(known.granted(NamespaceId::DEFAULT), read);
+        assert_eq!(*known.granted(NamespaceId::new(7)), Grants::default());
     }
 
     #[test]
