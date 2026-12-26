@@ -50,8 +50,9 @@ const TABLES: [&str; 2] = [
     "CREATE EDGE TABLE knows (FROM person TO person, since date, w double precision UNIQUE)",
 ];
 
-/// `catalog` once the table that `text` declares holds.
-fn declared(catalog: &Catalog, text: &str) -> Catalog {
+/// `catalog` once the table that `text` declares holds, and its rows, with no
+/// index of its keys.
+fn unindexed(catalog: &Catalog, text: &str) -> (Catalog, Rows) {
     let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(text)) else {
         panic!("{text} declares no table");
     };
@@ -60,14 +61,21 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
     let TableChange::Make(rows, table, _) = definition.change(&catalog).unwrap() else {
         panic!("{text} makes no table");
     };
-    let mut catalog = catalog.declare(rows, &table).unwrap();
-    for key in table.keys() {
+    let catalog = catalog.declare(rows, &table).unwrap();
+    let since = catalog.table(rows).unwrap().since();
+    (catalog.settle(rows, since).unwrap(), rows)
+}
+
+/// `catalog` once the table that `text` declares holds.
+fn declared(catalog: &Catalog, text: &str) -> Catalog {
+    let (mut catalog, rows) = unindexed(catalog, text);
+    let keys = catalog.table(rows).unwrap().keys().to_vec();
+    for key in keys {
         let by = (rows.carriers(), key.by().clone());
         let (indexed, id) = catalog.index(key.name(), by, Sharing::One).unwrap();
         catalog = indexed.advance(id, Phase::Ready).unwrap();
     }
-    let since = catalog.table(rows).unwrap().since();
-    catalog.settle(rows, since).unwrap()
+    catalog
 }
 
 /// `catalog` with the index `name` of what `carriers` have in the column
@@ -240,6 +248,41 @@ fn rows(client: &Client, text: &str) -> Vec<String> {
         .iter()
         .map(|row| row.iter().map(said).collect::<Vec<_>>());
     told.map(|row| row.join(" | ")).collect()
+}
+
+#[test]
+fn a_key_is_seen_to_by_the_index_that_holds_its_columns_to_one() {
+    let person = "CREATE TABLE person (name text, email text UNIQUE)";
+    let (declared, person) = unindexed(&Catalog::default(), person);
+    let columns = declared
+        .table(person)
+        .unwrap()
+        .columns()
+        .iter()
+        .map(Column::property);
+    let [name, email] = columns.collect::<Vec<_>>().try_into().unwrap();
+    // Neither of the first two holds the column of the key to one.
+    let falling = Sorted {
+        property: email,
+        direction: Direction::Descending,
+        nulls: Nulls::First,
+    };
+    let made = [
+        ("many", By::from(email), Sharing::Many),
+        ("names", By::from(name), Sharing::One),
+        ("falling", By::new([falling]).unwrap(), Sharing::One),
+    ];
+    let catalog = made
+        .into_iter()
+        .fold(declared, |catalog, (called, by, sharing)| {
+            let called = Name::new(called).unwrap();
+            let index = catalog.index(&called, (person.carriers(), by), sharing);
+            let (indexed, id) = index.unwrap();
+            indexed.advance(id, Phase::Ready).unwrap()
+        });
+    let text = "SELECT c.relname FROM pg_constraint k \
+                JOIN pg_class c ON c.oid = k.conindid WHERE k.contype = 'u'";
+    assert_eq!(rows(&Client::of(catalog), text), ["falling"]);
 }
 
 #[test]
