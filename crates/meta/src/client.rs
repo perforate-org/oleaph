@@ -8,7 +8,6 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Install, Language, Unadmitted};
 use oleaph_wal::Protection;
 
-use crate::announcement::Announcement;
 use crate::apps::Spending;
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
 use crate::apps::{self, Installing};
@@ -16,7 +15,9 @@ use crate::namespace::durability::Durability;
 use crate::namespace::mix::Mix;
 use crate::namespace::signing;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
-use crate::placement::{Placement, Reported};
+use crate::nodes::announcement::Announcement;
+use crate::nodes::keepers::{LAYOUTS, Layouts};
+use crate::nodes::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
@@ -556,7 +557,7 @@ pub async fn announce(meta: &impl Replicated, announcement: &Announcement) -> Re
 }
 
 async fn try_announce(meta: &impl Replicated, announcement: &Announcement) -> Result<Reported> {
-    let (key, value) = (announcement.key(), announcement.value());
+    let (key, value) = (announcement.key(), announcement.value()?);
     let mut txn = meta.begin().await?;
     if txn.get(&key)? == value {
         return Ok(Reported::Stale);
@@ -565,6 +566,28 @@ async fn try_announce(meta: &impl Replicated, announcement: &Announcement) -> Re
         Some(value) => txn.put(key, value),
         None => txn.delete(key),
     }
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records `layouts`, the next after those the meta shard records, through
+/// `meta`, its leader: [`Reported::Stale`] when they are not the next, as
+/// someone else recorded others since.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn seat(meta: &impl Replicated, layouts: &Layouts) -> Result<Reported> {
+    retried(|| try_seat(meta, layouts)).await
+}
+
+async fn try_seat(meta: &impl Replicated, layouts: &Layouts) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    let recorded = Layouts::from_record(txn.get(LAYOUTS)?.as_deref())?;
+    if !layouts.follows(&recorded) {
+        return Ok(Reported::Stale);
+    }
+    txn.put(LAYOUTS, layouts.record()?);
     let _version = txn.commit().await?;
     Ok(Reported::Recorded)
 }
@@ -583,18 +606,56 @@ pub async fn registry(meta: &impl Replicated) -> Result<Registry> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::BTreeSet;
     use std::future::ready;
 
     use futures_util::FutureExt as _;
-    use oleaph_consensus::Replicated as _;
-    use oleaph_shard::{Shard, ShardState};
-    use oleaph_storage::{Abort, Digest, Install, KvState, TxnId};
+    use oleaph_consensus::{NodeId, Replicated as _};
+    use oleaph_storage::{Abort, Digest, Install, TxnId};
 
-    use super::{ATTEMPTS, install, retried};
+    use super::{ATTEMPTS, Reported, announce, install, registry, retried, seat};
     use crate::alone::Alone;
     use crate::apps::{Installing, module};
+    use crate::keepers::{Keeper, Layouts, Room};
     use crate::namespace::{Namespace, NamespaceName};
-    use crate::{MetaError, Result};
+    use crate::{Announcement, MetaError, Result};
+
+    #[test]
+    fn a_keeper_is_recorded_and_seated_until_it_is_none() {
+        let meta = Alone::empty();
+        let say = |said| announce(&meta, &said).now_or_never().unwrap().unwrap();
+        let place = "tokyo/a".parse().unwrap();
+        let room = Room::new(10).unwrap();
+        let keepers = [
+            Keeper::new(NodeId::new(1), room, Some(place)),
+            Keeper::new(NodeId::new(2), room, None),
+            Keeper::new(NodeId::new(3), room, None),
+        ];
+        for keeper in keepers.clone() {
+            assert_eq!(
+                say(Announcement::Keeper(keeper.clone())),
+                Reported::Recorded
+            );
+            assert_eq!(say(Announcement::Keeper(keeper)), Reported::Stale, "again");
+        }
+        let one = Layouts::default().next(&keepers, &BTreeSet::new()).unwrap();
+        let seats = |layouts| seat(&meta, layouts).now_or_never().unwrap().unwrap();
+        assert_eq!(seats(&one), Reported::Recorded);
+        assert_eq!(seats(&one), Reported::Stale, "not the next any more");
+        let read = || registry(&meta).now_or_never().unwrap().unwrap();
+        let recorded = read();
+        assert_eq!(recorded.keepers().collect::<Vec<_>>(), keepers.each_ref());
+        let shares: Vec<usize> = recorded.seated().map(|(_, share)| share).collect();
+        assert_eq!(shares, [256; 3], "one seat of each group");
+        assert_eq!(recorded.into_layouts(), one);
+        let gone = Announcement::NoKeeper(NodeId::new(1));
+        assert_eq!(say(gone.clone()), Reported::Recorded);
+        assert_eq!(say(gone), Reported::Stale, "none already");
+        assert_eq!(
+            read().keepers().collect::<Vec<_>>(),
+            keepers[1..].iter().collect::<Vec<_>>()
+        );
+    }
 
     fn aborted() -> MetaError {
         let abort = Abort::RolledBack(TxnId::new(1));
@@ -618,7 +679,7 @@ mod tests {
 
     #[test]
     fn an_app_installs_with_every_part_of_its_body() {
-        let meta = Alone::new(ShardState::new(Shard::first(), KvState::default()));
+        let meta = Alone::empty();
         let body = vec![7; Install::PART + 1];
         let digest = Digest::component(&body);
         let app = Install::App {

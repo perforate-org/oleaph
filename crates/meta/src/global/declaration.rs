@@ -7,93 +7,10 @@
 
 use std::fmt;
 use std::io::{self, Write};
-use std::str::FromStr;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 
-use crate::namespace::is_label;
-
-/// The name of a region or a data center: a DNS label, as a namespace
-/// name is, such as `ap-northeast-1` or `tokyo-2`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Label(String);
-
-/// Text that is not a [`Label`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-#[error(
-    "a region or data center is 1 to 63 lowercase letters, digits and hyphens, \
-     starting with a letter and not ending with a hyphen"
-)]
-pub struct BadLabel;
-
-impl Label {
-    /// The label as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let bytes = reader.bytes()?;
-        if !is_label(bytes) {
-            return Err(DecodeError::Invalid);
-        }
-        let text = String::from_utf8(bytes.to_vec()).map_err(|_| DecodeError::Invalid)?;
-        Ok(Self(text))
-    }
-}
-
-impl FromStr for Label {
-    type Err = BadLabel;
-
-    fn from_str(text: &str) -> Result<Self, BadLabel> {
-        if is_label(text.as_bytes()) {
-            Ok(Self(text.to_owned()))
-        } else {
-            Err(BadLabel)
-        }
-    }
-}
-
-impl fmt::Display for Label {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Where a node stands: its region, and the data center in it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Place {
-    region: Label,
-    datacenter: Label,
-}
-
-impl Place {
-    /// Data center `datacenter` of region `region`.
-    #[must_use]
-    pub const fn new(region: Label, datacenter: Label) -> Self {
-        Self { region, datacenter }
-    }
-
-    /// The region.
-    #[must_use]
-    pub const fn region(&self) -> &Label {
-        &self.region
-    }
-
-    /// The data center.
-    #[must_use]
-    pub const fn datacenter(&self) -> &Label {
-        &self.datacenter
-    }
-}
-
-impl fmt::Display for Place {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.region, self.datacenter)
-    }
-}
+use crate::nodes::place::Place;
 
 /// What a node runs on: its CPU cores, its memory in GiB, and its
 /// bandwidth in Mbit/s.
@@ -192,17 +109,13 @@ impl Declaration {
     /// Writes the region and the data center, each with its length, then
     /// the cores, `u16`, the memory, `u32`, and the bandwidth, `u32`.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        put_bytes(out, self.place.region.as_str().as_bytes())?;
-        put_bytes(out, self.place.datacenter.as_str().as_bytes())?;
+        self.place.encode(out)?;
         self.capacity.encode(out)
     }
 
     /// Reads what [`Declaration::encode`] wrote.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let region = Label::decode(reader)?;
-        let datacenter = Label::decode(reader)?;
-        let capacity = Capacity::decode(reader)?;
-        Ok(Self::new(Place::new(region, datacenter), capacity))
+        Ok(Self::new(Place::decode(reader)?, Capacity::decode(reader)?))
     }
 }
 
@@ -214,7 +127,8 @@ impl fmt::Display for Declaration {
 
 #[cfg(test)]
 mod tests {
-    use super::{BadLabel, Capacity, Declaration, Label, Place};
+    use super::{Capacity, Declaration};
+    use crate::nodes::place::Place;
 
     #[test]
     fn a_declaration_reads_as_its_operator_writes_it() {
@@ -234,9 +148,6 @@ mod tests {
             declared.to_string(),
             "tokyo/tokyo-1, 8 cores, 32 GiB, 1000 Mbit/s"
         );
-        for text in ["", "Tokyo", "tokyo-", "1tokyo"] {
-            assert_eq!(text.parse::<Label>(), Err(BadLabel), "{text:?}");
-        }
     }
 
     #[test]

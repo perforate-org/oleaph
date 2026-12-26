@@ -76,7 +76,7 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
             let _was = beats.spent.insert(shard, spending);
         }
     }
-    while let Some(announcement) = beats.unannounced.front().copied() {
+    while let Some(announcement) = beats.unannounced.front().cloned() {
         let _recorded = meta.announce(announcement).await?;
         let _announced = beats.unannounced.pop_front();
     }
