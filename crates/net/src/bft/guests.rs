@@ -430,10 +430,10 @@ mod tests {
         }
         assert_eq!(guests.places.lock().len(), 1, "but the last");
 
-        let here = guests.visit([192, 0, 2, 1].into()).unwrap();
-        drop(guests.visit([192, 0, 2, 2].into()));
-        let again = guests.visit([192, 0, 2, 1].into()).unwrap();
-        assert!(Arc::ptr_eq(&here.lot, &again.lot), "while one is here");
+        let here = guests.lot([192, 0, 2, 1].into());
+        let _elsewhere = guests.lot([192, 0, 2, 2].into());
+        let again = guests.lot([192, 0, 2, 1].into());
+        assert!(Arc::ptr_eq(&here, &again), "while one is here");
     }
 
     /// A visit from the `last`th address of a network, and room for `bytes`
@@ -493,12 +493,12 @@ mod tests {
         let known = (Vec::new(), Strangers::Guests);
         let roster = Roster::new(BTreeMap::new(), memberships, None, known);
         let tls = QuicServerConfig::try_from(identity.server(Arc::new(roster)).unwrap());
-        let config = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
-        let node = quinn::Endpoint::server(config, here).unwrap();
+        let serves = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
+        let node = quinn::Endpoint::server(serves, here).unwrap();
         let client = quinn::Endpoint::client(here).unwrap();
-        let tls = identity.client(&identity.key().unwrap()).unwrap();
-        let tls = Arc::new(QuicClientConfig::try_from(tls).unwrap());
-        let config = quinn::ClientConfig::new(tls);
+        let trusting = identity.client(&identity.key().unwrap()).unwrap();
+        let trusting = QuicClientConfig::try_from(trusting).unwrap();
+        let config = quinn::ClientConfig::new(Arc::new(trusting));
         let comes = || {
             let to = node.local_addr().unwrap();
             client.connect_with(config.clone(), to, "oleaph").unwrap()
@@ -519,7 +519,7 @@ mod tests {
         let _many = guests.knocks.try_acquire_many(many).unwrap();
         let _second = comes();
         assert!(knocks().await.is_none(), "it is asked to");
-        let (_incoming, knock) = knocks().await.expect("it did");
-        assert!(knock.unshown.is_none(), "it is not one of them");
+        let (_shown, there) = knocks().await.expect("it did");
+        assert!(there.unshown.is_none(), "it is not one of them");
     }
 }
