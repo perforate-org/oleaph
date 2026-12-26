@@ -19,7 +19,7 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
-    AggregateSpec, EdgeLabelRef, FixpointRows, GroupingSet, InlineProcedureScope, PlanOp,
+    AggregateSpec, EdgeLabelRef, FixpointRows, GroupingSet, InlineProcedureScope, MergeBy, PlanOp,
     ProjectColumn, VarLenSpec, WcojEdge,
 };
 
@@ -35,8 +35,8 @@ use crate::plan::narrow::narrow;
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
 use crate::plan::{
-    Along, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step, Taken,
-    Unmatched, Unnested, Walks,
+    Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
+    Taken, Unmatched, Unnested, Walks,
 };
 
 /// Why a query is not one this crate answers.
@@ -131,7 +131,7 @@ pub(crate) fn lower(
     let mut scope = Scope::default();
     let mut steps = seek(lower.steps(plan.ops(), &mut scope)?, catalog);
     lower.terms.learned()?;
-    if steps.iter_mut().any(changes_within) {
+    if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));
     }
     let columns = match purpose {
@@ -163,6 +163,15 @@ pub(crate) fn lower(
         known,
         unknown,
     })
+}
+
+/// Whether a list of steps within `step`, one of the outermost, changes
+/// anything that it may not: those that stand beside the others may.
+fn nests_change(step: &mut Step) -> bool {
+    if let Step::Aside(aside) = step {
+        return aside.steps.iter_mut().any(changes_within);
+    }
+    changes_within(step)
 }
 
 /// Whether a list of steps within `step` changes anything.
@@ -315,6 +324,10 @@ impl Lower<'_> {
             } => {
                 steps.push(self.fixpoint([first, step], newest, *kept, scope)?);
             }
+            PlanOp::Aside { variable, body } => {
+                steps.push(self.aside(body.ops(), variable, scope)?);
+            }
+            PlanOp::Current => steps.push(Step::Current),
             PlanOp::Aggregate {
                 group_by,
                 sets,
@@ -347,11 +360,7 @@ impl Lower<'_> {
                 on_create,
             } if self.purpose != Purpose::Read => {
                 scope.close(steps);
-                let before = scope.clone();
-                let matcher = self.branch(matcher, scope)?;
-                let made = (on_create.as_slice(), before);
-                let merge = change::merge(&mut self.terms, (by, on_match), made, scope)?;
-                steps.push(Step::Merge(matcher, Box::new(merge)));
+                steps.push(self.merge((by, matcher), [on_match, on_create], scope)?);
             }
             other if other.is_dml() && self.purpose != Purpose::Read => {
                 scope.close(steps);
@@ -722,6 +731,43 @@ impl Lower<'_> {
                 FixpointRows::Every => Repeats::Kept,
                 FixpointRows::Distinct => Repeats::Dropped,
             },
+        })))
+    }
+
+    /// What finds the pattern `matcher`, and what is changed for the rows that
+    /// it finds and for the others.
+    fn merge(
+        &mut self,
+        (by, matcher): (&MergeBy, &[PlanOp]),
+        [on_match, on_create]: [&[PlanOp]; 2],
+        scope: &mut Scope,
+    ) -> Result<Step, Refused> {
+        let before = scope.clone();
+        let matcher = self.branch(matcher, scope)?;
+        let made = (on_create, before);
+        let merge = change::merge(&mut self.terms, (by, on_match), made, scope)?;
+        Ok(Step::Merge(matcher, Box::new(merge)))
+    }
+
+    /// The change that `ops` make beside the others, what they return being a
+    /// list by the name `variable`.
+    fn aside(
+        &mut self,
+        ops: &[PlanOp],
+        variable: &str,
+        scope: &mut Scope,
+    ) -> Result<Step, Refused> {
+        let mut within = scope.apart();
+        let steps = self.steps(ops, &mut within)?;
+        let returns = derive_output_schema(ops).columns;
+        Ok(Step::Aside(Box::new(Aside {
+            steps,
+            columns: if returns.is_empty() {
+                Vec::new()
+            } else {
+                within.visible()
+            },
+            rows: scope.bind(variable),
         })))
     }
 

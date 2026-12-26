@@ -62,6 +62,33 @@ fn a_statement_by_itself_is_done_and_told_of() {
 }
 
 #[test]
+fn a_statement_with_changes_beside_it_is_told_of_by_its_own() {
+    over(1, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "WITH a AS (INSERT INTO t VALUES (7, 'x'), (8, 'y') RETURNING k), \
+                     b AS (UPDATE t SET v = 'due' WHERE k = 2) DELETE FROM t WHERE k = 1",
+                    "DELETE 1, idle",
+                ),
+                (
+                    "WITH a AS (DELETE FROM t WHERE k > 6 RETURNING k) SELECT max(k) FROM a",
+                    "gives [max:23], (8), SELECT 1, idle",
+                ),
+                (
+                    "WITH a AS (DELETE FROM t) SELECT * FROM a",
+                    "error 0A000, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
 fn the_system_tells_of_the_tables_there_are() {
     over(3, async |server| {
         let mut client = Client::of(server).await;

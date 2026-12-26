@@ -103,6 +103,15 @@ impl Properties {
         Self { layouts, ..self }
     }
 
+    /// Has what `before` read, but of what was read or written here.
+    pub(super) fn take_in(&mut self, before: &Self) {
+        add_unknown(&mut self.records, &before.records);
+        add_unknown(&mut self.apart, &before.apart);
+        add_unknown(&mut self.rests, &before.rests);
+        add_unknown(&mut self.loose, &before.loose);
+        self.marked.extend(&before.marked);
+    }
+
     /// Whether some of the edges `taken` may be there by another number than
     /// the catalog says, once none are by that one: a table that stores
     /// columns inline and is dropped takes its number with it.
@@ -287,6 +296,16 @@ impl Properties {
         }
         let whole = self.layouts.whole(record, cells)?;
         Some((owner, (!whole.is_empty()).then(|| whole.to_bytes())))
+    }
+}
+
+/// Adds what `others` has and `known` does not.
+pub(super) fn add_unknown<K: Copy + Ord, V: Clone>(
+    known: &mut BTreeMap<K, V>,
+    others: &BTreeMap<K, V>,
+) {
+    for (key, value) in others {
+        let _known = known.entry(*key).or_insert_with(|| value.clone());
     }
 }
 

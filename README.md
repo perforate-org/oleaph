@@ -561,7 +561,16 @@ INSERT INTO person (id, name) VALUES (1, 'Anna')
   ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
 ```
 
-GQL でも同じように書ける。値は `excluded` でなく、足すときに使った式で書く。
+`WITH` の一番外側には `INSERT`・`UPDATE`・`DELETE` も書け、返した行を後の文で使える。どの文も、
+始まる前のデータを読む。ほかの文が変えたことは、`RETURNING` の行からだけ分かる。返した行を
+読まなくても、変更は 1 度ずつ全部される。どれかが失敗すれば、何も変わらない。
+
+```sql
+WITH gone AS (DELETE FROM task WHERE done RETURNING *)
+INSERT INTO archive SELECT * FROM gone;
+```
+
+`ON CONFLICT` は GQL でも同じように書ける。値は `excluded` でなく、足すときに使った式で書く。
 
 ```gql
 FOR p IN $people INSERT (n:person {id: p.id, name: p.name})

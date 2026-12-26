@@ -92,12 +92,20 @@ impl Plan {
     /// It, where every vertex that gets a label is to be there, as one that
     /// becomes a row of a table is in SQL.
     pub(crate) fn enlisting(mut self) -> Self {
-        for step in &mut self.steps {
-            if let Step::Change(change) = step {
-                change.enlist();
-            }
-        }
+        enlist(&mut self.steps);
         self
+    }
+}
+
+/// Has each change among `steps`, and beside them, see to it that the vertices
+/// that get a label are there.
+fn enlist(steps: &mut [Step]) {
+    for step in steps {
+        if let Step::Aside(aside) = step {
+            enlist(&mut aside.steps);
+        } else if let Step::Change(change) = step {
+            change.enlist();
+        }
     }
 }
 
@@ -285,6 +293,17 @@ pub(crate) struct Fixpoint {
     pub repeats: Repeats,
 }
 
+/// A change that is made beside the rest of a query.
+#[derive(Debug, Clone)]
+pub(crate) struct Aside {
+    /// What makes it.
+    pub steps: Vec<Step>,
+    /// The place of the list of what the steps come to, a record for each row.
+    pub rows: Slot,
+    /// The name and the place of each column of these.
+    pub columns: Vec<(String, Slot)>,
+}
+
 /// What becomes of the list that a row holds once there is a row for each of
 /// its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +397,12 @@ pub(crate) enum Step {
     /// A row for each row that a query within finds of a row, or of those
     /// that it found of it before.
     Fixpoint(Box<Fixpoint>),
+    /// The same rows, each with what a change of the graph beside the others
+    /// came to. The graph is what it was before the first of these for the
+    /// steps in it and those after it, until one changes it.
+    Aside(Box<Aside>),
+    /// The same rows, after which the graph is as it was changed.
+    Current,
     /// One row for each group of rows: the first of it, and the folds.
     Fold {
         /// What the rows of a group have in common; one group of all when
@@ -459,6 +484,8 @@ impl Step {
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Combine { .. }
+            | Self::Aside(_)
+            | Self::Current
             | Self::Change(_)
             | Self::Merge(..) => false,
         }
@@ -511,6 +538,8 @@ impl Step {
             | Self::Fixpoint(_)
             | Self::Alike { .. }
             | Self::Combine { .. }
+            | Self::Aside(_)
+            | Self::Current
             | Self::Change(_)
             | Self::Merge(..) => Vec::new(),
         }
@@ -528,6 +557,7 @@ impl Step {
             Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
             Self::Each { steps, .. } => vec![steps],
             Self::Fixpoint(fixpoint) => vec![&mut fixpoint.first, &mut fixpoint.step],
+            Self::Aside(aside) => vec![&mut aside.steps],
             Self::Leading(leading) => vec![&mut leading.more, &mut leading.steps],
             Self::Combine { with, .. } => vec![with],
             Self::Merge(matcher, _) => vec![&mut matcher.steps],
@@ -548,6 +578,7 @@ impl Step {
             | Self::Window(_)
             | Self::Sort(_)
             | Self::Slice { .. }
+            | Self::Current
             | Self::Change(_) => Vec::new(),
         }
     }
@@ -603,9 +634,14 @@ impl Step {
                 .iter()
                 .flat_map(|(here, there)| [*here, *there])
                 .collect(),
+            Self::Aside(aside) => {
+                let columns = aside.columns.iter().map(|(_, slot)| *slot);
+                columns.chain([aside.rows]).collect()
+            }
             Self::Filter(_)
             | Self::Sort(_)
             | Self::Slice { .. }
+            | Self::Current
             | Self::Change(_)
             | Self::Merge(..) => Vec::new(),
         }

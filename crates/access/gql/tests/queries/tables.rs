@@ -1,6 +1,7 @@
 //! The graph as tables: SQL whose answers are written out.
 
 mod aggregates;
+mod asides;
 mod documents;
 mod functions;
 mod groupings;

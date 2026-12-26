@@ -35,6 +35,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             }
             Step::Each { steps: inner, .. } => ahead(inner, row),
             Step::Fixpoint(fixpoint) => ahead(&fixpoint.first, row),
+            Step::Aside(aside) => ahead(&aside.steps, row),
             Step::Project(columns, _) => {
                 let after = columns.iter().map(|(slot, expr)| (*slot, told(expr, row)));
                 let after: Vec<_> = after.collect();
@@ -58,6 +59,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Sort(_)
             | Step::Slice { .. }
             | Step::Combine { .. }
+            | Step::Current
             | Step::Change(_) => None,
         };
         if found.is_some() {

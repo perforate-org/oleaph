@@ -92,7 +92,7 @@ impl From<&PlannerError> for State {
 impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
-            SqlError::Unsupported { .. } => Self::Unsupported,
+            SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
             SqlError::TooDeep { .. } => Self::TooDeep,
             SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) => Self::UndefinedTable,

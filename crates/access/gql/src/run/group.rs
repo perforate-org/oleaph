@@ -1,6 +1,7 @@
 //! Rows that are alike: groups of them, sets, and what is made of a group.
 
 mod sets;
+pub(super) mod window;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};

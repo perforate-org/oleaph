@@ -16,7 +16,6 @@ pub(crate) mod group;
 pub(crate) mod known;
 mod lookup;
 pub(crate) mod wanted;
-mod window;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -36,8 +35,9 @@ use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
+use crate::plan::change::Merge;
 use crate::plan::expr::{Expr, Order};
-use crate::plan::{Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
+use crate::plan::{Aside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::graph::Graph;
@@ -169,6 +169,7 @@ impl<'run, G: Graph> Run<'run, G> {
     /// the tables: edges go that are to go with an end that left its own, and
     /// what names rows that changed follows.
     pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
+        self.known.facts_mut().move_on();
         Box::pin(change::refer::follow(&mut self.known)).await
     }
 
@@ -283,21 +284,21 @@ impl<'run, G: Graph> Run<'run, G> {
                     .settle(|sight| group::fold(sight, (by, sets), folds, *times, &rows))
                     .await
             }
-            Step::Window(window) => window::window(&mut self.known, window, &rows).await,
+            Step::Window(window) => group::window::window(&mut self.known, window, &rows).await,
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, rows).await,
-            Step::Change(change) => change::change(&mut self.known, change, rows).await,
-            Step::Merge(pattern, merge) => {
-                let found = self.branch(within, 0, pattern, &rows).await?;
-                let (matched, unmatched) = found.apart(rows);
-                change::merge(&mut self.known, merge, matched, unmatched).await
+            Step::Aside(aside) => self.aside(within, aside, rows).await,
+            Step::Current => {
+                self.known.facts_mut().catch_up();
+                Ok(rows)
             }
-            Step::Slice { skip, most } => {
-                let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
-                let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
-                Ok(rows.into_iter().skip(skip).take(most).collect())
+            Step::Change(change) => {
+                self.known.facts_mut().catch_up();
+                change::change(&mut self.known, change, rows).await
             }
+            Step::Merge(pattern, merge) => self.merge(within, (pattern, merge), rows).await,
+            Step::Slice { skip, most } => self.slice([skip, most], rows).await,
             Step::Combine { how, with, columns } => {
                 let others = within.steps(self, 0, with, began.to_vec()).await?;
                 let others = others.iter().map(|other| {
@@ -308,6 +309,31 @@ impl<'run, G: Graph> Run<'run, G> {
                 Ok(group::combine(*how, &slots, rows, others.collect()))
             }
         }
+    }
+
+    /// The changes of `merge` for what its pattern finds for `rows`, and for
+    /// those of them that it finds nothing for.
+    async fn merge(
+        &mut self,
+        within: &impl Within<G>,
+        (pattern, merge): (&Branch, &Merge),
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        self.known.facts_mut().catch_up();
+        let found = self.branch(within, 0, pattern, &rows).await?;
+        let (matched, unmatched) = found.apart(rows);
+        change::merge(&mut self.known, merge, matched, unmatched).await
+    }
+
+    /// As many of `rows` as `most` says after as many as `skip` says.
+    async fn slice(
+        &mut self,
+        [skip, most]: [&Option<Expr>; 2],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
+        let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
+        Ok(rows.into_iter().skip(skip).take(most).collect())
     }
 
     /// What `branch`, the list `nth` within its step, finds for `rows`.
@@ -368,7 +394,9 @@ impl<'run, G: Graph> Run<'run, G> {
             });
             let mut newest = kept(first.collect());
             while !newest.is_empty() {
-                let list = branch::listed(&fixpoint.columns, &newest);
+                let columns = fixpoint.columns.iter();
+                let columns = columns.map(|(name, [_, slot])| (name, *slot));
+                let list = branch::listed(&columns, &newest);
                 out.extend(
                     newest
                         .iter()
@@ -379,6 +407,27 @@ impl<'run, G: Graph> Run<'run, G> {
                 newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
             }
         }
+        Ok(out)
+    }
+
+    /// `rows`, each with what the change `aside` came to, which was made once
+    /// for it.
+    async fn aside(
+        &mut self,
+        within: &impl Within<G>,
+        aside: &Aside,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            self.known.facts_mut().look_back();
+            let found = within.steps(self, 0, &aside.steps, vec![row.clone()]);
+            let found = found.await?;
+            let columns = aside.columns.iter().map(|(name, slot)| (name, *slot));
+            row.put(aside.rows, branch::listed(&columns, &found));
+            out.push(row);
+        }
+        self.known.facts_mut().look_back();
         Ok(out)
     }
 
