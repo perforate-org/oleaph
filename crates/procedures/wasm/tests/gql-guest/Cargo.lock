@@ -247,7 +247,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=26cec2e70597fffbb0344328dc54963cbc284788#26cec2e70597fffbb0344328dc54963cbc284788"
+source = "git+https://github.com/perforate-org/lara?rev=b1889aaa69ec95a14fdf28f569705d2f1a3224b9#b1889aaa69ec95a14fdf28f569705d2f1a3224b9"
 
 [[package]]
 name = "leaph-decimal"
