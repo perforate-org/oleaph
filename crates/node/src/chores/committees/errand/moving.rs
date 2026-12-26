@@ -3,10 +3,10 @@
 //! Nobody writes to a namespace from when its shard gave it until the shard
 //! it goes to holds it. By the [rounds](super::carry) of the two shards' own
 //! members, that takes a round or more, which is far longer than to copy what
-//! it holds. So the member that has the directory move one, or that finds one
-//! on its way in its turn, brings it all the way itself, as a client that
+//! it holds. So the member of the directory whose turn it is, which looks
+//! [often](EVERY), brings one it finds all the way itself, as a client that
 //! moves one does ([`Client::convey`]), beside the node's other chores. One
-//! that did not get there it brings on when it looks next, [soon](EVERY).
+//! that did not get there it brings on when it looks next.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -69,7 +69,7 @@ impl Movers {
 
     /// Starts to bring what the directory that `replica` keeps moves, unless
     /// it does already: then what was asked for since is brought after.
-    pub fn start(&mut self, replica: &Arc<BftReplica>) {
+    fn start(&mut self, replica: &Arc<BftReplica>) {
         let going = self.going.entry(replica.shard().id()).or_default();
         while going.try_join_next().is_some() {}
         if going.is_empty() {

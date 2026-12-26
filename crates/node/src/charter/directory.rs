@@ -64,15 +64,6 @@ impl Asking {
         Some(Self::Do(shard(directory)?, ask))
     }
 
-    /// The directory asked to move a namespace, if this does.
-    pub(crate) const fn moves(&self) -> Option<ShardId> {
-        if let Self::Do(directory, Ask::Move(..)) = self {
-            Some(*directory)
-        } else {
-            None
-        }
-    }
-
     /// Asks it of this node's replica of the directory, among `committees`,
     /// as this node's caller: what to show for it.
     pub async fn run(&self, committees: &Committees) -> String {

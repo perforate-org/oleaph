@@ -610,12 +610,6 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .await
         {
             Reply::Show(text) => say(&mut out, &text).await?,
-            Reply::Moving(text, directory) => {
-                if let Some(replica) = replicas.all().get(&directory) {
-                    movers.start(replica);
-                }
-                say(&mut out, &text).await?;
-            }
             // No charter is of a shard to bring anything: no round comes.
             Reply::After(Chore::Errand) if shared.is_empty() => {
                 say(&mut out, "ok: nothing to errand").await?;
