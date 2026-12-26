@@ -303,7 +303,7 @@ mod tests {
         reach, relabeling,
     };
     use crate::catalog::mark::Mark;
-    use crate::run::changed::{Changes, Linked, new_vertex};
+    use crate::run::facts::changed::{Changes, Linked, new_vertex};
 
     fn vertex(vgp: u16) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4))
