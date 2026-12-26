@@ -55,8 +55,8 @@ pub use dag::{Attesting, Onward, Presence};
 pub use order::{Docket, Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
-    Account, Awaited, Credits, Deposit, Errand, Meter, Move, Prices, Quota, Residence, Shared,
-    Stored, Strain, Tenancy, Tenant, Till, Usage,
+    Account, Awaited, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota, Residence,
+    Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage, second_of,
 };
 pub use replica::{
     Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,

@@ -15,6 +15,7 @@ blake3.workspace = true
 concorde-rank.workspace = true
 concorde-segment.workspace = true
 crc32c.workspace = true
+leaph-gql.workspace = true
 oleaph-codec.workspace = true
 oleaph-infer.workspace = true
 oleaph-storage.workspace = true

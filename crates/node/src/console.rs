@@ -56,7 +56,7 @@
 //!                          let an app's version in the namespace hold at most <bytes> in all, and each module it holds
 //!                          at most <bytes> of code, <n> functions and <n> globals, up to
 //!                          body 104857600 code 104857600 functions 1000000 globals 20000. `sizes <name> default`
-//!                          for body 33554432 code 12582912 functions 50000 globals 1000 (the default)
+//!                          for body 67108864 code 12582912 functions 50000 globals 1000 (the default)
 //! searchable <name> text|judged|none
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them

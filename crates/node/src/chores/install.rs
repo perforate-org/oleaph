@@ -4,12 +4,13 @@
 //! fuel a call in it may burn, where its apps may call out to, whether
 //! its replicas index its values for search, what its apps may reach
 //! outside their spaces and what they may spend, in the meta shard,
-//! which judges by the latter what curbs each app. The leader of each shard compares what its shard has
-//! installed with those records every
+//! which judges by the latter what curbs each app. The leader of each
+//! shard compares what its shard has installed with those records every
 //! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
 //! [`Install`] for each difference: every replica of the shard then
 //! switches at the same place in its log. A proposal that does not apply
-//! is made again on the next round.
+//! is made again on the next round. A version is named by its digest
+//! alone: every node finds the body in its own replica of the meta shard.
 //!
 //! A new version of an app is proposed only once this node has compiled
 //! it, so the shard runs the version before until then rather than wait
@@ -37,14 +38,12 @@ use oleaph_storage::{
 pub async fn install(store: &Store) -> Option<usize> {
     let meta = store.inbox().replica(ShardId::META)?;
     let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
-    // The body of each version recorded, once it is ready to run here.
-    let body = |digest| {
-        let body = meta
-            .read_local(|state| module(state.kv(), digest))
-            .ok()
-            .flatten()?;
-        let readiness = oleaph_storage::prepare(digest, Arc::from(body.as_slice()));
-        (readiness == Readiness::Ready).then_some(body)
+    // Whether each version recorded is ready to run here.
+    let ready = |digest| {
+        let body = meta.read_local(|state| module(state.kv(), digest));
+        body.ok().flatten().is_some_and(|body| {
+            oleaph_storage::prepare(digest, Arc::from(body)) == Readiness::Ready
+        })
     };
     let mut applied = 0_usize;
     for replica in store
@@ -53,11 +52,11 @@ pub async fn install(store: &Store) -> Option<usize> {
         .filter(|replica| installs(replica))
     {
         if replica.duty() == Duty::Mine {
-            applied = applied.saturating_add(install_on(&replica, &registry, body).await);
+            applied = applied.saturating_add(install_on(&replica, &registry, ready).await);
         } else {
             // What its leader would propose, read only to prepare the
             // versions here too.
-            drop(wanted(&replica, &registry, body));
+            drop(wanted(&replica, &registry, ready));
         }
     }
     Some(applied)
@@ -74,10 +73,10 @@ fn installs(replica: &Replica) -> bool {
 async fn install_on(
     replica: &Replica,
     registry: &Registry,
-    body: impl Fn(Digest) -> Option<Vec<u8>>,
+    ready: impl Fn(Digest) -> bool,
 ) -> usize {
     let mut applied = 0_usize;
-    for change in wanted(replica, registry, body) {
+    for change in wanted(replica, registry, ready) {
         if let Ok(Outcome::Committed(_)) = replica.propose(Command::Install(change)).await {
             applied = applied.saturating_add(1);
         }
@@ -86,12 +85,8 @@ async fn install_on(
 }
 
 /// What makes the shard of `replica` as `registry` records its
-/// namespace, with the bodies `body` finds ready.
-fn wanted(
-    replica: &Replica,
-    registry: &Registry,
-    body: impl Fn(Digest) -> Option<Vec<u8>>,
-) -> Vec<Install> {
+/// namespace, with the versions that are `ready`.
+fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
     let (namespace, installed) = replica.read_local(|state| {
         let kv = state.kv();
         let installed = Shape {
@@ -129,7 +124,7 @@ fn wanted(
             .map(|(app, curb)| (app.clone(), curb))
             .collect(),
     };
-    changes(recorded, &installed, body)
+    changes(recorded, &installed, ready)
 }
 
 /// What a shard has installed, or what its namespace's records say it
@@ -153,22 +148,16 @@ struct Shape {
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
-/// with the body of each version `body` finds: a version whose body it
-/// does not find is left for a later round.
-fn changes(
-    recorded: Shape,
-    installed: &Shape,
-    body: impl Fn(Digest) -> Option<Vec<u8>>,
-) -> Vec<Install> {
+/// with each version that is `ready`: one that is not is left for a later
+/// round.
+fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
     let mut changes: Vec<Install> = recorded
         .apps
         .iter()
-        .filter(|&(app, digest)| installed.apps.get(app) != Some(digest))
-        .filter_map(|(app, &digest)| {
-            Some(Install::App {
-                app: app.clone(),
-                body: body(digest)?,
-            })
+        .filter(|&(app, digest)| installed.apps.get(app) != Some(digest) && ready(*digest))
+        .map(|(app, &digest)| Install::Version {
+            app: app.clone(),
+            digest,
         })
         .collect();
     changes.extend(

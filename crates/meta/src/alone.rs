@@ -1,4 +1,4 @@
-//! A meta shard's replica in memory, for the tests of what goes through it.
+//! A replica of the meta shard for tests, which needs no other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -12,22 +12,24 @@ use parking_lot::Mutex;
 
 /// The meta shard's replica alone, which leads and applies each
 /// transaction's writes as it commits.
+#[derive(Debug)]
 pub(crate) struct Alone(Mutex<ShardState>);
 
 impl Alone {
-    /// One that holds `state`.
-    pub(crate) const fn of(state: ShardState) -> Self {
+    /// The replica, holding `state`.
+    pub(crate) const fn new(state: ShardState) -> Self {
         Self(Mutex::new(state))
     }
 
-    /// One that holds nothing yet.
-    pub(crate) fn new() -> Self {
-        Self::of(ShardState::new(Shard::first(), KvState::default()))
+    /// The replica, holding nothing yet.
+    pub(crate) fn empty() -> Self {
+        Self::new(ShardState::new(Shard::first(), KvState::default()))
     }
 }
 
 /// A transaction on [`Alone`]: it reads the newest state, and writes
 /// as it commits.
+#[derive(Debug)]
 pub(crate) struct Writes<'a> {
     alone: &'a Alone,
     batch: WriteBatch,

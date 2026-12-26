@@ -308,7 +308,10 @@ impl Interpret for Wasm {
         self.components
             .get(Digest::component(body), body)
             .map(drop)
-            .map_err(|_| Unadmitted::Unfit(Refused::NotAComponent.says().to_owned()))
+            .map_err(|why| {
+                let says = Refused::NotAComponent.says();
+                Unadmitted::Unfit(format!("{says}: {why:#}"))
+            })
     }
 
     fn prepare(&self, digest: Digest, body: Arc<[u8]>) -> Readiness {

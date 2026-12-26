@@ -1,27 +1,34 @@
 //! A part of the index: passages written together and never changed.
 
+mod columns;
 mod cut;
 mod image;
+mod vectors;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::ops::Range;
 use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_segment::{
-    CorruptSegment, DeletedDocs, Document, FieldId, FieldSpec, Schema, Segment, SegmentWriter, View,
+    CorruptSegment, Deletions, Document, FieldId, FieldSpec, Schema, Segment, SegmentWriter, View,
 };
 use oleaph_codec::DecodeError;
+use sextant_index::U4Row;
 
+use super::docids::Docids;
 use super::error::IndexError;
 use super::key;
 use super::stored::{Section, Stored};
 use crate::analyze::{ANALYZER, terms};
+use crate::filter::Filter;
+use columns::{Columns, Merging};
 pub(super) use cut::{Cut, Kept};
 use image::Layout;
 pub(super) use image::Record;
+use vectors::{Vector, Vectors};
 
 /// The one field a passage has: its words.
 pub(super) const TEXT: FieldId = FieldId::new(0);
@@ -33,19 +40,17 @@ type Valued<'k> = (&'k [u8], u32, Hash);
 /// Immutable passages, each by its docid in the concorde segment of their
 /// words. All of a document's passages are in one part.
 ///
-/// The embeddings are in memory, for a search to compare each with its
-/// query; the rest is read where the part is stored.
+/// Codes of the embeddings are in memory, for a search to compare each with
+/// its query; the rest is read where the part is stored.
 #[derive(Debug)]
 pub(super) struct Part {
     words: Segment<Section>,
     records: Section,
     /// Where each record ends.
     ends: Vec<u64>,
-    /// The docids of the embedded passages, in order.
-    dense: Vec<u32>,
-    /// Their embeddings end to end, `vector` bytes each.
-    vectors: Vec<u8>,
-    vector: usize,
+    /// The passages' facts by value.
+    columns: Columns,
+    vectors: Vectors,
 }
 
 impl Part {
@@ -58,7 +63,11 @@ impl Part {
             return Ok(None);
         }
         let mut writer = SegmentWriter::new(schema()?);
-        for (key, record, _) in &passages {
+        let mut facts: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
+        for (docid, (key, record, _)) in (0..).zip(&passages) {
+            for term in record.facts().terms() {
+                facts.entry(term.to_vec()).or_default().push(docid);
+            }
             let mut document = Document::new(key.clone());
             document.add(TEXT, terms(record.text()));
             writer.add(document)?;
@@ -70,7 +79,10 @@ impl Part {
             passages
                 .iter()
                 .map(|(_, record, _)| Ok(Cow::Owned(record.encode()?))),
-            passages.iter().map(|(_, _, row)| row.as_deref()),
+            facts.into_iter().map(Ok),
+            (0..)
+                .zip(&passages)
+                .filter_map(|(docid, (_, _, row))| Some(Ok((docid, Vector::coded(row.as_ref()?))))),
         )?;
         Self::open(Stored::Memory(bytes)).map(Some)
     }
@@ -85,30 +97,31 @@ impl Part {
             .iter()
             .map(|end| u64::from_le_bytes(*end))
             .collect();
-        let dense: Vec<u32> = stored
+        let dense = stored
             .read(layout.dense())?
             .as_chunks::<4>()
             .0
             .iter()
             .map(|docid| u32::from_le_bytes(*docid))
             .collect();
-        let Range { start, end } = layout.vectors();
-        let mut vectors = stored.split_off(start)?;
+        let Range { start, end } = layout.codes();
+        let mut codes = stored.split_off(start)?;
         let len = end.saturating_sub(start);
-        vectors.truncate(usize::try_from(len).map_err(|_| DecodeError::Invalid)?);
-        vectors.shrink_to_fit();
+        codes.truncate(usize::try_from(len).map_err(|_| DecodeError::Invalid)?);
+        codes.shrink_to_fit();
         let stored = Arc::new(stored);
         let words = Segment::open(Section::new(&stored, layout.words())?)?;
         if words.doc_count() != layout.count() || words.schema() != schema()? {
             return Err(DecodeError::Invalid.into());
         }
+        let vector = usize::try_from(layout.vector()).map_err(|_| DecodeError::Invalid)?;
+        let rows = Section::new(&stored, layout.vectors())?;
         Ok(Self {
             words,
             records: Section::new(&stored, layout.records())?,
             ends,
-            dense,
-            vectors,
-            vector: usize::try_from(layout.vector()).map_err(|_| DecodeError::Invalid)?,
+            columns: Columns::open(Section::new(&stored, layout.columns())?, layout.count())?,
+            vectors: Vectors::new(dense, codes, (rows, vector)),
         })
     }
 
@@ -119,19 +132,40 @@ impl Part {
         words: &[u8],
         passages: impl Iterator<Item = Passage<'a>> + Clone,
     ) -> Result<(), IndexError> {
+        // The few parts they come from, and each one's place among those.
+        let mut parts: Vec<&Self> = Vec::new();
+        let mut origins = Vec::new();
+        for Passage { part, docid } in passages.clone() {
+            let place = parts.iter().position(|each| std::ptr::eq(*each, part));
+            let place = place.unwrap_or_else(|| {
+                parts.push(part);
+                parts.len().saturating_sub(1)
+            });
+            origins.push((place, docid));
+        }
+        let columns: Vec<&Columns> = parts.iter().map(|part| &part.columns).collect();
         image::write(
             out,
             words,
             passages
                 .clone()
                 .map(|passage| passage.part.encoded(passage.docid)),
-            passages.map(Passage::vector),
+            Merging::new(&columns, &origins),
+            (0..).zip(passages).filter_map(|(docid, passage)| {
+                let vector = passage.part.vectors.of(passage.docid).transpose()?;
+                Some(vector.map(|vector| (docid, vector)))
+            }),
         )
     }
 
     /// Its words, less the passages in `deleted`.
-    pub(super) fn words<'a>(&'a self, deleted: &'a DeletedDocs) -> View<'a, Section> {
+    pub(super) fn words<'a>(&'a self, deleted: &'a dyn Deletions) -> View<'a, Section> {
         View::new(&self.words, deleted)
+    }
+
+    /// The passages whose documents `filter` holds of.
+    pub(super) fn matching(&self, filter: &Filter) -> Result<Docids, IndexError> {
+        self.columns.matching(filter.test())
     }
 
     /// How many passages it holds.
@@ -184,17 +218,10 @@ impl Part {
         Passage { part: self, docid }
     }
 
-    /// The docid and embedding of each embedded passage, as little-endian
-    /// `f32`s, in order.
-    pub(super) fn vectors(&self) -> impl Iterator<Item = (u32, &[u8])> {
-        let vectors = self.vectors.chunks_exact(self.vector.max(1));
-        self.dense.iter().copied().zip(vectors)
-    }
-
-    fn vector(&self, docid: u32) -> Option<&[u8]> {
-        let at = self.dense.binary_search(&docid).ok()?;
-        let start = at.checked_mul(self.vector)?;
-        self.vectors.get(start..start.checked_add(self.vector)?)
+    /// The docid and the code of the embedding of each embedded passage, in
+    /// order.
+    pub(super) fn codes(&self) -> impl Iterator<Item = (u32, U4Row<'_>)> {
+        self.vectors.codes()
     }
 
     fn encoded(&self, docid: u32) -> Result<Cow<'_, [u8]>, IndexError> {
@@ -221,9 +248,13 @@ impl<'a> Passage<'a> {
         Ok(Record::decode(&self.part.encoded(self.docid)?)?)
     }
 
+    pub(super) fn is_embedded(self) -> bool {
+        self.part.vectors.holds(self.docid)
+    }
+
     /// Its embedding, as little-endian `f32`s, once it is embedded.
-    pub(super) fn vector(self) -> Option<&'a [u8]> {
-        self.part.vector(self.docid)
+    pub(super) fn vector(self) -> Result<Option<Cow<'a, [u8]>>, IndexError> {
+        Ok(self.part.vectors.of(self.docid)?.map(Vector::into_row))
     }
 }
 
@@ -244,7 +275,14 @@ mod tests {
         let words = words.finish().unwrap();
         let records = std::iter::repeat_n((), records).map(|()| Ok(Cow::Borrowed(&b""[..])));
         let mut bytes = Vec::new();
-        image::write(&mut bytes, &words, records, std::iter::empty()).unwrap();
+        image::write(
+            &mut bytes,
+            &words,
+            records,
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .unwrap();
         bytes
     }
 

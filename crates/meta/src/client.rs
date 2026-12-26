@@ -324,10 +324,21 @@ async fn try_install(
             Ok(()) | Err(Unadmitted::Uninterpreted) => {}
             Err(unadmitted) => return Ok(Installing::Unadmitted(namespace, unadmitted)),
         }
+        for part in body.chunks(Install::PART) {
+            retried(|| keep_part(meta, part)).await?;
+        }
     }
     apps::record(&mut txn, namespace.id(), install);
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
+}
+
+/// Has `meta` keep `part` of an app's body.
+async fn keep_part(meta: &impl Replicated, part: &[u8]) -> Result<()> {
+    let mut txn = meta.begin().await?;
+    apps::keep_part(&mut txn, part)?;
+    let _version = txn.commit().await?;
+    Ok(())
 }
 
 /// What [`protect`] did.
@@ -510,17 +521,19 @@ mod tests {
     use std::future::ready;
 
     use futures_util::FutureExt as _;
-    use oleaph_consensus::NodeId;
-    use oleaph_storage::{Abort, TxnId};
+    use oleaph_consensus::{NodeId, Replicated as _};
+    use oleaph_storage::{Abort, Digest, Install, TxnId};
 
-    use super::{ATTEMPTS, Reported, announce, registry, retried, seat};
+    use super::{ATTEMPTS, Reported, announce, install, registry, retried, seat};
     use crate::alone::Alone;
+    use crate::apps::{Installing, module};
     use crate::keepers::{Keeper, Layouts, Room};
+    use crate::namespace::{Namespace, NamespaceName};
     use crate::{Announcement, MetaError, Result};
 
     #[test]
     fn a_keeper_is_recorded_and_seated_until_it_is_none() {
-        let meta = Alone::new();
+        let meta = Alone::empty();
         let say = |said| announce(&meta, &said).now_or_never().unwrap().unwrap();
         let place = "tokyo/a".parse().unwrap();
         let room = Room::new(10).unwrap();
@@ -573,6 +586,24 @@ mod tests {
         })
         .now_or_never();
         (outcome.expect("ready at once"), made.get())
+    }
+
+    #[test]
+    fn an_app_installs_with_every_part_of_its_body() {
+        let meta = Alone::empty();
+        let body = vec![7; Install::PART + 1];
+        let digest = Digest::component(&body);
+        let app = Install::App {
+            app: "shop".parse().unwrap(),
+            body: body.clone(),
+        };
+        let installed = install(&meta, &NamespaceName::default_name(), &app).now_or_never();
+        assert_eq!(
+            installed.unwrap().unwrap(),
+            Installing::Installed(Namespace::founding())
+        );
+        let kept = meta.read(|state| module(state.kv(), digest)).now_or_never();
+        assert_eq!(kept.unwrap().unwrap().unwrap(), Some(body));
     }
 
     #[test]

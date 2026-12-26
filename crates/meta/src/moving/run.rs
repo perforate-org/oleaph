@@ -188,7 +188,7 @@ mod tests {
         }
         let mut state = ShardState::new(Shard::first(), KvState::default());
         let _applied = state.apply(Version::new(1), Command::Kv(batch)).sure();
-        Alone::of(state)
+        Alone::new(state)
     }
 
     fn noted(meta: &Alone, serial: u64, flushed: &Flushed) -> Noted {

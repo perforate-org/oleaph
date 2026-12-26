@@ -18,8 +18,7 @@ use oleaph_storage::{
     Command, End, FieldedState, KvOp, Limit, Order, Span, Version, Window, WriteBatch,
 };
 
-use super::tenant::{AWAITED_HERE, Tenant};
-use super::{Account, Disallowed, Proofs, Tenancy, Usage};
+use super::{Account, Disallowed, Proofs, Roll, Standing, Tenancy, Tenant, Usage};
 use crate::rejection::{Faulty as _, Undone};
 
 const HERE: u8 = 1;
@@ -132,23 +131,7 @@ impl Awaited {
     ///
     /// When `kv` cannot be read, or holds something else in their place.
     pub fn all(kv: &FieldedState) -> Result<BTreeSet<Tenant>, Undone<Disallowed>> {
-        let bytes = kv.get(AWAITED_HERE).faulty()?.unwrap_or_default();
-        let (numbers, rest) = bytes.as_chunks();
-        if !rest.is_empty() {
-            return Err(Disallowed::new("the list of what is on its way is garbled").into());
-        }
-        let numbers = numbers.iter().map(|number| u64::from_le_bytes(*number));
-        Ok(numbers.map(Tenant::new).collect())
-    }
-
-    /// `batch`, which also makes `tenants` those on their way: their numbers,
-    /// `u64` each, in order.
-    fn note(batch: WriteBatch, tenants: &BTreeSet<Tenant>) -> WriteBatch {
-        if tenants.is_empty() {
-            return batch.delete(AWAITED_HERE);
-        }
-        let numbers = tenants.iter().flat_map(|tenant| tenant.get().to_le_bytes());
-        batch.put(AWAITED_HERE, numbers.collect::<Vec<u8>>())
+        Roll::AWAITED.of(kv)
     }
 }
 
@@ -162,10 +145,8 @@ pub(super) fn expect(
     tenant: Tenant,
     by: Move,
 ) -> Result<WriteBatch, Undone<Disallowed>> {
-    let mut tenants = Awaited::all(kv)?;
-    let _is_new = tenants.insert(tenant);
     let awaited = Residence::Awaited(Awaited { by, came: None });
-    awaited.put(tenant, Awaited::note(WriteBatch::new(), &tenants))
+    awaited.put(tenant, Roll::AWAITED.with(kv, tenant, WriteBatch::new())?)
 }
 
 /// What a shard's record of a namespace says.
@@ -255,6 +236,18 @@ impl Residence {
         let record = proofs.value(shard, &tenant.record());
         let residence = record.and_then(|record| Self::from_bytes(&record).ok());
         matches!(residence, Some(Self::Here { since, .. }) if since == number)
+    }
+
+    /// Whether `proofs` show that `tenant` [ended](Standing::Ended) on
+    /// `shard`. It is proved for good.
+    #[must_use]
+    pub fn shown_ended(proofs: &Proofs<'_>, shard: ShardId, tenant: Tenant) -> bool {
+        let record = proofs.value(shard, &tenant.record());
+        let residence = record.and_then(|record| Self::from_bytes(&record).ok());
+        matches!(
+            residence,
+            Some(Self::Here { tenancy, .. }) if tenancy.standing() == Standing::Ended
+        )
     }
 
     /// The same, once the namespace used `usage`, and was billed as `billed`
@@ -383,13 +376,17 @@ pub(super) fn land(
     let last = batch.ops().last().map(KvOp::key);
     let last = last.map_or_else(|| tenant.record(), <[u8]>::to_vec);
     let batch = if last == tenant.fence() {
-        let mut others = Awaited::all(kv)?;
-        let _was_there = others.remove(&tenant);
+        let batch = Roll::AWAITED.without(kv, tenant, batch)?;
+        let batch = if tenancy.standing() == Standing::Ended {
+            Roll::ENDED.with(kv, tenant, batch)?
+        } else {
+            batch
+        };
         let here = Residence::Here {
             since: number,
             tenancy,
         };
-        here.put(tenant, Awaited::note(batch, &others))?
+        here.put(tenant, batch)?
     } else {
         let came = Some(Came {
             since,
@@ -407,10 +404,10 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
-    use oleaph_storage::{Command, FieldedState, KvOp, Version, WriteBatch};
+    use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{AWAITED_HERE, Awaited, Came, Move, Residence, Tenancy, Tenant, expect};
+    use super::{Awaited, Came, Move, Residence, Tenancy, Tenant, expect};
 
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
@@ -477,19 +474,10 @@ mod tests {
     #[test]
     fn a_shard_lists_what_is_on_its_way_to_it() {
         let mut kv = FieldedState::default();
-        assert_eq!(Awaited::all(&kv).unwrap(), [].into());
         for tenant in [GAME, SHOP] {
             let batch = expect(&kv, tenant, BY).unwrap();
             apply(&mut kv, batch);
         }
         assert_eq!(Awaited::all(&kv).unwrap(), [SHOP, GAME].into());
-        let left = Awaited::note(WriteBatch::new(), &[GAME].into());
-        apply(&mut kv, left);
-        assert_eq!(Awaited::all(&kv).unwrap(), [GAME].into());
-        let none = Awaited::note(WriteBatch::new(), &[].into());
-        assert!(matches!(none.ops(), [KvOp::Delete { .. }]));
-
-        apply(&mut kv, WriteBatch::new().put(AWAITED_HERE, [0; 9]));
-        assert!(Awaited::all(&kv).is_err(), "garbled");
     }
 }
