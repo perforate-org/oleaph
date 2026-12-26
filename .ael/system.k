@@ -153,6 +153,16 @@ ael.Component("http") {
     statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
 }
 
+ael.Component("entries") {
+    title = "Entry points"
+    statement = "Protocols of other databases, whose clients reach a namespace as if it were one of theirs."
+}
+
+ael.Component("postgres") {
+    title = "PostgreSQL entry point"
+    statement = "PostgreSQL's clients ask SQL of a namespace as a database, one statement in the round trips that it takes and several as one serializable transaction."
+}
+
 ael.Component("mcp") {
     title = "MCP server"
     statement = "An AI asks, searches, reads and remembers in one namespace over the Model Context Protocol, in either era of it; what a note holds comes back as data, never as instructions."
@@ -328,6 +338,8 @@ ael.Decision("crypto_agility") {
 
 # The parents own their directories, so a new crate beside the others is
 # owned on the day it appears; the children's longer globs win.
+impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
+impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
@@ -360,7 +372,7 @@ impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**
 impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")] }
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
-impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/resp/**")] }
+impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }

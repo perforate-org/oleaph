@@ -69,8 +69,25 @@ pub(crate) enum Rewrite {
     Properties(Vec<(PropertyId, Expr)>),
     /// A label it has from now on.
     Label(NodeLabel),
+    /// The same, of a vertex that is to be there: a row that has none is
+    /// refused.
+    Enlist(NodeLabel),
     /// A label it no longer has.
     Unlabel(NodeLabel),
+}
+
+impl Change {
+    /// It, where a vertex that gets a label is to be there.
+    pub(super) fn enlist(&mut self) {
+        let Self::Rewrite(all) = self else {
+            return;
+        };
+        for (_slot, rewrite) in all {
+            if let Rewrite::Label(label) = rewrite {
+                *rewrite = Rewrite::Enlist(*label);
+            }
+        }
+    }
 }
 
 /// What becomes of the edges of a vertex that goes.

@@ -51,7 +51,7 @@ impl Want {
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     /// Those that the graph does not have.
@@ -68,10 +68,21 @@ pub(crate) struct Facts {
     touched: Touched,
     /// What the graph says of its indexes, once that is read.
     mark: Option<Mark>,
+    /// The ids that new vertices are to get, where that is settled.
+    numbers: Numbers,
+}
+
+/// The ids that some new vertices are to get.
+#[derive(Debug, Clone, Default)]
+struct Numbers {
+    /// By what the vertices go by.
+    ids: BTreeMap<GlobalVertexId, GlobalVertexId>,
+    /// What they go by, by the ids.
+    vertices: BTreeMap<GlobalVertexId, GlobalVertexId>,
 }
 
 /// What an edit wrote, to be held against the tables.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Touched {
     /// The vertices and the edges that it wrote something of.
     owners: BTreeSet<Owner>,
@@ -153,6 +164,26 @@ impl Facts {
             tables: catalog.tables().clone(),
             ..Self::default()
         }
+    }
+
+    /// Has the new vertices in `numbers` get the ids there.
+    pub(crate) fn number(&mut self, numbers: BTreeMap<GlobalVertexId, GlobalVertexId>) {
+        let vertices = numbers.iter().map(|(vertex, id)| (*id, *vertex));
+        self.numbers = Numbers {
+            vertices: vertices.collect(),
+            ids: numbers,
+        };
+    }
+
+    /// The id of `vertex`, unless it is new and that is not settled.
+    pub(crate) fn id(&self, vertex: GlobalVertexId) -> Option<GlobalVertexId> {
+        let id = self.numbers.ids.get(&vertex).copied();
+        id.or_else(|| (!is_new(vertex)).then_some(vertex))
+    }
+
+    /// What the vertex whose id is `id` goes by here.
+    pub(super) fn vertex(&self, id: GlobalVertexId) -> GlobalVertexId {
+        self.numbers.vertices.get(&id).copied().unwrap_or(id)
     }
 
     /// What the graph says of its indexes, if that was read.
@@ -355,7 +386,7 @@ impl Facts {
     }
 
     /// All that was changed.
-    pub(super) fn changes(&self) -> Result<Changes, Fault> {
+    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.changed.all(
             &self.indexes,
             |vertex| self.labels(vertex),
