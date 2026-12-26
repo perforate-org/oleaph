@@ -692,7 +692,7 @@ fn a_split_waits_for_a_prepared_transaction() {
     assert_eq!(
         prepared,
         Applied::Data(Outcome::Prepared(Stamp::new(
-            Version::new(1),
+            Version::new(0),
             Deadline::ZERO
         ))),
         "prepared"

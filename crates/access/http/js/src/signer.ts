@@ -26,7 +26,7 @@ export type Header = readonly [name: string, value: string];
 /** A request, as its caller signs it. */
 export interface Asked {
   readonly method: string;
-  /** Its host, with the port if the URL names one, and its path and query. */
+  /** The host it is for, with the port if it has one, and its path and query. */
   readonly line: Line;
   /** The headers the signature covers. */
   readonly headers: readonly Header[];
@@ -40,6 +40,42 @@ export type Line = readonly [host: string, target: string];
 export function lineOf(url: URL): Line {
   const [whole = ""] = url.href.split("#", 1);
   return [url.host, whole.slice(whole.indexOf("/", url.protocol.length + 2))];
+}
+
+/** What each origin's requests are signed for, once the node told. */
+const told = new Map<string, Promise<string>>();
+
+/** A host, as the node tells it. */
+const HOST = /^[a-z0-9.-]+(:\d+)?$/;
+
+/** Asks the node at `origin` which host requests to it are signed for. */
+async function ask(origin: string): Promise<string> {
+  const answer = await fetch(new URL("/.well-known/oleaph-host", origin));
+  const host = answer.ok ? await answer.text() : "";
+  // An app may answer every path with a page of its own.
+  return HOST.test(host) ? host : new URL(origin).host;
+}
+
+/**
+ * What a request to `url` is signed for: its line, but with the host of the
+ * app's origin where the page is at a domain of the app's own. The node tells
+ * that, once a page.
+ */
+export async function signedLineOf(url: URL): Promise<Line> {
+  const [host, target] = lineOf(url);
+  const page = globalThis.location;
+  if (page === undefined || page.host !== host) {
+    return [host, target];
+  }
+  const { origin } = page;
+  let asked = told.get(origin);
+  if (asked === undefined) {
+    asked = ask(origin);
+    told.set(origin, asked);
+    // One that got no answer is asked again.
+    asked.catch(() => told.delete(origin));
+  }
+  return [await asked, target];
 }
 
 /** `value` as a header carries it: a byte for each character. */
@@ -132,7 +168,7 @@ export class Signer {
       headers.set("idempotency-key", crypto.randomUUID());
     }
     const covered = [...headers];
-    const line = lineOf(new URL(unsigned.url));
+    const line = await signedLineOf(new URL(unsigned.url));
     const [expiry, signature] = await this.sign({ method, line, headers: covered, body });
     headers.set("oleaph-chain", base64url(this.#speaking.chain));
     headers.set("oleaph-signature", base64url(signature));

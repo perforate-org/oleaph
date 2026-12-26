@@ -30,8 +30,8 @@ jobs:
   check:
     name: fmt + clippy + test + doc
     runs-on: ubuntu-latest
-    # Without a cache, as after a change of Cargo.lock, it takes 30 minutes.
-    timeout-minutes: 45
+    # Without a cache, as after a change of Cargo.lock, it takes about 50 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

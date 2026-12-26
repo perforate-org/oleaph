@@ -9,7 +9,7 @@ use oleaph_storage::Incoming;
 use super::{Echo, MOUNTED, exchange, request, request_with, signer_of, soon};
 
 /// The apps of [`Echo`], each served at `<app>.<namespace>.apps.example`.
-fn hosted() -> Arc<Echo> {
+pub(super) fn hosted() -> Arc<Echo> {
     let apps = Echo::default();
     apps.hosting
         .set("https://apps.example".parse().unwrap())
@@ -19,7 +19,7 @@ fn hosted() -> Arc<Echo> {
 
 /// A request of `method` to `target` at `host` with `body`, after which
 /// the server closes the connection.
-fn at(host: &str, method: &str, target: &str, body: &str) -> Vec<u8> {
+pub(super) fn at(host: &str, method: &str, target: &str, body: &str) -> Vec<u8> {
     format!(
         "{method} {target} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()

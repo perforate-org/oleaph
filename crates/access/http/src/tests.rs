@@ -29,6 +29,8 @@ struct Echo {
     /// Whom the namespace believes, once a test says: the server until
     /// then.
     witness: std::sync::OnceLock<super::Witness>,
+    /// The `TXT` records of domain names, and how often each was asked for.
+    names: domains::Names,
 }
 
 /// Keys in memory, as a namespace holds them, reached by `app`'s calls
@@ -132,6 +134,12 @@ impl Apps for Echo {
             .unwrap()
     }
 
+    async fn texts(&self, name: &str) -> Result<Vec<String>, super::Untold> {
+        // Others may ask before a name server answers.
+        tokio::task::yield_now().await;
+        self.names.texts(name)
+    }
+
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         match name {
             "games" => Some(GAMES),
@@ -170,7 +178,7 @@ impl Apps for Echo {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
             }
-            if let Some(response) = objects::pointing(&args) {
+            if let Some(response) = domains::listing(&args).or_else(|| objects::pointing(&args)) {
                 return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
             }
             let headers = vec![
@@ -796,6 +804,7 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
     );
 }
 
+mod domains;
 mod hosted;
 mod objects;
 mod proven;

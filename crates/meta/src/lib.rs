@@ -72,10 +72,11 @@ mod remote;
 
 pub use announcement::Announcement;
 pub use announcement::{Gateway, JudgeNode, Model};
+pub use apps::controllers::{BadControllers, Controllers};
 pub use apps::{Day, Installing, Spending, module};
 pub use client::{
-    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
-    protect, registry, report, spend,
+    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
+    controllers, create, install, keep, mix, protect, registry, report, spend,
 };
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
@@ -91,7 +92,7 @@ pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use oleaph_wal::Protection;
 pub use placement::{Placement, Reported};
 pub use registry::Registry;
-pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
+pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 
 use oleaph_codec::DecodeError;
 

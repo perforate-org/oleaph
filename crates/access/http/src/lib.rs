@@ -49,6 +49,24 @@
 //! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
 //! object of its namespace as below.
 //!
+//! Such a server may serve apps at domains of their owners' own too
+//! ([`Apps::texts`]). The domain names its app, `<app>.<namespace>`, in the
+//! one `TXT` record of `_oleaph.<domain>`, and the app names the domain on a
+//! line of what its handler answers to a `GET` of [`LISTED`],
+//! `/.well-known/oleaph-domains`; an app of procedures alone has none. A
+//! request to the domain is then one to the app's origin, and its handler is
+//! told of the domain in `x-forwarded-host`, which such a server takes from
+//! every other request. It is signed for the origin's
+//! host, not the domain's (below), which `/.well-known/oleaph-host` tells a
+//! page at either. A proxy in front of the server that makes certificates as
+//! domains are asked for, as Caddy does, asks the server itself
+//!
+//! ```text
+//! GET /_domains?domain=<domain>
+//! ```
+//!
+//! which answers `200` when it serves an app there and `404` when not.
+//!
 //! A `GET` to an app's handler that asks to open a `WebSocket` (RFC 6455)
 //! opens it as `WebSocket`-over-HTTP, as Pushpin and Fastly Fanout do:
 //! the node holds the connection, and each thing that happens on it is an
@@ -129,7 +147,7 @@
 //! and at which version of the app is installed, each time before it serves
 //! the page, so whoever asks after a change was answered gets a page that
 //! shows it. Either will do alone. What the node keeps is drawn from a
-//! request that carries no header of the visitor's but the host, so nothing
+//! request that carries no header of the visitor's but its hosts, so nothing
 //! of one visitor shows to another; a response that sets a cookie, varies by
 //! anything but `accept-encoding`, or says `no-store`, `no-cache` or
 //! `private` is not kept. `Cache-Status` (RFC 9211) tells how a page came,
@@ -274,13 +292,13 @@
 mod answer;
 mod asked;
 mod fetched;
-mod hosted;
 mod outcall;
 mod pages;
 mod signed;
 mod socket;
 
 use std::convert::Infallible;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -304,15 +322,14 @@ pub use oleaph_web::MOUNTED;
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
-use crate::asked::{Asked, Visit};
+use crate::asked::{Asked, Domains, Visit};
 use crate::fetched::Fetch;
 use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
 pub use answer::POINTER;
-pub use asked::Door;
-pub use hosted::{Hosting, NotHosting};
+pub use asked::{Hosting, LISTED, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{Signer, Witness};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
@@ -347,6 +364,39 @@ impl Standing {
     /// `held`.
     fn is<'held>(&self, by: &[u8], held: impl Iterator<Item = &'held Option<Vec<u8>>>) -> bool {
         oleaph_storage::drawn_by(self.installed).as_bytes() == by && self.values.iter().eq(held)
+    }
+}
+
+/// No name server told what the records of a domain name say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no name server told")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "whoever asks the name servers makes it, and there is no more to say"
+)]
+pub struct Untold;
+
+/// A way to read a namespace without a procedure of its apps. It can show
+/// all of it to whoever asks, so that a server answers it only over the
+/// namespaces it is told to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a node opens each door by an option of its own, so a new one must fail to build until a node does"
+)]
+pub enum Door {
+    /// Queries of its graph, in GQL or SQL.
+    Queries,
+    /// Searches of its passages, and questions about them.
+    Searches,
+}
+
+impl fmt::Display for Door {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Queries => "queries",
+            Self::Searches => "searches",
+        })
     }
 }
 
@@ -407,6 +457,18 @@ pub trait Apps: Send + Sync + 'static {
         keys: Vec<Vec<u8>>,
     ) -> impl Future<Output = Result<Standing, Error>> + Send;
 
+    /// What the `TXT` records of the domain name `name` say, each whole:
+    /// none when it has none. Domains of the apps' own are served by them
+    /// where the server has a [`Hosting`]; none is unless this says
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`Untold`] when no name server tells.
+    fn texts(&self, _name: &str) -> impl Future<Output = Result<Vec<String>, Untold>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
     /// Runs `call` on `namespace`: whether it ended well, and what it
     /// replied.
     fn call(
@@ -460,11 +522,15 @@ pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
 /// Serves as [`serve`] does, with the apps' `WebSockets` listening and
 /// publishing on `channels`.
 pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: Arc<Channels>) {
-    let pages = Arc::<Pages>::default();
+    let kept = Kept {
+        channels,
+        pages: Arc::default(),
+        domains: Arc::default(),
+    };
     loop {
         let stream = oleaph_doors::next(&listener).await;
         let apps = Arc::clone(&apps);
-        let kept = (Arc::clone(&channels), Arc::clone(&pages));
+        let kept = kept.clone();
         let service = service_fn(move |request| answer((Arc::clone(&apps), kept.clone()), request));
         drop(tokio::spawn(async move {
             // A connection that breaks ends; the others go on.
@@ -476,12 +542,23 @@ pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: 
     }
 }
 
+/// What the connections to one server share.
+#[derive(Debug, Clone)]
+struct Kept {
+    channels: Arc<Channels>,
+    pages: Arc<Pages>,
+    domains: Arc<Domains>,
+}
+
 /// The response to `request`.
 async fn answer<A: Apps>(
-    (apps, (channels, pages)): (Arc<A>, (Arc<Channels>, Arc<Pages>)),
+    (apps, kept): (Arc<A>, Kept),
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (mut parts, body) = request.into_parts();
+    if let Some(answer) = kept.domains.come(&apps, &mut parts).await {
+        return Ok(answer.into_response());
+    }
     let shared = Arc::clone(&apps);
     let apps = apps.as_ref();
     let hosted = apps
@@ -539,11 +616,12 @@ async fn answer<A: Apps>(
             )
         });
         if let Some(opening) = opening {
-            return Ok(opening.open(shared, &channels).await);
+            return Ok(opening.open(shared, &kept.channels).await);
         }
         let address = match signing {
             Some(_) => None,
-            None => Address::of((namespace, &visit), &parts.method, &parts.headers),
+            None => Address::of((namespace, &visit), &parts.method, &parts.headers)
+                .map(|address| address.at(parts.extensions.get())),
         };
         let head = (&parts.method, &parts.headers);
         let told = (signing, apps.witness(namespace));
@@ -554,11 +632,14 @@ async fn answer<A: Apps>(
             }
         };
         let answer = match address {
-            Some(address) => pages.answer(&shared, (address, &parts.headers), own).await,
+            Some(address) => {
+                kept.pages
+                    .answer(&shared, (address, &parts.headers), own)
+                    .await
+            }
             None => own.await,
         };
-        let among = (apps.objects(namespace), visit.app(), apps.now());
-        let answer = fetched::sent(among, head, answer).await;
+        let answer = visit.sent(apps, namespace, head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {

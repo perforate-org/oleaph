@@ -2,17 +2,20 @@
 //!
 //! ```text
 //! words:   a concorde segment of the passages' words
+//! whole:   a concorde segment of the documents' words
+//! starts:  the docid of each document's first passage, u32 each
 //! records: each passage's record, by docid
 //! ends:    where each record ends among them, u64 each
 //! columns: the passages' facts by value, as [`columns`](super::columns) has them
 //! vectors: the embedding of each passage that is embedded, by docid
 //! dense:   the docids of those, u32 each
 //! codes:   the four-bit code of each of their embeddings
-//! footer:  "OLIP" | version | flags | words len u64 | records len u64
+//! footer:  "OLIP" | version | flags | words len u64 | whole len u64
+//!          | documents u32 | records len u64
 //!          | columns len u64 | count u32 | dense count u32 | vector len u32
 //!          | crc32c of all before it u32 | crc32c of the footer u32
-//! record:  value hash [32] | passages of its document u16
-//!          | text len u32 | text | facts len u32 | facts | late-interaction vectors u32 each
+//! record:  value hash [32] | title len u32 | title | text len u32 | text
+//!          | facts len u32 | facts | late-interaction vectors u32 each
 //! ```
 //!
 //! Integers are little endian.
@@ -33,17 +36,17 @@ use crate::index::stored::Stored;
 
 const FORMAT: Format = Format::new(*b"OLIP", 1);
 /// The framed footer: its header, body and checksum.
-const FOOTER: u64 = 52;
+const FOOTER: u64 = 64;
 /// How much of a file is checked at a time.
 const CHECKED: usize = 1 << 20;
 
 /// What a part keeps of a passage beside its words and its embedding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::index) struct Record {
+    /// What its document is called, in the first of its passages alone.
+    title: String,
     text: String,
     late: Option<LateVectors>,
-    /// How many passages its document has.
-    count: u16,
     /// The hash of its document's value.
     value: Hash,
     /// What its document states.
@@ -51,11 +54,11 @@ pub(in crate::index) struct Record {
 }
 
 impl Record {
-    pub(super) const fn new(text: String, (count, value): (u16, Hash), facts: Facts) -> Self {
+    pub(super) fn new((title, text): (String, String), (value, facts): (Hash, Facts)) -> Self {
         Self {
+            title,
             text,
             late: None,
-            count,
             value,
             facts,
         }
@@ -66,16 +69,16 @@ impl Record {
         self.late = late;
     }
 
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
     pub(in crate::index) fn text(&self) -> &str {
         &self.text
     }
 
     pub(in crate::index) const fn late(&self) -> Option<&LateVectors> {
         self.late.as_ref()
-    }
-
-    pub(super) const fn count(&self) -> u16 {
-        self.count
     }
 
     pub(super) const fn value(&self) -> Hash {
@@ -89,7 +92,7 @@ impl Record {
     pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         out.extend_from_slice(self.value.as_bytes());
-        out.extend_from_slice(&self.count.to_le_bytes());
+        put_bytes(&mut out, self.title.as_bytes())?;
         put_bytes(&mut out, self.text.as_bytes())?;
         put_bytes(&mut out, self.facts.as_bytes())?;
         let words = self.late.iter().flat_map(LateVectors::words);
@@ -100,29 +103,55 @@ impl Record {
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let value = Hash::from_bytes(reader.read()?);
-        let count = reader.read()?;
-        let text = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+        let mut string = || {
+            let string = reader.bytes()?.to_vec();
+            String::from_utf8(string).map_err(|_| DecodeError::Invalid)
+        };
+        let (title, text) = (string()?, string()?);
         let facts = Facts::from_bytes(reader.bytes()?.to_vec());
         let (words, []) = reader.rest().as_chunks::<4>() else {
             return Err(DecodeError::Truncated);
         };
         let words: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
         Ok(Self {
-            text: text.to_owned(),
+            title,
+            text,
             late: (!words.is_empty()).then(|| LateVectors::from_words(words)),
-            count,
             value,
             facts,
         })
     }
 }
 
-/// Writes to `out` the image of the part with the segment `words`, the encoded
+/// The segments of a part, and where each document starts.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Segments<'a> {
+    /// Of the passages.
+    words: &'a [u8],
+    /// Of the documents.
+    whole: &'a [u8],
+    /// The docid of each document's first passage.
+    starts: &'a [u32],
+}
+
+impl<'a> Segments<'a> {
+    /// The segment `words` of passages and the segment `whole` of their
+    /// documents, whose first passages are at `starts`.
+    pub(super) const fn new(words: &'a [u8], whole: &'a [u8], starts: &'a [u32]) -> Self {
+        Self {
+            words,
+            whole,
+            starts,
+        }
+    }
+}
+
+/// Writes to `out` the image of the part with the `segments`, the encoded
 /// `records` of its passages and the columns of their facts, whose `terms` are
 /// in order, and `vectors`, by docid: one for each passage that is embedded.
 pub(super) fn write<'a>(
     out: &mut dyn Write,
-    words: &[u8],
+    segments: Segments<'_>,
     records: impl Iterator<Item = Result<Cow<'a, [u8]>, IndexError>>,
     terms: impl Iterator<Item = Result<Posted, IndexError>>,
     vectors: impl Iterator<Item = Result<(u32, Vector<'a>), IndexError>>,
@@ -132,7 +161,11 @@ pub(super) fn write<'a>(
         sum: 0,
         len: 0,
     };
-    out.write_all(words)?;
+    out.write_all(segments.words)?;
+    out.write_all(segments.whole)?;
+    for start in segments.starts {
+        out.write_all(&start.to_le_bytes())?;
+    }
     let mut ends: Vec<u64> = Vec::new();
     let mut end = 0_u64;
     for record in records {
@@ -163,7 +196,9 @@ pub(super) fn write<'a>(
     let (count, dense, vector) = (small(ends.len())?, small(dense.len())?, small(len)?);
     let Summed { out, sum, .. } = out;
     let _out = FORMAT.write(out, |out| {
-        out.write_all(&length(words)?.to_le_bytes())?;
+        out.write_all(&length(segments.words)?.to_le_bytes())?;
+        out.write_all(&length(segments.whole)?.to_le_bytes())?;
+        out.write_all(&small(segments.starts.len())?.to_le_bytes())?;
         out.write_all(&end.to_le_bytes())?;
         out.write_all(&columns.to_le_bytes())?;
         out.write_all(&count.to_le_bytes())?;
@@ -211,6 +246,8 @@ impl Write for Summed<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Layout {
     words: Range<u64>,
+    whole: Range<u64>,
+    starts: Range<u64>,
     records: Range<u64>,
     ends: Range<u64>,
     columns: Range<u64>,
@@ -229,7 +266,8 @@ impl Layout {
         let body = len.checked_sub(FOOTER).ok_or(DecodeError::Truncated)?;
         let framed = stored.read(body..len)?;
         let mut footer = FORMAT.read(&framed)?;
-        let (words, records): (u64, u64) = (footer.read()?, footer.read()?);
+        let (words, whole): (u64, u64) = (footer.read()?, footer.read()?);
+        let (starts, records): (u32, u64) = (footer.read()?, footer.read()?);
         let columns: u64 = footer.read()?;
         let (count, dense): (u32, u32) = (footer.read()?, footer.read()?);
         let vector: u32 = footer.read()?;
@@ -251,6 +289,8 @@ impl Layout {
         };
         let layout = Self {
             words: next(words)?,
+            whole: next(whole)?,
+            starts: next(u64::from(starts).saturating_mul(4))?,
             records: next(records)?,
             ends: next(ends)?,
             columns: next(columns)?,
@@ -270,6 +310,16 @@ impl Layout {
     /// The segment of the passages' words.
     pub(super) fn words(&self) -> Range<u64> {
         self.words.clone()
+    }
+
+    /// The segment of the documents' words.
+    pub(super) fn whole(&self) -> Range<u64> {
+        self.whole.clone()
+    }
+
+    /// The docids of the documents' first passages.
+    pub(super) fn starts(&self) -> Range<u64> {
+        self.starts.clone()
     }
 
     pub(super) fn records(&self) -> Range<u64> {
@@ -328,7 +378,7 @@ mod tests {
     use oleaph_infer::LateVectors;
     use proptest::prelude::*;
 
-    use super::{CHECKED, Layout, Record, Summed, Vector, write};
+    use super::{CHECKED, Layout, Record, Segments, Summed, Vector, write};
     use crate::facts::Facts;
     use crate::index::stored::Stored;
 
@@ -342,7 +392,11 @@ mod tests {
             .collect();
         write(
             &mut out,
-            words,
+            Segments {
+                words,
+                whole: b"titles",
+                starts: &[0],
+            },
             records,
             terms.into_iter(),
             rows.iter()
@@ -355,17 +409,19 @@ mod tests {
     #[test]
     fn an_image_lays_its_pieces_end_to_end() {
         let bytes = image(b"words", &[b"one", b"four"], &[(1, [1.0, -1.0])]);
-        assert_eq!(bytes.len(), 5 + 7 + 16 + 56 + 8 + 4 + 5 + 52);
-        assert_eq!(&bytes[92..96], b"\x01\0\0\0", "the second alone");
+        assert_eq!(bytes.len(), 5 + 6 + 4 + 7 + 16 + 56 + 8 + 4 + 5 + 64);
+        assert_eq!(&bytes[102..106], b"\x01\0\0\0", "the second alone");
         let layout = Layout::read(&Stored::Memory(bytes)).unwrap();
         let expected = Layout {
             words: 0..5,
-            records: 5..12,
-            ends: 12..28,
-            columns: 28..84,
-            vectors: 84..92,
-            dense: 92..96,
-            codes: 96..101,
+            whole: 5..11,
+            starts: 11..15,
+            records: 15..22,
+            ends: 22..38,
+            columns: 38..94,
+            vectors: 94..102,
+            dense: 102..106,
+            codes: 106..111,
             count: 2,
             vector: 8,
         };
@@ -413,14 +469,13 @@ mod tests {
     proptest! {
         #[test]
         fn a_record_comes_back(
-            text in ".{0,20}",
+            texts in (".{0,20}", ".{0,20}"),
             late in prop::option::of(prop::collection::vec(any::<u32>(), 1..5)),
-            count: u16,
             value: [u8; 32],
             facts: Vec<u8>,
         ) {
             let facts = Facts::from_bytes(facts);
-            let mut record = Record::new(text, (count, value.into()), facts);
+            let mut record = Record::new(texts, (value.into(), facts));
             record.answer_by(late.map(LateVectors::from_words));
             prop_assert_eq!(Record::decode(&record.encode().unwrap()), Ok(record));
         }

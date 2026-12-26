@@ -1,0 +1,244 @@
+use std::collections::BTreeMap;
+use std::io;
+
+use futures_util::FutureExt as _;
+use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{Fuel, Grants, Install, WriteBatch, Writers};
+
+use super::{BadControllers, Controllers};
+use crate::alone::Alone;
+use crate::registry::namespace_key;
+use crate::{
+    Answer, Ask, Assurance, Call, Controlling, Installing, MetaError, Namespace, NamespaceName,
+    Outside, answer_client, control, controllers,
+};
+
+fn key(seed: u8) -> VerifyingKey {
+    NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Transport)
+}
+
+#[test]
+fn controllers_read_as_they_are_written() {
+    for controllers in [
+        Controllers::NONE,
+        Controllers(vec![key(1)]),
+        Controllers(vec![key(1), key(2)]),
+    ] {
+        assert_eq!(controllers.to_string().parse(), Ok(controllers.clone()));
+    }
+    assert_eq!(Controllers::NONE.to_string(), "none", "no one");
+    for wrong in ["", " ", "alice", &format!("{} none", key(1))] {
+        assert_eq!(wrong.parse::<Controllers>(), Err(BadControllers), "{wrong}");
+    }
+}
+
+#[test]
+fn controllers_list_their_keys_alone() {
+    let controllers = Controllers(vec![key(1), key(2)]);
+    assert!(controllers.lists(&key(2)), "one of them");
+    assert!(!controllers.lists(&key(3)), "a stranger");
+    assert!(!Controllers::NONE.lists(&key(1)), "no one is listed");
+}
+
+fn name(name: &str) -> NamespaceName {
+    name.parse().unwrap()
+}
+
+/// The meta shard with a namespace `ledger` its committee keeps, one
+/// `games`, which no client controls, and the default one, which the client
+/// of key 1 does.
+fn controlled() -> Alone {
+    let others = [("ledger", 7, Assurance::Bft), ("games", 8, Assurance::Cft)];
+    let held = others
+        .into_iter()
+        .fold(WriteBatch::new(), |held, (called, id, assurance)| {
+            let mut record = Vec::new();
+            let namespace = Namespace::new(NamespaceId::new(id), assurance);
+            namespace.encode(&mut record).unwrap();
+            held.put(namespace_key(&name(called)), record)
+        });
+    let meta = Alone::holding(held);
+    let them = Controllers(vec![key(1)]);
+    let controlling = control(&meta, &name("default"), &them)
+        .now_or_never()
+        .unwrap();
+    assert_eq!(
+        controlling.unwrap(),
+        Controlling::Controlled(Namespace::founding(), them)
+    );
+    meta
+}
+
+/// What `meta` answers the client of `key` that has the namespace
+/// called `within` install `install`.
+fn installs(meta: &Alone, key: &VerifyingKey, within: &str, install: Install) -> Installing {
+    let call = Call::Install(name(within), install);
+    let answer = answer_client(meta, &call, key).now_or_never().unwrap();
+    let Some(Answer::Installing(installing)) = answer else {
+        panic!("{answer:?}");
+    };
+    installing
+}
+
+#[test]
+fn a_controller_installs_what_guards_no_machine() {
+    let meta = controlled();
+    let app = || "shop".parse().unwrap();
+    let founding = Namespace::founding();
+    let grants = Install::Grants {
+        app: app(),
+        grants: Grants::NONE,
+    };
+    for install in [
+        Install::Removal(app()),
+        Install::Writers(Writers::Apps),
+        grants,
+    ] {
+        assert_eq!(
+            installs(&meta, &key(1), "default", install.clone()),
+            Installing::Installed(founding),
+            "{install:?}"
+        );
+        assert_eq!(
+            installs(&meta, &key(2), "default", install.clone()),
+            Installing::Uncontrolled(founding),
+            "a stranger: {install:?}"
+        );
+    }
+    assert_eq!(
+        installs(&meta, &key(1), "default", Install::Fuel(Fuel::new(1))),
+        Installing::Reserved(founding),
+        "the operator's to say"
+    );
+    assert!(
+        matches!(
+            installs(&meta, &key(1), "games", Install::Removal(app())),
+            Installing::Uncontrolled(_)
+        ),
+        "another's controller"
+    );
+    let none = control(&meta, &name("default"), &Controllers::NONE)
+        .now_or_never()
+        .unwrap();
+    assert!(none.is_ok(), "no one from now on");
+    assert_eq!(
+        installs(&meta, &key(1), "default", Install::Removal(app())),
+        Installing::Uncontrolled(founding),
+        "one no more"
+    );
+}
+
+#[test]
+fn a_client_asks_the_meta_shard_nothing_else() {
+    let meta = controlled();
+    let them = Controllers(vec![key(1), key(2)]);
+    for call in [
+        Call::Control(name("default"), them),
+        Call::Registry,
+        Call::Allocate,
+    ] {
+        let answer = answer_client(&meta, &call, &key(1)).now_or_never();
+        assert_eq!(answer, Some(None), "{call:?}");
+    }
+}
+
+#[test]
+fn a_charter_names_the_controllers_of_a_namespace_a_committee_keeps() {
+    let meta = controlled();
+    let them = Controllers(vec![key(1)]);
+    let told = control(&meta, &name("ledger"), &them).now_or_never();
+    assert!(
+        matches!(told, Some(Ok(Controlling::Chartered(_)))),
+        "{told:?}"
+    );
+    let read = controllers(&meta, &name("nowhere")).now_or_never();
+    assert!(
+        matches!(read, Some(Ok(Controlling::Unknown(_)))),
+        "{read:?}"
+    );
+}
+
+/// What a node a client asks is.
+enum Asked {
+    /// The meta shard's leader.
+    Leader(Box<Alone>),
+    /// One that names this leader.
+    Follower(u64),
+    /// One that holds no replica of the meta shard.
+    Bystander,
+}
+
+/// The nodes a client of key 1 asks.
+struct Nodes(BTreeMap<NodeId, Asked>);
+
+impl Ask for Nodes {
+    async fn ask(&self, node: NodeId, _: &Peer, call: &Call) -> io::Result<Answer> {
+        match &self.0[&node] {
+            Asked::Leader(meta) => Ok(answer_client(meta.as_ref(), call, &key(1))
+                .await
+                .expect("a client's to ask")),
+            Asked::Follower(leader) => {
+                // An app's body would travel for nothing.
+                assert!(!matches!(call, Call::Install(..)), "a small question");
+                Ok(Answer::NotLeader(Some(NodeId::new(*leader))))
+            }
+            Asked::Bystander => Ok(Answer::Failed("no replica".to_owned())),
+        }
+    }
+}
+
+/// What comes of a controller having the namespace called `within`
+/// install something through `nodes`, numbered from 1.
+fn through(nodes: Vec<Asked>, within: &str) -> crate::Result<Installing> {
+    let (at, within) = (
+        Peer::new(([127, 0, 0, 1], 7000).into(), key(9)),
+        name(within),
+    );
+    let nodes = Nodes((1..).map(NodeId::new).zip(nodes).collect());
+    let known = nodes.0.keys().map(|id| (*id, at.clone())).collect();
+    Outside::new(&known, &nodes)
+        .install(within, Install::Writers(Writers::Apps))
+        .now_or_never()
+        .unwrap_or(Err(MetaError::NoLeader))
+}
+
+#[test]
+fn a_controller_finds_the_leader_before_it_sends_what_to_install() {
+    let leader = || Asked::Leader(Box::new(controlled()));
+    for nodes in [
+        vec![leader()],
+        vec![Asked::Bystander, Asked::Follower(3), leader()],
+    ] {
+        assert!(
+            matches!(through(nodes, "default"), Ok(Installing::Installed(_))),
+            "led to it"
+        );
+    }
+    assert!(
+        matches!(
+            through(vec![leader()], "ledger"),
+            Ok(Installing::Uninstalled(_))
+        ),
+        "its committee's"
+    );
+    assert!(
+        matches!(
+            through(vec![leader()], "nowhere"),
+            Ok(Installing::Unknown(_))
+        ),
+        "no such namespace"
+    );
+    assert!(
+        matches!(through(Vec::new(), "default"), Err(MetaError::NoLeader)),
+        "no node known"
+    );
+    assert!(
+        matches!(
+            through(vec![Asked::Bystander], "default"),
+            Err(MetaError::Remote(_))
+        ),
+        "none that holds it"
+    );
+}
