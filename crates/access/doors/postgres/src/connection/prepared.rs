@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Unfit};
-use oleaph_query::{Queries, Text, Value};
+use oleaph_query::{Text, Value};
 use oleaph_shard::NamespaceId;
 
+use super::block::Client;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
@@ -106,7 +107,7 @@ impl Prepared {
     ///
     /// When there are more, or it means nothing.
     pub(super) async fn of<S: Shards>(
-        (queries, namespace): (&Queries<'_, S>, NamespaceId),
+        (client, namespace): (&Client<'_, S>, NamespaceId),
         text: &str,
         told: &[u32],
     ) -> Result<Self, Refusal> {
@@ -144,7 +145,7 @@ impl Prepared {
             }
             parsed => parsed?,
         };
-        let shape = queries.shape(namespace, &parsed).await?;
+        let shape = client.shape(namespace, &parsed).await?;
         // They have numbers, and one that is left out is of no known type.
         let numbers = shape.parameters.keys();
         let numbers = numbers.map(|name| name.parse::<u16>().ok().filter(|number| *number > 0));

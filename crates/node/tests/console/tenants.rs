@@ -188,11 +188,11 @@ fn where_openers_are_named_only_they_open_namespaces() {
 #[test]
 fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    // Ten credits a command, and one for each GiB held for a second: five hold
-    // a namespace of a few bytes, which counts as 2 KiB, for 30 days. What it
-    // held since it was last billed rounds up to one, if a second began
-    // meanwhile.
-    let quota = "100 0\nprepaid OWN 10 1 30";
+    // Twenty credits a command, and one for each GiB held for a second: five
+    // hold a namespace of a few bytes, which counts as 2 KiB, for 30 days.
+    // Holding it costs a whole one whenever it is billed in a later second,
+    // so what is paid leaves some for a machine that takes its time.
+    let quota = "100 0\nprepaid OWN 20 1 30";
     let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, quota));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
     let lodge = |who: &Path, args: &[&str]| lodge(who, &charters, args);
@@ -216,10 +216,10 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
             "oleaph: the shard's namespaces do not pay this client".to_owned()
         )
     );
-    let paid = lodge(node.path(), &["pay", "shop", "21"]);
+    let paid = lodge(node.path(), &["pay", "shop", "40"]);
     assert_eq!(
         paid,
-        (true, "ok: 21 credits were paid for shop in all".to_owned())
+        (true, "ok: 40 credits were paid for shop in all".to_owned())
     );
     let written = ask(&["put", "a", "apple"]);
     assert!(written.starts_with("committed at"), "{written}");
@@ -232,7 +232,7 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let free: Vec<_> = free.collect();
     std::fs::write(&charters[2], free.join("\n")).unwrap();
     let (told, balance) = lodge(ann.path(), &["balance", "shop"]);
-    assert!(told && balance.contains("left of 21 paid"), "{balance}");
+    assert!(told && balance.contains("left of 40 paid"), "{balance}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

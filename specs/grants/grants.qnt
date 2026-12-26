@@ -19,6 +19,11 @@
 /// when it was so, and that moment is not before they asked: neither what was
 /// written once they may no longer see it, nor what was so before they
 /// might.
+///
+/// A query may also be of a moment that is past, that of others in the same
+/// transaction (`Reads::read_at`). Then the grants are read as of that moment
+/// and as they are, and where the two differ nothing is told. So whoever is
+/// told what was so then could see it then, and still may.
 module grants {
   // ------------------------------------------------------------------
   // Parameters
@@ -39,7 +44,8 @@ module grants {
   type Asking = {
     // When it was asked (a ghost).
     since: int,
-    // The moment it reads as of; `Never` between two.
+    // The moment it reads as of; `Never` between two. One before `since` was
+    // given.
     moment: int,
     // The grants that it goes by: who may see.
     by: Set[str],
@@ -48,7 +54,7 @@ module grants {
   }
 
   /// What a reader was told (a ghost).
-  type Told = { who: str, since: int, what: int }
+  type Told = { who: str, since: int, at: int, what: int }
 
   // ------------------------------------------------------------------
   // State
@@ -109,6 +115,14 @@ module grants {
     now' = now, allowed' = allowed, written' = written, known' = known, told' = told,
   }
 
+  /// `r` asks what was so at the moment `at`.
+  action askOf(r: str, at: int): bool = all {
+    at < now,
+    asking.get(r) == Idle,
+    asking' = asking.set(r, { since: now, moment: at, by: known.get(r), found: Never }),
+    now' = now, allowed' = allowed, written' = written, known' = known, told' = told,
+  }
+
   /// The query of `r` reads the graph as of its moment, which nothing is
   /// written at any more.
   action look(r: str): bool = {
@@ -126,19 +140,27 @@ module grants {
   /// the same moment: what it found is told if it went by that.
   ///
   /// Whoever may not see is told that there is nothing, which is no one's
-  /// secret.
+  /// secret. Of a moment that was given, it looks who may see it since it was
+  /// asked too.
   action settle(r: str): bool = {
     val a = asking.get(r)
+    val isGiven = a.moment < a.since
     val held = allowed.get(a.moment)
+    val current = if (isGiven) allowed.get(a.since) else held
+    val telling = { who: r, since: a.since, at: a.moment, what: a.found }
     all {
       a.found != Never,
-      known' = known.set(r, held),
-      if (held == a.by) all {
-        told' = if (a.by.contains(r)) told.union(Set({ who: r, since: a.since, what: a.found })) else told,
+      a.since < now,
+      known' = known.set(r, current),
+      if (held != current) all {
+        told' = told,
+        asking' = asking.set(r, Idle),
+      } else if (held == a.by) all {
+        told' = if (a.by.contains(r)) told.union(Set(telling)) else told,
         asking' = asking.set(r, Idle),
       } else all {
         told' = told,
-        asking' = asking.set(r, { ...a, moment: now, by: held, found: Never }),
+        asking' = asking.set(r, { ...a, moment: if (isGiven) a.moment else now, by: held, found: Never }),
       },
       now' = now, allowed' = allowed, written' = written,
     }
@@ -147,11 +169,13 @@ module grants {
   action step = {
     nondet r = oneOf(Readers)
     nondet who = Readers.powerset().oneOf()
+    nondet at = 0.to(now).oneOf()
     any {
       tick,
       grant(who),
       write,
       ask(r),
+      askOf(r, at),
       look(r),
       settle(r),
     }
@@ -162,16 +186,24 @@ module grants {
   // ------------------------------------------------------------------
 
   /// Whoever was told something could see it, at a moment when it was so and
-  /// that is not before they asked.
+  /// that is not before they asked, unless they asked of a moment before: then
+  /// it is that one, and they could still see at one since they asked.
   val safety: bool = told.forall(t =>
-    t.since.to(now).exists(at => written.get(at) == t.what and allowed.get(at).contains(t.who)))
+    if (t.at < t.since) and {
+      written.get(t.at) == t.what,
+      allowed.get(t.at).contains(t.who),
+      t.since.to(now).exists(at => allowed.get(at).contains(t.who)),
+    } else
+      t.since.to(now).exists(at => written.get(at) == t.what and allowed.get(at).contains(t.who)))
 
   // Witnesses: a simulation finds a state where each is false.
 
   /// Nobody is told anything.
   val toldNothing: bool = told == Set()
   /// No query is asked again by other grants.
-  val askedOnce: bool = asking.keys().forall(r => asking.get(r).moment == asking.get(r).since)
+  val askedOnce: bool = asking.keys().forall(r => asking.get(r).moment <= asking.get(r).since)
+  /// Nobody is told of a moment that they gave, while something else is so.
+  val toldTheNewest: bool = not(told.exists(t => t.at < t.since and t.what != written.get(t.since)))
   /// Nobody is told what they may not see any more.
   val toldThePast: bool = not(told.exists(t =>
     not(allowed.get(now).contains(t.who)) and written.get(now) != t.what))
@@ -197,7 +229,7 @@ module two {
   run aQueryIsAskedAgainByNewerGrantsTest =
     knowing.expect(and {
       known.get("R") == Set("R"),
-      told == Set({ who: "R", since: 1, what: 0 }),
+      told == Set({ who: "R", since: 1, at: 2, what: 0 }),
       safety,
     })
 
@@ -239,6 +271,38 @@ module two {
       .then(look("R"))
       .then(settle("R"))
       .expect(told.exists(t => t.since == 3 and t.what == 0) and safety)
+
+  /// R asks of a moment that it could see, as it still can.
+  run aMomentBeforeIsToldTest =
+    knowing
+      .then(write)
+      .then(askOf("R", 2))
+      .then(tick)
+      .then(look("R"))
+      .then(settle("R"))
+      .expect(told.exists(t => t.since == 3 and t.at == 2 and t.what == 0) and safety)
+
+  /// R may see since, and is not told what was a secret before.
+  run aMomentOfASecretIsNotToldLaterTest =
+    init
+      .then(tick)
+      .then(tick)
+      .then(grant(Set("R")))
+      .then(askOf("R", 1))
+      .then(tick)
+      .then(look("R"))
+      .then(settle("R"))
+      .expect(told == Set() and asking.get("R").moment == Never and safety)
+
+  /// R could see then, and may not any more.
+  run aMomentIsNotToldOnceRevokedTest =
+    knowing
+      .then(grant(Set()))
+      .then(askOf("R", 2))
+      .then(tick)
+      .then(look("R"))
+      .then(settle("R"))
+      .expect(told.size() == 1 and known.get("R") == Set() and safety)
 
   /// A query that is asked again forgets what it found: here a secret, before
   /// R was let see something else.

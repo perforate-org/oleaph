@@ -98,6 +98,16 @@ pub struct Guest {
     _place: Place,
 }
 
+impl Guest {
+    /// Whether it comes from this machine, so that nobody on a network reads
+    /// what it says. One that something here passes on does too.
+    #[must_use]
+    pub fn is_local(&self) -> bool {
+        let peer = self.stream.peer_addr();
+        peer.is_ok_and(|peer| peer.ip().to_canonical().is_loopback())
+    }
+}
+
 impl AsyncRead for Guest {
     fn poll_read(
         mut self: Pin<&mut Self>,

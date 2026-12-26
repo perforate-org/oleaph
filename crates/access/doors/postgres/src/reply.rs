@@ -35,6 +35,11 @@ impl Replies {
         std::mem::take(&mut self.0)
     }
 
+    /// The client is to give its password, as it is.
+    pub(crate) fn ask_password(&mut self) {
+        self.message(b'R', |body| body.extend_from_slice(&3_u32.to_be_bytes()));
+    }
+
     /// The client is who it says it is.
     pub(crate) fn welcome(&mut self) {
         self.message(b'R', |body| body.extend_from_slice(&[0; 4]));
