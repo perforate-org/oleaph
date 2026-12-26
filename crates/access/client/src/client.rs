@@ -43,7 +43,8 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes};
+use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -78,11 +79,13 @@ mod serving;
 mod tenant;
 #[cfg(feature = "bft")]
 pub use self::tenant::{Unopened, Unresolved};
-mod time;
-pub use self::time::Time;
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The same, for a call that takes long: twice what the most fuel a namespace
+/// lets a read burn takes on a machine that runs it four at a time.
+const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
@@ -1541,7 +1544,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let mut chance = Chance::First;
         loop {
             let read = self.read(&members, call.clone(), shard);
-            let reply = self.time.within(CALL_TIMEOUT, read).await.flatten();
+            let reply = self.time.within(whole(&call), read).await.flatten();
             if reply.is_some() || chance == Chance::Last {
                 return reply;
             }
@@ -1593,9 +1596,10 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `call` on the leader of `shard`, or on whichever node answers
     /// for it.
     async fn call_nodes(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        let limit = whole(&call);
         let request = Request::Shard(shard, call);
         self.time
-            .within(CALL_TIMEOUT, self.route(shard, &request))
+            .within(limit, self.route(shard, &request))
             .await
             .flatten()
     }
@@ -1634,7 +1638,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
         match self
             .time
-            .within(ASK_TIMEOUT, self.reach.reach(id, &peer, request))
+            .within(once(request), self.reach.reach(id, &peer, request))
             .await
         {
             Some(Ok(reply)) => Ok(reply),
@@ -1683,6 +1687,28 @@ impl<R: Reach, T: Time> Client<R, T> {
 enum Chance {
     First,
     Last,
+}
+
+/// How long a client waits for `call`, retries included.
+fn whole(call: &Call) -> Duration {
+    waited(call, CALL_TIMEOUT)
+}
+
+/// How long a client waits for one member's reply to `request`.
+fn once(request: &Request) -> Duration {
+    match request {
+        Request::Shard(_, call) => waited(call, ASK_TIMEOUT),
+        Request::Map | Request::Judge(_) | Request::Share(..) => ASK_TIMEOUT,
+    }
+}
+
+/// How long to wait for `call`, where one that takes moments is waited for
+/// `moments`.
+fn waited(call: &Call, moments: Duration) -> Duration {
+    match call.takes() {
+        Takes::Moments => moments,
+        Takes::Long => RUN_TIMEOUT,
+    }
 }
 
 /// The replicas of each shard of the namespaces in `registry` that

@@ -6,6 +6,7 @@
 //! ingress and believes what enough members say alike, as it does a read.
 
 use std::collections::BTreeSet;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -254,12 +255,42 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
     })
 }
 
+/// The longest a member keeps a caller waiting for what it asks of to come,
+/// as one of [`Call::Watch`]: one that waits longer asks again.
+const MOST_WATCH: Duration = Duration::from_secs(1);
+
 /// Runs `call` on `replica`, this node's member of a BFT committee: what
 /// a member answers a client.
 ///
 /// It takes the ingress a client signed, and tells what became of one,
-/// besides what [`answer`] answers.
-pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
+/// besides what [`answer`] answers. What the call asks of may be yet to
+/// come: the member waits for it on `time` for so long, and then says so.
+pub async fn answer_bft<H: Host>(
+    replica: &Replica<H>,
+    call: Call,
+    time: &impl crate::shards::time::Time,
+) -> Reply {
+    let mut bound = patience(&call).map(|(within, late)| (within.min(MOST_WATCH), late));
+    if let Call::Query(query) = &call
+        && let Some((within, late)) = bound.take()
+    {
+        // The wait is for its version: it then runs for as long as its fuel
+        // lasts.
+        match time.within(within, reached(replica, query.at())).await {
+            Some(Ok(())) => {}
+            Some(Err(_)) => return Reply::NoReplica,
+            None => return late,
+        }
+    }
+    let answer = pin!(answered(replica, call));
+    match bound {
+        Some((within, late)) => time.within(within, answer).await.unwrap_or(late),
+        None => answer.await,
+    }
+}
+
+/// The answer of `replica` to `call`, once it can tell it.
+async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
     match call {
         Call::Submit(order) => {
             let settled = match Order::decode(&order) {
@@ -284,8 +315,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Status { ingress, expiry } => Reply::Status(status(
             replica.status(IngressId::new(ingress), Time::new(expiry)),
         )),
-        // The node bounds the wait by `within`: the replica has no clock
-        // of its own to wait by.
+        // `answer_bft` bounds the wait by `within`.
         Call::Watch { ingresses, .. } => Reply::Statuses(
             futures_util::future::join_all(ingresses.into_iter().map(|(ingress, expiry)| {
                 replica.watch(IngressId::new(ingress), Time::new(expiry))
@@ -302,7 +332,6 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         Call::Query(query) => match query.vouched(|asked| replica.vouches(asked)) {
-            Ok(()) if reached(replica, query.at()).await.is_err() => Reply::NoReplica,
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
@@ -532,8 +561,7 @@ async fn reached<H: Host>(replica: &Replica<H>, at: Version) -> oleaph_consensus
 /// How long at most a member keeps the caller of `call` waiting for its
 /// answer, with what it answers once that is over: `None` for a call it
 /// answers as things stand.
-#[must_use]
-pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
+fn patience(call: &Call) -> Option<(Duration, Reply)> {
     if let Call::Watch { ingresses, within } = call {
         // The ingresses have not all settled yet.
         let pending = vec![Status::Pending; ingresses.len()];

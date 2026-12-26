@@ -20,13 +20,14 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 use futures_util::StreamExt as _;
+use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Abort, Unreadable, Version};
+use oleaph_storage::{Abort, Digest, Unreadable, Version};
 
 use super::{Missed, Time};
-use crate::remote::{Call, Reply, Request};
+use crate::remote::{Call, Reply, Request, Takes};
 use crate::signed::STATUS_PAUSE;
 
 /// The replies of a committee's members to one call, until enough agree.
@@ -251,12 +252,41 @@ impl Canvass {
     }
 }
 
+/// How many times one [`STATUS_PAUSE`] after another those asked for what takes
+/// long may only say that they are there, before one more is asked: an honest
+/// member that runs it answers in time, and one that lies may never.
+const LULLS: u8 = 12;
+
+/// Those of `waiting`, members of `shard`, that do not say that they are there
+/// in time.
+async fn gone(
+    through: &(impl Asks + Sync),
+    time: &impl Time,
+    (committee, shard): (&BTreeSet<NodeId>, ShardId),
+    waiting: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    // What a member answers off hand, without a look at its state.
+    let request = Request::Shard(shard, Call::Readiness(Digest::component(b"")));
+    let asking = &request;
+    let members = through.in_turn(committee, shard).into_iter();
+    let there = members
+        .filter(|(id, _)| waiting.contains(id))
+        .map(|(id, peer)| async move {
+            let answer = through.answer(id, peer, asking);
+            let there = time.within(STATUS_PAUSE, answer).await;
+            there.is_some_and(|said| said.is_ok()).then_some(id)
+        });
+    let there: BTreeSet<_> = join_all(there).await.into_iter().flatten().collect();
+    waiting.difference(&there).copied().collect()
+}
+
 /// Makes `call` on the members of `committee`, a Byzantine fault
 /// tolerant shard's: the reply enough of them give alike, or `None`
 /// when they do not agree. It asks as many as must agree, and once
 /// they all answered without agreeing, or none did for a while, one more
 /// at a time: in place of one that was silent, behind, or answered
-/// otherwise. Members that went away are asked now and then beside the
+/// otherwise. One that still runs what takes long is not silent while it says
+/// that it is there. Members that went away are asked now and then beside the
 /// others, and none waits for them. The shard is one this client saw at the version beside it.
 pub(super) async fn agree(
     through: &(impl Asks + Sync),
@@ -267,6 +297,8 @@ pub(super) async fn agree(
 ) -> Option<Reply> {
     let mut canvass = Canvass::new(committee.len(), floor)?;
     let wanted = canvass.wants(&call);
+    let takes = call.takes();
+    let mut lulls = 0..LULLS;
     let request = Request::Shard(shard, call);
     let mut members = through.in_turn(committee, shard);
     let rest = members.split_off(wanted.min(members.len()));
@@ -289,9 +321,18 @@ pub(super) async fn agree(
         let heard = heard.flatten();
         // One that went away would keep the caller waiting: another is
         // asked beside it.
-        let silent = heard.is_none();
+        let mut silent = heard.is_none();
         let agreed = if let Some(heard) = heard {
             canvass.hear(heard)
+        } else if takes == Takes::Long {
+            // Boxed: few calls take long, and each would be larger for it.
+            let gone = Box::pin(gone(through, time, (committee, shard), canvass.waiting())).await;
+            through.missed(&gone);
+            silent = match (gone.is_empty(), lulls.next()) {
+                (true, Some(_)) => false,
+                (true, None) | (false, _) => true,
+            };
+            None
         } else {
             through.missed(canvass.waiting());
             None
@@ -337,12 +378,124 @@ impl Lost {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Abort, Unreadable, Version};
+    use std::collections::BTreeMap;
+    use std::future::{pending, poll_fn};
+    use std::mem::replace;
+    use std::task::Poll;
 
-    use super::super::tests::{node, peer};
-    use super::{Canvass, Missed, Tally};
-    use crate::remote::{Call, Reply};
+    use futures_util::FutureExt as _;
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Abort, Access, Deadline, Unreadable, Version};
+    use parking_lot::Mutex;
+
+    use super::super::tests::{Stopped, node, peer};
+    use super::{Asks, BTreeSet, Canvass, LULLS, Missed, NodeId, Peer, Request, Tally, agree};
+    use crate::remote::{Call, Query, Reply};
+
+    /// Members that run a query until they were looked at so many times, or
+    /// for good, and may not even say that they are there.
+    #[derive(Debug, Default)]
+    struct Running {
+        looks: BTreeMap<u64, u8>,
+        away: BTreeSet<u64>,
+        asked: Mutex<Vec<NodeId>>,
+        missed: Mutex<BTreeSet<NodeId>>,
+    }
+
+    /// Is ready the next time it is looked at.
+    async fn look_again() {
+        let mut looked = Poll::Pending;
+        poll_fn(|context| {
+            context.waker().wake_by_ref();
+            replace(&mut looked, Poll::Ready(()))
+        })
+        .await;
+    }
+
+    impl Asks for Running {
+        fn in_turn(&self, committee: &BTreeSet<NodeId>, _shard: ShardId) -> Vec<(NodeId, Peer)> {
+            committee.iter().map(|id| (*id, peer(1))).collect()
+        }
+
+        fn probed(&self, _members: &[(NodeId, Peer)]) -> BTreeSet<NodeId> {
+            BTreeSet::new()
+        }
+
+        async fn answer(
+            &self,
+            id: NodeId,
+            _peer: Peer,
+            request: &Request,
+        ) -> Result<Reply, Missed> {
+            if self.away.contains(&id.get()) {
+                return pending().await;
+            }
+            if !matches!(request, Request::Shard(_, Call::Query(_))) {
+                return Ok(Reply::NoReplica);
+            }
+            self.asked.lock().push(id);
+            let Some(looks) = self.looks.get(&id.get()) else {
+                return pending().await;
+            };
+            for _ in 1..*looks {
+                look_again().await;
+            }
+            Ok(Reply::Value(None))
+        }
+
+        fn missed(&self, members: &BTreeSet<NodeId>) {
+            self.missed.lock().extend(members);
+        }
+    }
+
+    impl Running {
+        /// What the members come to, whom of them ran it, and whom the
+        /// client takes for gone.
+        fn queried(self) -> (Option<Reply>, Vec<NodeId>, BTreeSet<NodeId>) {
+            let read = crate::fixture::call("get", &["a"]).with_access(Access::Read);
+            let query = Query::new(Version::new(1), Deadline::ZERO, read).unwrap();
+            let committee = (1..=4).map(node).collect();
+            let shard = (ShardId::FIRST, Version::ZERO);
+            let call = Call::Query(Box::new(query));
+            let time = Stopped::default();
+            let agreed = agree(&self, &time, &committee, call, shard)
+                .now_or_never()
+                .unwrap();
+            (agreed, self.asked.into_inner(), self.missed.into_inner())
+        }
+    }
+
+    #[test]
+    fn members_that_run_a_query_for_long_are_waited_for_while_they_are_there() {
+        let agreed = Some(Reply::Value(None));
+        let long = Running {
+            looks: [(1, 5), (2, LULLS)].into(),
+            ..Running::default()
+        };
+        let both = vec![node(1), node(2)];
+        assert_eq!(long.queried(), (agreed.clone(), both, BTreeSet::new()));
+        let away = Running {
+            looks: [(2, 5), (3, 1)].into(),
+            away: [1].into(),
+            ..Running::default()
+        };
+        let others = vec![node(2), node(3)];
+        assert_eq!(
+            away.queried(),
+            (agreed.clone(), others, [node(1)].into()),
+            "another in place of one that is gone, at once"
+        );
+        let lying = Running {
+            looks: [(2, 5), (3, 1)].into(),
+            ..Running::default()
+        };
+        let three = vec![node(1), node(2), node(3)];
+        assert_eq!(
+            lying.queried(),
+            (agreed, three, BTreeSet::new()),
+            "another beside one that is there and never answers"
+        );
+    }
 
     #[track_caller]
     fn committee_of(members: usize) -> Tally {

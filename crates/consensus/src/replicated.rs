@@ -186,6 +186,21 @@ pub trait Replicated: FastPath + Send + Sync {
         read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send;
 
+    /// As [`Replicated::read`], for a read that may take long, such as a call
+    /// of an app: where it can, the replica has it read a copy of the state
+    /// ([`Reading::source`]), on another thread, so that neither the shard's
+    /// writes nor what else the node answers wait for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replicated::read`].
+    fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send + 'static,
+    ) -> impl Future<Output = Result<R>> + Send {
+        self.read(read)
+    }
+
     /// As the leader, has everything that commits from now on commit past
     /// `moment`, or as a member of a committee waits until it does, and
     /// until this replica applied what may commit by then: a [`Reading`] of
@@ -289,6 +304,13 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
         read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send {
         T::read(self, read)
+    }
+
+    fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send + 'static,
+    ) -> impl Future<Output = Result<R>> + Send {
+        T::read_apart(self, read)
     }
 
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send {

@@ -53,9 +53,9 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS, MessageId,
-    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, Window,
-    WriteBatch,
+    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS,
+    MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
+    Window, WriteBatch,
 };
 
 mod answering;
@@ -253,6 +253,15 @@ pub enum Request {
     /// replica left may be the only one that has the chunk still. A node that
     /// keeps no chunks answers [`Reply::NoReplica`].
     Share(NamespaceId, Sharing),
+}
+
+/// How long a call takes where it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    /// As long as a read of a few keys, or a write.
+    Moments,
+    /// As long as an app runs that only reads: until its fuel is burned.
+    Long,
 }
 
 /// A call on a replica of one shard, which its leader answers.
@@ -811,6 +820,18 @@ impl Call {
             command.is_repeatable()
         } else {
             !matches!(self, Self::Run(_))
+        }
+    }
+
+    /// How long the call may take where it runs.
+    pub(crate) fn takes(&self) -> Takes {
+        let reads = |command: &Command| matches!(command, Command::Call(call) if call.access() == Access::Read);
+        if matches!(self, Self::Query(_))
+            || matches!(self, Self::Propose(command) if reads(command))
+        {
+            Takes::Long
+        } else {
+            Takes::Moments
         }
     }
 

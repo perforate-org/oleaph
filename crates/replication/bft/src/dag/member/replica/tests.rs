@@ -9,13 +9,14 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
+use futures_util::FutureExt as _;
 use futures_util::task::noop_waker_ref;
 use oleaph_codec::Reader;
 use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
 };
 use oleaph_crypto::SigningKey;
-use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Source, Split};
 use oleaph_storage::{
     Abort, Barred, Collect, Command as Write, Deadline, End, KvState, NamespaceId, Outcome, Span,
     Version, WriteBatch,
@@ -437,6 +438,12 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
         for node in 1..=4 {
             let replica = cluster.replica(node);
             assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
+            let apart = replica.read_apart(|state| {
+                let value = state.kv().get(b"a").unwrap().map(|value| value.to_vec());
+                (state.source(), value)
+            });
+            let read = apart.now_or_never().unwrap().unwrap();
+            assert_eq!(read, (Source::Copy, Some(b"1".to_vec())), "{node}");
             assert!(matches!(replica.status(id, expiry), Lookup::Settled(_)));
             assert_eq!(replica.height(), cluster.replica(1).height());
             assert_eq!(replica.epoch(), Epoch::FIRST);

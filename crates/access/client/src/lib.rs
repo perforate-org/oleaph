@@ -36,9 +36,9 @@ mod terms;
 pub use across::collect::{Collected, Collector};
 pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
+pub use client::Client;
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Uncarried, Unopened, Unresolved};
-pub use client::{Client, Time};
 pub use direct::installs::Controller;
 pub use direct::{
     Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake, Tries,
@@ -56,10 +56,11 @@ pub use remote::{
     Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Slice,
     Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, answer,
 };
+pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
-pub use signed::{Signer, answer_bft, patience};
+pub use signed::{Signer, answer_bft};
 
 /// An app and an interpreter of it, for the tests of this crate.
 #[cfg(test)]
@@ -81,7 +82,7 @@ mod fixture {
     /// arguments name, and replies `ok`; `get` replies the value of the key its argument names,
     /// `@` and the moment it is told; `all` replies every value of the app;
     /// `copy` writes the value of the key its first argument names to each
-    /// key the others name, and replies it; `node` adds a vertex and
+    /// key the others name, and replies it; `given` replies what it is [`given`]; `node` adds a vertex and
     /// replies it, or fails given an argument; `there` replies whether
     /// the vertex its argument names is there; `link` adds an edge from
     /// the vertex its first argument names to the one the second does, and
@@ -98,7 +99,7 @@ mod fixture {
     impl Interpret for Shop {
         fn interpret(
             &self,
-            _body: Body<'_>,
+            body: Body<'_>,
             call: &Call,
             session: &mut Calling<'_, '_>,
         ) -> Interpreted {
@@ -151,6 +152,7 @@ mod fixture {
                     session
                         .write(keys.fold(WriteBatch::new(), |batch, key| batch.put(key, "rang")));
                 }
+                Some(b"given") => return Interpreted::Replied(given(&body)),
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),
                 Some(b"link") => return link(call, session),
@@ -178,6 +180,11 @@ mod fixture {
                 Face::Procedures
             }
         }
+    }
+
+    /// How much a call of `body` may burn, and who waits for it.
+    pub(crate) fn given(body: &Body<'_>) -> Vec<u8> {
+        format!("{} {:?}", body.fuel(), body.awaited()).into_bytes()
     }
 
     /// A body this process was not told to prepare.

@@ -14,6 +14,7 @@ categories.workspace = true
 blake3.workspace = true
 lara-graph.workspace = true
 oleaph-codec.workspace = true
+oleaph-cow.workspace = true
 oleaph-crypto = { workspace = true, optional = true }
 oleaph-pages = { workspace = true, optional = true }
 thiserror.workspace = true
