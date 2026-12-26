@@ -370,6 +370,19 @@ pub enum Install {
     /// switches to a body that runs at once. It changes no app. Any other
     /// shard takes no notice.
     Preparation(Vec<Digest>),
+    /// The app is, from now on, the Wasm component of this digest, which
+    /// every replica's process finds for itself where it fetches the
+    /// bodies it lacks ([`fetch_modules_with`](crate::fetch_modules_with)):
+    /// the log carries no body. It is for a crash fault tolerant shard,
+    /// proposed once the meta shard records the body; a Byzantine fault
+    /// tolerant one, whose members trust no such record, takes it from no
+    /// one.
+    Version {
+        /// Its name.
+        app: AppName,
+        /// The digest of its body.
+        digest: Digest,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -402,6 +415,8 @@ const PREPARATION: u8 = 12;
 const HEAP: u8 = 13;
 /// The tag of [`Install::Bodies`].
 const BODIES: u8 = 14;
+/// The tag of [`Install::Version`].
+const VERSION: u8 = 15;
 
 impl Install {
     /// The most bytes an [`Install::Part`] holds.
@@ -431,9 +446,11 @@ impl Install {
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body,
     /// `11 | name | count u32 | digest*` for a body put together,
-    /// `12 | count u32 | digest*` for one to make ready, or `13 | MiB u16`
-    /// for how much memory a call may hold,
-    /// the name and the body length prefixed.
+    /// `12 | count u32 | digest*` for one to make ready, `13 | MiB u16`
+    /// for how much memory a call may hold, `14 | bodies` for how large the
+    /// bodies of requests and responses may be, or `15 | name | digest` for
+    /// an app whose body the log does not carry, the name and the body
+    /// length prefixed.
     ///
     /// # Errors
     ///
@@ -505,6 +522,11 @@ impl Install {
                 out.push(PREPARATION);
                 put_parts(out, parts)?;
             }
+            Self::Version { app, digest } => {
+                out.push(VERSION);
+                app.encode(out)?;
+                digest.encode(out);
+            }
         }
         Ok(())
     }
@@ -546,6 +568,10 @@ impl Install {
                 parts: read_parts(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(read_parts(reader)?)),
+            VERSION => Ok(Self::Version {
+                app: AppName::decode(reader)?,
+                digest: Digest::decode(reader)?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }

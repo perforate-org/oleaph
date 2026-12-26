@@ -15,6 +15,7 @@ use crate::place::audit::Drawn;
 use crate::sealed::{Reading, damaged, frame};
 
 pub(crate) mod audit;
+pub(crate) mod pruning;
 pub(crate) mod visit;
 
 /// How many bytes are read back at once of a file that was put.

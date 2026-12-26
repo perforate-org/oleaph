@@ -21,7 +21,7 @@ use crate::run::{Broken, is_within_bounds, lookup};
 /// Where that may be which has a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "there is no third")]
-pub enum Extent {
+pub enum Whereabouts {
     /// Anywhere in the graph.
     Graph,
     /// Only among what was written: the graph has not heard of the label.
@@ -33,7 +33,7 @@ pub enum Extent {
 pub(crate) async fn adapted<G: Graph>(
     known: &mut Known<'_, G>,
     (catalog, rows): (&Catalog, Rows),
-    extent: Extent,
+    extent: Whereabouts,
 ) -> Result<BTreeMap<Sequence, i64>, Broken<G::Error>> {
     let owners = owners(known, rows.carriers(), extent).await?;
     adapt_all(known, (catalog, rows), &owners).await
@@ -44,7 +44,7 @@ pub(crate) async fn adapted<G: Graph>(
 pub(crate) async fn filled<G: Graph>(
     known: &mut Known<'_, G>,
     (id, carriers): (IndexId, Carriers),
-    extent: Extent,
+    extent: Whereabouts,
 ) -> Result<(), Broken<G::Error>> {
     let owners = owners(known, carriers, extent).await?;
     known.facts_mut().fill(id, owners);
@@ -55,7 +55,7 @@ pub(crate) async fn filled<G: Graph>(
 pub(crate) async fn is_any<G: Graph>(
     known: &mut Known<'_, G>,
     rows: Rows,
-    extent: Extent,
+    extent: Whereabouts,
 ) -> Result<bool, Broken<G::Error>> {
     let any = match rows {
         Rows::Nodes(label) => !vertices(known, label, extent).await?.is_empty(),
@@ -68,7 +68,7 @@ pub(crate) async fn is_any<G: Graph>(
 async fn owners<G: Graph>(
     known: &mut Known<'_, G>,
     carriers: Carriers,
-    extent: Extent,
+    extent: Whereabouts,
 ) -> Result<BTreeSet<Owner>, Broken<G::Error>> {
     match carriers {
         Carriers::Nodes(label) => {
@@ -90,11 +90,11 @@ async fn owners<G: Graph>(
 async fn vertices<G: Graph>(
     known: &mut Known<'_, G>,
     label: NodeLabel,
-    extent: Extent,
+    extent: Whereabouts,
 ) -> Result<BTreeSet<GlobalVertexId>, Broken<G::Error>> {
     let vertices = match extent {
-        Extent::Graph => lookup::vertices(known, Some(label)).await?,
-        Extent::Written => known.facts().vertices(Some(label), Vec::new()),
+        Whereabouts::Graph => lookup::vertices(known, Some(label)).await?,
+        Whereabouts::Written => known.facts().vertices(Some(label), Vec::new()),
     };
     bounded(vertices.into_iter().collect())
 }
@@ -103,9 +103,9 @@ async fn vertices<G: Graph>(
 async fn edges<G: Graph>(
     known: &mut Known<'_, G>,
     label: EdgeLabel,
-    extent: Extent,
+    extent: Whereabouts,
 ) -> Result<BTreeSet<Edge>, Broken<G::Error>> {
-    if extent == Extent::Written {
+    if extent == Whereabouts::Written {
         return bounded(known.facts().own_edges(label));
     }
     let vertices = lookup::vertices(known, None).await?.into_iter().collect();

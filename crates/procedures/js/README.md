@@ -145,6 +145,43 @@ app.get("/following/:name", (c) => {
   `db.gql`, `db.sql` or `db.graph`. So every replica runs the same one, and what it does counts
   against the call's fuel.
 
+## Objects
+
+`db.bucket` names a bucket of the namespace's objects (Oleaph Storage),
+where pictures and other files lie. The namespace grants an app its
+objects with `write:objects/`, and a bucket the app makes is its own.
+
+```ts
+const pictures = db.bucket("pictures");
+pictures.create(); // once
+pictures.put("hello.txt", new TextEncoder().encode("hello"), { contentType: "text/plain" });
+```
+
+An app holds no body longer than 16 KiB. A page puts a longer one itself, by a
+voucher, whose secret it makes (`newVoucher` of `@oleaph/signer`) and whose id
+the app records:
+
+```ts
+// The app says who may put what, and until when.
+const { id, key } = await c.req.json();
+const caller = db.caller();
+if (caller.kind !== "principal" || !mayPut(caller.principal, key)) return c.text("no", 403);
+const until = db.now() + 600_000n;
+pictures.vouch(Uint8Array.from(id), { prefix: key, access: "write", until, holder: caller.principal });
+
+// The page puts it.
+const { id, secret } = newVoucher();
+await signer.fetch("/pictures", { method: "POST", body: JSON.stringify({ id: [...id], key }) });
+await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT", body: file });
+```
+
+- `pictures.open(key, until)` lets anyone read an object at
+  `/_objects/pictures/<key>`, until then or until `close`.
+- `head` and `get` answer nothing for an object that is not there; what else
+  the namespace refuses is thrown as a `Refused`, whose `refusal` names it.
+- A holder of a voucher to write may put any type and size its node takes, and
+  put again while it lasts. Look at `head` before showing an object to others.
+
 ## Pages kept until they change
 
 A node keeps a page and serves it again to all who ask for it, without
