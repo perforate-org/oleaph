@@ -65,6 +65,7 @@ oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-gql = { path = "crates/access/gql" }
 oleaph-query = { path = "crates/access/query" }
 oleaph-objects = { path = "crates/access/objects" }
+oleaph-fetch = { path = "crates/access/fetch" }
 oleaph-filecoin = { path = "crates/access/filecoin" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
