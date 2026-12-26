@@ -31,7 +31,7 @@ use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Order, Reader};
+use oleaph_codec::{DecodeError, Order, Reader, put_count};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
 use crate::catalog::index::entry::Stretch;
@@ -40,8 +40,8 @@ use crate::catalog::visible::Visible;
 use crate::parsed::Unfit;
 use crate::plan::returned::before;
 use crate::plan::{Landing, Slot, Step};
+use crate::row::Row;
 use crate::row::element::Element;
-use crate::row::{Row, put_count};
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
@@ -196,24 +196,21 @@ enum Owing {
 }
 
 impl Owing {
-    /// What those owe that `step` made of `row`, which took the vertices
-    /// `doubted` for seen.
-    fn of(step: &Step, row: &Row, mut doubted: BTreeSet<GlobalVertexId>) -> Self {
-        // A row owes nothing by the time it takes a step.
-        for held in row.nodes() {
-            let _is_held = doubted.remove(&held);
-        }
+    /// What those owe that `step` made of a row that owed nothing, where the
+    /// vertices `doubted` were taken for seen.
+    fn of(step: &Step, doubted: BTreeSet<GlobalVertexId>) -> Self {
         if doubted.is_empty() {
             return Self::Nothing;
         }
         // The edges of a vertex elsewhere are not here, so of all vertices
         // on a walk only the last may be there.
-        match step {
-            Step::Hop(hop) => match hop.to {
-                Landing::Fill(slot) => Self::To(slot, doubted),
-                Landing::Meet(_) => Self::Nothing,
-            },
-            _ => Self::Unsaid,
+        let Step::Hop(hop) = step else {
+            return Self::Unsaid;
+        };
+        match hop.to {
+            Landing::Fill(slot) => Self::To(slot, doubted),
+            // The row had the vertex before.
+            Landing::Meet(_) => Self::Nothing,
         }
     }
 
@@ -312,17 +309,9 @@ impl Way {
             let torn = is_torn.then_some(Standing::Whole);
             if let Some(vertex) = placed.owes {
                 most = rest;
-                match run.there(&BTreeSet::from([vertex])).await {
-                    Ok(there) if there.is_empty() => {}
-                    Ok(_) => self.ahead.push(Placed {
-                        owes: None,
-                        ..placed
-                    }),
-                    Err(broken) => {
-                        let waits = standing(broken)?;
-                        self.came.push((torn.unwrap_or(waits), placed));
-                    }
-                }
+                let there = run.there(&BTreeSet::from([vertex])).await;
+                let is_there = there.map(|there| !there.is_empty());
+                self.looked(is_there.map_err(|broken| (broken, torn)), placed)?;
                 continue;
             }
             let Some(step) = placed.next(steps) else {
@@ -340,7 +329,7 @@ impl Way {
             let found = run
                 .steps(std::slice::from_ref(step), vec![placed.row.clone()])
                 .await;
-            let owing = Owing::of(step, &placed.row, doubted());
+            let owing = Owing::of(step, doubted());
             match found {
                 Ok(found) => {
                     most = most.saturating_sub(found.len());
@@ -359,6 +348,28 @@ impl Way {
             }
         }
         Ok(Stage::Over)
+    }
+
+    /// Has `placed` go on if the vertex that it owes a look at is there: it is
+    /// none if not. Where that could not be read, it waits, for what the
+    /// second says if that does.
+    fn looked<E>(
+        &mut self,
+        is_there: Result<bool, (Broken<Apart<E>>, Option<Standing>)>,
+        placed: Placed,
+    ) -> Result<(), E> {
+        match is_there {
+            Ok(true) => self.ahead.push(Placed {
+                owes: None,
+                ..placed
+            }),
+            Ok(false) => {}
+            Err((broken, torn)) => {
+                let waits = standing(broken)?;
+                self.came.push((torn.unwrap_or(waits), placed));
+            }
+        }
+        Ok(())
     }
 
     /// The row to go on with. Those that wait for others alike go on once
@@ -552,32 +563,6 @@ impl Fragment {
         Ok(parts)
     }
 
-    /// Sets its rows on their way.
-    ///
-    /// # Errors
-    ///
-    /// [`Unfit`] when its query cannot be asked.
-    pub fn begin(self) -> Result<Going, Unfit> {
-        let first = self.partitions().next();
-        let mut plan = self.asked.lowered()?.plan;
-        let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
-        let returned = self.list.returned(&mut plan.steps, columns);
-        let rows = self.rows.into_iter().map(|(_, placed)| placed).collect();
-        let names = self.asked.names();
-        let view = self.seen.map(|seen| View::known(seen, names.clone()));
-        Ok(Going {
-            unmarked: first,
-            indexes: None,
-            view,
-            trail: Trail {
-                steps: self.list.of(plan.steps),
-                returned,
-                details: None,
-                way: Way::new(rows, Unmoved::Torn),
-            },
-        })
-    }
-
     /// Its bytes.
     ///
     /// # Errors
@@ -673,6 +658,36 @@ impl Trail {
 }
 
 impl Going {
+    /// Sets the rows of `fragment` on their way.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`] when its query cannot be asked.
+    pub fn begin(fragment: Fragment) -> Result<Self, Unfit> {
+        let first = fragment.partitions().next();
+        let Fragment {
+            asked,
+            seen,
+            list,
+            rows,
+        } = fragment;
+        let mut plan = asked.lowered()?.plan;
+        let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
+        let returned = list.returned(&mut plan.steps, columns);
+        let rows = rows.into_iter().map(|(_, placed)| placed).collect();
+        Ok(Self {
+            unmarked: first,
+            indexes: None,
+            view: seen.map(|seen| asked.view(seen)),
+            trail: Trail {
+                steps: list.of(plan.steps),
+                returned,
+                details: None,
+                way: Way::new(rows, Unmoved::Torn),
+            },
+        })
+    }
+
     /// Takes each row as far as `graph`, a part of the whole, leads, and
     /// pauses once it took `most` steps and made as many rows, both counted
     /// together: call it again, with the graph as of the same moment, for

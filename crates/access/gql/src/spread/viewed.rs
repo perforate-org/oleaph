@@ -268,8 +268,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
         for vertex in new {
             parts.entry(vertex.vgp()).or_default().push(vertex);
         }
-        for (vgp, vertices) in parts {
-            match self.read_labels(&vertices).await {
+        for (vgp, there) in parts {
+            match self.read_labels(&there).await {
                 Err(error) if (self.is_elsewhere)(&error) => {
                     let _is_new = self.met(|met| met.elsewhere.insert(vgp));
                 }

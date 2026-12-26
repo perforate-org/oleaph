@@ -64,6 +64,16 @@ pub enum DecodeError {
 #[error("value of {0} bytes is too long to encode")]
 struct TooLong(usize);
 
+/// Writes `count` as a `u32`, before so many things.
+///
+/// # Errors
+///
+/// When `count` is more than `u32::MAX`, or when `out` fails.
+pub fn put_count(out: &mut (impl Write + ?Sized), count: usize) -> io::Result<()> {
+    let count = u32::try_from(count).map_err(io::Error::other)?;
+    out.write_all(&count.to_le_bytes())
+}
+
 /// Writes `bytes` with a `u32` length prefix.
 ///
 /// # Errors

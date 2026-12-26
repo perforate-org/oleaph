@@ -14,9 +14,9 @@ use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Broken, Carried, Carriers, Catalog, Changes, End,
-    Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed,
-    Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed,
-    Value, View, Viewed,
+    Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged,
+    Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit,
+    Unindexed, Value, View, Viewed,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -579,7 +579,7 @@ impl Parted for Held {
             let trips = self.trips.fetch_add(1, Ordering::Relaxed);
             assert!(trips < MOST_TRIPS, "rows are sent for good");
             let half = Half { held: self, shard };
-            let mut going = Fragment::decode(&sent).unwrap().begin().unwrap();
+            let mut going = Going::begin(Fragment::decode(&sent).unwrap()).unwrap();
             for _ in 0..self.turns {
                 let Ok(_stage) = going.go(&half, MOST_STEPS * sooner).await;
             }

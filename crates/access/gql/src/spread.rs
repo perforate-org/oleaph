@@ -340,16 +340,16 @@ mod tests {
             &self,
             asks: &[A],
         ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
-            let found = asks.iter().map(|ask| {
-                let (read, vgp) = (ask.read(), ask.read().vgp());
-                let failure = Failure::Missing;
-                if read.vertex() == Some(self.0) {
-                    Ok(A::found(Found::nothing(&read)).unwrap())
-                } else {
-                    Err(Refusal::Failed { vgp, failure })
-                }
-            });
-            Ok(found.collect())
+            let found = |ask: &A| {
+                let read = ask.read();
+                let is_there = read.vertex() == Some(self.0);
+                let found = is_there.then(|| A::found(Found::nothing(&read)).unwrap());
+                found.ok_or_else(|| Refusal::Failed {
+                    vgp: read.vgp(),
+                    failure: Failure::Missing,
+                })
+            };
+            Ok(asks.iter().map(found).collect())
         }
 
         async fn records(&self, _: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {

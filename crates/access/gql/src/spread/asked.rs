@@ -4,13 +4,15 @@ use std::collections::BTreeMap;
 use std::io;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use crate::catalog::Catalog;
+use crate::catalog::visible::Visible;
 use crate::parsed::text::{Language, Text};
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
-use crate::row::{put_count, put_value, read_value};
+use crate::row::{put_value, read_value};
+use crate::spread::viewed::View;
 
 /// A query's text, the values of its parameters, and the numbers of the
 /// names in it. Whoever has them comes to the same plan, step for step, so
@@ -41,9 +43,9 @@ impl Asked {
         }
     }
 
-    /// The names in it.
-    pub(crate) const fn names(&self) -> &Catalog {
-        &self.names
+    /// The graph, of which `visible` is seen, by the names in it.
+    pub(crate) fn view(&self, visible: Visible) -> View {
+        View::known(visible, self.names.clone())
     }
 
     /// Its plan.

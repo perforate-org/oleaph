@@ -13,12 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
 use super::numbers::{Numbers, as_named};
 use super::permit::{Allowed, Extent, Right, Selected};
-use crate::row::put_count;
 
 const NONE: u8 = 0;
 const ALL: u8 = 1;

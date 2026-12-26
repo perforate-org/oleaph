@@ -40,10 +40,10 @@ fn gql(held: &Held, allowed: &[Permit], text: &str) -> Vec<Vec<Value>> {
     let answer = held.seen(&allowed, Text::gql(text), &BTreeMap::new());
     let apart = held.seen_apart(&allowed, Text::gql(text), &BTreeMap::new());
     let rows = answer.unwrap().rows().to_vec();
-    let sorted = |rows: &[Vec<Value>]| {
-        let mut rows: Vec<_> = rows.iter().map(|row| format!("{row:?}")).collect();
-        rows.sort_unstable();
-        rows
+    let sorted = |told: &[Vec<Value>]| {
+        let mut told: Vec<_> = told.iter().map(|row| format!("{row:?}")).collect();
+        told.sort_unstable();
+        told
     };
     assert_eq!(sorted(apart.unwrap().rows()), sorted(&rows), "{text}");
     rows
