@@ -37,7 +37,9 @@
 //! the shard ahead, and that principal signs how much each paid
 //! ([`oleaph_bft::Till`]): so many credits for each unit, and so many for
 //! each GiB held for a second. What it pays to hold what it holds for so
-//! many days, each keeps aside, and only removes once it has no more.
+//! many days, each keeps aside, and only removes once it has no more. With
+//! another `<days>` after that, one that used that up as well is erased, once
+//! nobody pays for what it holds for that many days more; without, none is.
 //! One with `steward` lines charters such a directory: anyone opens
 //! namespaces in it, on the shards those principals name
 //! ([`oleaph_meta::tenants::Tenants`]). Neither takes `writer` lines, and
@@ -459,12 +461,17 @@ impl Draft {
                 })?;
                 self.keep(Keeps::Shared(shared.on(quota)))
             }
-            ["prepaid", cashier, unit, held, days] => {
+            ["prepaid", cashier, unit, held, days, grace @ ..] if grace.len() < 2 => {
                 let cashier = cashier.parse().map_err(|_| Problem::Unreadable)?;
                 let price = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
                 let days = days.parse().map_err(|_| Problem::Unreadable)?;
                 let prices = Prices::new(price(unit)?, price(held)?, days);
-                match self.till.replace(Till::new(cashier, prices)) {
+                let till = Till::new(cashier, prices);
+                let till = grace.iter().try_fold(till, |till, grace| {
+                    let grace = grace.parse().map_err(|_| Problem::Unreadable)?;
+                    Ok(till.erasing_after(grace))
+                })?;
+                match self.till.replace(till) {
                     Some(_) => Err(Problem::SecondTill),
                     None => Ok(()),
                 }
@@ -814,6 +821,8 @@ mod tests {
         let line = format!("prepaid {ann} 270 54 43");
         assert_eq!(keeps(&format!("shared 90\n{line}")), paid);
         assert_eq!(keeps(&format!("{line}\nshared 90")), paid, "either first");
+        let erases = Keeps::Shared(shared.paid_at(till.erasing_after(90)));
+        assert_eq!(keeps(&format!("shared 90\n{line} 90")), erases);
         for kept in ["", "registry", &format!("steward {ann}")] {
             let refused = parse(&format!("{kept}\n{line}"));
             assert_eq!(refused, Err(CharterError::Unshared), "{kept}");
@@ -843,6 +852,11 @@ mod tests {
                 Problem::Unknown(Form::Charter),
             ),
             (format!("\nprepaid {ann} 270 x 43"), Problem::Unreadable),
+            (format!("\nprepaid {ann} 270 54 43 x"), Problem::Unreadable),
+            (
+                format!("\nprepaid {ann} 270 54 43 90 90"),
+                Problem::Unknown(Form::Charter),
+            ),
             (format!("\nprepaid {ann} 270 54 -1"), Problem::Unreadable),
             ("\nprepaid ann 270 54 43".to_owned(), Problem::Unreadable),
             ("\nshared s90".to_owned(), Problem::Unreadable),

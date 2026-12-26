@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Trust};
-use oleaph_http::Hosting;
+use oleaph_http::{Door, Hosting};
 use oleaph_meta::NamespaceName;
 
 use super::{UsageError, addr, read};
@@ -19,7 +19,7 @@ pub struct Http {
     addr: SocketAddr,
     trust: Trust,
     apps: Option<Hosting>,
-    gql: BTreeSet<NamespaceName>,
+    open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Http {
@@ -41,10 +41,18 @@ impl Http {
         self.apps.as_ref()
     }
 
-    /// The namespaces whose graphs anyone who reaches it may query.
+    /// The namespaces that anyone who reaches it may read, and how.
     #[must_use]
-    pub const fn gql(&self) -> &BTreeSet<NamespaceName> {
-        &self.gql
+    pub const fn open(&self) -> &BTreeSet<(Door, NamespaceName)> {
+        &self.open
+    }
+}
+
+/// The option that opens a namespace through a `door`.
+const fn opening(door: Door) -> &'static str {
+    match door {
+        Door::Queries => "--http-gql",
+        Door::Searches => "--http-search",
     }
 }
 
@@ -55,7 +63,7 @@ pub(super) struct Asked {
     callers: Option<Callers>,
     root_key: Option<RootKey>,
     apps: Option<Hosting>,
-    gql: BTreeSet<NamespaceName>,
+    open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Asked {
@@ -86,10 +94,10 @@ impl Asked {
         Ok(())
     }
 
-    /// Takes one more namespace that `--http-gql` opens to queries.
-    pub(super) fn gql(&mut self, text: &str) -> Result<(), UsageError> {
-        let named = read("--http-gql", text, |text| text.parse().ok())?;
-        self.gql.extend([named]);
+    /// Takes one more namespace that the option of a `door` opens.
+    pub(super) fn open(&mut self, door: Door, text: &str) -> Result<(), UsageError> {
+        let named = read(opening(door), text, |text| text.parse().ok())?;
+        self.open.extend([(door, named)]);
         Ok(())
     }
 
@@ -97,16 +105,12 @@ impl Asked {
     /// others mean something.
     pub(super) fn settled(self) -> Result<Option<Http>, UsageError> {
         let Some(addr) = self.addr else {
-            let given = [
-                ("--http-callers", self.callers.is_some()),
-                (ROOT_KEY, self.root_key.is_some()),
-                ("--http-apps", self.apps.is_some()),
-                ("--http-gql", !self.gql.is_empty()),
-            ];
-            return match given.into_iter().find(|(_, is_given)| *is_given) {
-                Some((flag, _)) => Err(UsageError::Without(flag, "--http")),
-                None => Ok(None),
-            };
+            let callers = self.callers.map(|_| "--http-callers");
+            let root_key = self.root_key.map(|_| ROOT_KEY);
+            let apps = self.apps.map(|_| "--http-apps");
+            let mut opened = self.open.iter().map(|(door, _)| opening(*door));
+            let given = callers.or(root_key).or(apps).or_else(|| opened.next());
+            return given.map_or(Ok(None), |flag| Err(UsageError::Without(flag, "--http")));
         };
         let trust = match (self.callers.unwrap_or_default(), self.root_key) {
             (Callers::AnyAlgorithm, Some(root)) => Trust::internet_computer(root),
@@ -119,7 +123,7 @@ impl Asked {
             addr,
             trust,
             apps: self.apps,
-            gql: self.gql,
+            open: self.open,
         }))
     }
 }
@@ -164,11 +168,7 @@ mod tests {
             http("--http-callers classical"),
             Err(UsageError::Without("--http-callers", "--http"))
         );
-        for unread in [
-            "--http 127.0.0.1:8080 --http-callers any",
-            "--http 127.0.0.1:8080 --http-gql /",
-            "--http here",
-        ] {
+        for unread in ["--http 127.0.0.1:8080 --http-callers any", "--http here"] {
             assert!(
                 matches!(http(unread), Err(UsageError::Value { .. })),
                 "{unread}"
@@ -208,15 +208,28 @@ mod tests {
     }
 
     #[test]
-    fn a_node_answers_the_queries_of_the_namespaces_it_is_told() {
-        let open = answered("--http-gql notes --http-gql games");
-        let named: Vec<_> = open.gql().iter().map(ToString::to_string).collect();
-        assert_eq!(named, ["games", "notes"]);
-        assert!(answered("").gql().is_empty(), "none unless asked");
+    fn a_node_lets_anyone_read_the_namespaces_it_is_told_as_it_is_told() {
+        let told = answered("--http-gql notes --http-search notes --http-gql games");
+        let open: Vec<_> = told
+            .open()
+            .iter()
+            .map(|(door, name)| format!("{name} to {door}"))
+            .collect();
         assert_eq!(
-            http("--http-gql notes"),
-            Err(UsageError::Without("--http-gql", "--http"))
+            open,
+            ["games to queries", "notes to queries", "notes to searches"]
         );
+        assert!(answered("").open().is_empty(), "none unless asked");
+        for flag in ["--http-gql", "--http-search"] {
+            assert_eq!(
+                http(&format!("{flag} notes")),
+                Err(UsageError::Without(flag, "--http"))
+            );
+            assert!(matches!(
+                http(&format!("--http 127.0.0.1:8080 {flag} /")),
+                Err(UsageError::Value { option, .. }) if option == flag
+            ));
+        }
     }
 
     #[test]

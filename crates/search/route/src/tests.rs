@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use oleaph_storage::{
-    Access, AppName, Body, Call, Calling, Card, Digest, Fuel, Interpret, Interpreted, Kind,
+    Access, Allowance, AppName, Body, Call, Calling, Card, Digest, Interpret, Interpreted, Kind,
     Language, Library, Need, Parameter, interpret_with,
 };
 
@@ -144,7 +144,7 @@ impl Interpret for Saying {
 /// router does not know its cards.
 fn installed(router: &Router, digest: Digest, body: &[u8]) -> Vec<Installed> {
     let _given = interpret_with(Language::Wasm, Arc::new(Saying));
-    let body = (!router.knows(digest)).then(|| (body.to_vec(), Fuel::DEFAULT));
+    let body = (!router.knows(digest)).then(|| (body.to_vec(), Allowance::DEFAULT));
     vec![Installed::new(app(), digest, body)]
 }
 
