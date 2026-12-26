@@ -189,8 +189,9 @@ fn where_openers_are_named_only_they_open_namespaces() {
 fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     // Twenty credits a command, and one for each GiB held for a second: five
-    // hold a namespace of a few bytes, which counts as 2 KiB, for 30 days. A
-    // second that passes may cost it one more, so what is paid leaves some.
+    // hold a namespace of a few bytes, which counts as 2 KiB, for 30 days.
+    // Holding it costs a whole one whenever it is billed in a later second,
+    // so what is paid leaves some for a machine that takes its time.
     let quota = "100 0\nprepaid OWN 20 1 30";
     let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, quota));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -207,7 +208,7 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
         (true, broke.to_owned())
     );
 
-    let hers = lodge(ann.path(), &["pay", "shop", "41"]);
+    let hers = lodge(ann.path(), &["pay", "shop", "9"]);
     assert_eq!(
         hers,
         (

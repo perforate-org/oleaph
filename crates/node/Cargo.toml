@@ -75,6 +75,8 @@ wasm = ["dep:oleaph-wasm"]
 [dev-dependencies]
 hmac.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
+rcgen.workspace = true
+rustls.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

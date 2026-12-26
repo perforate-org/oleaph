@@ -6,7 +6,7 @@ use leaph_gql_planner::PlannerError;
 use leaph_sql::SqlError;
 use oleaph_client::Error as Failure;
 use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untold, Why};
-use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
+use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 
 use super::State;
 
@@ -19,6 +19,7 @@ impl From<&Unanswered> for State {
         match why {
             Unanswered::Unfit(why) => Self::from(why),
             Unanswered::Catalog(Uncataloged::Client(why))
+            | Unanswered::Ungranted(Ungranted::Client(why))
             | Unanswered::Broken(Broken::Unread(why)) => Self::from(why),
             Unanswered::Catalog(Uncataloged::Undeclared(why)) => Self::from(why),
             Unanswered::Catalog(Uncataloged::Unindexed(why)) => Self::from(why),
