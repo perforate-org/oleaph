@@ -2862,6 +2862,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-filecoin"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "proptest",
+ "sha2 0.11.2",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-gql"
 version = "0.0.1"
 dependencies = [

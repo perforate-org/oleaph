@@ -12,6 +12,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use oleaph_codec::base32;
 use sha2::{Digest as _, Sha224};
 
 use crate::VerifyingKey;
@@ -21,9 +22,6 @@ const MAX_LEN: usize = 29;
 
 /// The last byte of a principal a key authenticates.
 const SELF_AUTHENTICATING: u8 = 0x02;
-
-/// The base32 alphabet, lowercase.
-const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// How many characters a group of the text form holds.
 const GROUP: usize = 5;
@@ -91,7 +89,7 @@ impl fmt::Debug for Principal {
 impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let checked = [&crc32(self.as_bytes()).to_be_bytes(), self.as_bytes()].concat();
-        let text = base32(&checked);
+        let text = base32::encode(&checked);
         for (index, group) in text.as_bytes().chunks(GROUP).enumerate() {
             if index > 0 {
                 f.write_str("-")?;
@@ -128,7 +126,7 @@ impl FromStr for Principal {
         if full.iter().any(|group| group.len() != GROUP) || last.is_empty() || last.len() > GROUP {
             return Err(InvalidPrincipal::Text);
         }
-        let checked = from_base32(&groups.concat()).ok_or(InvalidPrincipal::Text)?;
+        let checked = base32::decode(&groups.concat()).ok_or(InvalidPrincipal::Text)?;
         let (checksum, bytes) = checked
             .split_first_chunk::<4>()
             .ok_or(InvalidPrincipal::Length)?;
@@ -154,57 +152,6 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
-}
-
-/// Where each of the eight symbols of a 40-bit block starts, from the top
-/// of a `u64` that holds the block in its top five bytes.
-const SHIFTS: [u32; 8] = [59, 54, 49, 44, 39, 34, 29, 24];
-
-/// How many symbols encode a block of `n` bytes, for `n` up to five.
-const SYMBOLS: [usize; 6] = [0, 2, 4, 5, 7, 8];
-
-/// `bytes` in lowercase base32, without padding.
-fn base32(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for chunk in bytes.chunks(5) {
-        let mut block = [0; 8];
-        block
-            .iter_mut()
-            .zip(chunk)
-            .for_each(|(to, from)| *to = *from);
-        let value = u64::from_be_bytes(block);
-        let count = SYMBOLS.get(chunk.len()).copied().unwrap_or_default();
-        for shift in SHIFTS.into_iter().take(count) {
-            text.push(symbol(value >> shift));
-        }
-    }
-    text
-}
-
-/// The base32 symbol of the low five bits of `value`.
-fn symbol(value: u64) -> char {
-    let index = usize::try_from(value & 0x1f).unwrap_or_default();
-    BASE32.get(index).map_or('a', |symbol| char::from(*symbol))
-}
-
-/// What [`base32`] writes, read back; `None` for anything else.
-fn from_base32(text: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    for chunk in text.as_bytes().chunks(8) {
-        let count = SYMBOLS.iter().position(|symbols| *symbols == chunk.len())?;
-        let mut value: u64 = 0;
-        for (symbol, shift) in chunk.iter().zip(SHIFTS) {
-            let index = BASE32.iter().position(|known| known == symbol)?;
-            value |= u64::try_from(index).ok()? << shift;
-        }
-        let block = value.to_be_bytes();
-        // What is left over is padding, which `base32` writes as zeros.
-        if block.iter().skip(count).any(|byte| *byte != 0) {
-            return None;
-        }
-        bytes.extend(block.iter().take(count));
-    }
-    Some(bytes)
 }
 
 #[cfg(test)]
