@@ -399,6 +399,15 @@ impl Cluster {
         assert!(applied(&mut waited));
     }
 
+    /// Has the replica `node`, which was far behind, run `signed` with all
+    /// the others: it made no block of the rounds it lacked, and they wait
+    /// for those it leads.
+    fn resume(&self, node: u64, signed: SignedIngress) {
+        let mut waited = self.put(node, signed);
+        let became = self.settle(&mut waited, &[1, 2, 3, 4]);
+        assert!(matches!(became, Settled::Applied(_)), "{became:?}");
+    }
+
     /// The chains of keys the replica `node` knows by number.
     fn callers(&self, node: u64) -> Callers {
         self.replica(node).inner.lock().member.callers().clone()
@@ -960,7 +969,7 @@ fn whoever_waits_at_a_replica_that_took_the_state_of_the_others_learns_it_knows_
         assert_eq!(cluster.replica(4).epoch(), Epoch::FIRST);
         assert!(failed(&mut lost).contains("unknown"));
         // It takes commands as before.
-        cluster.run(4, put(101, "y", b"1"));
+        cluster.resume(4, put(101, "y", b"1"));
         assert_eq!(cluster.read(1, "y"), Some(b"1".to_vec()));
     }
 }
@@ -1134,7 +1143,7 @@ fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
     // It is a member like the others from there, and knows the callers.
     assert_ne!(cluster.callers(4), Callers::default());
     assert_eq!(cluster.callers(4), cluster.callers(1));
-    cluster.run(4, put(91, "y", b"1"));
+    cluster.resume(4, put(91, "y", b"1"));
     assert_eq!(cluster.read(1, "y"), Some(b"1".to_vec()));
 }
 

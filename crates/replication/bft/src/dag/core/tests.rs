@@ -1407,6 +1407,71 @@ fn shallow(node: u64) -> Config {
 }
 
 #[test]
+fn a_member_told_of_many_blocks_at_once_makes_none_of_the_rounds_between() {
+    let mut network = Network::new(Weather { seed: 7, lost: 0 }, &[4]);
+    network.run(8);
+    let mut held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    held.sort_by_key(|block| block.header().round());
+    let last = held.last().unwrap().header().round();
+    let told = |blocks: &[Block]| -> Vec<Event> {
+        let boxed = blocks.iter().cloned().map(Box::new);
+        boxed.map(Event::Received).collect()
+    };
+    let made = |steps: &[Step]| -> Vec<Round> {
+        let blocks = steps.iter().flat_map(Step::made);
+        blocks.map(|block| block.header().round()).collect()
+    };
+    // Told of them one by one, each round lets it make the next, but for
+    // those whose leaders it waits for.
+    let mut each = Core::new(config(4));
+    let steps: Vec<Step> = told(&held)
+        .into_iter()
+        .map(|event| each.handle(event))
+        .collect();
+    assert!(made(&steps).len() > 1, "{:?}", made(&steps));
+    // Told of them at once, it goes on abreast of the others.
+    let mut whole = Core::new(config(4));
+    let caught = whole.handle_all(told(&held));
+    let names: BTreeSet<BlockId> = held.iter().map(|block| block.header().id()).collect();
+    assert_eq!(caught.taken().len(), names.len(), "each once");
+    assert_eq!(caught.unfit(), None);
+    let waited = caught
+        .timer()
+        .map(|wait| whole.handle(Event::Expired(wait.round())));
+    let at_once: Vec<Step> = std::iter::once(caught).chain(waited).collect();
+    assert_eq!(made(&at_once), [last.next().unwrap()]);
+}
+
+#[test]
+fn a_member_told_of_blocks_at_once_asks_for_none_that_came_with_them() {
+    let mut network = Network::new(Weather { seed: 7, lost: 0 }, &[4]);
+    network.run(4);
+    let mut held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    held.sort_by_key(|block| std::cmp::Reverse(block.header().round()));
+    let told = |block: &Block| Event::Received(Box::new(block.clone()));
+    let first = Core::new(config(4)).handle(told(&held[0]));
+    assert!(!first.wanted().is_empty(), "it lacks what that refers to");
+    let all = Core::new(config(4)).handle_all(held.iter().map(told));
+    assert_eq!(all.wanted(), &BTreeSet::new(), "they came, if later");
+    // One that does not come it asks for.
+    let gone = held
+        .iter()
+        .find(|block| first.wanted().contains(&block.header().id()));
+    let gone = gone.unwrap().header().id();
+    let rest = held.iter().filter(|block| block.header().id() != gone);
+    let lacks = Core::new(config(4)).handle_all(rest.map(told));
+    assert!(lacks.wanted().contains(&gone));
+}
+
+#[test]
 fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() {
     let mut network = Network::of(Weather { seed: 7, lost: 0 }, &[4], shallow);
     network.run(8);

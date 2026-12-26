@@ -151,6 +151,33 @@ impl Message {
         Self::Holds(core.first_kept(), core.holds())
     }
 
+    /// The blocks or the parcel it brings, or else the message as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message when it brings neither.
+    pub fn supply(self) -> Result<Supply, Self> {
+        match self {
+            Self::Blocks(blocks) => Ok(Supply::Blocks(blocks)),
+            Self::Parcel(parcel) => Ok(Supply::Parcel(parcel)),
+            other @ (Self::Want(_)
+            | Self::Round(..)
+            | Self::All(_)
+            | Self::Holds(..)
+            | Self::More(..)
+            | Self::Need(_)
+            | Self::State(_)
+            | Self::Part(..)
+            | Self::Manifest(..)
+            | Self::Chunk(..)
+            | Self::Twigs(..)
+            | Self::Leaves(..)
+            | Self::Sits(_)
+            | Self::Succeeded(_)
+            | Self::Awaits) => Err(other),
+        }
+    }
+
     /// The messages that ask for the blocks of `names`, a burst each.
     #[must_use]
     pub fn wants(names: impl IntoIterator<Item = BlockId>) -> Vec<Self> {
@@ -515,6 +542,47 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         }
     };
     Reply::blocks(names)
+}
+
+/// What a message brings of the DAG: a member takes in all that came at
+/// once before it does anything about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Supply {
+    /// Blocks, those before others first.
+    Blocks(Vec<Block>),
+    /// A parcel a block names.
+    Parcel(Parcel),
+}
+
+/// Who holds the blocks that those brought refer to: whoever sent a block
+/// holds what it refers to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Holders(BTreeMap<BlockId, NodeId>);
+
+impl Holders {
+    /// Notes that `sender` sent `block`.
+    pub(super) fn note(&mut self, sender: NodeId, block: &Vertex) {
+        for cited in block.cited() {
+            let _first = self.0.entry(cited.id()).or_insert(sender);
+        }
+    }
+
+    /// The blocks of `names`, by the member that holds them: and those that
+    /// none is known to hold.
+    pub(super) fn of(
+        &self,
+        names: &BTreeSet<BlockId>,
+    ) -> (BTreeMap<NodeId, BTreeSet<BlockId>>, BTreeSet<BlockId>) {
+        let mut held: BTreeMap<NodeId, BTreeSet<BlockId>> = BTreeMap::new();
+        let mut rest = BTreeSet::new();
+        for name in names {
+            let holder = self.0.get(name);
+            let of = holder.map_or(&mut rest, |of| held.entry(*of).or_default());
+            let _new = of.insert(*name);
+        }
+        (held, rest)
+    }
 }
 
 /// The blocks a member asked each of the others for since its last beat.

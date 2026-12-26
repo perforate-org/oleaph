@@ -590,7 +590,7 @@ impl Step {
         self.timer
     }
 
-    /// Why it took no notice of the block it was sent.
+    /// Why it took no notice of a block it was sent: the last such.
     #[must_use]
     pub const fn unfit(&self) -> Option<Unfit> {
         self.unfit
@@ -1126,6 +1126,17 @@ impl Core {
 
     /// What the member does about `event`.
     pub fn handle(&mut self, event: Event) -> Step {
+        self.handle_all([event])
+    }
+
+    /// What the member does about `events`, which it learned of at once:
+    /// it takes all of them in, and only then commits what it can and
+    /// makes its next blocks.
+    ///
+    /// So a member that catches up makes no block of a round it already
+    /// holds the others' later ones of, and a block it makes refers to
+    /// all that came with the one that let it.
+    pub fn handle_all(&mut self, events: impl IntoIterator<Item = Event>) -> Step {
         // What the step before gave out, its node has read by now: the
         // commands of the sub-DAGs it committed, and the blocks of its
         // certificate.
@@ -1133,6 +1144,33 @@ impl Core {
             self.shed();
         }
         let mut step = Step::default();
+        for event in events {
+            self.learn(event, &mut step);
+        }
+        // What one block lacked may have come with a later one.
+        let mut wanted = std::mem::take(&mut step.wanted);
+        wanted.retain(|id| !self.knows(*id));
+        step.wanted = wanted;
+        // What it commits first it need not wait for: its next block
+        // holds back only when nothing waits to commit.
+        self.decide(&mut step);
+        self.advance(&mut step);
+        if !self.unladen() {
+            self.busy = self.now;
+        }
+        step.unshown = self.claims.values().copied().collect();
+        step.lacking = self.freight.lacking().collect();
+        // A slot that this step commits makes the wait the first again.
+        if let Some(wait) = &mut step.timer {
+            wait.lapses = self.lapses();
+        }
+        step.certified = Words::new(self.word(Weight::OneHonest), self.word(Weight::Quorum));
+        step
+    }
+
+    /// Learns of `event`, and adds what it took in and what it lacks to
+    /// `step`.
+    fn learn(&mut self, event: Event, step: &mut Step) {
         match event {
             // What it kept may refer to blocks it did not keep.
             Event::Start => {
@@ -1143,7 +1181,7 @@ impl Core {
                     .collect();
                 step.wanted.extend(lacked);
             }
-            Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
+            Event::Received(block) => step.unfit = self.take(*block, step).err().or(step.unfit),
             Event::Expired(round) => {
                 // A brief wait that ran out is no lapse of the leaders.
                 if self.brief.remove(&round) {
@@ -1164,26 +1202,11 @@ impl Core {
             Event::Delivered(from, parcel) => {
                 if self.freight.came(from, parcel) {
                     let taken = self.pass();
-                    self.sweep(taken, &mut step);
+                    self.sweep(taken, step);
                 }
             }
-            Event::Saved(height) => step.base = self.rebase(height),
+            Event::Saved(height) => step.base = self.rebase(height).or_else(|| step.base.take()),
         }
-        // What it commits first it need not wait for: its next block
-        // holds back only when nothing waits to commit.
-        self.decide(&mut step);
-        self.advance(&mut step);
-        if !self.unladen() {
-            self.busy = self.now;
-        }
-        step.unshown = self.claims.values().copied().collect();
-        step.lacking = self.freight.lacking().collect();
-        // A slot that this step commits makes the wait the first again.
-        if let Some(wait) = &mut step.timer {
-            wait.lapses = self.lapses();
-        }
-        step.certified = Words::new(self.word(Weight::OneHonest), self.word(Weight::Quorum));
-        step
     }
 
     /// The word of as many members as `weight` asks for, if their blocks

@@ -20,8 +20,10 @@ use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::Domain;
 use crate::dag::Certificate;
 use crate::dag::Scores;
-use crate::dag::sync::{BURST, Namer, Transfer};
-use crate::dag::{Applied, Base, Block, Closing, Command, Config, Message, Parcel, Round, Wait};
+use crate::dag::sync::{BURST, Namer, Supply, Transfer};
+use crate::dag::{
+    Applied, Base, Block, BlockId, Closing, Command, Config, Message, Parcel, Round, Wait,
+};
 use crate::dag::{Stated, Weight};
 use crate::fixture::{
     change_in, change_to, closed_at, closed_in, closed_to, ingress, key, keyring, order, vouchers,
@@ -578,6 +580,89 @@ fn asked(sends: &[(NodeId, Message)]) -> Vec<u64> {
 }
 
 #[test]
+fn a_member_brought_blocks_at_once_asks_each_sender_for_what_its_own_refers_to() {
+    let mut table = Table::new();
+    table.cut = vec![4];
+    table.submit(0, put(1, "a", b"1"));
+    table.carry();
+    let lost = |sender: u64| -> Vec<Block> {
+        let to_it = table.lost.iter();
+        let to_it = to_it.filter(|(from, to, _)| from.get() == sender && to.get() == 4);
+        let blocks = to_it.filter_map(|(_, _, message)| message.clone().supply().ok());
+        let blocks = blocks.filter_map(|load| match load {
+            Supply::Blocks(several) => Some(several),
+            Supply::Parcel(_) => None,
+        });
+        blocks.flatten().collect()
+    };
+    let cited = |block: &Block| -> BTreeSet<BlockId> {
+        let cited = block.vertex().cited().iter();
+        cited.map(|cited| cited.id()).collect()
+    };
+    let (first, second) = (lost(1), lost(2));
+    let (one, other) = (first.last().unwrap(), second.last().unwrap());
+    let only_other: BTreeSet<BlockId> = cited(other).difference(&cited(one)).copied().collect();
+    assert!(!only_other.is_empty(), "its author's last at least");
+    let brought = [(1, one), (2, other)]
+        .map(|(from, block)| (NodeId::new(from), Supply::Blocks(vec![block.clone()])));
+    let now = table.now();
+    let done = table.members[3]
+        .handle(now, Told::Supplied(brought.to_vec()))
+        .unwrap();
+    let wants = [
+        (NodeId::new(1), Message::Want(cited(one))),
+        (NodeId::new(2), Message::Want(only_other)),
+    ];
+    assert_eq!(done.sends(), wants);
+}
+
+#[test]
+fn a_member_brought_all_it_lacks_at_once_makes_one_block_and_asks_for_none() {
+    let mut table = Table::new();
+    table.cut = vec![4];
+    for nonce in 1..=6 {
+        table.submit(0, put(nonce, "a", b"1"));
+        table.carry();
+        table.expire(&[0, 1, 2]);
+    }
+    let mut brought: Vec<(NodeId, Supply)> = table
+        .lost
+        .iter()
+        .filter(|(_, to, _)| to.get() == 4)
+        .filter_map(|(from, _, message)| Some((*from, message.clone().supply().ok()?)))
+        .collect();
+    // Those that others refer to come after them.
+    brought.reverse();
+    let far = table.members[0].core.round();
+    let now = table.now();
+    let member = &mut table.members[3];
+    let before = member.core.round();
+    let mut done = member.handle(now, Told::Supplied(brought)).unwrap();
+    assert_eq!(asked(done.sends()), [0_u64; 0], "all of them came");
+    if let Some(wait) = done.timer().filter(|_| member.core.round() == before) {
+        done = member.handle(now, Told::Expired(wait.round())).unwrap();
+    }
+    let shown = |(to, message): &(NodeId, Message)| {
+        if let Message::Blocks(blocks) = message
+            && to.get() == 1
+        {
+            blocks.clone()
+        } else {
+            Vec::new()
+        }
+    };
+    let made: Vec<Round> = done
+        .sends()
+        .iter()
+        .flat_map(shown)
+        .map(|block| block.header().round())
+        .filter(|round| *round > before)
+        .collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert!(made[0] >= far, "{made:?} abreast of {far:?}");
+}
+
+#[test]
 fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     let mut table = Table::new();
     table.cut = vec![4];
@@ -915,6 +1000,9 @@ fn a_member_that_lacks_blocks_the_others_let_go_takes_the_state_they_kept() {
         for nonce in 10..=13 {
             table.submit(3, put(nonce, &nonce.to_string(), b"1"));
             table.carry();
+            // It made no block of the rounds it lacked, and the others may
+            // wait for one it leads.
+            table.expire(&[0, 1, 2, 3]);
         }
         assert!(table.ledger(0).0.get() >= top.saturating_add(4));
         for seat in 0..4 {

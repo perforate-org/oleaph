@@ -46,7 +46,7 @@ use oleaph_wal::Options;
 use super::past::trail::Trail;
 use super::past::{Passed, Trailed};
 use super::picture::Picture;
-use super::sync::{Asked, Namer, Taken, Transfer};
+use super::sync::{Asked, Holders, Namer, Supply, Taken, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
     Journal, Lane, Laned, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait,
@@ -117,6 +117,9 @@ pub enum Told {
     Start,
     /// Another member sent it a message.
     Heard(NodeId, Message),
+    /// Other members sent it these blocks and parcels, which came at once,
+    /// in this order: it takes all of them in before it makes a block.
+    Supplied(Vec<(NodeId, Supply)>),
     /// Some of the heights it applies apart from its consensus ran
     /// ([`Applying`]).
     Applied,
@@ -773,26 +776,23 @@ impl Member {
         match told {
             Told::Start if self.closing.is_some() => {
                 self.leave(&mut done)?;
-                self.catch_up(None, &mut done)?;
+                self.catch_up(&Holders::default(), &mut done)?;
             }
-            Told::Start => self.tell(Event::Start, None, &mut done)?,
+            Told::Start => self.tell(Event::Start, &mut done)?,
             Told::Applied => {
                 let learned = self.gather(Until::Told, &mut done)?.events();
                 self.due.extend(learned);
-                self.catch_up(None, &mut done)?;
+                self.catch_up(&Holders::default(), &mut done)?;
             }
-            Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
-            Told::Given(commands) => self.tell(Event::Given(commands), None, &mut done)?,
+            Told::Expired(round) => self.tell(Event::Expired(round), &mut done)?,
+            Told::Given(commands) => self.tell(Event::Given(commands), &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
-                self.reach.sent(from, &blocks);
-                for block in blocks {
-                    self.hear(from, &block, &mut done)?;
-                }
-                done.sends.extend(self.reach.onward(&self.core));
+                self.take_in(vec![(from, Supply::Blocks(blocks))], &mut done)?;
             }
             Told::Heard(from, Message::Parcel(parcel)) => {
-                self.tell(Event::Delivered(from, parcel), Some(from), &mut done)?;
+                self.take_in(vec![(from, Supply::Parcel(parcel))], &mut done)?;
             }
+            Told::Supplied(brought) => self.take_in(brought, &mut done)?,
             Told::Heard(
                 from,
                 asked @ (Message::Want(_)
@@ -863,7 +863,12 @@ impl Member {
             Told::Heard(from, Message::Part(height, part)) => {
                 (from, self.part(height, part).into_iter().collect())
             }
-            Told::Start | Told::Applied | Told::Expired(_) | Told::Given(_) | Told::Heard(..) => {
+            Told::Start
+            | Told::Applied
+            | Told::Expired(_)
+            | Told::Given(_)
+            | Told::Supplied(_)
+            | Told::Heard(..) => {
                 return Ok(());
             }
         };
@@ -898,17 +903,41 @@ impl Member {
         self.offered.as_ref().map(|offered| offered.shown().clone())
     }
 
-    /// Learns of `block`, which `from` sent.
-    fn hear(&mut self, from: NodeId, block: &Block, done: &mut Done) -> oleaph_wal::Result<()> {
-        // One the consensus took in tells it nothing, and a member that
-        // is behind is sent many of those.
-        if self.core.vertex(block.header().id()).is_none() {
-            let received = Event::Received(Box::new(block.clone()));
-            self.tell(received, Some(from), done)?;
+    /// Learns of all that was `brought`, each by the member it is with.
+    fn take_in(
+        &mut self,
+        brought: Vec<(NodeId, Supply)>,
+        done: &mut Done,
+    ) -> oleaph_wal::Result<()> {
+        let mut holders = Holders::default();
+        let mut shown = Vec::new();
+        for (from, load) in brought {
+            let blocks = match load {
+                Supply::Blocks(blocks) => blocks,
+                Supply::Parcel(parcel) => {
+                    self.due.push_back(Event::Delivered(from, parcel));
+                    continue;
+                }
+            };
+            self.reach.sent(from, &blocks);
+            for block in &blocks {
+                holders.note(from, block.vertex());
+                shown.push((from, block.vertex().clone()));
+            }
+            // One the consensus took in tells it nothing, and a member that
+            // is behind is sent many of those.
+            let new = |block: &Block| self.core.vertex(block.header().id()).is_none();
+            let new = blocks.into_iter().filter(new);
+            self.due
+                .extend(new.map(|block| Event::Received(Box::new(block))));
         }
-        self.reach.heard(&self.core, from, block.vertex());
+        self.catch_up(&holders, done)?;
         let due = self.now.after(self.beat);
-        self.waits.heard(block.header().round(), due);
+        for (from, vertex) in shown {
+            self.reach.heard(&self.core, from, &vertex);
+            self.waits.heard(vertex.header().round(), due);
+        }
+        done.sends.extend(self.reach.onward(&self.core));
         Ok(())
     }
 
@@ -952,7 +981,7 @@ impl Member {
             done.sends.push((from, shown));
         }
         self.go_on(done)?;
-        self.catch_up(None, done)
+        self.catch_up(&Holders::default(), done)
     }
 
     /// What shows one that brought `told`, how this member's epoch began,
@@ -1230,7 +1259,7 @@ impl Member {
         done.sends.extend(parts);
         let applied = self.absorb(&step, &mut done)?;
         self.due.extend(applied);
-        self.catch_up(None, &mut done)?;
+        self.catch_up(&Holders::default(), &mut done)?;
         done.sends.extend(self.says());
         Ok(done)
     }
@@ -1263,48 +1292,42 @@ impl Member {
         whom.iter().flat_map(to).collect()
     }
 
-    /// Tells the consensus of `event`, which `from` brought if a member
-    /// did, and of the ledgers the member then applies, and adds what
-    /// there is to do to `done`: each step is written down first.
-    fn tell(
-        &mut self,
-        event: Event,
-        from: Option<NodeId>,
-        done: &mut Done,
-    ) -> oleaph_wal::Result<()> {
+    /// Tells the consensus of `event`, and of the ledgers the member then
+    /// applies, and adds what there is to do to `done`: each step is
+    /// written down first.
+    fn tell(&mut self, event: Event, done: &mut Done) -> oleaph_wal::Result<()> {
         self.due.push_back(event);
-        self.catch_up(from, done)
+        self.catch_up(&Holders::default(), done)
     }
 
-    /// Tells the consensus of all it is due to learn, as [`Member::tell`]
-    /// does. Once the member closed its epoch it tells it of nothing, so
-    /// that it makes no block: what clients gave meanwhile is lost with
-    /// what waited for a block of the epoch, and they give it again.
-    fn catch_up(&mut self, from: Option<NodeId>, done: &mut Done) -> oleaph_wal::Result<()> {
+    /// Tells the consensus of all it is due to learn, at once, as
+    /// [`Member::tell`] does, and asks `holders` for the blocks it lacks.
+    /// Once the member closed its epoch it tells it of nothing, so that it
+    /// makes no block: what clients gave meanwhile is lost with what waited
+    /// for a block of the epoch, and they give it again.
+    fn catch_up(&mut self, holders: &Holders, done: &mut Done) -> oleaph_wal::Result<()> {
         let mut events = std::mem::take(&mut self.due);
-        let turned = |applier: &mut Applier| applier.turned().map(Event::Makes);
-        while let Some(next) = events.pop_front().or_else(|| turned(&mut self.applier)) {
+        loop {
+            if events.is_empty() {
+                events.extend(self.applier.turned().map(Event::Makes));
+            }
+            let learned = std::mem::take(&mut events);
+            if learned.is_empty() {
+                break;
+            }
             if self.closing.is_some() {
                 self.due.clear();
                 return Ok(());
             }
-            let step = self.core.handle(next);
+            let step = self.core.handle_all(learned);
             self.journal.keep(&self.core, &step)?;
-            // The blocks a new one refers to, the member that sent it
-            // holds.
-            let wanted = step.wanted();
-            let whom = wanted.first().and_then(|_| from.or_else(|| self.next()));
-            if let Some(holder) = whom {
-                let asks = self.asked.of(holder, wanted);
+            let (held, rest) = holders.of(step.wanted());
+            let other = rest.first().and_then(|_| self.next());
+            for (holder, names) in held.into_iter().chain(other.zip(Some(rest))) {
+                let asks = self.asked.of(holder, &names);
                 done.sends.extend(iter::repeat(holder).zip(asks));
             }
-            let epoch = self.epoch();
-            let applied = self.absorb(&step, done)?;
-            if self.epoch() != epoch {
-                // What was left to learn was of the epoch that ended.
-                events.clear();
-            }
-            events.extend(applied);
+            events.extend(self.absorb(&step, done)?);
             events.append(&mut self.due);
         }
         self.foretell();
