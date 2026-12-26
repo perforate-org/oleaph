@@ -1,6 +1,7 @@
 //! The index as of one version: what a search reads, whatever is written
 //! meanwhile.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
@@ -12,7 +13,7 @@ use oleaph_storage::Version;
 use sextant_index::{F32Row, U4Query};
 
 use super::asked::Asked;
-use super::dense::{Encoder, Probe};
+use super::dense::{Encoder, Probe, toward};
 use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Among, Held, Merged};
@@ -39,9 +40,19 @@ const READ: usize = 30;
 const READ_CHARS: usize = 640;
 
 /// How many passages, for each wanted, the codes of the embeddings pick for
-/// the embeddings to rank: as many hold all those wanted, as
-/// [`part`](super::part) measured.
-const PICKED: usize = 2;
+/// the embeddings to rank. Twice as many hold all those wanted, as
+/// [`part`](super::part) measured; four times as many rank as well as all do
+/// once the query is moved [toward](LIKE) the best. Each is read from a file.
+const PICKED: usize = 4;
+
+/// How many of the best passages show what else to look for: the search looks
+/// again, with the query's embedding moved [`toward`] theirs. They have words
+/// that the query lacks, and are the kind of thing it asks for. Over 500
+/// questions each, this took nDCG@10 from 0.534 to 0.545 on ESCI's American
+/// products and from 0.559 to 0.567 on its Japanese ones, from 0.492 to 0.514
+/// and from 0.501 to 0.506 with a typo, and moved it by 0.003 at most on
+/// MIRACL's articles in either language.
+const LIKE: usize = 5;
 
 /// The documents of each part a search looks among: `None` for all that are
 /// live.
@@ -63,6 +74,15 @@ impl From<Saved> for Snapshot {
             .collect();
         Self { parts, watermark }
     }
+}
+
+/// A passage that a search by meaning looks at closely: the part it is in, its
+/// docid and its embedding, as little-endian `f32`s.
+#[derive(Debug)]
+struct Picked<'a> {
+    part: usize,
+    docid: u32,
+    row: Cow<'a, [u8]>,
 }
 
 /// Where a snapshot holds a document or, by its docid, a passage of it.
@@ -266,15 +286,20 @@ impl Snapshot {
         let asked = Asked::of(query, &documents)?;
         let lexical = lexical(&documents, &asked, wanted)?;
         let mut ranked = if let Some(probe) = encoder.query(query)? {
-            let nearest = self.nearest(probe.embedding(), &within, wanted)?;
-            let lexical = self.passages(lexical, &asked, &nearest)?;
-            let near = self.beside(nearest, &lexical, probe.embedding())?;
-            let fused = fuse::hybrid(&lexical, &near, wanted);
-            self.reranked(fused, encoder, &probe)?
+            let picked = self.picked(probe.embedding(), &within, wanted)?;
+            let fused = |at: &[f32], most| {
+                let nearest = self.nearest(&picked, at, wanted)?;
+                let lexical = self.passages(&lexical, &asked, &nearest)?;
+                let near = self.beside(nearest, &lexical, at)?;
+                Ok::<_, IndexError>(fuse::hybrid(&lexical, &near, most))
+            };
+            let like = self.rows(&fused(probe.embedding(), LIKE)?)?;
+            let moved = toward(probe.embedding(), &like);
+            self.reranked(fused(&moved, wanted)?, encoder, &probe)?
         } else {
             let mut best = fuse::alone(&lexical);
             best.truncate(k);
-            self.passages(best, &asked, &[])?
+            self.passages(&best, &asked, &[])?
         };
         ranked.truncate(k);
         Ok(ranked)
@@ -344,7 +369,7 @@ impl Snapshot {
     /// the one that has most of what was `asked`.
     fn passages(
         &self,
-        documents: Vec<Scored<Spot>>,
+        documents: &[Scored<Spot>],
         asked: &Asked,
         nearest: &[Scored<Spot>],
     ) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
@@ -373,57 +398,81 @@ impl Snapshot {
         let mut best = best_in_runs(&views, STEMS, &asked.terms(), params, &runs)?.into_iter();
         let mut passages = Vec::with_capacity(documents.len());
         for (spot, score) in documents {
-            let best = choice(&spot).and_then(|_| best.next()).flatten();
+            let best = choice(spot).and_then(|_| best.next()).flatten();
             let docids = near.get(&*spot.key).cloned();
-            let docids = docids.unwrap_or_else(|| vec![best.unwrap_or_else(|| run(&spot).start)]);
+            let docids = docids.unwrap_or_else(|| vec![best.unwrap_or_else(|| run(spot).start)]);
             passages.extend(docids.into_iter().map(|docid| {
                 let key = spot.key.clone();
-                (Spot { key, docid, ..spot }, score)
+                (
+                    Spot {
+                        key,
+                        docid,
+                        ..*spot
+                    },
+                    *score,
+                )
             }));
         }
         Ok(passages)
     }
 
-    /// The `wanted` passages `within` those of each part whose embeddings lie
-    /// nearest `query` by dot product, nearest first.
-    fn nearest(
+    /// The passages `within` those of each part whose codes lie nearest
+    /// `query` by dot product, [so many](PICKED) for each `wanted`.
+    fn picked(
         &self,
         query: &[f32],
         within: &Within,
         wanted: usize,
-    ) -> Result<Vec<Scored<Spot>>, IndexError> {
+    ) -> Result<Vec<Picked<'_>>, IndexError> {
         let coded = U4Query::new(query);
-        let picked = wanted.saturating_mul(PICKED);
+        let most = wanted.saturating_mul(PICKED);
         let mut all = Vec::new();
         for (place, (held, among)) in self.each(within).enumerate() {
-            let near = first(scored(held.codes_among(among), &coded), picked);
+            let near = first(scored(held.codes_among(among), &coded), most);
             all.extend(
                 near.into_iter()
                     .map(|(score, docid)| (score, (place, docid))),
             );
         }
-        let mut near = Vec::new();
-        for (_, (place, docid)) in first(all, picked) {
-            let held = self.parts.get(place);
-            let vector = held.map(|held| held.passage(docid).vector()).transpose()?;
-            if let Some(vector) = vector.flatten() {
-                near.push((F32Row::new(&vector).dot(query), (place, docid)));
-            }
+        let mut picked = Vec::new();
+        for (_, (part, docid)) in first(all, most) {
+            let held = self.parts.get(part);
+            let row = held.map(|held| held.passage(docid).vector()).transpose()?;
+            picked.extend(row.flatten().map(|row| Picked { part, docid, row }));
         }
-        let near = first(near, wanted);
+        Ok(picked)
+    }
+
+    /// The `wanted` of `picked` whose embeddings lie nearest `query` by dot
+    /// product, nearest first.
+    fn nearest(
+        &self,
+        picked: &[Picked<'_>],
+        query: &[f32],
+        wanted: usize,
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
+        let near = picked.iter().map(|picked| {
+            let score = F32Row::new(&picked.row).dot(query);
+            (score, (picked.part, picked.docid))
+        });
+        let near = first(near.collect(), wanted);
         let mut spots = Vec::with_capacity(near.len());
-        for (score, (place, docid)) in near {
-            if let Some(held) = self.parts.get(place) {
+        for (score, (part, docid)) in near {
+            if let Some(held) = self.parts.get(part) {
                 let key = held.key_of(docid)?;
-                let spot = Spot {
-                    key,
-                    part: place,
-                    docid,
-                };
-                spots.push((spot, f64::from(score)));
+                spots.push((Spot { key, part, docid }, f64::from(score)));
             }
         }
         Ok(spots)
+    }
+
+    /// The embeddings of those of `passages` that are embedded.
+    fn rows(&self, passages: &[Scored<Spot>]) -> Result<Vec<Cow<'_, [u8]>>, IndexError> {
+        let mut rows = Vec::with_capacity(passages.len());
+        for (spot, _) in passages {
+            rows.extend(self.part_of(spot)?.passage(spot.docid).vector()?);
+        }
+        Ok(rows)
     }
 
     /// Each part, with the documents of it to look among.
@@ -511,8 +560,10 @@ mod tests {
 
     use oleaph_storage::Version;
 
-    use super::{Snapshot, first};
+    use super::{LIKE, Snapshot, first};
     use crate::facts::Facts;
+    use crate::index::Hit;
+    use crate::index::dense::tests::tiny;
     use crate::index::dense::{Dense, Encoder};
     use crate::index::part::{Cut, Part};
 
@@ -609,8 +660,9 @@ mod tests {
         let snapshot = Snapshot::default()
             .after(Version::new(1), &BTreeSet::new(), part)
             .unwrap();
+        let picked = snapshot.picked(&query, &vec![None], 16).unwrap();
         let found: Vec<(u32, f64)> = snapshot
-            .nearest(&query, &vec![None], 16)
+            .nearest(&picked, &query, 16)
             .unwrap()
             .into_iter()
             .map(|(spot, score)| (spot.docid, score))
@@ -621,10 +673,57 @@ mod tests {
             .collect();
         assert_eq!(found, expected);
 
-        let nearest = |wanted| snapshot.nearest(&query, &vec![None], wanted).unwrap();
+        let nearest = |wanted| snapshot.nearest(&picked, &query, wanted).unwrap();
         let mut beside = snapshot.beside(nearest(16), &nearest(64), &query).unwrap();
         beside.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         assert_eq!(beside, nearest(64), "each once, as near as it is");
+
+        let rows = snapshot.rows(&nearest(2)).unwrap();
+        let bytes = [31, 30].map(|n| row(n).map(f32::to_le_bytes).concat());
+        assert_eq!(rows, bytes, "their embeddings, in order");
+        let words = after(&Snapshot::default(), 1, &[("a", &["x"])]);
+        let spot = |key: &[u8]| {
+            let spot = super::Spot {
+                key: key.to_vec(),
+                part: 0,
+                docid: 0,
+            };
+            [(spot, 1.0)]
+        };
+        assert!(words.rows(&spot(b"a")).unwrap().is_empty(), "not embedded");
+    }
+
+    #[test]
+    fn what_is_like_the_best_is_found_before_what_is_not() {
+        let encoder = Encoder::Embedded(tiny().unwrap());
+        let probe = encoder.query("tea").unwrap().unwrap();
+        let along = probe.embedding();
+        // Across the query: its values swapped by pairs, one of each negated.
+        let across = along.as_chunks::<2>().0.iter().flat_map(|[a, b]| [*b, -a]);
+        let across: Vec<f32> = across.collect();
+        assert_eq!(along.len(), across.len());
+        let mut cut = Cut::default();
+        let mut made = BTreeMap::new();
+        let best = (0..LIKE).map(|n| (format!("best {n}"), 0.9, 0.4));
+        let others = [
+            ("like".to_owned(), 0.5, 0.8),
+            ("unlike".to_owned(), 0.6, -0.8),
+        ];
+        for (name, a, b) in best.chain(others) {
+            let value = (blake3::hash(b"value"), Facts::default());
+            cut.add(name.as_bytes(), &value, (String::new(), vec![name.clone()]));
+            let row = along.iter().zip(&across).map(|(x, y)| a * x + b * y);
+            let row = row.flat_map(f32::to_le_bytes).collect();
+            let _none = made.insert(name, Dense::new(row, None));
+        }
+        cut.embed(&made);
+        let part = Part::of(cut).unwrap();
+        let snapshot = Snapshot::default()
+            .after(Version::new(1), &BTreeSet::new(), part)
+            .unwrap();
+        let hits = snapshot.search(&encoder, ("tea", None), 10).unwrap();
+        let texts: Vec<&str> = hits.iter().skip(LIKE).map(Hit::text).collect();
+        assert_eq!(texts, ["like", "unlike"], "though farther from the query");
     }
 
     #[test]
