@@ -5,6 +5,11 @@
 //! It knows the ingress's id, so it asks the committee what became of that
 //! ingress and believes what enough members say alike, as it does a read.
 
+pub use self::introduction::Introduction;
+
+mod introduction;
+mod seclusion;
+
 use std::collections::BTreeSet;
 use std::pin::pin;
 use std::sync::Arc;
@@ -13,17 +18,18 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Host, Replica, Weight};
 use oleaph_bft::{
-    Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
-    Onward, Order, Settled, SignedBatch, SignedIngress, Time,
+    Certified, Claim, DRIFT, Disallowed, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME,
+    Nonce, Onward, Order, Settled, SignedBatch, SignedIngress, Time, Undone,
 };
 use oleaph_consensus::{Error, Replicated as _};
-use oleaph_crypto::{Chain, Principal, SigningKey};
+use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Unreadable, Unsettled,
+    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Span, Unreadable, Unsettled,
     Version, Window,
 };
 
+use self::seclusion::Tells;
 use crate::proved;
 use crate::remote::{Call, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
@@ -111,6 +117,12 @@ impl Signer {
             session,
             nonces: Nonces::Fresh,
         }
+    }
+
+    /// Its chain, and the signature of the session, the chain's last key, of
+    /// `statement`.
+    fn states(&self, statement: &[u8]) -> (Chain, Signature) {
+        (self.chain.clone(), self.session.sign(statement))
     }
 
     /// Who it writes as.
@@ -287,6 +299,64 @@ pub async fn answer_bft<H: Host>(
         Some((within, late)) => time.within(within, answer).await.unwrap_or(late),
         None => answer.await,
     }
+}
+
+/// A call that a member answers a guest of its node, as [`admit_guest`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Admitted {
+    /// It is answered at once, out of what the shard holds: the answer may be
+    /// long.
+    Reads(Call),
+    /// Its answer, a short one, may wait for something to come.
+    Waits(Call),
+}
+
+/// Whether `replica` answers `call`, as [`answer_bft`] does, for a guest of
+/// this node: someone its operator does not know.
+///
+/// The guest holds the last key of `chain`, if it showed whom it speaks for.
+/// It reads what the shard's rules show it, and hands in what is signed as it
+/// says.
+///
+/// # Errors
+///
+/// What the guest is told instead.
+pub fn admit_guest<H: Host>(
+    replica: &Replica<H>,
+    chain: Option<&Chain>,
+    call: Call,
+) -> Result<Admitted, Reply> {
+    let shows = |spans: &[Span]| replica.shows(chain, spans);
+    admitted(call, shows, |order| replica.speaks(order))
+}
+
+/// Whether a guest is answered `call`, where `shows` says whether it may read
+/// some keys, and `speaks` whether an order is of whom it says.
+pub(crate) fn admitted(
+    call: Call,
+    shows: impl FnOnce(&[Span]) -> Result<(), Undone<Disallowed>>,
+    speaks: impl FnOnce(&[u8]) -> bool,
+) -> Result<Admitted, Reply> {
+    let unallowed = || Reply::Refused(Abort::Barred(Barred::Unallowed));
+    let spans = Tells::of(&call).spans().ok_or_else(unallowed)?;
+    shows(&spans).map_err(|undone| match undone {
+        Undone::Refused(_) => unallowed(),
+        // This member cannot tell: another may.
+        Undone::Fault(_) | _ => Reply::NoReplica,
+    })?;
+    if let Call::Submit(order) = &call {
+        return if speaks(order) {
+            Ok(Admitted::Waits(call))
+        } else {
+            Err(unallowed())
+        };
+    }
+    Ok(if patience(&call).is_some() {
+        Admitted::Waits(call)
+    } else {
+        Admitted::Reads(call)
+    })
 }
 
 /// The answer of `replica` to `call`, once it can tell it.

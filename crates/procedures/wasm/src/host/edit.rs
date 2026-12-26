@@ -342,10 +342,9 @@ impl Graph for Beside<'_, '_, '_> {
         Err(Refusal::Declined.into())
     }
 
-    /// None, likewise.
     /// The marks alone: nothing is looked up for changes that are told.
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Unserved> {
-        if pages.iter().any(|page| page.most > 0) {
+        if !pages.iter().all(|page| page.most == 0) {
             return Err(Refusal::Declined.into());
         }
         let keys: Vec<_> = pages.iter().map(|page| Mark::key(page.partition)).collect();

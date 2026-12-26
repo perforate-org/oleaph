@@ -9,20 +9,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::Reader;
-use oleaph_crypto::{Principal, Trust};
+use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId,
-    NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId,
-    Version,
+    NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Request, Span, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Span,
-    Window,
+    End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Window,
 };
 
 pub(crate) use self::course::Course;
@@ -30,6 +28,7 @@ use self::group::{Becomes, Group};
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
+pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -61,98 +60,8 @@ mod course;
 mod group;
 mod rehearsal;
 mod reunion;
+mod settled;
 mod slack;
-
-/// What became of one command of a decided block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Settled {
-    /// It applied to the shard, or the shard refused it, as
-    /// [`ShardState::apply`] decided.
-    Applied(Applied),
-    /// It is not a command: a faulty leader proposed bytes that decode to
-    /// nothing. Every replica skips it alike, and it takes no version.
-    Garbled,
-    /// The shard has used every version there is, which it cannot do in
-    /// any lifetime of the universe: nothing applies any more.
-    Exhausted,
-    /// A committee change, which takes no version: the committee of the
-    /// epoch decides from the block after on.
-    Change(Epoch),
-    /// One member's endorsement of a committee change, which the core
-    /// gathers: it takes no version.
-    Endorsed,
-    /// One member's answer to a request an app made of the web, which
-    /// counts from now on: it takes no version.
-    Answered,
-    /// A proof from another shard that brought a message to an app or the
-    /// reply to one.
-    Carried,
-    /// Nothing but the time passed: it takes no version.
-    Ticked,
-    /// A committee change or an amendment the committee did not make, for
-    /// the reason given: it changes nothing.
-    Refused(Rejection),
-    /// An amendment to the shard's terms, which made the terms of this
-    /// serial. It takes no version.
-    Amended(u64),
-    /// Proofs of what the registry the terms follow lists, which made
-    /// the terms follow this version of it, with the shards the splits it
-    /// records of the shard's span made, earliest first. It takes no
-    /// version.
-    Listed(u64, Vec<Parted>),
-    /// Proofs of a registry the ledger did not take, for the reason
-    /// given: they change nothing.
-    Unlisted(Unlisted),
-    /// A command whose expiry passed, or lies more than
-    /// [`WINDOW`](crate::WINDOW) ahead of the ledger's clock: it changes
-    /// nothing.
-    Untimely,
-    /// A command that applied before, as this receipt says: it changes
-    /// nothing again.
-    Repeated(Receipt),
-    /// A command whose signature does not speak for its sender, for the
-    /// reason given: it changes nothing, and leaves no receipt, so that
-    /// a forgery cannot stand in for the sender's own ingress.
-    Forged(Forgery),
-    /// A command from a sender that may not write to the shard: it
-    /// changes nothing.
-    Forbidden(Principal),
-    /// A decision on a transaction across shards without the grounds it
-    /// needs, for the reason given: it changes nothing, and leaves no
-    /// receipt, so that it may come again with its grounds.
-    Ungrounded(Ungrounded),
-    /// A command that the shard's [`Rules`] do not allow, for the reason
-    /// given: it changes nothing.
-    Disallowed(Disallowed),
-    /// A step of this import, which opened, staged into or abandoned it:
-    /// it takes no version. A seal that wrote is [`Settled::Applied`].
-    Imported(ImportId),
-    /// An import's sender asked the committee to split the shard at this
-    /// key, which its members endorse when they next split it: it takes
-    /// no version.
-    Asked(Vec<u8>),
-    /// A draft of this import, whose part has this digest: it takes no
-    /// version.
-    Drafted(ImportId, PartDigest),
-    /// A step of an import the ledger refused, for the reason given: it
-    /// changes nothing.
-    Unimported(Unimported),
-    /// What became of each ingress of a [`SignedBatch`](crate::SignedBatch),
-    /// in order, as of a command each.
-    Batch(Vec<Self>),
-}
-
-impl Settled {
-    /// The shards the splits it records made, if any, earliest first.
-    pub(crate) fn parted(&self) -> &[Parted] {
-        if let Self::Listed(_, parted) = self {
-            parted
-        } else {
-            &[]
-        }
-    }
-}
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -1897,6 +1806,29 @@ impl Ledger {
     #[must_use]
     pub fn quota(&self) -> Option<Quota> {
         self.commands.quota()
+    }
+
+    /// Whether a guest of the shard's members may read what the shard holds of
+    /// each of `spans` at `now`, as its rules have it: one who holds the last
+    /// key of `chain`, if it showed whom it speaks for.
+    ///
+    /// # Errors
+    ///
+    /// When it may not, or the state cannot be read.
+    pub fn shows(
+        &self,
+        chain: Option<&Chain>,
+        now: Time,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        let guest = chain
+            .map(|chain| {
+                let speaking = chain.session(now.get(), &self.trust);
+                speaking.map(|_key| chain.sender())
+            })
+            .transpose()
+            .map_err(Disallowed::new)?;
+        self.commands.shows(self.kv(), guest, spans)
     }
 
     /// The shard's data.

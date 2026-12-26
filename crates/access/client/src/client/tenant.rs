@@ -35,7 +35,7 @@ use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{Abort, Barred, End, KeyValue, Outcome, Prefix, Span, Version, Window};
+use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
 
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
@@ -126,6 +126,9 @@ impl Homes {
 const KEYS_ALONE: &str = "a namespace that shares a shard holds keys alone: it takes no part in \
                           a transaction across shards, runs no app and keeps no graph";
 
+/// Why a shard does not do what one who may not ask it asks.
+pub(super) const UNALLOWED: Abort = Abort::Barred(Barred::Unallowed);
+
 impl Home {
     /// Where `tenant` is, on `shard`.
     const fn new(tenant: Tenant, shard: ShardId) -> Self {
@@ -182,9 +185,8 @@ impl Home {
             return Some(Told::Sure(Reply::Failed(KEYS_ALONE.to_owned())));
         };
         let reply = self.tell(ask(asked).await?);
-        let unallowed = Abort::Barred(Barred::Unallowed);
         let is_barred =
-            matches!(&reply, Reply::Applied(Outcome::Aborted(why)) if *why == unallowed);
+            matches!(&reply, Reply::Applied(Outcome::Aborted(why)) if *why == UNALLOWED);
         Some(if is_barred {
             Told::Astray(reply)
         } else {
@@ -201,14 +203,24 @@ impl Home {
         ask: impl Fn(Call) -> F,
         tells: impl FnOnce(Version, Vec<Option<Vec<u8>>>) -> Reply,
     ) -> Option<Told> {
-        let keys = keys.iter().map(|key| self.tenant.key(key));
-        let asked = keys.chain([self.tenant.record()]).collect();
+        // A shard answers a guest of its members each key once.
+        let once: BTreeSet<&Vec<u8>> = keys.iter().collect();
+        let owned = once.iter().map(|key| self.tenant.key(key));
+        let asked = owned.chain([self.tenant.record()]).collect();
         let reply = ask(Call::Latest(asked)).await?;
         let Reply::Values(at, mut values) = reply else {
-            return Some(Told::Sure(reply));
+            // The shard shows a guest of its members nothing of a namespace
+            // it does not hold, no more than of one that is not the guest's.
+            return Some(if reply == Reply::Refused(UNALLOWED) {
+                Told::Astray(reply)
+            } else {
+                Told::Sure(reply)
+            });
         };
         let record = values.pop().flatten();
-        Some(Told::on(record.as_deref(), tells(at, values)))
+        let values: BTreeMap<_, _> = once.into_iter().zip(values).collect();
+        let values = keys.iter().map(|key| values.get(key).cloned().flatten());
+        Some(Told::on(record.as_deref(), tells(at, values.collect())))
     }
 
     /// The entries of `window` as of the version `at`. The shard counts the
@@ -413,6 +425,10 @@ pub enum Unresolved {
     /// did not answer.
     #[error("no registry that may name it answered")]
     Unanswered,
+    /// Its shard keeps it from this client, a guest of the shard's members:
+    /// it is another's, or not there yet.
+    #[error("the namespace is kept from this client")]
+    Kept,
 }
 
 impl From<Unresolved> for Unopened {
@@ -421,6 +437,7 @@ impl From<Unresolved> for Unopened {
             Unresolved::Unanchored => Self::Unanchored,
             Unresolved::Unnamed => Self::Unnamed,
             Unresolved::Unanswered => Self::Unanswered,
+            Unresolved::Kept => Self::Taken,
         }
     }
 }
@@ -432,11 +449,6 @@ const fn committed(reply: &Reply) -> Option<Version> {
     } else {
         None
     }
-}
-
-/// The window of `key` alone.
-fn alone(key: &[u8]) -> Option<Window> {
-    Span::new(key, End::Before([key, &[0]].concat())).map(Window::from)
 }
 
 /// What a shard is read at: the committee that keeps it, and a version.
@@ -459,14 +471,17 @@ pub(super) trait Lodges: Shards {
         at: Option<Version>,
     ) -> impl Future<Output = Result<At, Unresolved>> + Send;
 
-    /// What `shard` held at `at` under `key`, or `None` when its members do
-    /// not answer.
+    /// What `shard` held at `at` under `key`.
+    ///
+    /// # Errors
+    ///
+    /// When its members do not answer, or do not let this client see.
     fn value(
         &self,
         shard: ShardId,
         at: &At,
         key: Vec<u8>,
-    ) -> impl Future<Output = Option<Option<Vec<u8>>>> + Send;
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, Unresolved>> + Send;
 
     /// What proves to other shards what `shard` holds of `window`, or `None`
     /// when it holds nothing there, or no member of it proves it.
@@ -517,7 +532,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let at = self.client.begun(directory, at).await?;
         let number = Tenants::name_key(name);
         let number = self.client.value(directory, &at, number).await;
-        let Some(number) = number.ok_or(Unresolved::Unanswered)? else {
+        let Some(number) = number? else {
             return Ok(None);
         };
         let tenant = Tenants::number(&number).map_err(|_| Unresolved::Unanswered)?;
@@ -532,8 +547,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         tenant: Tenant,
     ) -> Result<Option<Listed>, Unresolved> {
         let entry = Tenants::entry_key(tenant);
-        let entry = self.client.value(directory, at, entry).await;
-        let entry = entry.ok_or(Unresolved::Unanswered)?;
+        let entry = self.client.value(directory, at, entry).await?;
         let listed = entry.map(|entry| Listed::from_bytes(&entry)).transpose();
         listed.map_err(|_| Unresolved::Unanswered)
     }
@@ -573,6 +587,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             (Told::Given(reply), _) => reply,
             // It is there, and lets the sender not write.
             (Told::Astray(barred @ Reply::Applied(_)), Phase::Open) => barred,
+            // Nor read. Its owner may, so the shard does not hold it yet.
+            (Told::Astray(barred @ Reply::Refused(_)), Phase::Open)
+                if self.client.writer() != Some(listed.owner()) =>
+            {
+                barred
+            }
             _ => Reply::Misrouted(own),
         })
     }
@@ -695,20 +715,22 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     pub(super) async fn pay(&self, name: &NamespaceName, paid: Credits) -> Result<(), Unopened> {
         let _signs = self.client.writer().ok_or(Unopened::Unsigned)?;
         for pause in pauses() {
-            let (tenant, shard) = self.placed(name).await?;
+            let (tenant, listed) = self.placed(name).await?;
+            let shard = listed.shard();
             let deposit = Deposit::new(tenant, paid).to_bytes();
             let reply = self.client.submit(shard, deposit, None).await;
             if reply.as_ref().and_then(committed).is_some() {
                 return Ok(());
             }
             // Told before, or the namespace is on its way to another shard.
-            match self.resides(shard, tenant, None).await? {
-                Some(Residence::Here { tenancy, .. }) if tenancy.account().paid() >= paid => {
+            match self.resides(shard, tenant, None).await {
+                Ok(Some(Residence::Here { tenancy, .. })) if tenancy.account().paid() >= paid => {
                     return Ok(());
                 }
-                Some(Residence::Here { .. }) if reply.is_some() => {
+                Ok(Some(Residence::Here { .. })) | Err(Unopened::Taken) if reply.is_some() => {
                     return Err(Unopened::Unentrusted);
                 }
+                Err(why) => return Err(why),
                 _ => self.client.pause(pause).await,
             }
         }
@@ -722,10 +744,17 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         name: &NamespaceName,
     ) -> Result<(ShardId, Tenancy), Unopened> {
         for pause in pauses() {
-            let (tenant, shard) = self.placed(name).await?;
-            match self.resides(shard, tenant, None).await? {
-                Some(Residence::Here { tenancy, .. } | Residence::Given(_, tenancy)) => {
+            let (tenant, listed) = self.placed(name).await?;
+            let shard = listed.shard();
+            match self.resides(shard, tenant, None).await {
+                Ok(Some(Residence::Here { tenancy, .. } | Residence::Given(_, tenancy))) => {
                     return Ok((shard, tenancy));
+                }
+                // Its own may be on its way there still.
+                Err(why)
+                    if why != Unopened::Taken || self.client.writer() != Some(listed.owner()) =>
+                {
+                    return Err(why);
                 }
                 _ => self.client.pause(pause).await,
             }
@@ -733,13 +762,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         Err(Unopened::Pending)
     }
 
-    /// The number of the namespace named `name`, and the shard that the
-    /// directory says holds it.
-    async fn placed(&self, name: &NamespaceName) -> Result<(Tenant, ShardId), Unopened> {
+    /// The number of the namespace named `name`, and what the directory says
+    /// of it.
+    async fn placed(&self, name: &NamespaceName) -> Result<(Tenant, Listed), Unopened> {
         let _directory = self.client.directory().ok_or(Unopened::Unanchored)?;
         let listed = self.looked_up(name, None).await?;
-        let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
-        Ok((tenant, listed.shard()))
+        listed.ok_or(Unopened::Unnamed)
     }
 
     /// The directory, and whose what this client opens there is.
@@ -792,13 +820,15 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let mut pauses = pauses();
         let mut at = None;
         for _ in 0..MOST_STEPS {
-            at = match self.resides(taker, tenant, at).await? {
-                Some(Residence::Here { .. }) => return Ok(()),
-                Some(Residence::Awaited(awaited)) => {
+            at = match self.resides(taker, tenant, at).await {
+                Ok(Some(Residence::Here { .. })) => return Ok(()),
+                Ok(Some(Residence::Awaited(awaited))) => {
                     let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
                     let gave = self.client.proof(giver, chunk).await;
                     self.show(taker, tenant.landing(), gave).await
                 }
+                // Kept from its owner too, a guest, until some of it came.
+                Err(why) if why != Unopened::Taken => return Err(why),
                 _ => None,
             };
             if at.is_none() {
@@ -809,7 +839,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     }
 
     /// Where `tenant` is, as `shard` says at version `at` or now; `None` when
-    /// it has no record of it, or its members do not tell.
+    /// it has no record of it, or its members do not tell. It is taken when
+    /// they keep it from this client.
     async fn resides(
         &self,
         shard: ShardId,
@@ -820,8 +851,10 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             Err(Unresolved::Unanswered) => return Ok(None),
             begun => begun?,
         };
-        let record = self.client.value(shard, &at, tenant.record()).await;
-        let record = record.flatten();
+        let record = match self.client.value(shard, &at, tenant.record()).await {
+            Err(Unresolved::Unanswered) => return Ok(None),
+            record => record?,
+        };
         Ok(record.and_then(|record| Residence::from_bytes(&record).ok()))
     }
 
@@ -835,7 +868,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let Some((shard, key)) = listed.awaits(tenant) else {
             return Ok(());
         };
-        let awaited = alone(&key).ok_or(Unopened::Refused)?;
+        let awaited = Window::from(Span::only(&key));
         let learn = Ask::Learn(tenant);
         let learn = learn.to_bytes().map_err(|_| Unopened::Refused)?;
         for pause in pauses() {
@@ -883,14 +916,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             begun => begun?,
         };
         let count = self.client.value(shard, &at, Errand::COUNT.to_vec());
-        let count = count.await;
+        let count = count.await.ok();
         Ok(count.and_then(|count| Errand::ran_by(count.as_deref())))
     }
 
     /// Has `shard` run a step of the errand at `place` that `directory` asks
     /// of it: the version it did at, or `None` when it did not.
     async fn bring(&self, directory: ShardId, (shard, place): (ShardId, u64)) -> Option<Version> {
-        let asked = alone(&Errand::key(shard, place))?;
+        let asked = Window::from(Span::only(&Errand::key(shard, place)));
         let asked = self.client.proof(directory, asked).await;
         self.show(shard, Vec::new(), asked).await
     }
