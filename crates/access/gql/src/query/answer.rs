@@ -252,6 +252,28 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_made_of_other_values_in_the_same_places() {
+        let columns = || vec![ResultColumn::new("a".to_owned())];
+        let answer = |values: [Value; 2]| {
+            let rows = values.map(|value| vec![value]);
+            Answer::new(columns(), rows.to_vec())
+        };
+        let listed = |value| {
+            if value == Value::Null {
+                return Err("nothing to list");
+            }
+            Ok(Value::List(vec![value]))
+        };
+        let [one, two] = [1, 2].map(Value::Int64);
+        let lists = [&one, &two].map(|value| Value::List(vec![value.clone()]));
+        assert_eq!(answer([one.clone(), two]).map(listed), Ok(answer(lists)));
+        assert_eq!(
+            answer([one, Value::Null]).map(listed),
+            Err("nothing to list")
+        );
+    }
+
+    #[test]
     fn rows_without_columns_are_only_counted() {
         let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
         let read = Answer::decode(&mut Reader::new(&bytes)).unwrap();
