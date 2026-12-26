@@ -141,6 +141,18 @@ async fn a_node_a_request_did_not_wait_for_is_connected_to_all_the_same() {
     store.shutdown().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_a_request_failed_on_is_kept_no_longer() {
+    let (store, server, peer, _dir) = alone();
+    let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let quic = stranger.transport();
+    let asked = quic.reach(NodeId::new(1), &peer, &Request::Map).await;
+    assert!(asked.is_err(), "turned down: {asked:?}");
+    assert_eq!(quic.kept_connections(), 0);
+    drop(server);
+    store.shutdown().unwrap();
+}
+
 #[test]
 fn a_link_waits_until_a_whole_redial_passed() {
     assert!(!resting(None), "nothing failed");

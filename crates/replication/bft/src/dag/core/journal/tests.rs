@@ -357,6 +357,25 @@ fn what_a_member_wrote_down_before_a_base_counts_no_more() {
 }
 
 #[test]
+fn a_member_that_took_the_state_of_the_others_starts_again_there() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let (mut ahead, _kept) = open(&dirs[0]);
+    let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
+    let bases = run(&mut ahead, &mut cores, 1..11, &mut vec![Event::Start]);
+    let base = cores[1].base(*bases.last().unwrap()).unwrap();
+    // The first starts anew, and leaps to what the others hold.
+    let (mut journal, _nothing) = open(&dirs[1]);
+    let mut behind = Core::new(shedding(1));
+    let started = behind.handle(Event::Start);
+    journal.keep(&behind, &started).unwrap();
+    behind.leap(base.clone());
+    journal.rebase(&behind, &base).unwrap();
+    drop(journal);
+    let (_journal, again) = open(&dirs[1]);
+    assert_eq!(again.base(), Some(&base));
+}
+
+#[test]
 fn blocks_written_down_twice_are_taken_in_once() {
     // A member that lost power while it wrote down again the blocks it
     // starts again with, before the base that goes with them.

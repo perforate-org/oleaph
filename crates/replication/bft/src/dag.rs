@@ -56,7 +56,7 @@ pub use self::picture::{Inventory, Picture};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
-pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Waits, answer, asks};
+pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Supply, Waits, answer, asks};
 pub use crate::committee::Weight;
 pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use crate::vertex::attest::Certificate;

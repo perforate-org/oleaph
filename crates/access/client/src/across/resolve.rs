@@ -24,7 +24,11 @@ async fn fate(shards: &impl Shards, lock: &Lock) -> Option<Fate> {
     let namespace = lock.primary().namespace();
     let primary = shards.locate(namespace, lock.primary().key())?;
     if shards.assurance(namespace) != Some(Assurance::Cft) {
+        #[cfg(feature = "bft")]
         return proved(shards, primary, lock).await;
+        // Without Byzantine fault tolerant shards, none proves anything.
+        #[cfg(not(feature = "bft"))]
+        return None;
     }
     let reply = shards.call(primary, Call::Fate(lock.clone())).await?;
     if let Reply::Fate(fate) = reply {
@@ -52,13 +56,6 @@ async fn proved(shards: &impl Shards, primary: ShardId, lock: &Lock) -> Option<F
         Stage::Decided { decided, .. } => Fate::Decided(decided),
         Stage::Prepared { .. } | _ => Fate::Open,
     })
-}
-
-/// Without Byzantine fault tolerant shards, none proves anything.
-#[cfg(not(feature = "bft"))]
-#[expect(clippy::unused_async, reason = "as with them")]
-async fn proved(_shards: &impl Shards, _primary: ShardId, _lock: &Lock) -> Option<Fate> {
-    None
 }
 
 /// What became of the transaction that holds `lock` on `shard`, which is
