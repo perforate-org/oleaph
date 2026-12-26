@@ -308,7 +308,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
                 self.each(within, steps, rows.into_owned(), beside).await
             }
-            Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows).await,
+            Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows.into_owned()).await,
             Step::Fold { by, folds, times } => {
                 if !is_within_bounds(group::held(folds, *times, &rows)?) {
                     return Err(Broken::TooMany);
