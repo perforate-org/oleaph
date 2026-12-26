@@ -151,6 +151,14 @@ mod tests {
     }
 
     #[test]
+    fn many_become_one_in_the_order_that_was_asked_for() {
+        for (order, all) in [("oid", "person,city"), ("relname", "city,person")] {
+            let query = format!("SELECT string_agg(relname, ',' ORDER BY {order}) FROM pg_class");
+            assert_eq!(rows(&query), [[text(all)]], "{order}");
+        }
+    }
+
+    #[test]
     fn a_function_is_what_the_lore_says() {
         let visible = "SELECT pg_table_is_visible(oid) FROM pg_class ORDER BY oid";
         assert_eq!(
