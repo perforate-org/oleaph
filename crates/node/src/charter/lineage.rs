@@ -25,12 +25,12 @@ use std::path::{Path, PathBuf};
 use oleaph_bft::{Listed, Parted, Terms, Vouchers};
 use oleaph_codec::Reader;
 use oleaph_consensus::Replicated as _;
-use oleaph_net::{Birth, Quic, Replicas, Store, Taken};
+use oleaph_net::{Birth, Replicas, Taken};
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::{ShardId, Split};
 
-use crate::NodeError;
 use crate::charter::{Committees, Kin};
+use crate::{Net, NodeError};
 
 /// What starts the replicas of the shards splits make: the place their
 /// journals are kept, and what each shard's replicas start like.
@@ -132,13 +132,11 @@ impl Lineage {
 ///
 /// The registry `shard` follows records the splits, and `shard`'s terms
 /// believe the new shards' committees. The replica is among
-/// `committees`, and the registry's members are asked through `quic`, as
-/// `store` knows them. A shard that follows no registry, or whose
+/// `committees`, and the registry's members are asked through `net`. A shard that follows no registry, or whose
 /// registry no member proves, has none.
 pub async fn missed(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     shard: ShardId,
     node: NodeId,
 ) -> Vec<Adoption> {
@@ -147,7 +145,7 @@ pub async fn missed(
     };
     let terms = replica.terms();
     let takes = |listed: &Listed| replica.splits(listed).is_ok();
-    let splits = crate::listed(store, quic, committees, shard, takes)
+    let splits = crate::listed(net, committees, shard, takes)
         .await
         .and_then(|listed| replica.splits(&listed).ok())
         .unwrap_or_default();

@@ -13,12 +13,12 @@ use std::io;
 
 use lara_graph::NodeLabel;
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
 use crate::catalog::layout::Layouts;
 use crate::row::element::Element;
-use crate::row::{put_count, put_value, read_value};
+use crate::row::{put_value, read_value};
 use crate::run::Broken;
 use crate::run::facts::held::{Labels, Properties, Read, Records, Want};
 use crate::run::graph::Graph;

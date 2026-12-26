@@ -177,8 +177,8 @@ impl Action {
 mod tests {
     use crate::catalog::by::{By, Sorted};
     use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
-    use crate::catalog::table::Rows;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::tests::{begun, done};
+    use crate::catalog::table::{Rows, Undeclared};
     use crate::catalog::{Catalog, name::Name};
 
     const TOWN: &str = "CREATE TABLE town (land INTEGER, no INTEGER, code INTEGER UNIQUE, \
@@ -355,5 +355,70 @@ mod tests {
             let (other, id) = asked_for(&homes, ("other", &["land"]), home, so);
             assert_eq!(after(&referring(&other), id), goes("other"), "{so:?}");
         }
+    }
+
+    #[test]
+    fn what_becomes_of_rows_is_kept_with_a_reference() {
+        let (towns, _) = done(&Catalog::default(), TOWN);
+        let acts = [
+            "NO ACTION",
+            "RESTRICT",
+            "CASCADE",
+            "SET NULL",
+            "SET DEFAULT",
+        ];
+        for (at, act) in acts.into_iter().enumerate() {
+            let home = format!(
+                "CREATE TABLE home (land INTEGER REFERENCES town (code) \
+                 ON DELETE {act} ON UPDATE CASCADE)"
+            );
+            let (homes, rows) = done(&towns, &home);
+            let bytes = homes.encode().unwrap();
+            assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(&homes), "{act}");
+            let actions = homes.table(rows).unwrap().references()[0].actions();
+            assert_eq!(usize::from(actions.on_delete.tag()), at);
+        }
+    }
+
+    #[test]
+    fn a_reference_is_begun_once_and_can_be_given_up() {
+        let (sized, rows) = homes("ALTER TABLE home ADD COLUMN size INTEGER");
+        let own = "ALTER TABLE home ADD CONSTRAINT own UNIQUE (size)";
+        let size = (rows.carriers(), sized.property(&name("size")).unwrap());
+        let (building, id) = sized.index(&name("own"), size, Sharing::One).unwrap();
+        let (homes, _) = done(&building.advance(id, Phase::Ready).unwrap(), own);
+        let town = homes.node_label(&name("town")).unwrap();
+        let to = |catalog: &Catalog, label| {
+            let naming = catalog.tables().referring_to(label);
+            naming.map(|(of, reference)| (of, reference.name().clone()))
+        };
+        let Rows::Nodes(home) = rows else {
+            panic!("they are vertices");
+        };
+        assert_eq!(to(&homes, town), Some((rows, name("short"))));
+        assert_eq!(to(&homes, home), None);
+
+        let begun_as = |called: &str| {
+            let own_rows = "FOREIGN KEY (no) REFERENCES home (size)";
+            let more = format!("ALTER TABLE home ADD CONSTRAINT {called} {own_rows}");
+            let coming = begun(&homes, &more).0.unwrap();
+            let reference = coming.table(rows).unwrap().references()[1].clone();
+            (coming, reference)
+        };
+        let ((first, one), (_, other)) = (begun_as("first"), begun_as("second"));
+        assert_eq!(to(&first, home), None, "its own rows alone name them");
+        assert_eq!(first.refer(rows, &one).as_ref(), Ok(&first));
+        let busy = Undeclared::Busy(name("home"));
+        assert_eq!(first.refer(rows, &other), Err(busy.clone()));
+        // Only the one that is coming can go meanwhile.
+        assert_eq!(first.unbind(rows, &name("short")), Err(busy));
+        let without = first.unbind(rows, &name("first")).unwrap();
+        let [named, before] = [&without, &homes].map(|it| it.table(rows).unwrap().references());
+        assert_eq!(named, before);
+
+        let since = first.table(rows).unwrap().since();
+        let settled = first.settle(rows, since).unwrap();
+        let twice = settled.refer(rows, &one);
+        assert_eq!(twice, Err(Undeclared::KeyExists(name("first"))));
     }
 }

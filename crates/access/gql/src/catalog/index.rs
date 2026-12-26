@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::Record;
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -625,10 +625,9 @@ impl Indexes {
     /// carriers u8 | label u16 | by | sharing u8 | purpose u8 | phase u8 |
     /// since u64) * count`, the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.held.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&self.mark.encode());
         out.extend_from_slice(&self.next.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, self.held.len())?;
         for (id, index) in self.iter() {
             out.extend_from_slice(&id.0.to_le_bytes());
             put_bytes(out, index.name.as_str().as_bytes())?;
@@ -699,6 +698,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Carriers, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing, Unindexed};
+    use crate::catalog::by::{By, Direction, Sorted};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));
@@ -734,6 +734,25 @@ mod tests {
         let gone = leaving.advanced(id, Phase::Gone).unwrap();
         let last = gone.without(id).unwrap();
         (id, [building, ready, leaving, gone, last])
+    }
+
+    #[test]
+    fn an_index_of_a_reference_is_read_as_whoever_asks_for_it_says() {
+        let its = name("r");
+        let (made, id) = Indexes::default()
+            .with((&its, Purpose::Referring), OF, Sharing::Many)
+            .unwrap();
+        let down = Sorted {
+            direction: Direction::Descending,
+            ..OF.1.into()
+        };
+        let down = By::new([down]).unwrap();
+        let of = (OF.0, down.clone());
+        let given = made.with(asked(&name("i")), of, Sharing::Many).unwrap();
+        assert_eq!(given.1, id);
+        let index = given.0.get(id).unwrap();
+        assert_eq!((index.name(), index.purpose()), asked(&name("i")));
+        assert_eq!(*index.by(), down);
     }
 
     #[test]

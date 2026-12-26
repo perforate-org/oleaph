@@ -21,7 +21,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql_eval::store::NotStored;
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
 use self::alteration::Alteration;
@@ -599,19 +599,19 @@ impl Table {
             Orphan::Holds => 0,
             Orphan::Goes => 1,
         });
-        put_len(out, self.keys.len())?;
+        put_count(out, self.keys.len())?;
         self.keys.iter().try_for_each(|key| key.encode(out))?;
-        put_len(out, self.references.len())?;
+        put_count(out, self.references.len())?;
         let mut references = self.references.iter();
         references.try_for_each(|reference| reference.encode(out))?;
-        put_len(out, self.conditions.len())?;
+        put_count(out, self.conditions.len())?;
         let mut conditions = self.conditions.iter();
         conditions.try_for_each(|condition| condition.encode(out))?;
-        put_len(out, self.ends.len())?;
+        put_count(out, self.ends.len())?;
         for end in self.ends.iter().flat_map(|(from, to)| [from, to]) {
             out.extend_from_slice(&end.id().to_le_bytes());
         }
-        put_len(out, self.columns.len())?;
+        put_count(out, self.columns.len())?;
         for column in &self.columns {
             column.encode(out)?;
         }
@@ -1269,7 +1269,7 @@ impl Tables {
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_len(out, self.held.len())?;
+        put_count(out, self.held.len())?;
         for (rows, table) in self.iter() {
             out.push(rows.tag());
             out.extend_from_slice(&rows.number().to_le_bytes());
@@ -1464,12 +1464,6 @@ fn choice<const N: usize, T: Copy>(reader: &mut Reader<'_>, all: [T; N]) -> Resu
     all.get(at).copied().ok_or(DecodeError::Invalid)
 }
 
-fn put_len(out: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
-    let len = u32::try_from(len).map_err(std::io::Error::other)?;
-    out.extend_from_slice(&len.to_le_bytes());
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeSet;
@@ -1631,10 +1625,16 @@ pub(crate) mod tests {
         let (leaving, _) = begun(&both, "DROP TABLE knows");
         let (declared, _) = begun(&person, KNOWS);
         let [declared, leaving] = [declared, leaving].map(Result::unwrap);
-        for catalog in [&declared, &person, &both, &wider, &leaving] {
+        let boss = "ALTER TABLE person ADD COLUMN boss INTEGER";
+        let (bossed, _) = done(&person, boss);
+        let referring = "ALTER TABLE person ADD FOREIGN KEY (boss) REFERENCES person";
+        let referring = begun(&bossed, referring).0.unwrap();
+        for catalog in [&declared, &person, &both, &wider, &leaving, &referring] {
             let bytes = catalog.encode().unwrap();
             assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(catalog));
         }
+        let naming = [&both, &referring].map(|catalog| catalog.tables().are_referring());
+        assert_eq!(naming, [false, true]);
         let table = both.table(nodes).unwrap();
         assert_eq!(table.columns().len(), 3);
         let key = table.primary().unwrap();
@@ -1665,6 +1665,27 @@ pub(crate) mod tests {
         assert_eq!(altered("no TYPE BIGINT"), 0);
         assert_eq!(altered("cost TYPE BIGINT"), 1);
         assert_eq!(altered("price TYPE BIGINT"), 2);
+    }
+
+    #[test]
+    fn a_name_that_was_taken_meanwhile_is_not_given_again() {
+        let table = "CREATE TABLE pair (x INTEGER UNIQUE, y INTEGER)";
+        let (pair, _) = done(&Catalog::default(), table);
+        // Someone says so while neither of the two others is there.
+        let wider = "ALTER TABLE pair ADD COLUMN z INTEGER CONSTRAINT k UNIQUE";
+        let (change, named) = defined(&pair, wider);
+        let TableChange::Widen(rows, column, more, _) = change else {
+            panic!("{change:?} adds no column");
+        };
+        let widened = |catalog: &Catalog| catalog.widen(rows, &column, &more).map(|_| ());
+        assert_eq!(widened(&named), Ok(()));
+        let key = "ALTER TABLE pair ADD CONSTRAINT k UNIQUE (y)";
+        let (keyed, _) = done(&indexed(&named, "k", rows, "y").0, key);
+        let reference = "ALTER TABLE pair ADD CONSTRAINT k FOREIGN KEY (y) REFERENCES pair (x)";
+        let (referring, _) = done(&named, reference);
+        for taken in [keyed, referring] {
+            assert_eq!(widened(&taken), Err(Undeclared::KeyExists(name("k"))));
+        }
     }
 
     #[test]

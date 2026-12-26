@@ -3,6 +3,7 @@
 pub(crate) mod asked;
 mod defined;
 mod edited;
+mod within;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -15,9 +16,9 @@ use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
-    Distance, End, Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page,
-    Paged, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit,
-    Unindexed, Unkept, Value, View, Viewed,
+    Distance, End, Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered, Outline,
+    Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared,
+    Unfit, Unindexed, Unkept, Value, View, Viewed,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors,
@@ -303,6 +304,12 @@ impl Held {
         defined::define(self, text)
     }
 
+    /// Carries out `texts` at once, some of which say what there may
+    /// be: what each query answers. When one fails, the graph is as it was.
+    pub(crate) fn within(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
+        within::within(self, texts)
+    }
+
     /// How many nodes carry `label`.
     fn nodes_of(&self, label: NodeLabel) -> usize {
         let carries = |vertex: &&GlobalVertexId| {
@@ -488,7 +495,7 @@ impl Held {
         let numbered = numbered.map(|(ends, carried)| {
             let number = carried.read::<u64>().unwrap();
             // One left without properties has no record.
-            let record = self.records.get(&RecordOf::edge(vertex, number));
+            let record = self.records.get(&RecordOf::edge(ends, number));
             let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
             let edge = Bond::Numbered(Numbered { ends, number });
             (edge, record.unwrap_or_default())
@@ -532,6 +539,20 @@ impl Held {
         let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
         let viewed = Viewed::new(&view, self);
         let answered = async { query.run(&viewed).await?.answer(view.catalog()).await };
+        named(answered.now_or_never().unwrap()?)
+    }
+
+    /// As [`Self::seen`], made by two shards.
+    pub(crate) fn seen_apart(
+        &self,
+        allowed: &Allowed,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let view = View::new(allowed, &self.catalog);
+        let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
+        let viewed = Viewed::new(&view, self);
+        let answered = async { query.spread(&viewed).await?.answer(view.catalog()).await };
         named(answered.now_or_never().unwrap()?)
     }
 
@@ -634,7 +655,7 @@ impl Parted for Held {
             let trips = self.trips.fetch_add(1, Ordering::Relaxed);
             assert!(trips < MOST_TRIPS, "rows are sent for good");
             let half = Half { held: self, shard };
-            let mut going = Fragment::decode(&sent).unwrap().begin().unwrap();
+            let mut going = Going::begin(Fragment::decode(&sent).unwrap()).unwrap();
             for _ in 0..self.turns {
                 let Ok(_stage) = going.go(&half, MOST_STEPS * sooner).await;
             }
