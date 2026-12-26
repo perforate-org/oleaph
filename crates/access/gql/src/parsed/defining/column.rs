@@ -161,3 +161,24 @@ fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, R
     kept.map(|_| Preset::Source(preset))
         .map_err(|error| refuse(&error))
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_sql::schema::{ColumnChange, ColumnDefault, Generated};
+
+    use super::altered;
+    use crate::catalog::Catalog;
+    use crate::catalog::table::tests::{PERSON, done};
+
+    #[test]
+    fn a_column_that_is_there_does_not_come_to_number_the_rows() {
+        let (catalog, rows) = done(&Catalog::default(), PERSON);
+        let [id, ..] = catalog.table(rows).unwrap().columns() else {
+            panic!("it has columns");
+        };
+        for made in [Generated::Serial, Generated::Identity, Generated::Always] {
+            let change = ColumnChange::Default(Some(ColumnDefault::Generated(made)));
+            assert!(altered(id, &change, &catalog).is_err(), "{made:?}");
+        }
+    }
+}
