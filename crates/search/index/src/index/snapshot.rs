@@ -17,6 +17,7 @@ use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Among, Held, Merged};
 use super::part::{Cut, Part, Record, STEMS, TITLE};
+use super::scan::scored;
 use super::stored::Section;
 use super::tiers::{Fill, pick};
 use super::{Hit, IndexError};
@@ -318,26 +319,26 @@ impl Snapshot {
         wanted: usize,
     ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let coded = U4Query::new(query);
-        let all = self
-            .each(within)
-            .enumerate()
-            .flat_map(|(place, (held, among))| {
-                let coded = &coded;
-                held.codes_among(among)
-                    .map(move |(docid, code)| (code.dot(coded), place, docid))
-            })
-            .collect();
+        let picked = wanted.saturating_mul(PICKED);
+        let mut all = Vec::new();
+        for (place, (held, among)) in self.each(within).enumerate() {
+            let near = first(scored(held.codes_among(among), &coded), picked);
+            all.extend(
+                near.into_iter()
+                    .map(|(score, docid)| (score, (place, docid))),
+            );
+        }
         let mut near = Vec::new();
-        for (_, place, docid) in first(all, wanted.saturating_mul(PICKED)) {
+        for (_, (place, docid)) in first(all, picked) {
             let held = self.parts.get(place);
             let vector = held.map(|held| held.passage(docid).vector()).transpose()?;
             if let Some(vector) = vector.flatten() {
-                near.push((F32Row::new(&vector).dot(query), place, docid));
+                near.push((F32Row::new(&vector).dot(query), (place, docid)));
             }
         }
         let near = first(near, wanted);
         let mut spots = Vec::with_capacity(near.len());
-        for (score, place, docid) in near {
+        for (score, (place, docid)) in near {
             if let Some(held) = self.parts.get(place) {
                 let key = held.key_of(docid)?;
                 let spot = Spot {
@@ -410,14 +411,10 @@ fn lexical(
         .collect())
 }
 
-/// A passage's score, its part's place and its docid there.
-type Near = (f32, usize, u32);
-
 /// The `wanted` of `near` that score highest, the highest first.
-fn first(mut near: Vec<Near>, wanted: usize) -> Vec<Near> {
-    let farther = |a: &Near, b: &Near| -> Ordering {
-        b.0.total_cmp(&a.0)
-            .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
+fn first<T: Ord>(mut near: Vec<(f32, T)>, wanted: usize) -> Vec<(f32, T)> {
+    let farther = |a: &(f32, T), b: &(f32, T)| -> Ordering {
+        b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
     };
     if wanted < near.len() {
         let _nth = near.select_nth_unstable_by(wanted, farther);
@@ -433,7 +430,7 @@ mod tests {
 
     use oleaph_storage::Version;
 
-    use super::{Near, Snapshot, first};
+    use super::{Snapshot, first};
     use crate::facts::Facts;
     use crate::index::dense::{Dense, Encoder};
     use crate::index::part::{Cut, Part};
@@ -496,10 +493,10 @@ mod tests {
 
     #[test]
     fn the_nearest_come_first_and_no_more_than_wanted() {
-        let near = vec![(0.5, 1, 0), (0.9, 0, 4), (0.5, 0, 7), (-1.0, 0, 1)];
-        let order = [(0.9, 0, 4), (0.5, 0, 7), (0.5, 1, 0), (-1.0, 0, 1)];
+        let near = vec![(0.5, 8), (0.9, 4), (0.5, 7), (-1.0, 1)];
+        let order = [(0.9, 4), (0.5, 7), (0.5, 8), (-1.0, 1)];
         for wanted in 0..=5 {
-            let expected: Vec<Near> = order.iter().copied().take(wanted).collect();
+            let expected: Vec<(f32, i32)> = order.iter().copied().take(wanted).collect();
             assert_eq!(first(near.clone(), wanted), expected, "{wanted}");
         }
     }

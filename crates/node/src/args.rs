@@ -183,10 +183,11 @@
 //! app, so it is best one on the same machine. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
-//! query can read all of it, and change nothing. `--http-search
-//! <namespace>`, once for each, answers searches of a namespace's passages
-//! at `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever
-//! asks: they can show any passage it holds.
+//! query can read what `GRANT` let its signer see, or all of it where nobody
+//! ever granted anything, and change nothing. `--http-search <namespace>`,
+//! once for each, answers searches of a namespace's passages at
+//! `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever asks:
+//! they can show any passage it holds, whatever was granted.
 //!
 //! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
 //! in SQL over the graphs of namespaces, each a database by its name: see
