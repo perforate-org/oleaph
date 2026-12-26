@@ -3,8 +3,9 @@
 //! one.
 //!
 //! The page is [`Store::metrics`], then what became of the chunks of large
-//! objects ([`Chunks::metrics`]), then how the archiving goes when the node
-//! archives ([`Archiving::metrics`]), built when it is asked for.
+//! objects ([`Chunks::metrics`]), then how far the copies of buckets are
+//! ([`copies::metrics`]), then how the archiving goes when the node archives
+//! ([`Archiving::metrics`]), built when it is asked for.
 
 use std::future;
 use std::io;
@@ -17,6 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::chores::archive::Archiving;
 use crate::client::chunks::Chunks;
+use crate::client::copies;
 
 /// How long a scraper may take to send its request and read the page.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -96,7 +98,13 @@ async fn respond(
         let archived = archiving.map(Archiving::metrics);
         (
             "200 OK",
-            store.metrics() + &chunks.metrics() + &archived.unwrap_or_default(),
+            [
+                store.metrics(),
+                chunks.metrics(),
+                copies::metrics(store),
+                archived.unwrap_or_default(),
+            ]
+            .concat(),
         )
     } else {
         ("404 Not Found", "not found; try /metrics\n".to_owned())

@@ -19,7 +19,6 @@ use crate::entry::{Body, Entry, Moment};
 use crate::name::BucketName;
 use crate::store::Store;
 use crate::upload::UploadId;
-use crate::view::multipart::begun;
 
 /// How long a chunk, or an upload's part, that nothing names is kept
 /// before it is swept: longer than any put takes.
@@ -171,7 +170,7 @@ impl<'c, S: Store> Marking<'c, S> {
             match rest.split_once('/') {
                 None => {
                     let id = rest.parse().map_err(|_| Refused::Corrupt)?;
-                    let (of, _) = begun(value).map_err(|_| Refused::Corrupt)?;
+                    let (of, _) = Entry::decode_of(value).map_err(|_| Refused::Corrupt)?;
                     let _new = uploaded.going.insert(id, keys_of(bucket, of.as_str()));
                 }
                 Some((id, _)) => {
