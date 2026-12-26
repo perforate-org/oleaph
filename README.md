@@ -661,6 +661,11 @@ oleaph namespace --dir me --charter directory --charter shared balance shop
 できるので、その間に中身を取り出すか、また払えばよい。まだ 1 度も払われていない名前空間には
 書けない。単価は、同じ台帳が載せるシャードの間でそろえる。
 
+払われなくなった名前空間は、何も書かなければそのまま残る。`prepaid` 行の最後にもう 1 つ日数を
+書くと、残高が本当に 0 になってからその日数の後に、ノードが自分で消す(`… 43 90` なら 90 日)。
+消えるまでの日数は `balance` に出て、その間に置いている分を払えば消えない。消え始めた後は、
+払っても戻せない。
+
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
 oleaph client --dir me --charter directory --charter shared --namespace shop put apple red

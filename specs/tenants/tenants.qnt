@@ -63,6 +63,14 @@
 /// (`oleaph_bft::Prices`). The cashier signs how much was paid in all, not how
 /// much more, so what they signed may come twice, late, or out of order.
 ///
+/// One that ran out of all of it, and still holds keys, costs its shard what
+/// nobody pays. Whoever likes has the shard see to it, by its own clock: first
+/// the shard writes down that the namespace owes, which its owner can read;
+/// `Grace` ticks later, if it still does, that it ended. That is for good: it
+/// takes no more pay, so nothing that was paid for is ever erased, however old
+/// the proof is on which the directory then has it erased. In the code a shard
+/// does so only if its charter says after how long (`oleaph_bft::Till`).
+///
 /// The model is at the level of whole commands:
 ///
 /// - Each shard, and the directory, applies commands in one order, so an
@@ -96,6 +104,8 @@ module tenancies {
   const Spare: int
   /// For how many ticks what a namespace keeps aside holds its keys.
   const Keep: int
+  /// How many ticks after its shard wrote down that it owes one ends.
+  const Grace: int
   /// What the cashier may say was paid for a namespace in all.
   const Sums: Set[int]
   /// The most namespaces, moves and writes: bounds for the checker.
@@ -133,10 +143,12 @@ module tenancies {
   /// A namespace as the shard that holds it does: its values are the ids of
   /// the writes that left them. It came by the move `since`, 0 if it was
   /// opened there. So much was `paid` for it in all, and it `cost` so much.
-  /// Ghost: the ticks it saw since its last write.
+  /// Its `standing` is `good`, `owing` since so many ticks as it `waited`, or
+  /// `ended`. Ghosts: the ticks it saw since its last write, and since it had
+  /// a credit left.
   type Tenant = {
     owner: str, since: int, left: int, used: int, data: int -> int,
-    paid: int, cost: int, idle: int,
+    paid: int, cost: int, standing: str, waited: int, idle: int, broke: int,
   }
 
   /// A shard: the namespaces it holds, those it expects and those it gave
@@ -180,6 +192,9 @@ module tenancies {
   /// What the cashier signed was paid for each namespace; and, a ghost, the
   /// most of it that a shard took.
   var till: { signed: Set[{ number: int, sum: int }], took: int -> int }
+  /// What anyone may prove ended on a shard; and, a ghost, the namespaces
+  /// whose owners had them erased.
+  var over: { ended: Set[{ shard: int, number: int }], asked: Set[int] }
 
   // ------------------------------------------------------------------
   // Helpers
@@ -232,6 +247,10 @@ module tenancies {
   pure def affords(tenant: Tenant, key: int): bool =
     tenant.paid - tenant.cost > tenant.data.keys().union(Set(key)).size() * Keep
 
+  /// Whether `tenant` holds what nobody pays for.
+  pure def owes(tenant: Tenant): bool =
+    tenant.data != Map() and tenant.paid <= tenant.cost
+
   /// Shard `s`, in state `h`, once its block holds `w`, with id `id`, for
   /// the namespace `number`.
   pure def judged(h: Shard, s: int, w: Write, id: int, number: int): Shard =
@@ -271,7 +290,7 @@ module tenancies {
       }),
       moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
   /// It asks for the namespace `number` to move to the shared shard `to`.
@@ -290,7 +309,7 @@ module tenancies {
       errands' = errands.asked(entry.shard, errand).asked(taker, { ...errand, kind: "expect" }),
       moves' = moves + 1,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
   /// It asks for the namespace `number` to have a shard of its own, whose
@@ -310,7 +329,7 @@ module tenancies {
       }),
       moves' = moves + 1,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
   /// It learns that the namespace `number` is where it asked for it to move,
@@ -339,7 +358,7 @@ module tenancies {
       },
       moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
   /// It learns that the shard that gave the namespace `number` erased what
@@ -352,11 +371,11 @@ module tenancies {
       directory' = directory.set(number, { ...entry, behind: Nowhere }),
       errands' = errands, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
-  /// Its owner has the namespace `number` erased.
-  action erase(number: int): bool =
+  /// It asks the shard of the namespace `number` to erase it.
+  action erasing(number: int): bool =
     val entry = directory.get(number)
     all {
       entry.stage == "open",
@@ -371,6 +390,20 @@ module tenancies {
       taken' = taken, paid' = paid, erased' = erased, till' = till,
     }
 
+  /// Its owner has the namespace `number` erased.
+  action erase(number: int): bool = all {
+    erasing(number),
+    over' = { ...over, asked: over.asked.union(Set(number)) },
+  }
+
+  /// It learns that the namespace `number` ended where it is, and has it
+  /// erased.
+  action lapse(number: int): bool = all {
+    over.ended.contains({ shard: directory.get(number).shard, number: number }),
+    erasing(number),
+    over' = over,
+  }
+
   /// It learns that the shard erased it, after whoever gave it away before
   /// did.
   action bury(number: int): bool =
@@ -382,7 +415,7 @@ module tenancies {
       directory' = directory.set(number, { ...entry, stage: "gone" }),
       errands' = errands, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
   // ------------------------------------------------------------------
@@ -400,7 +433,7 @@ module tenancies {
     if (errand.kind == "open") all {
       shards' = shards.set(s, { ...h, tenants: h.tenants.put(n, {
         owner: errand.owner, since: 0, left: Share, used: 0, data: Map(),
-        paid: 0, cost: 0, idle: 0,
+        paid: 0, cost: 0, standing: "good", waited: 0, idle: 0, broke: 0,
       }) }),
       shown' = shown.union(Set({ shard: s, number: n, since: 0 })),
       copies' = copies,
@@ -431,7 +464,7 @@ module tenancies {
       copies' = copies, paid' = paid, erased' = erased,
     },
     directory' = directory, errands' = errands, moves' = moves,
-    sent' = sent, taken' = taken, till' = till,
+    sent' = sent, taken' = taken, till' = till, over' = over,
   }
 
   /// Shard `s` takes the namespace `number` it expects, as it was when the
@@ -450,7 +483,7 @@ module tenancies {
       }),
       shown' = shown.union(Set({ shard: s, number: number, since: serial })),
       directory' = directory, errands' = errands, moves' = moves, copies' = copies,
-      sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till,
+      sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
 
   /// A block of shard `s` holds the write `id`, for the namespace `number`.
@@ -466,23 +499,46 @@ module tenancies {
       }) else taken,
       paid' = if (own) paid.setBy(number, p => p + 1) else paid,
       directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
-      sent' = sent, erased' = erased, till' = till,
+      sent' = sent, erased' = erased, till' = till, over' = over,
     }
 
   /// Shard `s`, which holds the namespace `number`, takes the cashier's word
-  /// that `sum` was paid for it.
+  /// that `sum` was paid for it, unless it ended.
   action deposit(s: int, number: int, sum: int): bool =
     val h = shards.get(s)
     all {
       h.tenants.keys().contains(number),
       sum > h.tenants.get(number).paid,
-      shards' = shards.set(s, { ...h, tenants: h.tenants.setBy(number, t => { ...t, paid: sum }) }),
+      h.tenants.get(number).standing != "ended",
+      shards' = shards.set(s, { ...h, tenants: h.tenants.setBy(number, t =>
+        val after = { ...t, paid: sum }
+        if (owes(after)) after else { ...after, standing: "good", waited: 0, broke: 0 }) }),
       till' = {
         signed: till.signed.union(Set({ number: number, sum: sum })),
         took: till.took.put(number, if (sum > took(number)) sum else took(number)),
       },
       directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
-      sent' = sent, taken' = taken, paid' = paid, erased' = erased,
+      sent' = sent, taken' = taken, paid' = paid, erased' = erased, over' = over,
+    }
+
+  /// Shard `s` sees to it that the namespace `number` owes: it writes it down,
+  /// or that it ended, once it owes for long enough since.
+  action due(s: int, number: int): bool =
+    val h = shards.get(s)
+    val t = h.tenants.get(number)
+    val ends = t.standing == "owing"
+    all {
+      h.tenants.keys().contains(number),
+      owes(t),
+      t.standing != "ended",
+      ends implies t.waited >= Grace,
+      shards' = shards.set(s, { ...h, tenants: h.tenants.set(number, {
+        ...t, standing: if (ends) "ended" else "owing",
+      }) }),
+      over' = if (ends) { ...over, ended: over.ended.union(Set({ shard: s, number: number })) }
+        else over,
+      directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
+      sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till,
     }
 
   /// The clock of shard `s` ticks: the shares are whole again, and what it
@@ -495,11 +551,15 @@ module tenancies {
         spare: Spare,
         tenants: h.tenants.keys().mapBy(n =>
           val t = h.tenants.get(n)
-          { ...t, left: Share, cost: t.cost + t.data.keys().size(), idle: t.idle + 1 }),
+          {
+            ...t, left: Share, cost: t.cost + t.data.keys().size(), idle: t.idle + 1,
+            waited: if (t.standing == "owing") t.waited + 1 else t.waited,
+            broke: if (owes(t)) t.broke + 1 else 0,
+          }),
       }),
       paid' = paid.keys().mapBy(n => if (h.tenants.keys().contains(n)) 0 else paid.get(n)),
       directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
-      sent' = sent, taken' = taken, erased' = erased, till' = till,
+      sent' = sent, taken' = taken, erased' = erased, till' = till, over' = over,
     }
 
   /// Someone sends `w`.
@@ -507,7 +567,7 @@ module tenancies {
     sent.length() < MostWrites,
     sent' = sent.append(w),
     directory' = directory, errands' = errands, moves' = moves, copies' = copies, shown' = shown,
-    shards' = shards, taken' = taken, paid' = paid, erased' = erased, till' = till,
+    shards' = shards, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
   }
 
   action init = all {
@@ -522,6 +582,7 @@ module tenancies {
     paid' = Map(),
     erased' = Set(),
     till' = { signed: Set(), took: Map() },
+    over' = { ended: Set(), asked: Set() },
   }
 
   action step = any {
@@ -535,6 +596,7 @@ module tenancies {
       nondet taker = Commons.oneOf()
       any {
         move(number, taker), carve(number), settle(number), clear(number), bury(number),
+        lapse(number),
         // Seldom, so that most live long enough to be written to.
         nondet mood = 1.to(8).oneOf()
         all { mood == 1, erase(number) },
@@ -579,6 +641,12 @@ module tenancies {
     },
     nondet s = shards.keys().oneOf()
     tick(s),
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      nondet s = shards.keys().oneOf()
+      due(s, number),
+    },
     // The cashier says what was paid, or someone what the cashier once did.
     all {
       directory != Map(),
@@ -708,6 +776,29 @@ module tenancies {
       val t = tenants.get(n)
       t.idle <= Keep implies t.paid - t.cost >= t.data.keys().size() * (Keep - t.idle)))
 
+  /// Whether `t`, if it ended, owed for as long as it was to.
+  pure def fair(t: Tenant): bool =
+    t.standing == "ended" implies and { owes(t), t.waited >= Grace, t.broke >= Grace }
+
+  /// None ends but one that owed for as long since its shard wrote that down;
+  /// and what ended does not come back.
+  val warned: bool = and {
+    shards.keys().forall(s =>
+      val tenants = shards.get(s).tenants
+      tenants.keys().forall(n => fair(tenants.get(n)))),
+    copies.keys().forall(serial => fair(copies.get(serial).tenant)),
+    over.ended.forall(e =>
+      val tenants = shards.get(e.shard).tenants
+      tenants.keys().contains(e.number) implies tenants.get(e.number).standing == "ended"),
+  }
+
+  /// Only one whose owner asked for it, or that ended, is ever erased.
+  val meant: bool = directory.keys().forall(n =>
+    Set("erasing", "gone").contains(directory.get(n).stage) implies or {
+      over.asked.contains(n),
+      over.ended.exists(e => e.number == n),
+    })
+
   /// Where the directory sends a namespace's clients holds it, once the
   /// shard ran its errands.
   val found: bool = directory.keys().forall(n =>
@@ -746,7 +837,8 @@ module tenancies {
       and { t.data != Map(), Keys.forall(key => not(affords(t, key))) })))
 
   val safety: bool = and {
-    kept, asOwnersAsked, gone, single, alone, within, credited, lasting, found,
+    kept, asOwnersAsked, gone, single, alone, within, credited, lasting, warned,
+    meant, found,
   }
 }
 
@@ -755,7 +847,7 @@ module tenancies {
 module s2n3 {
   import tenancies(
     Owners = Set("ann", "bob"), Names = Set("x", "y"), MaxKey = 2,
-    Shared = 2, Share = 1, Spare = 1, Keep = 2, Sums = Set(4, 7, 30),
+    Shared = 2, Share = 1, Spare = 1, Keep = 2, Grace = 2, Sums = Set(4, 7, 30),
     MostNamespaces = 3, MostMoves = 3, MostWrites = 5,
   ).*
 
@@ -862,6 +954,70 @@ module s2n3 {
   /// nothing back.
   run paidOnceTest = sharedTest.then(deposit(1, 1, 30)).fail()
   run paidLateTest = sharedTest.then(deposit(1, 1, 7)).fail()
+
+  /// Ann's namespace holds a key for which nothing is left, and shard 1 wrote
+  /// it down.
+  run owingTest =
+    init
+      .then(open("x", "ann", 1))
+      .then(runs(1))
+      .then(send(write("ann", 1, 1, 1)))
+      .then(deposit(1, 1, 4))
+      .then(take(1, 0, 1))
+      .then(tick(1))
+      .then(tick(1))
+      .then(tick(1))
+      .then(due(1, 1))
+      .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
+
+  /// It does not owe while anything is left, or while it holds nothing.
+  run owesLaterTest =
+    init
+      .then(open("x", "ann", 1))
+      .then(runs(1))
+      .then(send(write("ann", 1, 1, 1)))
+      .then(deposit(1, 1, 4))
+      .then(take(1, 0, 1))
+      .then(tick(1))
+      .then(tick(1))
+      .then(due(1, 1))
+      .fail()
+  run owesNothingTest = init.then(open("x", "ann", 1)).then(runs(1)).then(due(1, 1)).fail()
+
+  /// It ends two ticks later, and is erased then, though its owner never asked.
+  run endedTest = owingTest.then(tick(1)).then(tick(1)).then(due(1, 1))
+    .expect(shards.get(1).tenants.get(1).standing == "ended" and safety)
+  run lapsedTest = endedTest.then(lapse(1)).then(runs(1)).then(bury(1))
+    .expect(directory.get(1).stage == "gone" and holders(1) == Set() and safety)
+  run endsLaterTest = owingTest.then(tick(1)).then(due(1, 1)).fail()
+  run lapsesLaterTest = owingTest.then(lapse(1)).fail()
+
+  /// What was paid until then keeps it, and it owes anew after that, for as
+  /// long again.
+  run redeemedTest = owingTest.then(tick(1)).then(tick(1)).then(deposit(1, 1, 7))
+    .expect(shards.get(1).tenants.get(1).standing == "good" and safety)
+  run paidTooLittleTest = owingTest.then(tick(1)).then(tick(1)).then(deposit(1, 1, 5))
+    .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
+  run owingAgainTest = redeemedTest.then(tick(1)).then(due(1, 1))
+    .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
+  run endsNoSoonerTest = owingAgainTest.then(tick(1)).then(due(1, 1)).fail()
+
+  /// Nothing is taken for one that ended.
+  run endedForGoodTest = endedTest.then(deposit(1, 1, 30)).fail()
+
+  /// It ends on the shard it moves to by what the other wrote down.
+  run owingElsewhereTest =
+    owingTest
+      .then(tick(1))
+      .then(tick(1))
+      .then(move(1, 2))
+      .then(runs(1))
+      .then(runs(2))
+      .then(land(2, 1, 1))
+      .then(settle(1))
+      .then(due(2, 1))
+      .then(lapse(1))
+      .expect(directory.get(1).stage == "erasing" and safety)
 
   /// Ann's namespace moves to shard 2 after a write, and shard 1 keeps
   /// what it gave until the directory knows.
