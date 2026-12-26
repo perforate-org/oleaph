@@ -159,7 +159,7 @@ impl Read {
 pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
     match owner {
         Owner::Node(vertex) => Some(RecordOf::vertex(vertex)),
-        Owner::Edge(edge) => Some(RecordOf::edge(edge.from(), edge.number()?)),
+        Owner::Edge(edge) => Some(RecordOf::edge(edge.ends(), edge.number()?)),
     }
 }
 

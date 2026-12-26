@@ -462,7 +462,7 @@ impl Flushes {
         }
         self.ran = ran;
         let Some(client) = (!due.is_empty())
-            .then(|| crate::transacting(store, quic, anchors).ok())
+            .then(|| crate::transacting((store, quic, anchors)).ok())
             .flatten()
         else {
             return;
@@ -604,7 +604,7 @@ impl Region {
                 let Some(into) = into else {
                     return format!("ok: {shown}, recorded");
                 };
-                let stage = match crate::transacting(store, quic, anchors) {
+                let stage = match crate::transacting((store, quic, anchors)) {
                     Ok(client) => {
                         let client = client.signing(Signer::key(caller.clone()));
                         carry(&client, (&namespace, &into), span).await
@@ -751,7 +751,7 @@ async fn flush_now(
     else {
         return format!("error: no flush {serial} goes on");
     };
-    let client = match crate::transacting(store, quic, anchors) {
+    let client = match crate::transacting((store, quic, anchors)) {
         Ok(client) => client,
         Err(error) => return format!("error: {error}"),
     };

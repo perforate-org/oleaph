@@ -554,7 +554,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
-                let missed = follow_all(&store, &replicas, &quic, settings.id()).await;
+                let missed = follow_all((&store, &quic, &anchors), &replicas, settings.id()).await;
                 // The shards splits handed on first: a replica that made
                 // the split starts from what it handed on.
                 while let Ok(birth) = born.try_recv() {
@@ -569,7 +569,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = replaces.tick() => {
                 let kept = replicas.all();
                 let divided = divisible(kept.keys(), &shared);
-                committees::attend((&store, &quic), &kept, &divided, &credentials).await;
+                committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
                 continue;
             }
@@ -972,17 +972,12 @@ async fn s3(
 
 /// Has each shard follow its registry, and finds the shards node `me`
 /// should hold a replica of that splits made and it missed.
-async fn follow_all(
-    store: &Store,
-    replicas: &Replicas,
-    quic: &Quic,
-    me: NodeId,
-) -> Vec<lineage::Adoption> {
+async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
     for shard in committees.keys() {
-        drop(follow::follow(store, &committees, quic, *shard).await);
-        missed.extend(lineage::missed(store, &committees, quic, *shard, me).await);
+        drop(follow::follow(net, &committees, *shard).await);
+        missed.extend(lineage::missed(net, &committees, *shard, me).await);
     }
     missed
 }
@@ -1001,11 +996,7 @@ fn divisible<'shards>(
 
 /// Has each of `shared`, the shards many namespaces share and their
 /// directories, take what the others prove for it.
-async fn carry_all(
-    net: (&Store, &Quic, &Anchors),
-    replicas: &Replicas,
-    shared: &BTreeMap<ShardId, Keeps>,
-) {
+async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId, Keeps>) {
     let committees = replicas.all();
     for (shard, keeps) in shared {
         // An errand not brought is brought on a later round.
@@ -1301,10 +1292,9 @@ async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeErr
 /// `takes`: from this node's own replica of the registry, among
 /// `committees` with its replica of `shard`, if it keeps one whose proofs
 /// it takes, or else from a member of the registry's committee that
-/// `shard`'s terms believe, reached through `quic` as `store` knows them.
+/// `shard`'s terms believe, reached through `net`.
 pub(crate) async fn listed(
-    store: &Store,
-    quic: &Quic,
+    net: Net<'_>,
     committees: &Committees,
     shard: ShardId,
     takes: impl Fn(&Listed) -> bool,
@@ -1321,41 +1311,42 @@ pub(crate) async fn listed(
         return own;
     }
     let members = terms.believes(registry)?.committee().members();
-    client(store, quic)
+    client(net)
         .listed(registry, members, (windows, Deadline::ZERO), takes)
         .await
 }
 
-/// A client that reaches the nodes `store` knows of through `quic`.
+/// How a node reaches others: the nodes its store knows of and the
+/// committees its anchors lead to, through its endpoint.
+pub(crate) type Net<'node> = (&'node Store, &'node Quic, &'node Anchors);
+
+/// A client that reaches others through `net`.
 #[must_use]
-pub(crate) fn client(store: &Store, quic: &Quic) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
+pub(crate) fn client(net: Net<'_>) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
     // It starts no transaction, so its ids need no origin.
-    starting(store, quic, 0)
+    starting(net, 0)
 }
 
 /// A client like [`client`] that starts transactions, under ids no other
-/// client picks, but by chance, and starts from `anchors`.
+/// client picks, but by chance.
 pub(crate) fn transacting(
-    store: &Store,
-    quic: &Quic,
-    anchors: &Anchors,
+    net: Net<'_>,
 ) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
-    Ok(anchors.give(starting(store, quic, oleaph_join::origin()?)))
+    Ok(starting(net, oleaph_join::origin()?))
 }
 
-/// A client that reaches the nodes `store` knows of through `quic`, and
-/// numbers its transactions from `origin`.
+/// A client that reaches others through `net`, and numbers its
+/// transactions from `origin`.
 fn starting(
-    store: &Store,
-    quic: &Quic,
+    (store, quic, anchors): Net<'_>,
     origin: u64,
 ) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
-    oleaph_client::Client::new(
+    anchors.give(oleaph_client::Client::new(
         quic.clone(),
         oleaph_net::Wall::default(),
         store.inbox().memberships().nodes(),
         origin,
-    )
+    ))
 }
 
 #[cfg(test)]

@@ -243,7 +243,7 @@ fn doubts_new_numbers(held: &Held, unplaced: &Settled<'_>, made: &[Change]) {
         }
         let from = ends.from();
         let given = held.nodes.contains(&from);
-        given.then(|| RecordOf::edge(from, value.read().unwrap()))
+        given.then(|| RecordOf::edge(*ends, value.read().unwrap()))
     });
     let given: Vec<_> = given.collect();
     assert_eq!(unplaced.numbered(), given, "of old vertices alone");

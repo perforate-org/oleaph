@@ -10,12 +10,18 @@
 //! plan to choose.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 
 use lara_graph::{EdgeLabel, NodeLabel};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
 use super::numbers::{Numbers, as_named};
 use super::permit::{Allowed, Extent, Right, Selected};
+
+const NONE: u8 = 0;
+const ALL: u8 = 1;
+const THESE: u8 = 2;
 
 /// The properties that may be read of something.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +51,32 @@ impl Readable {
         match (self, other) {
             (Self::These(these), Self::These(others)) => Self::These(&these | others),
             (Self::All, _) | (_, Self::All) => Self::All,
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::All => out.push(ALL),
+            Self::These(these) => {
+                out.push(THESE);
+                put_count(out, these.len())?;
+                let numbers = these.iter().map(|property| property.get());
+                out.extend(numbers.flat_map(u16::to_le_bytes));
+            }
+        }
+        Ok(())
+    }
+
+    /// What `tag` and what is ahead in `reader` say.
+    fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match tag {
+            ALL => Ok(Self::All),
+            THESE => {
+                let these = (0..reader.read::<u32>()?).map(|_| reader.read());
+                let these = these.map(|number| number.map(PropertyId::new));
+                these.collect::<Result<_, _>>().map(Self::These)
+            }
+            other => Err(DecodeError::Tag(other)),
         }
     }
 }
@@ -123,6 +155,38 @@ impl<L: Ord + Copy> ByLabel<L> {
         let mut all = self.all.iter().chain(self.labels.values());
         all.any(|readable| readable.has(property))
     }
+
+    /// Appends it, each label by its `number`.
+    fn encode(&self, out: &mut Vec<u8>, number: impl Fn(L) -> u16) -> io::Result<()> {
+        match &self.all {
+            None => out.push(NONE),
+            Some(all) => all.encode(out)?,
+        }
+        put_count(out, self.labels.len())?;
+        for (label, readable) in &self.labels {
+            out.extend_from_slice(&number(*label).to_le_bytes());
+            readable.encode(out)?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Self::encode`] wrote, where a number is that of the label
+    /// that `label` says.
+    fn decode(reader: &mut Reader<'_>, label: impl Fn(u16) -> L) -> Result<Self, DecodeError> {
+        let all = match reader.read()? {
+            NONE => None,
+            tag => Some(Readable::decode(tag, reader)?),
+        };
+        let labels = (0..reader.read::<u32>()?).map(|_| {
+            let label = label(reader.read()?);
+            let tag = reader.read()?;
+            Ok((label, Readable::decode(tag, reader)?))
+        });
+        Ok(Self {
+            all,
+            labels: labels.collect::<Result<_, DecodeError>>()?,
+        })
+    }
 }
 
 /// What someone sees of a graph, by the numbers of its labels and properties.
@@ -194,16 +258,81 @@ impl Visible {
     pub(crate) fn shows_somewhere(&self, property: PropertyId) -> bool {
         self.nodes.reads_somewhere(property) || self.edges.reads_somewhere(property)
     }
+
+    /// Appends it: what is seen of the vertices, then of the edges.
+    ///
+    /// ```text
+    /// by label = (0 | readable) count u32 (u16(label) readable)*
+    /// readable = 1 | 2 count u32 u16(property)*
+    /// ```
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.nodes.encode(out, NodeLabel::id)?;
+        self.edges.encode(out, EdgeLabel::id)
+    }
+
+    /// Reads what [`Self::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            nodes: ByLabel::decode(reader, NodeLabel::new)?,
+            edges: ByLabel::decode(reader, EdgeLabel::new)?,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use lara_graph::{EdgeLabel, NodeLabel};
+    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_data::PropertyId;
+    use proptest::collection::{btree_map, btree_set, vec};
+    use proptest::prelude::*;
+
+    use super::{ByLabel, Readable, Visible};
     use crate::catalog::name::Name;
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::catalog::{Catalog, Named};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
+    }
+
+    fn readables() -> impl Strategy<Value = Readable> {
+        let these = btree_set(any::<u16>().prop_map(PropertyId::new), 0..4);
+        prop_oneof![Just(Readable::All), these.prop_map(Readable::These)]
+    }
+
+    fn by_label<L: Ord + std::fmt::Debug>(
+        label: impl Fn(u16) -> L + 'static,
+    ) -> impl Strategy<Value = ByLabel<L>> {
+        let labels = btree_map(any::<u16>().prop_map(label), readables(), 0..4);
+        let all = prop::option::of(readables());
+        (all, labels).prop_map(|(all, labels)| ByLabel { all, labels })
+    }
+
+    proptest! {
+        #[test]
+        fn what_is_seen_comes_back_as_it_was(
+            nodes in by_label(NodeLabel::new),
+            edges in by_label(EdgeLabel::new),
+        ) {
+            let visible = Visible { nodes, edges };
+            let mut bytes = Vec::new();
+            visible.encode(&mut bytes).unwrap();
+            let mut reader = Reader::new(&bytes);
+            prop_assert_eq!(Visible::decode(&mut reader), Ok(visible));
+            prop_assert_eq!(reader.finish(), Ok(()));
+        }
+
+        #[test]
+        fn any_bytes_say_what_is_seen_or_nothing(bytes in vec(any::<u8>(), 0..64)) {
+            let _visible = Visible::decode(&mut Reader::new(&bytes));
+        }
+    }
+
+    #[test]
+    fn what_is_seen_in_no_known_way_is_not_read() {
+        let visible = Visible::decode(&mut Reader::new(&[3]));
+        assert_eq!(visible, Err(DecodeError::Tag(3)));
     }
 
     #[test]

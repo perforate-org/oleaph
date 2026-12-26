@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_gql::{
-    Allowed, Extent, Name, Permit, Right, Selected, Sharing, Text, Value, View, numbered,
+    Allowed, Extent, Name, Named, Permit, Right, Selected, Sharing, Text, Value, View, numbered,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
 
-use crate::graph::{Failed, Held, name};
+use crate::graph::{Failed, Held, Link, Node, name};
 use crate::made_up::model::{Asked, Drawing, Spot};
 use crate::made_up::{
     EDGE_LABELS, MOST_MATCHES, NODE_LABELS, drawings, held, held_as, queries, table,
@@ -38,7 +38,15 @@ const fn read_all(of: Selected) -> Permit {
 fn gql(held: &Held, allowed: &[Permit], text: &str) -> Vec<Vec<Value>> {
     let allowed = allowed.iter().cloned().collect();
     let answer = held.seen(&allowed, Text::gql(text), &BTreeMap::new());
-    answer.unwrap().rows().to_vec()
+    let apart = held.seen_apart(&allowed, Text::gql(text), &BTreeMap::new());
+    let rows = answer.unwrap().rows().to_vec();
+    let sorted = |told: &[Vec<Value>]| {
+        let mut told: Vec<_> = told.iter().map(|row| format!("{row:?}")).collect();
+        told.sort_unstable();
+        told
+    };
+    assert_eq!(sorted(apart.unwrap().rows()), sorted(&rows), "{text}");
+    rows
 }
 
 fn sql(held: &Held, allowed: &[Permit], text: &str) -> Result<Vec<Vec<Value>>, Failed> {
@@ -118,10 +126,12 @@ fn check(drawing: &Drawing, allowed: &Allowed, all: &[Asked]) -> Result<(), Test
         let wanted = gone.gql(&text, &BTreeMap::new());
         let wanted = wanted.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
         for held in [&hidden, &indexed] {
-            let told = held.seen(allowed, Text::gql(&text), &BTreeMap::new());
-            let told = told.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
-            prop_assert_eq!(told.columns(), wanted.columns());
-            prop_assert_eq!(table(asked, &told), table(asked, &wanted), "{}", &text);
+            for tell in [Held::seen, Held::seen_apart] {
+                let told = tell(held, allowed, Text::gql(&text), &BTreeMap::new());
+                let told = told.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+                prop_assert_eq!(told.columns(), wanted.columns());
+                prop_assert_eq!(table(asked, &told), table(asked, &wanted), "{}", &text);
+            }
         }
     }
     Ok(())
@@ -238,6 +248,40 @@ fn reading_is_of_no_use_where_nothing_is_seen() {
     );
 }
 
+/// Someone who sees some of the graph has its shards take the rows as far as
+/// one who sees all: only a vertex at the end of the way is looked at on its
+/// own, where it is on another shard.
+#[test]
+fn a_row_goes_as_far_on_a_shard_as_for_one_who_sees_all() {
+    let names = [Named::NodeLabel(name("N")), Named::EdgeLabel(name("R"))];
+    let node = Node {
+        labels: vec!["N"],
+        properties: BTreeMap::new(),
+    };
+    let one = [[Value::Int64(1)]];
+    for (step, trips) in [(2, [1, 1]), (1, [3, 4])] {
+        let links = [0, 1, 2].map(|at| Link {
+            from: at * step,
+            label: "R",
+            to: (at + 1) * step,
+        });
+        let held = Held::new(&names, &vec![node.clone(); 7], &links);
+        let first = held.nodes()[0].to_bits();
+        let text = format!(
+            "MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(d) \
+             WHERE ELEMENT_ID(a) = {first} RETURN count(*) AS n"
+        );
+        let open = held.spread(&text, &BTreeMap::new()).unwrap();
+        let before = held.trips();
+        let allowed = [see(nodes("N")), see(edges("R"))].into_iter().collect();
+        let seen = held.seen_apart(&allowed, Text::gql(&text), &BTreeMap::new());
+        assert_eq!(open.rows(), one);
+        assert_eq!(seen.unwrap().rows(), one);
+        assert_eq!([before, held.trips() - before], trips, "{step} apart");
+        assert_eq!(held.fetched(), 0, "{step} apart");
+    }
+}
+
 #[test]
 fn an_edge_is_seen_with_both_of_its_ends() {
     let held = office();
@@ -305,10 +349,10 @@ fn an_index_of_what_is_seen_is_read() {
     let held = office().indexed(["Person", "name"], Sharing::Many).ready();
     let ada = "MATCH (n:Person {name: 'Ada'}) RETURN n.name";
     assert_eq!(gql(&held, &people(), ada), [[text("Ada")]]);
-    assert_eq!(held.looks(), 1);
+    assert_eq!(held.looks(), 2, "one for each way to ask");
     let blind = [see(nodes("Person"))];
     assert_eq!(gql(&held, &blind, ada), Vec::<Vec<_>>::new());
-    assert_eq!(held.looks(), 1, "it would tell who has the name");
+    assert_eq!(held.looks(), 2, "it would tell who has the name");
 }
 
 #[test]
@@ -381,4 +425,14 @@ fn a_column_beside_its_edge_is_read_where_it_may_be() {
     assert!(!format!("{told:?}").contains("price"), "{told:?}");
     let hidden = [see(nodes("person")), see(Selected::AllNodes)];
     assert_eq!(gql(asked.held(), &hidden, whole), Vec::<Vec<_>>::new());
+}
+
+#[test]
+fn what_someone_sees_of_a_catalog_is_not_kept_for_all_of_it() {
+    let asked = met();
+    let catalog = asked.held().catalog();
+    let year = |property| [see(edges("met")), read(edges("met"), property)];
+    let some = View::new(&year("year").into_iter().collect(), catalog);
+    let _hidden = some.catalog().encode().unwrap_err();
+    let _all = catalog.encode().unwrap();
 }

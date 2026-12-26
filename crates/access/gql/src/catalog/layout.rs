@@ -16,7 +16,7 @@ use lara_graph::{EdgeLabel, ValueKind};
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use leaph_gql::value::moment::Moment;
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::EdgeValue;
 
@@ -24,6 +24,9 @@ use super::visible::Visible;
 
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
+
+/// Set in the tag of a column that is hidden.
+const HIDDEN: u8 = 1 << 7;
 
 /// The values that take as many bytes whatever they are, by their type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,13 +252,14 @@ impl Layout {
     pub(crate) fn of(
         columns: impl IntoIterator<Item = Option<(PropertyId, Fixed)>>,
     ) -> Result<Option<Self>, Unlaid> {
-        let columns: Option<_> = columns.into_iter().collect();
+        let columns = columns.into_iter();
+        let columns = columns.map(|column| column.map(|(id, fixed)| (Some(id), fixed)));
+        let columns: Option<_> = columns.collect();
         Self::fitting(columns.ok_or(Unlaid::Loose)?)
     }
 
-    fn fitting(columns: Vec<(PropertyId, Fixed)>) -> Result<Option<Self>, Unlaid> {
-        let columns = columns.into_iter();
-        let layout = Self(columns.map(|(id, fixed)| (Some(id), fixed)).collect());
+    fn fitting(columns: Vec<(Option<PropertyId>, Fixed)>) -> Result<Option<Self>, Unlaid> {
+        let layout = Self(columns);
         match layout.width() {
             0 => Ok(None),
             1..=WIDEST => Ok(Some(layout)),
@@ -362,22 +366,28 @@ impl Layouts {
         layouts
     }
 
+    /// Whether they hide a column from whoever they are for.
+    pub(super) fn hide(&self) -> bool {
+        let mut columns = self.0.values().flat_map(|Layout(columns)| columns);
+        columns.any(|(property, _)| property.is_none())
+    }
+
     /// Appends `count u32 | (label u16 | columns u8 | (property u16 | kind
-    /// u8)*)*`, the labels ascending.
+    /// u8)*)*`, the labels ascending. The kind of a column that is hidden has
+    /// its highest bit set, and its property is 0.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(std::io::Error::other)?;
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, self.0.len())?;
         for (label, Layout(columns)) in &self.0 {
             out.extend_from_slice(&label.id().to_le_bytes());
             out.push(u8::try_from(columns.len()).map_err(std::io::Error::other)?);
             for (property, fixed) in columns {
-                // What someone sees of a graph is not all there is to keep.
-                let hidden = || std::io::Error::other("a column of an edge is hidden");
-                let property = property.ok_or_else(hidden)?;
-                out.extend_from_slice(&property.get().to_le_bytes());
                 let tag = Fixed::ALL.iter().position(|kind| kind == fixed);
                 let tag = tag.and_then(|tag| u8::try_from(tag).ok());
-                out.push(tag.unwrap_or(u8::MAX));
+                let tag = tag.unwrap_or(u8::MAX);
+                let shown = property.map(|property| (property.get(), tag));
+                let (number, tag) = shown.unwrap_or_else(|| (0, tag.saturating_add(HIDDEN)));
+                out.extend_from_slice(&number.to_le_bytes());
+                out.push(tag);
             }
         }
         Ok(())
@@ -389,8 +399,13 @@ impl Layouts {
         for _ in 0..reader.read::<u32>()? {
             let label = EdgeLabel::new(reader.read()?);
             let columns = (0..reader.read::<u8>()?).map(|_| {
-                let property = PropertyId::new(reader.read()?);
-                let fixed = Fixed::ALL.get(usize::from(reader.read::<u8>()?));
+                let (property, tag) = (reader.read()?, reader.read::<u8>()?);
+                let property = match (tag & HIDDEN, property) {
+                    (0, property) => Some(PropertyId::new(property)),
+                    (_, 0) => None,
+                    _ => return Err(DecodeError::Invalid),
+                };
+                let fixed = Fixed::ALL.get(usize::from(tag & !HIDDEN));
                 Ok((property, *fixed.ok_or(DecodeError::Invalid)?))
             });
             let layout = Layout::fitting(columns.collect::<Result<_, DecodeError>>()?);
@@ -461,8 +476,8 @@ mod tests {
         });
         kinds.prop_flat_map(|kinds| {
             let values: Vec<_> = kinds.iter().copied().map(values).collect();
-            let columns = (0_u16..).map(PropertyId::new).zip(kinds).collect();
-            (Just(Layout::fitting(columns).unwrap().unwrap()), values)
+            let columns = (0_u16..).map(PropertyId::new).zip(kinds).map(Some);
+            (Just(Layout::of(columns).unwrap().unwrap()), values)
         })
     }
 
@@ -498,9 +513,19 @@ mod tests {
         }
 
         #[test]
-        fn layouts_are_read_as_they_were_written(all in proptest::collection::btree_map(any::<u16>(), laid(), 0..4)) {
-            let laid = all.into_iter().map(|(label, (layout, _))| (EdgeLabel::new(label), layout));
+        fn layouts_are_read_as_they_were_written(
+            all in proptest::collection::btree_map(any::<u16>(), laid(), 0..4),
+            hidden in proptest::option::of(0_u16..4),
+        ) {
+            let hidden = hidden.map(PropertyId::new);
+            let laid = all.into_iter().map(|(label, (Layout(columns), _))| {
+                let columns = columns.into_iter();
+                let columns = columns.map(|(id, fixed)| (id.filter(|id| Some(*id) != hidden), fixed));
+                (EdgeLabel::new(label), Layout(columns.collect()))
+            });
             let layouts = Layouts(laid.collect());
+            let mut columns = layouts.0.values().flat_map(|Layout(columns)| columns);
+            prop_assert_eq!(layouts.hide(), columns.any(|(id, _)| id.is_none()));
             let mut bytes = Vec::new();
             layouts.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
@@ -637,8 +662,8 @@ mod tests {
     #[test]
     fn a_record_that_is_not_as_laid_out_has_no_number() {
         let columns = [(0, Fixed::Int16), (1, Fixed::Bool)];
-        let columns = columns.map(|(id, fixed)| (PropertyId::new(id), fixed));
-        let layout = Layout::fitting(columns.to_vec()).unwrap().unwrap();
+        let columns = columns.map(|(id, fixed)| Some((PropertyId::new(id), fixed)));
+        let layout = Layout::of(columns).unwrap().unwrap();
         assert_eq!(layout.width(), 3);
         let (one, yes) = (Value::Int16(1), Value::Bool(true));
         assert_eq!(
@@ -660,7 +685,7 @@ mod tests {
     fn columns_have_eight_bytes_together() {
         let of = |kinds: &[Fixed]| {
             let ids = (0_u16..).map(PropertyId::new);
-            Layout::fitting(ids.zip(kinds.iter().copied()).collect())
+            Layout::of(ids.zip(kinds.iter().copied()).map(Some))
         };
         assert_eq!(of(&[]), Ok(None));
         assert!(matches!(of(&[Fixed::Time, Fixed::Int16]), Ok(Some(_))));
@@ -673,6 +698,7 @@ mod tests {
         let read = |bytes: &[u8]| Layouts::decode(&mut Reader::new(bytes));
         let bool = |label: u8| [label, 0, 1, 0, 0, 0];
         assert!(read(&[&[2, 0, 0, 0], &bool(4)[..], &bool(8)].concat()).is_ok());
+        assert!(read(&[1, 0, 0, 0, 4, 0, 1, 0, 0, HIDDEN]).is_ok());
         for (bytes, why) in [
             (
                 [&[2, 0, 0, 0], &bool(8)[..], &bool(4)].concat(),
@@ -680,6 +706,10 @@ mod tests {
             ),
             ([&[2, 0, 0, 0], &bool(4)[..], &bool(4)].concat(), "twice"),
             (vec![1, 0, 0, 0, 4, 0, 1, 0, 0, 17], "a kind there is not"),
+            (
+                vec![1, 0, 0, 0, 4, 0, 1, 9, 0, HIDDEN],
+                "a hidden one by its number",
+            ),
             (vec![1, 0, 0, 0, 4, 0, 0], "no columns"),
             (vec![1, 0, 0, 0, 4, 0, 2, 0, 0, 4, 1, 0, 0], "too wide"),
         ] {
