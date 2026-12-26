@@ -286,7 +286,7 @@ impl Filecoin {
                     self.site
                 )));
             }
-            if begun.elapsed() > PATIENCE {
+            if PATIENCE.checked_sub(begun.elapsed()).is_none() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("{}: the chain has not done it yet", self.site),

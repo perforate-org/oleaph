@@ -171,6 +171,7 @@ mod tests {
 
     use hyper::body::Bytes;
     use hyper::{Request, StatusCode};
+    use tokio::runtime::Builder;
 
     use super::{Fetcher, causes, patience};
 
@@ -235,6 +236,15 @@ mod tests {
         };
         let error = Fetcher::new("test").unwrap().ask(made).unwrap_err();
         assert_eq!((error.to_string().as_str(), times.get()), ("no", 1));
+    }
+
+    /// A runtime that is dropped where nothing may block panics, unless it is
+    /// left to end by itself.
+    #[test]
+    fn it_may_be_dropped_where_nothing_may_block() {
+        let fetcher = Fetcher::new("test").unwrap();
+        let elsewhere = Builder::new_current_thread().build().unwrap();
+        elsewhere.block_on(async move { drop(fetcher) });
     }
 
     #[test]

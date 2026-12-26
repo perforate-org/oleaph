@@ -427,6 +427,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_network_has_its_own_number_and_node() {
+        let (mainnet, calibration) = (Network::Mainnet, Network::Calibration);
+        assert_eq!((mainnet.number(), calibration.number()), (314, 314_159));
+        assert_eq!(mainnet.node(), "https://api.node.glif.io/rpc/v1");
+        let node = "https://api.calibration.node.glif.io/rpc/v1";
+        assert_eq!(calibration.node(), node);
+    }
+
     // The answers below were written by `viem` with the interfaces that
     // `@filoz/synapse-core` 0.13.5 has of the contracts.
 
@@ -455,6 +464,11 @@ mod tests {
         let pieces = vec![(3, named("one")), (9, named("another"))];
         assert_eq!(listed(Answer::new(&answer)), Some((pieces, Rest::More)));
         assert_eq!(listed(Answer::new(&answer[..64])), None);
+
+        let mut end = answer;
+        end[95] = 0;
+        let (_, rest) = listed(Answer::new(&end)).unwrap();
+        assert_eq!(rest, Rest::None);
     }
 
     #[test]

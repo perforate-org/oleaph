@@ -286,6 +286,7 @@ mod tests {
         assert_eq!(format!("{signer:?}"), format!("Signer({PAYER}, ..)"));
         let address: Address = PAYER.parse().unwrap();
         assert_eq!(address, signer.address());
+        assert_eq!(format!("{address:?}"), format!("Address({PAYER})"));
         assert_eq!(Address::of(&address.word()), Some(address));
         let bare: Signer = format!("{}\n", KEY.trim_start_matches("0x"))
             .parse()

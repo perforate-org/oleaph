@@ -168,10 +168,10 @@ impl Provider {
         body: &Bytes,
         range: Option<&str>,
     ) -> io::Result<Answer> {
-        let kind = if path.starts_with("/pdp/piece/uploads/") && method == Method::PUT {
-            "application/octet-stream"
-        } else {
-            "application/json"
+        // The bytes of a piece are all that is put.
+        let kind = match method {
+            Method::PUT => "application/octet-stream",
+            _ => "application/json",
         };
         let answer = self.fetcher.ask(|| {
             let mut asked = Request::builder()

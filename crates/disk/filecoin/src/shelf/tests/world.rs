@@ -43,6 +43,17 @@ pub(super) enum Chain {
     Stuck,
 }
 
+/// How the provider's server answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Server {
+    /// As it should.
+    Well,
+    /// As if all that is put there had been before, and its answer lost.
+    Again,
+    /// With whole pieces when asked for a part.
+    Whole,
+}
+
 /// What the chain is sent.
 #[derive(Debug, Clone)]
 enum Order {
@@ -55,8 +66,11 @@ enum Order {
 struct State {
     address: SocketAddr,
     chain: Chain,
+    server: Server,
     uploads: Vec<Vec<u8>>,
     parked: BTreeMap<String, Vec<u8>>,
+    /// How many other sets the payer has, all before this one.
+    others: usize,
     /// The number that the payer gave the set, once there is one.
     set: Option<Word>,
     /// All pieces that were ever in it, by their numbers.
@@ -91,8 +105,10 @@ impl World {
         let state = Arc::new(Mutex::new(State {
             address: listener.local_addr().unwrap(),
             chain,
+            server: Server::Well,
             uploads: Vec::new(),
             parked: BTreeMap::new(),
+            others: 2,
             set: None,
             pieces: Vec::new(),
             leaving: Vec::new(),
@@ -142,6 +158,21 @@ impl World {
         self.0.lock().asked
     }
 
+    /// Has the payer have `others` other sets, all before this one.
+    pub(super) fn crowd(&self, others: usize) {
+        self.0.lock().others = others;
+    }
+
+    /// Has the provider's server answer like `server`.
+    pub(super) fn serve(&self, server: Server) {
+        self.0.lock().server = server;
+    }
+
+    /// Where the provider is.
+    pub(super) fn address(&self) -> SocketAddr {
+        self.0.lock().address
+    }
+
     /// Changes the end of each piece that the provider has.
     pub(super) fn spoil(&self) {
         for bytes in self.0.lock().parked.values_mut() {
@@ -173,6 +204,12 @@ fn answer(world: &Mutex<State>, stream: &TcpStream) {
     let len = header("content-length: ").map_or(0, |len| len.parse().unwrap());
     let mut body = vec![0; len];
     reader.read_exact(&mut body).unwrap();
+    let kind = match (first.as_str(), len) {
+        (_, 0) => None,
+        (put, _) if put.starts_with("put ") => Some("application/octet-stream"),
+        _ => Some("application/json"),
+    };
+    assert_eq!(header("content-type: "), kind);
     let mut words = first.split(' ').map(str::to_owned);
     let range = header("range: bytes=").map(|range| {
         let (start, last) = range.split_once('-').unwrap();
@@ -210,7 +247,7 @@ impl State {
                 self.asked = self.asked.saturating_add(1);
                 self.go_on();
                 let result = hex(&self.told(&json()["params"][0]));
-                let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": result });
+                let answer = json!({ "jsonrpc": "2.0", "id": 1, "error": null, "result": result });
                 (200, None, answer.to_string().into_bytes())
             }
             ("post", "/pdp/piece/uploads") => {
@@ -220,7 +257,11 @@ impl State {
             }
             ("put", _) => {
                 self.uploads[number(path)].clone_from(&asked.body);
-                (204, None, Vec::new())
+                let status = match self.server {
+                    Server::Well | Server::Whole => 204,
+                    Server::Again => 409,
+                };
+                (status, None, Vec::new())
             }
             ("post", _) if path.starts_with("/pdp/piece/uploads/") => {
                 let bytes = self.uploads[number(path)].clone();
@@ -268,6 +309,7 @@ impl State {
     }
 
     fn read(&self, piece: &str, range: Option<(usize, usize)>) -> Told {
+        let range = range.filter(|_| self.server != Server::Whole);
         match (self.parked.get(piece), range) {
             (None, _) => (404, None, Vec::new()),
             (Some(bytes), None) => (200, None, bytes.clone()),
@@ -380,8 +422,8 @@ impl State {
             self.provider()
         } else if is(VIEW, "getClientDataSets(address,uint256,uint256)") {
             assert_eq!(args.word(0), Some(PAYER.word()));
-            assert_eq!(args.id(1), Some(0));
-            self.sets()
+            let part = [1, 2].map(|at| usize::try_from(args.id(at).unwrap()).unwrap());
+            self.sets(part)
         } else if is(VIEW, "getDataSetMetadata(uint256,string)") {
             assert_eq!(args.id(0), Some(SET));
             assert_eq!(args.bytes(1), Some(&b"oleaph"[..]));
@@ -430,9 +472,9 @@ impl State {
         ])])
     }
 
-    /// The sets of the payer: one that ended, that of another provider, and
-    /// ours, if it is there.
-    fn sets(&self) -> Vec<u8> {
+    /// The sets of the payer from the one numbered `from` on, at most `most`:
+    /// others that ended or are another provider's, and ours, if it is there.
+    fn sets(&self, [from, most]: [usize; 2]) -> Vec<u8> {
         let set = |id: u64, number: Word, provider: u64, ends: u64| {
             let mut words = [[0; 32]; 13];
             words[7] = number;
@@ -441,8 +483,10 @@ impl State {
             words[12] = word(id);
             words.concat()
         };
-        let mut sets = vec![set(5, [1; 32], 4, 99), set(6, [2; 32], 3, 0)];
-        sets.extend(self.set.map(|number| set(SET, number, 4, 0)));
+        let others = [set(5, [1; 32], 4, 99), set(6, [2; 32], 3, 0)];
+        let others = others.into_iter().cycle().take(self.others);
+        let ours = self.set.map(|number| set(SET, number, 4, 0));
+        let sets: Vec<_> = others.chain(ours).skip(from).take(most).collect();
         let count = u64::try_from(sets.len()).unwrap();
         [&word(32_u8)[..], &word(count), &sets.concat()].concat()
     }

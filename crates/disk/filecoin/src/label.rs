@@ -108,7 +108,7 @@ mod tests {
             .map(|len| "n".repeat(len))
             .find_map(|name| Some((name.clone(), label("", &name).piece(b"x").ok()?)))
             .unwrap();
-        assert!(name.len() > 900, "{}", name.len());
+        assert_eq!(name.len(), 992, "it fills the label");
         assert_eq!(piece.len(), LABEL + 1);
         assert_eq!(Label::read(&piece), Ok(label("", &name)));
         let error = label("", &format!("{name}n")).piece(b"x").unwrap_err();

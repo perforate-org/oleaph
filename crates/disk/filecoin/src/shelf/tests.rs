@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use oleaph_vault::{Ranged as _, Vault as _};
 
-use self::world::{Chain, World};
+use self::world::{Chain, Server, World};
 use super::{BATCH, Filecoin, REMOVED, WAITS, is_due};
 
 /// The names in `folder`.
@@ -97,15 +97,16 @@ fn a_removed_file_is_gone_once_settled() {
     }
     files.settle().unwrap();
     files.put("a", "four", b"four").unwrap();
+    files.put("a", "five", b"five").unwrap();
     for name in ["one", "four", "none"] {
         files.remove("a", name).unwrap();
     }
-    assert_eq!(names(&files, "a"), ["three", "two"]);
+    assert_eq!(names(&files, "a"), ["five", "three", "two"]);
     assert_eq!(world.sent(), 1);
     files.settle().unwrap();
-    assert_eq!(world.sent(), 2, "one was removed, and four never added");
+    assert_eq!(world.sent(), 3, "five was added, and one removed");
     for there in [files, world.open()] {
-        assert_eq!(names(&there, "a"), ["three", "two"]);
+        assert_eq!(names(&there, "a"), ["five", "three", "two"]);
     }
 }
 
@@ -168,6 +169,18 @@ fn a_chain_that_does_nothing_is_not_waited_for_forever() {
 }
 
 #[test]
+fn the_set_is_found_among_many() {
+    for others in [99, 100, 201] {
+        let world = World::new(Chain::Quick);
+        world.crowd(others);
+        let files = world.open();
+        files.put("a", "file", b"it").unwrap();
+        files.settle().unwrap();
+        assert_eq!(names(&world.open(), "a"), ["file"], "behind {others}");
+    }
+}
+
+#[test]
 fn a_file_that_changed_there_is_not_taken() {
     let world = World::new(Chain::Quick);
     let files = world.open();
@@ -175,6 +188,27 @@ fn a_file_that_changed_there_is_not_taken() {
     world.spoil();
     let error = files.get("a", "file").unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let place = format!("http://{}/piece/bafk", world.address());
+    assert!(error.to_string().starts_with(&place), "{error}");
+}
+
+#[test]
+fn a_file_that_was_sent_twice_is_put_once() {
+    let world = World::new(Chain::Quick);
+    world.serve(Server::Again);
+    let files = world.open();
+    files.put("a", "file", b"it").unwrap();
+    assert_eq!(files.get("a", "file").unwrap().unwrap(), b"it");
+}
+
+#[test]
+fn a_provider_must_give_parts() {
+    let world = World::new(Chain::Quick);
+    let files = world.open();
+    files.put("a", "file", b"it").unwrap();
+    world.serve(Server::Whole);
+    let error = files.part("a", "file", (0, 1)).unwrap_err();
+    assert!(error.to_string().ends_with("it knows no ranges"), "{error}");
 }
 
 #[test]
