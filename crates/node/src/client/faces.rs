@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use oleaph_client::Faced;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Deadline, Face};
+use oleaph_storage::{AppName, Deadline};
 
 /// How long what the shards told stands, if they do not answer again.
 const STANDS: Duration = Duration::from_secs(5);
@@ -29,7 +30,7 @@ pub(super) struct Faces(Mutex<BTreeMap<Named, Told>>);
 /// What the shards of an app told of it.
 #[derive(Debug, Clone, Copy)]
 struct Told {
-    face: Face,
+    faced: Faced,
     /// When they were asked.
     at: Deadline,
     /// When a request last wanted to know.
@@ -39,7 +40,7 @@ struct Told {
 impl Faces {
     /// The face of `app`, for a request at `now`, if its shards told of it
     /// lately.
-    pub(super) fn get(&self, app: &Named, now: Deadline) -> Option<Face> {
+    pub(super) fn get(&self, app: &Named, now: Deadline) -> Option<Faced> {
         let told = {
             let mut faces = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             faces.get_mut(app).map(|told| {
@@ -47,19 +48,21 @@ impl Faces {
                 *told
             })
         }?;
-        (now.since(told.at) < STANDS).then_some(told.face)
+        (now.since(told.at) < STANDS).then_some(told.faced)
     }
 
-    /// Notes that the shards of `app`, asked at `now`, told of `face`.
-    pub(super) fn tell(&self, app: Named, face: Face, now: Deadline) {
-        let mut faces = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let wanted = faces.get(&app).map_or(now, |told| told.wanted);
-        let told = Told {
-            face,
-            at: now,
-            wanted,
-        };
-        let _before = faces.insert(app, told);
+    /// Notes that the shards of `app`, asked at `now`, told of `faced`.
+    pub(super) fn tell(&self, app: Named, faced: Faced, now: Deadline) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = all.get(&app).map_or(now, |told| told.wanted);
+        let _before = all.insert(
+            app,
+            Told {
+                faced,
+                at: now,
+                wanted,
+            },
+        );
     }
 
     /// The apps requests wanted to know of lately, as of `now`. The others
@@ -73,13 +76,17 @@ impl Faces {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_client::Faced;
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Deadline, Face};
+    use oleaph_storage::{Bodies, Deadline, Face};
 
     use super::{Faces, KEPT, Named, STANDS};
 
     /// When each test starts.
     const START: Deadline = Deadline::from_millis(1_000);
+
+    const HANDLER: Faced = Faced::new(Face::Handler, Bodies::DEFAULT);
+    const PROCEDURES: Faced = Faced::new(Face::Procedures, Bodies::DEFAULT);
 
     fn app(name: &str) -> Named {
         (NamespaceId::new(3), name.parse().expect("a name"))
@@ -90,31 +97,31 @@ mod tests {
         let faces = Faces::default();
         let start = START;
         assert_eq!(faces.get(&app("bank"), start), None, "untold");
-        faces.tell(app("bank"), Face::Handler, start);
+        faces.tell(app("bank"), HANDLER, start);
         let last = START.after(STANDS).before();
-        assert_eq!(faces.get(&app("bank"), last), Some(Face::Handler));
+        assert_eq!(faces.get(&app("bank"), last), Some(HANDLER));
         assert_eq!(faces.get(&app("shop"), start), None, "another app's");
         assert_eq!(
             faces.get(&app("bank"), START.after(STANDS)),
             None,
             "too old"
         );
-        faces.tell(app("bank"), Face::Procedures, START.after(STANDS));
+        faces.tell(app("bank"), PROCEDURES, START.after(STANDS));
         let again = faces.get(&app("bank"), START.after(STANDS).after(STANDS).before());
-        assert_eq!(again, Some(Face::Procedures), "told again");
+        assert_eq!(again, Some(PROCEDURES), "told again");
     }
 
     #[test]
     fn an_app_is_asked_about_while_requests_for_it_come() {
         let faces = Faces::default();
         let start = START;
-        faces.tell(app("bank"), Face::Handler, start);
-        faces.tell(app("shop"), Face::Handler, start);
+        faces.tell(app("bank"), HANDLER, start);
+        faces.tell(app("shop"), HANDLER, start);
         let later = START.after(KEPT).before();
         assert_eq!(faces.wanted(later), [app("bank"), app("shop")]);
         let _face = faces.get(&app("shop"), later);
         // To be told of again is not to be wanted.
-        faces.tell(app("bank"), Face::Handler, later);
+        faces.tell(app("bank"), HANDLER, later);
         assert_eq!(faces.wanted(START.after(KEPT)), [app("shop")]);
         assert_eq!(faces.get(&app("bank"), later), None, "forgotten");
     }

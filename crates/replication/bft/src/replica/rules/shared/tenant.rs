@@ -8,6 +8,7 @@
 //! 0x00                                        how many errands the shard ran
 //! 0x01                                        what they used past their shares
 //! 0x02                                        those on their way to the shard
+//! 0x03                                        those that ended there
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -42,6 +43,9 @@ pub(super) const SPARE_USED: &[u8] = &[0x01];
 /// The key of which tenants are on their way to the shard, in the keys of none
 /// as well.
 pub(super) const AWAITED_HERE: &[u8] = &[0x02];
+
+/// The key of which tenants ended there, in the keys of none as well.
+pub(super) const ENDED_HERE: &[u8] = &[0x03];
 
 /// The bytes of a tenant's number, which its keys start with.
 const NUMBER: usize = 8;
@@ -122,6 +126,13 @@ impl Tenant {
             return None;
         };
         Some((Self(u64::from_be_bytes(*number)), own))
+    }
+
+    /// The tenant whose keys start as `key` does, whether that is its own, its
+    /// record or its fence.
+    pub(super) fn whose(key: &[u8]) -> Option<Self> {
+        let number = key.first_chunk::<NUMBER>()?;
+        Some(Self(u64::from_be_bytes(*number)))
     }
 
     /// The command that brings a shard the next chunk of it, on its way

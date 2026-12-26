@@ -7,13 +7,13 @@ use proptest::prelude::*;
 use crate::entry::{Bucket, Entry, Moment, Upload};
 use crate::store::memory::chunk_key;
 use crate::{
-    Access, Failed, Found, Holder, LEAST_SECRET, NotASecret, Put, Secret, Store, Voucher,
+    Access, Claimant, Failed, Found, Holder, LEAST_SECRET, NotASecret, Put, Secret, Store, Voucher,
     VoucherId, Vouchers,
 };
 use crate::{
-    Body, BucketName, Catalog, Copied, Copying, ETag, GRACE, LEAST_PART, Listing, MOST_BODY,
-    MOST_INLINE, MOST_METADATA, MOST_PARTS, Marking, Marks, Memory, ObjectKey, Parts, PlaceName,
-    Refused, UploadId, Uploads, When,
+    Body, BucketName, Catalog, Contents, Copied, Copying, ETag, GRACE, LEAST_PART, Listing,
+    MOST_BODY, MOST_INLINE, MOST_METADATA, MOST_PARTS, Marking, Marks, Memory, ObjectKey, Parts,
+    PlaceName, Refused, UploadId, Uploads, When,
 };
 
 const NOW: u64 = 1_800_000_000_000;
@@ -1206,7 +1206,12 @@ async fn redeems(
 ) -> Result<(), Refused> {
     let at = (&bucket("attached"), &self::key(key));
     Vouchers::of(outside)
-        .redeem(at, &secret, asked, (signer.as_ref(), moment(now)))
+        .redeem(
+            at,
+            asked,
+            Claimant::Holder(&secret, signer.as_ref()),
+            moment(now),
+        )
         .await
         .map(drop)
 }
@@ -1230,9 +1235,9 @@ async fn a_voucher_to_read_reads_the_object_it_was_redeemed_for() {
     let reach = Vouchers::of(&outside)
         .redeem(
             at,
-            &secret(1),
             Access::Read,
-            (Some(&principal(1)), moment(NOW)),
+            Claimant::Holder(&secret(1), Some(&principal(1))),
+            moment(NOW),
         )
         .await
         .unwrap();
@@ -1258,9 +1263,43 @@ async fn a_voucher_to_read_reads_the_object_it_was_redeemed_for() {
 /// at `now`, if it is open.
 async fn read_opened(outside: &Catalog<Memory>, key: &str, now: u64) -> Result<Vec<u8>, Refused> {
     let at = (&bucket("attached"), &self::key(key));
-    let reach = Vouchers::of(outside).redeem_opened(at, moment(now)).await?;
+    let reach = Vouchers::of(outside)
+        .redeem(at, Access::Read, Claimant::Anyone, moment(now))
+        .await?;
     let entry = reach.get().await?;
     reach.read(&entry, 0..entry.size()).await
+}
+
+#[tokio::test]
+async fn an_app_reads_through_the_server_what_it_reads_itself() {
+    let (_mine, outside) = vouching().await;
+    let open = bucket("open");
+    outside.create(&open, moment(NOW)).await.unwrap();
+    let _shared = put(&outside, ("open", "a/x.png"), b"shared").await;
+    let read = |bucket: &'static str, app: &'static str| {
+        let vouchers = Vouchers::of(&outside);
+        async move {
+            let at = (&self::bucket(bucket), &key("a/x.png"));
+            let app = app.parse().unwrap();
+            let claimant = Claimant::App(&app);
+            let reach = vouchers
+                .redeem(at, Access::Read, claimant, moment(NOW))
+                .await?;
+            let entry = reach.get().await?;
+            reach.read(&entry, 0..entry.size()).await
+        }
+    };
+    assert_eq!(read("attached", "notes").await, Ok(b"png".to_vec()));
+    assert_eq!(read("open", "notes").await, Ok(b"shared".to_vec()));
+    assert_eq!(read("attached", "other").await, Err(Refused::Owned));
+    let at = (&open, &key("a/x.png"));
+    let app = "notes".parse().unwrap();
+    let reach = Vouchers::of(&outside)
+        .redeem(at, Access::Read, Claimant::App(&app), moment(NOW))
+        .await
+        .unwrap();
+    let written = reach.put(Upload::of(b"over".to_vec()), When::Always, moment(NOW));
+    assert_eq!(written.await.map(drop), Err(Refused::Unvouched));
 }
 
 #[tokio::test]
@@ -1292,7 +1331,10 @@ async fn an_object_opened_to_anyone_is_read_by_name_alone_until_it_closes() {
         "until it expires"
     );
     let at = (&attached, &key("a/x.png"));
-    let reach = opened.redeem_opened(at, moment(NOW)).await.unwrap();
+    let reach = opened
+        .redeem(at, Access::Read, Claimant::Anyone, moment(NOW))
+        .await
+        .unwrap();
     assert_eq!(
         reach
             .put(Upload::of(b"over".to_vec()), When::Always, moment(NOW))
@@ -1416,7 +1458,12 @@ async fn a_voucher_to_write_puts_the_object_charged_to_the_bucket_owner() {
     vouch(&mine, &secret(3), &voucher).await;
     let at = (&attached, &key("b"));
     let reach = Vouchers::of(&outside)
-        .redeem(at, &secret(3), Access::Write, (None, moment(NOW)))
+        .redeem(
+            at,
+            Access::Write,
+            Claimant::Holder(&secret(3), None),
+            moment(NOW),
+        )
         .await
         .unwrap();
     let entry = reach
@@ -1483,7 +1530,12 @@ async fn a_voucher_lets_nothing_in_a_bucket_made_again_by_its_name() {
     mine.remove(&attached).await.unwrap();
     let at = (&attached, &key("a/x.png"));
     let gone = Vouchers::of(&outside)
-        .redeem(at, &secret(5), Access::Read, (None, moment(NOW)))
+        .redeem(
+            at,
+            Access::Read,
+            Claimant::Holder(&secret(5), None),
+            moment(NOW),
+        )
         .await
         .map(drop);
     assert_eq!(gone, Err(Refused::Unvouched), "no bucket");
@@ -1491,7 +1543,12 @@ async fn a_voucher_lets_nothing_in_a_bucket_made_again_by_its_name() {
         .await
         .unwrap();
     let again = Vouchers::of(&outside)
-        .redeem(at, &secret(5), Access::Read, (None, moment(NOW)))
+        .redeem(
+            at,
+            Access::Read,
+            Claimant::Holder(&secret(5), None),
+            moment(NOW),
+        )
         .await
         .map(drop);
     assert_eq!(again, Err(Refused::Unvouched), "made again");
@@ -1525,7 +1582,7 @@ async fn what_a_copy_holds_is_forgotten_with_the_bucket() {
     let catalog = catalog_with(&["notes"]).await;
     let copying = Copying::of(&catalog);
     let (notes, b2) = (bucket("notes"), "b2".parse().unwrap());
-    let made = copying.bucket(&notes).await.unwrap().created();
+    let made = catalog.bucket(&notes).await.unwrap().created();
     copying.keep(&notes, &places(&["b2"])).await.unwrap();
     assert_eq!(copying.copied(&notes, &b2).await, Ok(None));
     let mut copied = Copied::new(made, Moment::from_millis(NOW + 5), "page".to_owned());
@@ -1566,22 +1623,25 @@ async fn a_copy_reads_a_bucket_an_app_owns() {
     let _a = put(&theirs, ("notes", "a"), b"short").await;
     let b = put(&theirs, ("notes", "b"), &long).await;
     let outside = Catalog::new(memory.clone());
-    let (notes, copying) = (bucket("notes"), Copying::of(&outside));
+    let (notes, contents) = (bucket("notes"), Contents::of(&outside));
     assert_eq!(outside.bucket(&notes).await, Err(Refused::Owned));
-    let all = copying.objects(&notes, None).await.unwrap();
+    let all = contents.objects(&notes, None).await.unwrap();
     let keys: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(keys, ["a", "b"]);
-    let rest = copying.objects(&notes, Some(&key("a"))).await.unwrap();
+    let rest = contents.objects(&notes, Some(&key("a"))).await.unwrap();
     assert_eq!(rest, [(key("b"), b.clone())]);
-    assert_eq!(copying.objects(&notes, Some(&key("b"))).await, Ok(vec![]));
-    assert_eq!(copying.object(&notes, &key("b")).await, Ok(Some(b.clone())));
-    assert_eq!(copying.object(&notes, &key("c")).await, Ok(None));
+    assert_eq!(contents.objects(&notes, Some(&key("b"))).await, Ok(vec![]));
+    assert_eq!(
+        contents.object(&notes, &key("b")).await,
+        Ok(Some(b.clone()))
+    );
+    assert_eq!(contents.object(&notes, &key("c")).await, Ok(None));
     let name = ChunkName::of(&long);
     let lies = vec![(None, Body::Chunks(vec![name]))];
-    assert_eq!(copying.bodies(&notes, &b).await, Ok(lies));
+    assert_eq!(contents.bodies(&notes, &b).await, Ok(lies));
     let at = (&notes, &key("b"));
-    let chunk = copying.chunk(at, name).await.unwrap().unwrap();
+    let chunk = contents.chunk(at, name).await.unwrap().unwrap();
     assert_eq!(chunk.as_bytes(), long);
     memory.lose(name);
-    assert_eq!(copying.chunk(at, name).await, Ok(None));
+    assert_eq!(contents.chunk(at, name).await, Ok(None));
 }

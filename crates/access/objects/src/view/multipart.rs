@@ -19,11 +19,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::catalog::{Catalog, Filling, Refused, keys_of, part_key, upload_key};
 use crate::entry::{Body, ETag, Entry, Moment, Upload};
 use crate::name::{BucketName, ObjectKey};
-use crate::store::{Put, Store, When};
+use crate::store::{PAGE, Put, Store, When};
 use crate::upload::{LEAST_PART, MOST_PARTS, Parts, UploadId};
-
-/// The most parts a scan of an upload's parts returns at once.
-const PAGE: usize = 1000;
 
 /// The uploads in parts of a [`Catalog`].
 #[derive(Debug)]
