@@ -95,6 +95,23 @@ fn a_shard_keeps_an_apps_digest_and_not_its_body() {
 }
 
 #[test]
+fn a_version_installs_its_app_as_its_body_would() {
+    let shop: AppName = "shop".parse().unwrap();
+    let body = b"a body the log carried".to_vec();
+    let mut carried = Procedures::default();
+    carried.install(Install::App {
+        app: shop.clone(),
+        body: body.clone(),
+    });
+    let mut named = Procedures::default();
+    named.install(Install::Version {
+        app: shop,
+        digest: Digest::component(&body),
+    });
+    assert_eq!(named, carried);
+}
+
+#[test]
 fn apps_out_of_order_do_not_decode() {
     let mut procedures = Procedures::default();
     for app in ["b", "a"] {

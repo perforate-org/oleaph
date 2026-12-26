@@ -31,10 +31,10 @@ const VOUCHERS: &[u8] = b"/g/";
 
 /// Where the keys that say which places a bucket is copied to start, after
 /// its name.
-const PLACES: &[u8] = b"/c/";
+pub(crate) const PLACES: &[u8] = b"/c/";
 
 /// Where the keys that say what its last copies hold start, after its name.
-const COPIED: &[u8] = b"/r/";
+pub(crate) const COPIED: &[u8] = b"/r/";
 
 /// The most buckets a namespace lists.
 const MOST_BUCKETS: usize = 10_000;

@@ -2,8 +2,9 @@
 //! the model answers them.
 
 mod edits;
-mod model;
+pub(crate) mod model;
 mod model_of_edits;
+mod viewed;
 
 use std::collections::BTreeMap;
 
@@ -20,7 +21,7 @@ pub(crate) const EDGE_LABELS: [&str; 2] = ["R", "S"];
 
 /// Queries that may match more often than this are not asked: a query has
 /// only so many rows at once.
-const MOST_MATCHES: usize = 1 << 18;
+pub(crate) const MOST_MATCHES: usize = 1 << 18;
 
 pub(crate) fn drawings() -> impl Strategy<Value = Drawing> {
     let label = prop::sample::select(NODE_LABELS.to_vec());
@@ -95,7 +96,7 @@ fn chains() -> impl Strategy<Value = (usize, Shape)> {
     ])
 }
 
-fn queries() -> impl Strategy<Value = Asked> {
+pub(crate) fn queries() -> impl Strategy<Value = Asked> {
     chains().prop_flat_map(|(hops, shape)| {
         let label = option::weighted(0.3, prop::sample::select(NODE_LABELS.to_vec()));
         let mode = prop::sample::select(vec![Mode::Repeatable, Mode::Different]);
@@ -127,7 +128,7 @@ pub(crate) fn number(value: &Value) -> Option<i64> {
 }
 
 /// The rows of `answer` to `asked`, in order if it wants none.
-fn table(asked: &Asked, answer: &Answer) -> Vec<Row> {
+pub(crate) fn table(asked: &Asked, answer: &Answer) -> Vec<Row> {
     let rows = answer.rows().iter();
     let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();
     if !asked.is_ordered() {
@@ -138,7 +139,13 @@ fn table(asked: &Asked, answer: &Answer) -> Vec<Row> {
 
 /// The graph that `drawing` shows.
 pub(crate) fn held(drawing: &Drawing) -> Held {
-    let nodes: Vec<_> = (0_i64..)
+    held_as(drawing, 0_i64..)
+}
+
+/// As [`held`], its nodes with these for ids.
+pub(crate) fn held_as(drawing: &Drawing, ids: impl IntoIterator<Item = i64>) -> Held {
+    let nodes: Vec<_> = ids
+        .into_iter()
         .zip(&drawing.spots)
         .map(|(id, spot)| {
             let x = spot.x.map(|x| ("x", Value::Int64(x)));

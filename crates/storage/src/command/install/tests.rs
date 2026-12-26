@@ -79,6 +79,10 @@ fn installs() -> impl Strategy<Value = Install> {
         }),
         prop::collection::vec(any::<[u8; 20]>(), 0..4)
             .prop_map(|parts| Install::Preparation(parts.into_iter().map(Digest::new).collect())),
+        (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Version {
+            app,
+            digest: Digest::new(digest),
+        }),
     ]
 }
 

@@ -376,7 +376,9 @@ QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノ�
 ### アプリを HTTP で呼ぶ
 
 名前空間は Wasm の手続きの束(アプリ)を入れられる。CFT の名前空間では運営者が console で
-入れ、各シャードのリーダーが 5 秒ごとにメタシャードの記録と比べて入れ替える。
+入れ、各シャードのリーダーが 5 秒ごとにメタシャードの記録と比べて入れ替える。本体は 1 MiB ごとに
+分けてメタシャードに記録し、各シャードのログにはダイジェストだけを載せる。本体の大きさは既定で
+64 MiB まで、`sizes` で 100 MiB まで上げられる。
 
 ```text
 install default shop shop.wasm    # 入れる・版を差し替える
@@ -974,7 +976,27 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
   場所から補う。480 MiB までの写しなら 30 日で全部を読む。それより大きい写しでは、30 日ごとに 480 か所
   を抜き取り、1 % が失われていれば 99 % の見込みで見つける。
 - 写しは、ある瞬間を切り取ったものではない。写している間に変わったものは、前か後のどちらかで入る。
-- 古い写しはまだ自動では消えない。置き場の使用量は、変えた分だけ増えていく。
+- 古い写しは、下の `oleaph prune` を動かすまで残る。それまで置き場の使用量は、変えた分だけ増えていく。
+- 消したり上書きしたりで隙間の多くなったファイルと、小さなファイルは、写し係がときどき(遅くとも 30 日に
+  1 度)クラスタから読み直してまとめ直す。
+
+写し係が止まっても、クラスタの動きには何も出ない。遅れは、バケットのシャードを率いるノードの `--metrics`
+で見る。
+
+| 指標 | 意味 |
+| --- | --- |
+| `oleaph_bucket_copy_asked{namespace,bucket,place}` | その場所に写すと決めたバケットごとに 1 |
+| `oleaph_bucket_copied_timestamp_seconds{namespace,bucket,place}` | その場所の最後の写しが、いつの中身か |
+
+Prometheus の警告の例(写し係が 1 時間ごとのとき。間隔の 3 倍で知らせる):
+
+```yaml
+- alert: OleaphCopyBehind
+  expr: time() - max by (namespace, bucket, place) (oleaph_bucket_copied_timestamp_seconds) > 3 * 3600
+- alert: OleaphCopyMissing
+  expr: oleaph_bucket_copy_asked unless on (namespace, bucket, place) oleaph_bucket_copied_timestamp_seconds
+  for: 3h
+```
 
 写しを全部読み戻すときと、写し先を替えるときは、次のコマンドを使う。どちらも中身を開かないので、
 暗号化の鍵は要らない。
@@ -990,6 +1012,19 @@ oleaph carry places from b2 to nas
   場所を書き替える。古い場所にあるものは消えずに残る。
 - `oleaph check` には、丸ごと消えたファイルは見えない。ほかの場所にあれば `oleaph carry` で補える。
 - `oleaph check` と `oleaph carry` は、置き場から読んだ量だけ通信料がかかることがある。
+
+古い写しは `oleaph prune` で消す。月に 1 度ほど動かすとよい。
+
+```sh
+# 過去 90 日のどの時点にも要らないものを消す。日数は --days で変えられる。
+oleaph prune places.prune --seal keep.seal
+```
+
+- 消す権限のあるアクセス鍵が要る。写し係の鍵とは分けて、`places` とは別のファイル(ここでは
+  `places.prune`)に書き、写し係とは別の機械に置くとよい。
+- 最後に写した中身は、どれだけ古くても残る。消したバケットの写しも同じである。
+- 消すものがある場所では、写しの途中のものが終わるのを 4 時間待ってから消す。その間、写し係はその場所の
+  写しを休む。場所は 1 つずつ片付けるので、ほかの場所には写し続ける。
 
 戻すときは、写しの名前と、必要なら時点を選ぶ。
 

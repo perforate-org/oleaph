@@ -43,6 +43,7 @@ js-guest = []
 base64.workspace = true
 tempfile.workspace = true
 oleaph-shard.workspace = true
+serde_json.workspace = true
 oleaph-data.workspace = true
 criterion.workspace = true
 
