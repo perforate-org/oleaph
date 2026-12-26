@@ -86,30 +86,40 @@ async fn onward<G: Graph>(
     let mut found = Vec::new();
     for (row, start) in starts {
         let edges = edges.get(&start).into_iter().flatten();
-        found.extend(edges.filter_map(|edge| landed(hop, row, (*edge, edge.across(start)))));
+        found.extend(edges.filter_map(|edge| gone(hop, row, (start, *edge))));
         found = within_bounds(found)?;
     }
     Ok(found)
 }
 
+/// `row` once `hop` took `edge` from `start`, a vertex it sets out from;
+/// `None` when it does not take it from there or the row wants another.
+fn gone(hop: &Hop, row: &Row, (start, edge): (GlobalVertexId, Edge)) -> Option<Row> {
+    let mut ways = ways(hop.along, edge);
+    let (_, end) = ways.find(|(from, _)| *from == start)?;
+    landed(hop, row, (edge, end))
+}
+
+/// The ways to take `edge` along `along`: the vertex that each sets out from
+/// and the one that it leads to. A loop is taken once.
+fn ways(along: Along, edge: Edge) -> impl Iterator<Item = (GlobalVertexId, GlobalVertexId)> {
+    let (from, to) = (edge.from(), edge.to());
+    let ways = match along {
+        Along::Out => [Some((from, to)), None],
+        Along::In => [None, Some((to, from))],
+        Along::Either => [Some((from, to)), (to != from).then_some((to, from))],
+        Along::Neither => [None, None],
+    };
+    ways.into_iter().flatten()
+}
+
 /// A row for each way that `hop` takes `edge`, of `row` with the vertex that it
 /// sets out from then.
 pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = Row> {
-    let ends = match hop.along {
-        Along::Out => [Some(edge.from()), None],
-        Along::In => [None, Some(edge.to())],
-        Along::Either => [
-            Some(edge.from()),
-            Some(edge.to()).filter(|to| *to != edge.from()),
-        ],
-        Along::Neither => [None, None],
-    };
-    let rows = ends.map(|start| {
-        let start = start?;
+    ways(hop.along, edge).filter_map(move |(start, end)| {
         let row = row.with([(hop.from, Element::Node(start).into_value())]);
-        landed(hop, &row, (edge, edge.across(start)))
-    });
-    rows.into_iter().flatten()
+        landed(hop, &row, (edge, end))
+    })
 }
 
 /// The place of the vertex that `hop` leads to and the label of its edges, if
@@ -139,7 +149,7 @@ async fn across<G: Graph>(
     let mut found = Vec::new();
     for (row, ends) in aims {
         let edges = edges.get(&ends).into_iter().flatten();
-        found.extend(edges.filter_map(|edge| landed(hop, row, (*edge, edge.across(ends.from())))));
+        found.extend(edges.filter_map(|edge| gone(hop, row, (ends.from(), *edge))));
         found = within_bounds(found)?;
     }
     Ok(found)
