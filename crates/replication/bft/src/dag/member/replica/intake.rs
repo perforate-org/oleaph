@@ -8,6 +8,7 @@
 //! after it need not wait to hand theirs in.
 
 use std::mem::take;
+use std::sync::Arc;
 
 use futures_channel::oneshot;
 use parking_lot::Mutex;
@@ -86,7 +87,7 @@ pub(super) enum Charge {
 pub(super) struct Intake {
     handed: Mutex<Vec<Handed>>,
     /// What checks their signatures before the member does.
-    foresight: Mutex<Foresight>,
+    foresight: Mutex<Arc<Foresight>>,
 }
 
 impl Intake {
@@ -94,13 +95,13 @@ impl Intake {
     pub(super) fn of(member: &Member) -> Self {
         Self {
             handed: Mutex::default(),
-            foresight: Mutex::new(Foresight::of(member)),
+            foresight: Mutex::new(Arc::new(Foresight::of(member))),
         }
     }
 
     /// What checks signatures as the member did when it last took some in.
-    pub(super) fn foresight(&self) -> Foresight {
-        self.foresight.lock().clone()
+    pub(super) fn foresight(&self) -> Arc<Foresight> {
+        Arc::clone(&self.foresight.lock())
     }
 
     /// Hands `handed` in after the others. Whose turn it is then has to
@@ -116,7 +117,7 @@ impl Intake {
 
     /// All that were handed in, in that order, for `member` to take in.
     pub(super) fn take(&self, member: &Member) -> Vec<Handed> {
-        *self.foresight.lock() = Foresight::of(member);
+        *self.foresight.lock() = Arc::new(Foresight::of(member));
         take(&mut self.handed.lock())
     }
 }

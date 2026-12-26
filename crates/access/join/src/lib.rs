@@ -130,7 +130,8 @@ impl Entry {
         // client.
         let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
         let anchors = Anchors::read(&self.dir, &self.charters, &[])?;
-        let client = Client::new(endpoint.transport(), Wall::default(), entry, origin()?);
+        let transport = endpoint.transport().introduced(&caller);
+        let client = Client::new(transport, Wall::default(), entry, origin()?);
         let client = anchors.give(client.signing(caller));
         // A client that starts from a charter needs no node to map the
         // shards.

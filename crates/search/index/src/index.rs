@@ -385,7 +385,8 @@ impl Index {
     /// found by several. Each passage found is scored by its nearness and
     /// its document's rank by words together, or by words alone until it is
     /// embedded; and when the model has a late-interaction head, the best are
-    /// reranked by it.
+    /// reranked by it. A model's search looks twice: what is nearest the query
+    /// and the best it found at first comes first.
     ///
     /// The last word stands for those it starts as well, unless a space ends
     /// the query; and a word that no document has, or few beside another

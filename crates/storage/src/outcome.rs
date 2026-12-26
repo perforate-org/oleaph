@@ -948,7 +948,7 @@ impl Interpreted {
 pub enum Barred {
     /// The sender may not write there, or not so. Sending it again fails
     /// the same way while the shard's terms and rules stay as they are.
-    #[error("the shard does not let the sender write this")]
+    #[error("the shard does not let the sender do this")]
     Unallowed,
     /// Its namespace used its share of the shard for the second, and what
     /// is left for all is used too. Sending it again a second later may
