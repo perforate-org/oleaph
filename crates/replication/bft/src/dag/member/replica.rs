@@ -1050,8 +1050,11 @@ impl<H: Host> Replica<H> {
         if command.len() > SignedBatch::ROOM {
             return self.offer(self.sign(command)).await;
         }
+        let ingress = self.draft(command);
+        // The ledger finds the request it may carry checked already.
+        let asked = self.intake.foresight().asked(&ingress, self.host.now());
         let (sender, receiver) = oneshot::channel();
-        match self.desk.put(self.draft(command), sender) {
+        match self.desk.put((ingress, asked), sender) {
             Charge::First => self.draw(&mut self.inner.lock()),
             // They are signed with the first.
             Charge::After => {}
