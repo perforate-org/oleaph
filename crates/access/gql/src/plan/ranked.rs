@@ -258,3 +258,37 @@ fn came_from(key: Expr, step: &Step) -> Option<Expr> {
     }
     Some(key)
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use oleaph_data::PropertyId;
+
+    use super::turned;
+    use crate::catalog::index::Sharing;
+    use crate::plan::access::tests::look;
+    use crate::plan::expr::Expr;
+
+    /// The number that `expr` is.
+    fn number(expr: &Expr) -> i64 {
+        let Expr::Constant(Value::Int64(number)) = expr else {
+            panic!("{expr:?} was not asked for");
+        };
+        *number
+    }
+
+    #[test]
+    fn another_index_is_looked_into_for_the_same_values() {
+        let known = look(&[1, 2], Sharing::Many, &[10, 20]);
+        let into = |properties: &[u16], key| {
+            let other = look(properties, Sharing::Many, &[]).index;
+            let found = turned(other, Some(&known), PropertyId::new(key))?;
+            let values = found.alike.iter().map(number);
+            Some(values.collect::<Vec<_>>())
+        };
+        assert_eq!(into(&[2, 1, 3], 3), Some(vec![20, 10]));
+        assert_eq!(into(&[2, 1, 3], 4), None, "it is not in that order");
+        assert_eq!(into(&[2, 3, 1], 3), None, "it has more than was asked for");
+        assert_eq!(into(&[1, 4, 3], 3), None, "nothing is known of `4`");
+    }
+}
