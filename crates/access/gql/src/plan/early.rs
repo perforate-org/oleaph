@@ -495,13 +495,13 @@ mod tests {
         );
         assert_eq!(reading(vec![numbered(number), anew, filter()]), 1);
         // What it sums is read before it, unless only some rows count.
-        let summed = |filter: Option<Expr>| {
+        let summed = |counts: Option<Expr>| {
             let fold = Fold {
                 function: AggregateFunc::Sum,
                 value: Some(read(b)),
                 fraction: None,
                 repeats: Repeats::Kept,
-                filter,
+                filter: counts,
                 order: Vec::new(),
             };
             in_order(WindowFunction::Aggregate(fold), number)
