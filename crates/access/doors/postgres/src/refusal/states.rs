@@ -251,7 +251,7 @@ mod tests {
     use leaph_sql::SqlError;
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
-    use oleaph_gql::{Missed, Name, NotStored, Refused, Undeclared, Unfit, Untold, Why};
+    use oleaph_gql::{Missed, Name, NotStored, Refused, Undeclared, Unfit, Unindexed, Untold, Why};
     use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
 
     use super::State;
@@ -372,10 +372,25 @@ mod tests {
             (Undeclared::Needed(name()), State::Depended),
             (Undeclared::Occupied(name()), State::Depended),
             (Undeclared::Busy(name()), State::Busy),
+            (Undeclared::KeyExists(name()), State::DuplicateObject),
+            (Undeclared::NoKey(name()), State::NoSetting),
+            (Undeclared::Keyed(name()), State::InvalidTable),
+            (Undeclared::Nullable(name()), State::InvalidTable),
+            (Undeclared::Laid(name()), State::Unsupported),
             (Undeclared::Foreign(1), State::WrongObject),
         ]);
         let missing = Uncataloged::Undeclared(Undeclared::Missing(name()));
         all([(Unanswered::Catalog(missing), State::UndefinedTable)]);
+    }
+
+    #[test]
+    fn a_change_to_an_index_is_told_by_its_reason() {
+        let name = || Name::new("some").unwrap();
+        all([
+            (Unindexed::Named(name()), State::DuplicateTable),
+            (Unindexed::Untimely(name()), State::Busy),
+            (Unindexed::Full, State::Unsupported),
+        ]);
     }
 
     #[test]
