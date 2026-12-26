@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph pass <dir> <database> [--for <time>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -191,7 +192,19 @@
 //!
 //! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
 //! in SQL over the graphs of namespaces, each a database by its name: see
-//! [`oleaph_postgres`]. Whoever connects may read and write all of them.
+//! [`oleaph_postgres`]. A client shows who it is with a pass, which it gives
+//! as its password and `oleaph pass` signs with the caller key of `<dir>`, for
+//! an hour unless `--for` says otherwise, up to `7d`. It connects as the user
+//! that is the key's principal, or as `public` and shows nothing. Those whom
+//! a `--postgres-writer` names read and change every namespace. Others read
+//! the namespaces that a `--postgres-open` names, of each what `GRANT` let
+//! them see, or all of it where nobody ever granted anything, and change
+//! nothing. With `--postgres-anyone` instead, whoever connects, by any name,
+//! reads and changes everything, for a network that only those reach who
+//! may. Passes are taken over TLS, for which `--postgres-cert` names the file
+//! of a certificate and those that vouch for it, and `--postgres-key` that of
+//! its key, both in PEM, or from the same machine. The files are looked at
+//! every ten seconds, so a renewed certificate needs no restart.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
@@ -298,12 +311,17 @@ pub mod installation;
 pub mod keeping;
 pub mod moment;
 mod offer;
+mod passing;
 pub mod platform;
+mod postgres;
 pub mod seating;
 pub mod tending;
 
 pub use http::Http;
 use offer::Offer;
+pub use passing::Passing;
+pub(crate) use postgres::Held;
+pub use postgres::{Certificate, Postgres};
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +337,9 @@ pub enum Invocation {
     /// Create the node secret in a directory, if there is none, and print
     /// the principal the node signs BFT ingress as.
     Caller(PathBuf),
+    /// Sign a pass that lets a client of `PostgreSQL` in as the principal of
+    /// a directory, whose secret is created if there is none.
+    Pass(Passing),
     /// Create an operator's secret in a file, if there is none, and print
     /// the pair of keys it signs registrations with.
     Operator(PathBuf),
@@ -684,7 +705,7 @@ pub struct Settings {
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<Http>,
-    postgres: Option<SocketAddr>,
+    postgres: Option<Postgres>,
     s3: Option<S3>,
     keeper: Option<Keeper>,
     embedder: Option<ModelFile>,
@@ -863,10 +884,10 @@ impl Settings {
         self.http.as_ref()
     }
 
-    /// Where it answers the clients of `PostgreSQL`, if it does.
+    /// How it answers the clients of `PostgreSQL`, if it does.
     #[must_use]
-    pub const fn postgres(&self) -> Option<SocketAddr> {
-        self.postgres
+    pub const fn postgres(&self) -> Option<&Postgres> {
+        self.postgres.as_ref()
     }
 
     /// Where it answers S3 requests, and with which keys, if it does.
@@ -912,7 +933,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -964,6 +985,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("pass") => Passing::parse(args).map(Invocation::Pass),
         Some("operator") => {
             let invocation = match (args.next().as_deref(), args.next(), args.next()) {
                 (Some("key"), Some(path), None) => Invocation::Operator(path.into()),
@@ -1026,7 +1048,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut metrics = None;
     let mut redis = None;
     let mut http = http::Asked::default();
-    let mut postgres = None;
+    let mut postgres = postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let mut embedder = None;
@@ -1069,7 +1091,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-domains" => http.domains(&value("--http-domains")?)?,
             "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
             "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
-            "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
+            option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--room" => offer.room(&value("--room")?)?,
@@ -1104,7 +1126,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         metrics,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
-        postgres,
+        postgres: postgres.settled()?,
         s3: S3::of(s3, s3_keys)?,
         keeper: offer.of(id)?,
         embedder,
