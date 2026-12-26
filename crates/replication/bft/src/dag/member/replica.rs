@@ -38,8 +38,8 @@ use crate::committee::{
     Vouchers,
 };
 use crate::dag::{
-    Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Trailed, Wait,
-    Weight, Words,
+    Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Supply, Trailed,
+    Wait, Weight, Words,
 };
 use crate::order::{Docket, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
@@ -333,8 +333,24 @@ impl<H: Host> Replica<H> {
             let _good = foresight.check(due);
         }
         let inner = &mut self.inner.lock();
+        let mut brought = Vec::new();
         for (from, message) in messages {
-            self.handle(inner, Told::Heard(from, message));
+            match message.supply() {
+                Ok(load) => brought.push((from, load)),
+                Err(message) => {
+                    self.bring(inner, &mut brought);
+                    self.handle(inner, Told::Heard(from, message));
+                }
+            }
+        }
+        self.bring(inner, &mut brought);
+    }
+
+    /// Has the member take in all that was `brought` at once, if anything
+    /// was, and leaves none of it.
+    fn bring(&self, inner: &mut Inner, brought: &mut Vec<(NodeId, Supply)>) {
+        if !brought.is_empty() {
+            self.handle(inner, Told::Supplied(std::mem::take(brought)));
         }
     }
 

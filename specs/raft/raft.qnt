@@ -155,7 +155,9 @@ module raft {
     // As a follower, how much of `log` it has from the leader of `term`.
     verified: int,
     // As a leader, how much of each follower's log it knows the follower
-    // holds, in the follower's latest incarnation it heard from.
+    // holds, in the follower's latest incarnation it heard from. It keeps
+    // this, `incarnations` and `stamps` for the members its log names
+    // alone (`appends`).
     matched: str -> int,
     // As a leader, the latest incarnation of each follower it heard from;
     // -1 for none.
@@ -227,6 +229,10 @@ module raft {
 
   pure def voters(m: Members): Set[str] = m.old.union(m.new)
 
+  /// Every voter and learner: whom a leader sends its log, and whose
+  /// acknowledgements it reads.
+  pure def followed(m: Members): Set[str] = voters(m).union(m.learners)
+
   pure def joint(m: Members): bool = m.old != m.new
 
   /// The index of `l`'s last change, counted from 1; 0 for none.
@@ -257,6 +263,17 @@ module raft {
   /// How much of its log a replica counts as held: what its disk holds,
   /// or its whole log while it keeps it loose.
   pure def held(s: Replica): int = if (s.loose) s.log.length() else durable(s)
+
+  /// The leader `s` with a change to `m` at the end of its log. It forgets
+  /// what it knew of a replica that `m` leaves out: one that joins again
+  /// later is new to it, and may have lost its disk in between.
+  pure def appends(s: Replica, m: Members): Replica = {
+    ...s,
+    log: s.log.append({ term: s.term, payload: Change(m) }),
+    matched: s.matched.keys().mapBy(p => if (followed(m).contains(p)) s.matched.get(p) else 0),
+    incarnations: s.incarnations.keys().mapBy(p => if (followed(m).contains(p)) s.incarnations.get(p) else -1),
+    stamps: s.stamps.keys().mapBy(p => if (followed(m).contains(p)) s.stamps.get(p) else -1),
+  }
 
   /// What a follower may acknowledge: as much as it has from the leader of
   /// its term and holds.
@@ -579,7 +596,7 @@ module raft {
     all {
       s.role == Leader,
       r != peer,
-      voters(membersOf(s.log)).union(membersOf(s.log).learners).contains(peer),
+      followed(membersOf(s.log)).contains(peer),
       s.base <= prev,
       prev <= s.log.length(),
       messages' = messages.union(Set(Append({
@@ -669,7 +686,7 @@ module raft {
   /// The leader `r` learns how much of its log a follower holds, and the
   /// latest stamp it echoes. An acknowledgement from a later incarnation
   /// replaces what the earlier ones told; one from an earlier incarnation
-  /// tells nothing.
+  /// tells nothing, and neither does one from a replica that is no member.
   action receiveAck(r: str, m: { term: int, from: str, to: str, index: int, stamp: int, incarnation: int }): bool = {
     val s = heard(replicas.get(r), m.term)
     val known = s.incarnations.get(m.from)
@@ -679,7 +696,7 @@ module raft {
       else s.matched.get(m.from)
     all {
       m.to == r,
-      replicas' = replicas.set(r, if (s.role == Leader and m.term == s.term)
+      replicas' = replicas.set(r, if (s.role == Leader and m.term == s.term and followed(membersOf(s.log)).contains(m.from))
         {
           ...s,
           matched: s.matched.set(m.from, matched),
@@ -720,7 +737,7 @@ module raft {
     all {
       s.role == Leader,
       r != peer,
-      voters(membersOf(s.log)).union(membersOf(s.log).learners).contains(peer),
+      followed(membersOf(s.log)).contains(peer),
       s.base > 0,
       messages' = messages.union(Set(Snapshot({
         term: s.term,
@@ -813,7 +830,7 @@ module raft {
       new != Set(),
       new.intersect(learners) == Set(),
       target != m,
-      replicas' = replicas.set(r, { ...s, log: s.log.append({ term: s.term, payload: Change(target) }) }),
+      replicas' = replicas.set(r, appends(s, target)),
       messages' = messages,
       elected' = elected,
       decided' = decided,
@@ -830,7 +847,7 @@ module raft {
     all {
       settled(s),
       joint(m),
-      replicas' = replicas.set(r, { ...s, log: s.log.append({ term: s.term, payload: Change({ old: m.new, new: m.new, learners: m.learners }) }) }),
+      replicas' = replicas.set(r, appends(s, { old: m.new, new: m.new, learners: m.learners })),
       messages' = messages,
       elected' = elected,
       decided' = decided,
@@ -1203,6 +1220,14 @@ module raft {
     not(messages.exists(m => match m {
       | Handover(h) => replicas.get(h.to).role == Leader and replicas.get(h.to).term == h.term + 1
       | _ => false
+    }))
+  /// A leader left a voter out and took it back.
+  val tookBackAVoter: bool =
+    not(Replicas.exists(r => {
+      val s = replicas.get(r)
+      val m = membersOf(s.log)
+      s.role == Leader and Initial.intersect(followed(m)).exists(p =>
+        s.log.indices().exists(i => match s.log[i].payload { | Change(c) => not(followed(c).contains(p)) | _ => false }))
     }))
   /// A follower caught up from a snapshot it did not take itself, which
   /// replaced its log: its snapshot is its whole disk.
@@ -1938,6 +1963,36 @@ module m4 {
       .expect(replicas.get("n1").log[2] == { term: 1, payload: Change({ old: Old, new: Old, learners: Set("n4") }) })
       .then(change("n1", New, Set()))
       .fail()
+
+  /// n1 knows nothing of n4. (The simulator reads a `val` inside a `run`
+  /// once, in the first state that asks for it, so this one is outside.)
+  val n4IsUnknown: bool = {
+    val s = replicas.get("n1")
+    s.matched.get("n4") == 0 and s.incarnations.get("n4") == -1 and s.stamps.get("n4") == -1
+  }
+
+  /// n1 forgets what it knew of the learner n4 once it leaves n4 out, reads
+  /// no acknowledgement of n4's from then on, and starts afresh with n4
+  /// when it joins again.
+  run aMemberThatComesBackIsNewToTheLeaderTest = {
+    val held = { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0 }
+    blankCommitted
+      .then(change("n1", Old, Set("n4")))
+      .then(receiveAck("n1", held))
+      .expect(replicas.get("n1").matched.get("n4") == 3)
+      .then(sync("n1"))
+      .then(receiveAck("n1", { ...held, from: "n2" }))
+      .then(advanceCommit("n1", 3))
+      .then(change("n1", Old, Set()))
+      .expect(n4IsUnknown)
+      .then(receiveAck("n1", held))
+      .expect(n4IsUnknown)
+      .then(sync("n1"))
+      .then(receiveAck("n1", { ...held, from: "n2", index: 4 }))
+      .then(advanceCommit("n1", 4))
+      .then(change("n1", Old, Set("n4")))
+      .expect(n4IsUnknown and replicas.get("n1").matched.get("n2") == 4)
+  }
 
   /// A majority of `New` alone does not commit the joint entry.
   run aJointEntryNeedsAMajorityOfBothTest =
