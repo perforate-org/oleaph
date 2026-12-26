@@ -567,7 +567,7 @@ async fn mapped(client: &Quic, (id, node): (NodeId, &Node)) -> (Registry, BTreeM
             .await
             .unwrap();
         if let Reply::Map { registry, peers } = reply {
-            return (registry, peers);
+            return (*registry, peers);
         }
         change.await.unwrap();
     }

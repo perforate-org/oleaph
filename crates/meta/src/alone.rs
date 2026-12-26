@@ -21,6 +21,11 @@ impl Alone {
         Self(Mutex::new(state))
     }
 
+    /// The replica, holding nothing yet.
+    pub(crate) fn empty() -> Self {
+        Self::new(ShardState::new(Shard::first(), KvState::default()))
+    }
+
     /// The replica, holding what `held` puts.
     pub(crate) fn holding(held: WriteBatch) -> Self {
         let mut state = ShardState::new(Shard::first(), KvState::default());

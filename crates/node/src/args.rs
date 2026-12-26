@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -197,6 +197,13 @@
 //! access keys it takes, a key on each line, `<id> <namespace> <secret>`
 //! ([`oleaph_objects::s3::Keyring`]), read when the node starts.
 //!
+//! `--room` offers that many GiB of the node's disk for pieces of large
+//! objects, whichever shards they are of ([`oleaph_meta::keepers`]). With
+//! three nodes that do, or more, each piece of an object lies on another
+//! one; with fewer, the replicas of its shard keep it whole. `--place` says
+//! where the node stands, so that no more pieces lie in one region, or data
+//! center, than may be lost.
+//!
 //! `--embedder` embeds the passages of searchable namespaces, and the
 //! queries that search them, with the model at `<path>`, once its bytes
 //! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
@@ -269,6 +276,7 @@ use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
 use oleaph_lenticel::DaemonName;
 use oleaph_meta::NamespaceName;
+use oleaph_meta::keepers::Keeper;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading, ShardId};
@@ -288,11 +296,13 @@ mod http;
 pub mod installation;
 pub mod keeping;
 pub mod moment;
+mod offer;
 pub mod platform;
 pub mod seating;
 pub mod tending;
 
 pub use http::Http;
+use offer::Offer;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,6 +685,7 @@ pub struct Settings {
     http: Option<Http>,
     postgres: Option<SocketAddr>,
     s3: Option<S3>,
+    keeper: Option<Keeper>,
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
     waiting: Waiting,
@@ -869,6 +880,12 @@ impl Settings {
         self.embedder.as_ref()
     }
 
+    /// What the node offers to keep of large objects, if anything.
+    #[must_use]
+    pub const fn keeper(&self) -> Option<&Keeper> {
+        self.keeper.as_ref()
+    }
+
     /// How the node runs its judge, if it does.
     #[must_use]
     pub const fn judge(&self) -> Option<&Launch> {
@@ -1004,13 +1021,13 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut clients = Vec::new();
     let mut charters = Vec::new();
     let mut trusted = Vec::new();
-    let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
-    let mut heat = Heat::DEFAULT;
+    let mut ceilings = Ceilings::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
     let mut http = http::Asked::default();
     let mut postgres = None;
     let (mut s3, mut s3_keys) = (None, None);
+    let mut offer = Offer::default();
     let mut embedder = None;
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
@@ -1028,14 +1045,9 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--client" => clients.push(read("--client", &value("--client")?, key)?),
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
-            "--split-above" => {
-                memory = read("--split-above", &value("--split-above")?, bytes)?;
+            "--split-above" | "--split-above-in-pages" | "--split-busier" => {
+                ceilings.note(&arg, value)?;
             }
-            "--split-above-in-pages" => {
-                let option = "--split-above-in-pages";
-                pages = read(option, &value(option)?, bytes)?;
-            }
-            "--split-busier" => heat = read("--split-busier", &value("--split-busier")?, busier)?,
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
             "--redis" => {
                 let at = read("--redis", &value("--redis")?, addr)?;
@@ -1059,6 +1071,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
+            "--room" => offer.room(&value("--room")?)?,
+            "--place" => offer.stand(&value("--place")?)?,
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
@@ -1076,20 +1090,22 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         }
     }
     let start = started(start, moment, archive.opening())?;
+    let id = id.ok_or(UsageError::Missing("--id"))?;
     Ok(Settings {
-        id: id.ok_or(UsageError::Missing("--id"))?,
+        id,
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
         listen: listen.ok_or(UsageError::Missing("--listen"))?,
         peers,
         clients,
         charters,
         trusted,
-        ceilings: Ceilings::new(memory, pages).heated(heat),
+        ceilings,
         metrics,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
         postgres,
         s3: S3::of(s3, s3_keys)?,
+        keeper: offer.of(id)?,
         embedder,
         judge: judged(judge, judge_server)?,
         waiting,
@@ -1483,6 +1499,29 @@ impl Ceilings {
     #[must_use]
     pub const fn heated(self, heat: Heat) -> Self {
         Self { heat, ..self }
+    }
+
+    /// Notes the `value` of `option`, `--split-above`,
+    /// `--split-above-in-pages` or `--split-busier`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--split-above" => {
+                self.memory = read("--split-above", &value("--split-above")?, bytes)?;
+            }
+            "--split-above-in-pages" => {
+                let paged = "--split-above-in-pages";
+                self.pages = read(paged, &value(paged)?, bytes)?;
+            }
+            "--split-busier" => {
+                self.heat = read("--split-busier", &value("--split-busier")?, busier)?;
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
     }
 
     /// How busy a shard gets before it may split, once another node could

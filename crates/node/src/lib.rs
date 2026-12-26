@@ -464,6 +464,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
+    let mut seating = balance::seat::Seating::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
@@ -537,6 +538,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 drop(split::grow(&store, &quic, settings.ceilings()).await);
                 // A lead or shard left as it is moves on a later check.
                 let _stepped = balancing.next(&store, &quic, &settings).await;
+                let _seated = seating.next(&store, &quic, settings.id()).await;
                 awaited.ran(Chore::Check, &mut out).await?;
                 continue;
             }
@@ -719,7 +721,8 @@ impl Serving {
 }
 
 /// What a node announces of itself to the meta shard once it runs: where
-/// it serves Redis clients, if it does, and whether it runs a judge.
+/// it serves Redis clients, if it does, whether it runs a judge, and whether
+/// it keeps pieces of chunks.
 fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement> {
     let gateway = server.redis().map(|redis| {
         Announcement::Gateway(Gateway::serving(settings.id(), redis, settings.listen()))
@@ -733,7 +736,11 @@ fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement
             ))
         },
     );
-    gateway.into_iter().chain([judge]).collect()
+    let keeper = settings.keeper().map_or_else(
+        || Announcement::NoKeeper(settings.id()),
+        |keeper| Announcement::Keeper(keeper.clone()),
+    );
+    gateway.into_iter().chain([judge, keeper]).collect()
 }
 
 /// Orders the passages of the judged searches clients ask this node to,

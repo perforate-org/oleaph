@@ -147,6 +147,30 @@ fn a_node_embeds_with_the_model_its_digest_names() {
 }
 
 #[test]
+fn a_node_keeps_pieces_when_it_offers_room() {
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let keeper = |rest: &str| match parse(args(&format!("{run} {rest}"))) {
+        Ok(Invocation::Run(settings)) => Ok(settings.keeper().map(|keeper| {
+            let place = keeper.place().map(ToString::to_string);
+            (keeper.node().get(), keeper.room().gib(), place)
+        })),
+        Ok(_) => panic!("runs"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(keeper(""), Ok(None), "none unless asked");
+    assert_eq!(keeper("--room 500"), Ok(Some((4, 500, None))));
+    let placed = Some((4, 500, Some("tokyo/tokyo-1".to_owned())));
+    assert_eq!(keeper("--place tokyo/tokyo-1 --room 500"), Ok(placed));
+    let nowhere = Err(UsageError::Without("--place", "--room"));
+    assert_eq!(keeper("--place tokyo/tokyo-1"), nowhere);
+    assert!(matches!(keeper("--room 0"), Err(UsageError::Value { .. })));
+    assert!(matches!(
+        keeper("--room 5 --place tokyo"),
+        Err(UsageError::Value { .. })
+    ));
+}
+
+#[test]
 fn a_node_judges_with_the_model_its_digest_names() {
     let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
     let model = || oleaph_infer::ModelFile::new("models/clef.gguf", digest.parse().unwrap());
