@@ -660,6 +660,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::index::{Phase, Sharing, Unindexed};
+    use super::permit::{Allowed, Extent, Permit, Right, Selected};
     use super::{Catalog, Name, Named, Unnamed};
 
     fn name(text: &str) -> Name {
@@ -839,6 +840,28 @@ mod tests {
         assert!(last.version() > catalog.version(), "a newer one");
         assert_eq!(last.indexes().get(id), None);
         assert_eq!(last.forget(id), Err(Unindexed::Missing(id)));
+    }
+
+    #[test]
+    fn a_stretch_of_an_index_that_is_not_seen_is_none() {
+        let names = [
+            Named::NodeLabel(name("Person")),
+            Named::Property(name("Age")),
+        ];
+        let catalog = Catalog::default().learn(&names).unwrap();
+        let person = catalog.node_label(&name("Person")).unwrap();
+        let age = (person, catalog.property(&name("Age")).unwrap());
+        let (catalog, id) = catalog.index(&name("i"), age, Sharing::Many).unwrap();
+        let (_, stretch) = catalog.stretches(id).pop().unwrap();
+        assert!(catalog.has_stretch(&stretch));
+        let nodes = |right| Permit::new(Selected::Nodes(name("Person")), right);
+        let see = nodes(Right::See);
+        let read = nodes(Right::Read(Extent::All));
+        for (permits, is_there) in [(vec![see.clone(), read], true), (vec![see], false)] {
+            let allowed: Allowed = permits.into_iter().collect();
+            let seen = catalog.seen(&catalog.visible(&allowed));
+            assert_eq!(seen.has_stretch(&stretch), is_there, "{allowed:?}");
+        }
     }
 
     #[test]

@@ -234,6 +234,8 @@ mod tests {
         assert!(allowed.withdraw(&see));
         assert!(!allowed.withdraw(&see), "it is not");
         assert_eq!(allowed, Allowed::default());
+        allowed.extend([see.clone(), see.clone()]);
+        assert_eq!(allowed, Allowed::from_iter([see]));
     }
 
     #[test]

@@ -195,3 +195,63 @@ impl Visible {
         self.nodes.reads_somewhere(property) || self.edges.reads_somewhere(property)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::catalog::name::Name;
+    use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+    use crate::catalog::{Catalog, Named};
+
+    fn name(text: &str) -> Name {
+        Name::new(text).unwrap()
+    }
+
+    #[test]
+    fn what_two_permits_let_one_read_is_read() {
+        let labels = ["A", "B"].map(|label| Named::NodeLabel(name(label)));
+        let properties = ["x", "y", "z"].map(|property| Named::Property(name(property)));
+        let names = [&labels[..], &properties].concat();
+        let catalog = Catalog::default().learn(&names).unwrap();
+        let read = |of, property| {
+            let property = Extent::Property(name(property));
+            Permit::new(of, Right::Read(property))
+        };
+        let a = || Selected::Nodes(name("A"));
+        let allowed: Allowed = [
+            Permit::new(a(), Right::See),
+            read(a(), "x"),
+            read(a(), "y"),
+            read(Selected::AllNodes, "x"),
+        ]
+        .into_iter()
+        .collect();
+        let visible = catalog.visible(&allowed);
+        let shows = |label, property| {
+            let label = catalog.node_label(&name(label)).unwrap();
+            let property = catalog.property(&name(property)).unwrap();
+            visible.node_shows(&[label], property)
+        };
+        assert_eq!(
+            ["x", "y", "z"].map(|it| shows("A", it)),
+            [true, true, false]
+        );
+        assert_eq!(["x", "y", "z"].map(|it| shows("B", it)), [false; 3]);
+    }
+
+    #[test]
+    fn an_edge_shows_what_may_be_read_of_its_label() {
+        let named = |property| Named::Property(name(property));
+        let known = [Named::EdgeLabel(name("K")), named("x"), named("y")];
+        let catalog = Catalog::default().learn(&known).unwrap();
+        let of = || Selected::Edges(name("K"));
+        let read = Right::Read(Extent::Property(name("x")));
+        let allowed = [Permit::new(of(), Right::See), Permit::new(of(), read)];
+        let visible = catalog.visible(&allowed.into_iter().collect());
+        let label = catalog.edge_label(&name("K")).unwrap();
+        let shows = ["x", "y"].map(|property| {
+            let property = catalog.property(&name(property)).unwrap();
+            visible.edge_shows(label, property)
+        });
+        assert_eq!(shows, [true, false]);
+    }
+}

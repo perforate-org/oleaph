@@ -251,6 +251,11 @@ fn an_edge_is_seen_with_both_of_its_ends() {
         let count = format!("MATCH {hop} RETURN COUNT(*)");
         assert_eq!(gql(&held, &knows, &count), [[Value::Int64(1)]], "{hop}");
     }
+    // Nothing but the edge leads to the other end, whose label tells.
+    let staff = [knows.clone(), vec![see(nodes("Staff"))]].concat();
+    let whom = "MATCH (:Staff)-[:Knows]->(b) RETURN b.name";
+    let bob = [[text("Bob")]];
+    assert_eq!(gql(&held, &staff, whom), bob);
     let all = [knows, vec![see(Selected::AllNodes)]].concat();
     let count = "MATCH (a)-[r]->(b) RETURN COUNT(*)";
     assert_eq!(gql(&held, &all, count), [[Value::Int64(3)]]);

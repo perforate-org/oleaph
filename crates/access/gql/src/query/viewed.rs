@@ -48,6 +48,27 @@ impl View {
     pub const fn catalog(&self) -> &Catalog {
         &self.catalog
     }
+
+    /// What is to be read of the graph for `read`: `None` when that finds
+    /// nothing, whatever there is.
+    fn wanted(&self, read: GraphRead) -> Option<GraphRead> {
+        let (label, wanted) = match read {
+            // Which of them are seen is for the vertices to say.
+            GraphRead::Degree(of) if !self.visible.has_all_nodes() => {
+                (Some(of.label()), GraphRead::Neighbors(of))
+            }
+            GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
+                (Some(of.label()), read)
+            }
+            GraphRead::Between(ends) => (Some(ends.label()), read),
+            GraphRead::Property(..) | GraphRead::Labels(_) => (None, read),
+            GraphRead::Incident(vertex, _) => (None, GraphRead::Incident(vertex, u32::MAX)),
+            // Whatever else there is to read, nobody said who may.
+            GraphRead::Room(_) | _ => return None,
+        };
+        let is_seen = label.is_none_or(|label| self.visible.has_edges(label));
+        is_seen.then_some(wanted)
+    }
 }
 
 /// What `graph` is to someone who sees `view` of it: what they do not see is
@@ -224,30 +245,9 @@ impl<'v, G: Graph> Viewed<'v, G> {
         self.look(vertices).await
     }
 
-    /// What is to be read of the graph for `read`: `None` when that finds
-    /// nothing, whatever there is.
-    fn wanted(&self, read: GraphRead) -> Option<GraphRead> {
-        let (label, wanted) = match read {
-            // Which of them are seen is for the vertices to say.
-            GraphRead::Degree(of) if !self.view.visible.has_all_nodes() => {
-                (Some(of.label()), GraphRead::Neighbors(of))
-            }
-            GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
-                (Some(of.label()), read)
-            }
-            GraphRead::Between(ends) => (Some(ends.label()), read),
-            GraphRead::Property(..) | GraphRead::Labels(_) => (None, read),
-            GraphRead::Incident(vertex, _) => (None, GraphRead::Incident(vertex, u32::MAX)),
-            // Whatever else there is to read, nobody said who may.
-            GraphRead::Room(_) | _ => return None,
-        };
-        let is_seen = label.is_none_or(|label| self.view.visible.has_edges(label));
-        is_seen.then_some(wanted)
-    }
-
     /// What each of `reads` finds.
     async fn findings(&self, reads: &[GraphRead]) -> Result<Vec<Finding>, G::Error> {
-        let wanted: Vec<_> = reads.iter().map(|read| self.wanted(*read)).collect();
+        let wanted: Vec<_> = reads.iter().map(|read| self.view.wanted(*read)).collect();
         let asks: Vec<_> = wanted.iter().flatten().copied().map(AnyRead::new).collect();
         let named = reads.iter().flat_map(|read| {
             let other = if let GraphRead::Between(ends) = read {
@@ -414,3 +414,6 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         Ok(vec![none; pages.len()])
     }
 }
+
+#[cfg(test)]
+mod tests;
