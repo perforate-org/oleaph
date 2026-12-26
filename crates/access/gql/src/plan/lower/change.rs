@@ -236,7 +236,7 @@ fn presets(
                     && match other {
                         Rewrite::Property(given, _) => *given == property,
                         Rewrite::Properties(all) => all.iter().any(|(given, _)| *given == property),
-                        Rewrite::Label(_) | Rewrite::Unlabel(_) => false,
+                        Rewrite::Label(_) | Rewrite::Enlist(_) | Rewrite::Unlabel(_) => false,
                     }
             };
             let is_whole = |(place, other): &(Slot, Rewrite)| {

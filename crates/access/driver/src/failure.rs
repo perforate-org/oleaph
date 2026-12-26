@@ -184,7 +184,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Missing(missing) => return missing.into(),
             Unanswered::Unheard => Code::ResultLost,
             Unanswered::Ungranted(Ungranted::Mistaken(_)) => Code::InvalidArgument,
-            Unanswered::Ungranted(_) | _ => Code::Internal,
+            Unanswered::Ungranted(_) | Unanswered::Alone | Unanswered::Undone | _ => Code::Internal,
         };
         Self::new(code, &unanswered)
     }

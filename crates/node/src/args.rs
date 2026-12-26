@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -19,6 +19,7 @@
 //! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
+//! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
 //! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
@@ -77,6 +78,13 @@
 //! the old place got meanwhile, if its moments matter. Neither opens what it
 //! reads, so neither needs `--seal`.
 //!
+//! `oleaph prune` removes from the places what is needed for no moment of the
+//! last 90 days, or as many as `--days` says; what the bucket held last stays,
+//! however long ago. It takes an access key that may delete, so its `<places>`
+//! is another file than the keeper's, best kept elsewhere. Where there is
+//! something to remove it first waits for four hours, during which and until
+//! it ends the keeper leaves that copy alone, one place after the other.
+//!
 //! `oleaph daemon` runs a resident program, an unmodified Discord bot,
 //! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
 //! the name `<daemon>`: see [`oleaph_lenticel`]. Run it beside every node
@@ -126,7 +134,8 @@
 //! inside starts from the same charters; `--charter` gives it those of
 //! BFT namespaces it keeps no replica of.
 //!
-//! `--metrics` serves the node's metrics over HTTP, at `/metrics`.
+//! `--metrics` serves the node's metrics over HTTP, at `/metrics`: also how far
+//! the copies of the buckets are whose shards it leads.
 //!
 //! `--redis` serves the default namespace to Redis clients from inside
 //! the node, as `oleaph redis` does from outside: what the node leads it
@@ -160,6 +169,10 @@
 //! once for each, answers searches of a namespace's passages at
 //! `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever asks:
 //! they can show any passage it holds, whatever was granted.
+//!
+//! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
+//! in SQL over the graphs of namespaces, each a database by its name: see
+//! [`oleaph_postgres`]. Whoever connects may read and write all of them.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
@@ -250,7 +263,7 @@ use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
-use crate::args::tending::{Carrying, Checking};
+use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
 mod http;
@@ -321,6 +334,8 @@ pub enum Invocation {
     Carry(Carrying),
     /// Read the copies at some places back, all of them.
     Check(Checking),
+    /// Remove what is too old from the copies at some places.
+    Prune(Pruning),
     /// Run a resident program whose state a namespace of a cluster keeps.
     Daemon(Resident),
 }
@@ -627,6 +642,7 @@ pub struct Settings {
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<Http>,
+    postgres: Option<SocketAddr>,
     s3: Option<S3>,
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
@@ -804,6 +820,12 @@ impl Settings {
         self.http.as_ref()
     }
 
+    /// Where it answers the clients of `PostgreSQL`, if it does.
+    #[must_use]
+    pub const fn postgres(&self) -> Option<SocketAddr> {
+        self.postgres
+    }
+
     /// Where it answers S3 requests, and with which keys, if it does.
     #[must_use]
     pub const fn s3(&self) -> Option<&S3> {
@@ -937,6 +959,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("bring") => Bringing::parse(args).map(Invocation::Bring),
         Some("carry") => Carrying::parse(args).map(Invocation::Carry),
         Some("check") => Checking::parse(args).map(Invocation::Check),
+        Some("prune") => Pruning::parse(args).map(Invocation::Prune),
         Some("daemon") => daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
@@ -955,6 +978,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut metrics = None;
     let mut redis = None;
     let mut http = http::Asked::default();
+    let mut postgres = None;
     let (mut s3, mut s3_keys) = (None, None);
     let mut embedder = None;
     let (mut judge, mut judge_server) = (None, None);
@@ -1000,6 +1024,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-apps" => http.apps(&value("--http-apps")?)?,
             "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
             "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
+            "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
@@ -1031,6 +1056,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         metrics,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
+        postgres,
         s3: S3::of(s3, s3_keys)?,
         embedder,
         judge: judged(judge, judge_server)?,

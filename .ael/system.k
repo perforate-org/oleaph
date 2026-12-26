@@ -93,7 +93,7 @@ ael.Component("storage") {
 
 ael.Component("keeper") {
     title = "Copies of buckets elsewhere"
-    statement = "Has places outside the cluster hold what buckets hold, sealed, each file put once under a name of its own, reads them back a little at a time to put again what a place lost, and brings buckets back from the places alone. Copies move between places, and are checked, without the key that opens them."
+    statement = "Has places outside the cluster hold what buckets hold, sealed, each file put once under a name of its own, reads them back a little at a time to put again what a place lost, and brings buckets back from the places alone. Copies move between places, and are checked, without the key that opens them. What no moment to go back to needs is packed anew and removed, by whoever has a key that may."
 }
 
 ael.Component("shard") {
@@ -151,6 +151,16 @@ ael.Component("resp") {
 ael.Component("http") {
     title = "HTTP entry point"
     statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
+}
+
+ael.Component("entries") {
+    title = "Entry points"
+    statement = "Protocols of other databases, whose clients reach a namespace as if it were one of theirs."
+}
+
+ael.Component("postgres") {
+    title = "PostgreSQL entry point"
+    statement = "PostgreSQL's clients ask SQL of a namespace as a database, one statement in the round trips that it takes and several as one serializable transaction."
 }
 
 ael.Component("mcp") {
@@ -333,6 +343,8 @@ ael.Decision("crypto_agility") {
 
 # The parents own their directories, so a new crate beside the others is
 # owned on the day it appears; the children's longer globs win.
+impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
+impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
@@ -365,7 +377,7 @@ impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**
 impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")] }
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
-impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/resp/**")] }
+impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/doors/resp/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }

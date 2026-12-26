@@ -37,6 +37,15 @@ pub enum Unanswered {
         /// It in words.
         told: String,
     },
+    /// It makes or drops indexes or tables, or says who sees what, which is
+    /// done by itself.
+    #[error(
+        "indexes, tables and who sees what are not changed in a transaction with other queries"
+    )]
+    Alone,
+    /// A query before it in the same transaction had no answer.
+    #[error("a query before it in the transaction failed: the transaction is to go back first")]
+    Undone,
     /// A node to change is not there.
     #[error(transparent)]
     Missing(#[from] Missing),

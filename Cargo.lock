@@ -3194,6 +3194,7 @@ dependencies = [
  "oleaph-metrics",
  "oleaph-net",
  "oleaph-objects",
+ "oleaph-postgres",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-resp",
@@ -3259,6 +3260,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-postgres"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "getrandom 0.4.3",
+ "leaph-gql",
+ "leaph-gql-eval",
+ "leaph-gql-planner",
+ "leaph-sql",
+ "oleaph-client",
+ "oleaph-data",
+ "oleaph-doors",
+ "oleaph-gql",
+ "oleaph-query",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
+ "parking_lot",
+ "proptest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
@@ -3288,6 +3315,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "lara-graph",
+ "leaph-gql",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",

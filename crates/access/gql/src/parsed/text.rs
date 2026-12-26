@@ -6,6 +6,8 @@ use std::io;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use super::said;
+
 /// The text of a query, and the language it is in.
 ///
 /// ```
@@ -28,10 +30,13 @@ pub(crate) enum Language {
     Gql,
     /// SQL as `PostgreSQL` writes it, over a table for each label.
     Sql,
+    /// The same, where a change to a table is asked how many rows it changed.
+    Counted,
 }
 
 const GQL: u8 = 1;
 const SQL: u8 = 2;
+const COUNTED: u8 = 3;
 
 impl Text {
     /// `text`, which is GQL.
@@ -52,10 +57,30 @@ impl Text {
         }
     }
 
+    /// `text`, which is SQL, and whose [`Answer`](crate::Answer) is to
+    /// [count](crate::Answer::count) the rows of the table that it changes.
+    #[must_use]
+    pub fn counted(text: impl Into<String>) -> Self {
+        Self {
+            language: Language::Counted,
+            text: text.into(),
+        }
+    }
+
     /// Whether it is SQL.
     #[must_use]
-    pub fn is_sql(&self) -> bool {
-        self.language == Language::Sql
+    pub const fn is_sql(&self) -> bool {
+        match self.language {
+            Language::Sql | Language::Counted => true,
+            Language::Gql => false,
+        }
+    }
+
+    /// Whether it may ask about the session, as with `version()`: if not, it
+    /// needs no [`USER`](crate::USER), nor what `leaph_sql::Setting` names.
+    #[must_use]
+    pub fn may_ask_the_session(&self) -> bool {
+        said::asks_the_session(&self.text)
     }
 
     /// It without its language.
@@ -69,7 +94,8 @@ impl Text {
         self.language
     }
 
-    /// Appends it: `1 | 2 u8, bytes(text)`, 1 for GQL and 2 for SQL.
+    /// Appends it: `1 | 2 | 3 u8, bytes(text)`, 1 for GQL, 2 for SQL
+    /// and 3 for SQL whose rows are counted.
     ///
     /// # Errors
     ///
@@ -78,6 +104,7 @@ impl Text {
         out.push(match self.language {
             Language::Gql => GQL,
             Language::Sql => SQL,
+            Language::Counted => COUNTED,
         });
         put_bytes(out, self.text.as_bytes())
     }
@@ -91,6 +118,7 @@ impl Text {
         let language = match reader.read::<u8>()? {
             GQL => Language::Gql,
             SQL => Language::Sql,
+            COUNTED => Language::Counted,
             tag => return Err(DecodeError::Tag(tag)),
         };
         let text = str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
@@ -116,7 +144,9 @@ mod tests {
 
     #[test]
     fn a_text_comes_back_in_its_language() {
-        for text in [Text::gql("RETURN 1"), Text::sql("SELECT 1"), Text::sql("")] {
+        let sql = Text::sql("SELECT 1");
+        assert_ne!(sql, Text::counted("SELECT 1"));
+        for text in [Text::gql("RETURN 1"), sql, Text::sql(""), Text::counted("")] {
             let mut bytes = Vec::new();
             text.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
@@ -125,7 +155,7 @@ mod tests {
             reader.finish().unwrap();
         }
         let read = |bytes: &[u8]| Text::decode(&mut Reader::new(bytes));
-        assert_eq!(read(&[3, 0, 0, 0, 0]), Err(DecodeError::Tag(3)));
+        assert_eq!(read(&[4, 0, 0, 0, 0]), Err(DecodeError::Tag(4)));
         let broken = [1, 1, 0, 0, 0, 255];
         assert_eq!(read(&broken), Err(DecodeError::Invalid), "no UTF-8");
     }

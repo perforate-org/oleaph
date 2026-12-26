@@ -908,6 +908,6 @@ fn an_edit_says_whether_it_returns_anything() {
     ] {
         let parsed = Parsed::gql(text).unwrap();
         let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
-        assert_eq!(edit.returns(), returns, "{text}");
+        assert_eq!(edit.tells(), returns, "{text}");
     }
 }

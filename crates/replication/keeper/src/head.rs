@@ -1,5 +1,6 @@
 //! The latest page of a copy, with those it follows.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
@@ -14,6 +15,11 @@ use crate::state::State;
 /// How long a copy of a bucket that does not change goes without a page: a
 /// day, in milliseconds.
 const QUIET: u64 = 86_400_000;
+
+/// How long pages follow one that says it all: 30 days, in milliseconds. While
+/// one does, all that they go back to stays at the place, whatever the bucket
+/// holds.
+const FOLLOWED: u64 = 30 * QUIET;
 
 /// How many pages follow one that says it all, at most.
 const FOLLOWING: usize = 1000;
@@ -137,17 +143,28 @@ impl Head {
             && state.lacking == before.state.lacking;
         if is_same && state.through.millis().saturating_sub(then) < QUIET {
             None
-        } else if before.is_long() {
+        } else if before.ends(state.through) {
             Some(state.whole())
         } else {
             Some(page)
         }
     }
 
-    /// Whether the next page is to say it all: those that follow take more
-    /// than it would, or are many to read one after the other.
-    const fn is_long(&self) -> bool {
-        self.since > self.whole || self.chain.len() >= FOLLOWING
+    /// Whether a page put at `now` is to say it all: those that follow take
+    /// more than it would, are many to read one after the other, or have
+    /// followed for long.
+    pub(crate) fn ends(&self, now: Moment) -> bool {
+        let first = self.chain.first().unwrap_or(&self.name).through();
+        self.since > self.whole
+            || self.chain.len() >= FOLLOWING
+            || now.millis().saturating_sub(first.millis()) >= FOLLOWED
+    }
+
+    /// Where each chunk that an object needs lies.
+    pub(crate) fn needed(&self) -> impl Iterator<Item = Placement> {
+        let objects = self.state.objects.values();
+        let chunks: BTreeSet<_> = objects.flat_map(|object| object.chunks()).collect();
+        chunks.into_iter().filter_map(|chunk| self.placed(&chunk))
     }
 
     /// The latest at `shelf` that is of `until` or before, if there is one.
@@ -209,7 +226,7 @@ mod tests {
     use oleaph_objects::{ETag, Moment};
     use proptest::prelude::*;
 
-    use super::{FOLLOWING, Head, QUIET};
+    use super::{FOLLOWED, FOLLOWING, Head, QUIET};
     use crate::name::{FileName, PageName};
     use crate::page::{Identity, Laid, Object, Page, Placement};
     use crate::state::State;
@@ -336,6 +353,38 @@ mod tests {
             head = put(Some(head), short, 0);
         }
         assert_eq!(next(&head, 9).parent, None);
+    }
+
+    #[test]
+    fn pages_follow_one_for_30_days() {
+        let objects = BTreeMap::from([(1, 1)]);
+        let day = |day: u64| state(1000 + day * QUIET, &objects, &[]);
+        let mut head = start(&objects);
+        for now in 1..30 {
+            let page = Head::next(Some(&head), day(now)).unwrap();
+            assert!(page.parent.is_some(), "{now}");
+            head = put(Some(head), page, 0);
+        }
+        let ends = 1000 + FOLLOWED;
+        assert!(!head.ends(Moment::from_millis(ends - 1)));
+        assert!(head.ends(Moment::from_millis(ends)));
+        assert_eq!(Head::next(Some(&head), day(30)).unwrap().parent, None);
+    }
+
+    #[test]
+    fn a_chunk_that_no_object_needs_is_not_needed() {
+        let mut state = state(1000, &[(1, 1), (2, 2), (3, 2)].into(), &[]);
+        let needed: BTreeSet<_> = state.placed.values().map(|placed| placed.at).collect();
+        let unneeded = Placement {
+            bundle: FileName::of([0; 16], &[]),
+            at: 7,
+            len: 1,
+        };
+        state.placed.extend([(ChunkName::of(&[7]), unneeded)]);
+        let head = put(None, state.whole(), 100);
+        let found: Vec<_> = head.needed().map(|placed| placed.at).collect();
+        assert_eq!(found.len(), 2, "each once");
+        assert_eq!(BTreeSet::from_iter(found), needed);
     }
 
     #[test]
