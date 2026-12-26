@@ -483,9 +483,22 @@ fn small_questions_have_their_answers() {
             "SELECT hasindexes, hasrules, hastriggers FROM pg_tables WHERE tablename = 'person'",
             "true | false | true",
         ),
+        // The number of an object may be written as a text.
+        ("SELECT pg_relation_is_publishable('@person@')", "true"),
+        ("SELECT pg_relation_is_publishable('person')", "true"),
+        ("SELECT pg_get_indexdef(' @person@ ')", "-"),
     ] {
-        let told = rows(&client, text).join("; ");
+        let told = rows(&client, &client.numbered(text)).join("; ");
         assert_eq!(told.to_lowercase(), wanted, "{text}");
+    }
+    for (text, why) in [
+        (
+            "SELECT pg_relation_is_publishable('nobody')",
+            "relation \"nobody\" does not exist",
+        ),
+        ("SELECT pg_get_indexdef('person')", "invalid operand"),
+    ] {
+        assert_eq!(client.ask(text), Err(why.to_owned()), "{text}");
     }
     let ancestors = "SELECT * FROM pg_partition_ancestors('person'::regclass)";
     assert_eq!(client.ask(ancestors), Ok(Vec::new()));
