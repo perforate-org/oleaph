@@ -246,6 +246,27 @@ fn who_changes_tables_begins_anew_when_somebody_else_did() {
 }
 
 #[test]
+fn who_changes_tables_after_a_name_was_learned_begins_anew() {
+    over(364, async |cluster| {
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        within.does(&["INSERT INTO a (x) VALUES (1)"]).await;
+        let late = within.ask("CREATE TABLE b (y TEXT)").await;
+        let is_contended = matches!(late, Err(Unanswered::Broken(Broken::Unread(Contended))));
+        assert!(is_contended, "{late:?}");
+
+        // The name is there now, so that nothing is learned.
+        let mut again = Within::new(&queries);
+        again
+            .does(&["INSERT INTO a (x) VALUES (1)", "CREATE TABLE b (y TEXT)"])
+            .await;
+        again.0.commit().await.unwrap();
+        let ones = Asked(cluster).sql("SELECT count(*) FROM a").await;
+        assert_eq!(ones, [[Value::Int64(1)]]);
+    });
+}
+
+#[test]
 fn it_comes_to_the_same_whether_all_is_done_at_once_or_not() {
     const MORE: [&str; 6] = [
         "INSERT INTO bought (id, who) VALUES (1, 1), (2, 2)",
