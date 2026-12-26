@@ -227,6 +227,22 @@ fn a_forgotten_right_half_opens_on_its_home_alone() {
 }
 
 #[test]
+fn a_right_half_in_memory_is_kept_until_it_is_taken() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    let right = ShardId::new(9);
+    let (held, state) = replica.nursery.take(right).expect("kept");
+    assert_eq!(held.applied, Index::new(7));
+    assert!(state.kv().len().unwrap() > 0, "what the split gave it");
+    assert!(replica.nursery.take(right).is_none(), "taken");
+}
+
+#[test]
 fn a_right_half_whose_home_is_in_pages_does_not_open_on_the_one_in_memory() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 4);

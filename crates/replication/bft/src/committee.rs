@@ -1447,13 +1447,14 @@ mod tests {
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{Algorithm, SigningKey};
 
-    use oleaph_shard::ShardId;
+    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_storage::{Deadline, End, Span};
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
 
     use super::{
-        Change, ChangeCertificate, Committee, Division, Domain, Endorsement, NextKey, Signatures,
-        Tenure, Unfit,
+        Change, ChangeCertificate, Committee, Conveyance, Division, Domain, Endorsement, NextKey,
+        Signatures, Tenure, Unfit,
     };
     use crate::fixture::{self, DOMAIN, change_to, key, key_in};
     use crate::rejection::Rejection;
@@ -1681,6 +1682,36 @@ mod tests {
             elsewhere.signed(DOMAIN),
             "the addresses signed"
         );
+    }
+
+    #[test]
+    fn a_change_a_quorum_signed_names_the_same_peers() {
+        let certificate = change_to(1, &[1, 2, 3, 4]);
+        let peers: BTreeMap<_, _> = certificate.peers().collect();
+        assert_eq!(&peers, certificate.change().peers());
+        assert_eq!(peers.len(), 4);
+    }
+
+    #[test]
+    fn a_consent_to_a_conveyance_is_to_that_one_in_that_domain() {
+        let division = Division::new(
+            ShardId::new(7),
+            oleaph_shard::Epoch::default(),
+            "m",
+            committee(4),
+        );
+        let whole = oleaph_shard::Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let halves = whole.split(&division.split(ShardId::new(8))).unwrap();
+        let until = |millis| {
+            let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();
+            let until = Deadline::from_millis(millis);
+            Conveyance::new(span, halves.left(), halves.right(), until).unwrap()
+        };
+        let consent = until(9).statement(DOMAIN);
+        assert_eq!(consent, until(9).statement(DOMAIN));
+        assert_ne!(consent, until(10).statement(DOMAIN), "another moment");
+        let elsewhere = Domain::new([3; 32]);
+        assert_ne!(consent, until(9).statement(elsewhere), "another domain");
     }
 
     #[test]

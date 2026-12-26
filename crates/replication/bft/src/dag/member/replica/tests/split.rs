@@ -88,7 +88,7 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     }
     assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
     assert_eq!(cluster.replica(4).reshaped(), divided);
-    cluster.run(4, put(100, "y", b"1"));
+    cluster.resume(4, put(100, "y", b"1"));
 }
 
 #[test]

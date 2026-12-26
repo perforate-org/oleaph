@@ -13,7 +13,7 @@ mod together;
 use std::collections::BTreeMap;
 
 use leaph_gql::value::uuid::Uuid;
-use oleaph_gql::{Answer, ResultColumn, Value};
+use oleaph_gql::{Answer, Edit, Parsed, ResultColumn, Text, Value};
 
 use crate::graph::asked::Asked;
 
@@ -23,6 +23,18 @@ fn text(text: &str) -> Value {
 
 const PERSON: &str = "CREATE TABLE person (no INTEGER PRIMARY KEY, name TEXT NOT NULL, \
          age SMALLINT DEFAULT 18)";
+
+#[test]
+fn an_edit_in_sql_tells_how_many_rows_it_changed_if_asked_to_count() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    let insert = "INSERT INTO person (no, name) VALUES (1, 'Ann')";
+    for (text, tells) in [(Text::sql(insert), false), (Text::counted(insert), true)] {
+        let parsed = Parsed::of(text).unwrap();
+        let edit = Edit::new(&parsed, asked.held().catalog(), &BTreeMap::new()).unwrap();
+        assert_eq!(edit.tells(), tells);
+    }
+}
 
 #[test]
 fn whoever_writes_keeps_to_a_table_in_either_language() {

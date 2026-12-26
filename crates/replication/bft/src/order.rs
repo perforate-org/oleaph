@@ -1113,6 +1113,13 @@ mod orders {
     }
 
     #[test]
+    fn an_ingress_gives_up_the_command_it_was_made_of() {
+        let ingress = fixture::ingress(5, 1, b"put".to_vec());
+        assert_eq!(ingress.command(), b"put");
+        assert_eq!(ingress.into_command(), b"put");
+    }
+
+    #[test]
     fn an_order_is_a_command_or_a_change() {
         let change = Order::Change(change_to(1, &[1, 2, 3]));
         assert_eq!(
