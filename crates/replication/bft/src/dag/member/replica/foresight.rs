@@ -20,7 +20,7 @@ use oleaph_shard::Shard;
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::callers::Callers;
-use crate::order::{Docket, Gist, Order};
+use crate::order::{Asked, Docket, Gist, Ingress, Order};
 use crate::replica::moment;
 use crate::vertex::Block;
 use crate::view::Time;
@@ -137,11 +137,16 @@ impl Foresight {
         gist.map_or_else(|_| Vec::new(), |gist| Due::of(&gist, time))
     }
 
-    /// The order `order` of the bytes `bytes`, as a block is to carry it:
+    /// The order of `gist`, of the bytes `bytes`, as a block is to carry it:
     /// with a number in place of its caller's chain of keys, if every
     /// member will know it by that.
-    pub(super) fn abridge(&self, order: Order, bytes: Vec<u8>) -> Docket {
-        Docket::abridged(order, bytes, &self.callers)
+    pub(super) fn abridge(&self, gist: Gist, bytes: Vec<u8>) -> Docket {
+        Docket::abridged(gist, bytes, &self.callers)
+    }
+
+    /// How many bytes `ingress`, which asks `asked`, takes in a block.
+    pub(super) fn length(&self, ingress: &Ingress, asked: &Asked) -> usize {
+        asked.length(ingress, &self.callers)
     }
 
     /// The order of `bytes` as a block is to carry it, its signature
@@ -156,7 +161,7 @@ impl Foresight {
         let Ok(order) = Order::decode(&bytes) else {
             return (Docket::new(bytes), Lane::Strangers);
         };
-        let docket = self.abridge(order, bytes);
+        let docket = self.abridge(Gist::of(order), bytes);
         let gist = docket.read(&self.callers);
         let lane = gist.map_or(Lane::Strangers, |gist| lane(&gist));
         let _good = self.check(self.carried(&docket, time));
@@ -210,6 +215,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
+    use futures_channel::oneshot;
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Chain, SigningKey, Trust};
     use oleaph_shard::ShardState;
@@ -219,11 +225,12 @@ mod tests {
     };
     use oleaph_wal::Options;
 
+    use super::super::desk::Desk;
     use super::{Foresight, SHARE, threads};
     use crate::dag::{Config, Member, Voter};
     use crate::fixture::{caller, ingress, key, keyring, shard, vouchers};
     use crate::order::callers::Callers;
-    use crate::order::{Docket, Ingress, Order, SignedBatch, SignedIngress};
+    use crate::order::{Asked, Docket, Ingress, Order, SignedBatch, SignedIngress};
     use crate::replica::Ledger;
     use crate::view::{Epoch, Time};
 
@@ -298,6 +305,36 @@ mod tests {
         let grounded = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
         let grounded = Order::Grounded(grounded, Vec::new());
         assert_eq!(good(grounded), 1, "its request as it applies");
+    }
+
+    #[test]
+    fn as_many_are_signed_together_as_travel_together() {
+        let mut foresight = foresight();
+        let asked = |seen: &Foresight| {
+            let ingress = asking(&key(1), 100);
+            seen.length(&ingress, &Asked::of(&ingress))
+        };
+        let whole = asked(&foresight);
+        let user = asking(&key(1), 100);
+        assert_eq!(whole, user.command().len(), "its user is not known");
+        // As many as go together by what they take whole, and one more.
+        let count = SignedBatch::share([whole; SignedBatch::MAX]) + 1;
+        let batches = |seen: &Foresight| {
+            let desk = Desk::default();
+            for _ in 0..count {
+                let _charge = desk.put(asking(&key(1), 100), oneshot::channel().0);
+            }
+            desk.sign(&caller(), &shard(), seen).len()
+        };
+        assert_eq!(batches(&foresight), 2, "one does not fit");
+        let mut chain = Vec::new();
+        Chain::direct(key(1).verifying_key())
+            .encode(&mut chain)
+            .unwrap();
+        foresight.callers.hear_user(&chain, START);
+        let short = asked(&foresight);
+        assert_eq!(whole - short, chain.len() - 12, "a number for the user");
+        assert_eq!(batches(&foresight), 1, "all travel together");
     }
 
     #[test]

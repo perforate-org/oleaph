@@ -968,8 +968,8 @@ mod tests {
     fn edges_may_go_by_another_number_where_some_have_columns_with_them() {
         let person = "CREATE TABLE person (no INTEGER PRIMARY KEY)";
         let (people, _) = done(&Catalog::default(), person);
-        let met = "CREATE EDGE TABLE met (FROM person TO person, at INTEGER STORAGE INLINE)";
-        let (catalog, rows) = done(&people, met);
+        let edges = "CREATE EDGE TABLE met (FROM person TO person, at INTEGER STORAGE INLINE)";
+        let (catalog, rows) = done(&people, edges);
         let Rows::Edges(met) = rows else {
             panic!("{rows:?} are no edges");
         };

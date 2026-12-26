@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Awaited, Certified, Credits, Deposit, Errand, Grounds, Ingress, Ledger, Nonce, Order, Overdue,
-    Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared, SignedIngress, Strain, Tenant,
-    Terms, Till, Time, Vouchers,
+    Awaited, Burden, Certified, Credits, Deposit, Errand, Grounds, Ingress, Ledger, Nonce, Order,
+    Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared, SignedIngress,
+    Tenant, Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
@@ -417,6 +417,8 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
         tenancy.unwrap().usage()
     };
     let usage = used(&east);
+    let bytes = usage.stored().bytes();
+    assert_eq!((burden(&east).held(), burden(&west).held()), (bytes, 0));
 
     done(&shift(&mut directory, WEST));
     assert!(matches!(listed(&directory).phase(), Phase::Moving(to) if to.to() == WEST));
@@ -439,12 +441,15 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
         clock: Time::ZERO,
     };
     done(&land(&east, &mut west));
+    let came = burden(&west).held();
+    assert!((1..bytes).contains(&came), "{came} of {bytes}");
     let unproved = refusal(&learn(&mut directory, &west));
     assert!(unproved.contains("no proof shows t1 moved"), "{unproved}");
     done(&land(&east, &mut west));
     assert_eq!(awaited(&west), None);
     assert_eq!(Awaited::all(west.ledger.kv()).unwrap(), [].into());
     assert_eq!((held(&west), used(&west)), (before, usage));
+    assert_eq!((burden(&east).held(), burden(&west).held()), (bytes, bytes));
     done(&write(&mut west, WriteBatch::new().delete(SHOP.key(b"z"))));
     assert_eq!(used(&west).stored().bytes(), usage.stored().bytes() - 20);
 
@@ -459,7 +464,7 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
     assert!(kept.contains("no proof shows t1 moved"), "{kept}");
     run(&directory, &mut east, 2);
     run(&directory, &mut east, 2);
-    assert_eq!(held(&east), []);
+    assert_eq!((held(&east), burden(&east).held()), (vec![], 0));
     done(&learn(&mut directory, &east));
     assert_eq!(listed(&directory).awaits(SHOP), None);
     assert!(
@@ -599,12 +604,18 @@ fn strained(shop: usize, game: usize) -> (Side, Side, Side) {
     (directory, east, west)
 }
 
+/// What `side` says it carries: of its last minute, if one passed.
+fn burden(side: &Side) -> Burden {
+    let held = side.ledger.kv().get(Burden::KEY).unwrap();
+    Burden::read(held.as_deref(), side.clock.max(seconds(60))).unwrap()
+}
+
 /// Has the directory relieve the shard of `busy` by that of `idle`, as each
 /// proves how busy it is.
 fn relieve(directory: &mut Side, busy: &Side, idle: &Side) -> Settled {
     let [from, to] = [busy, idle].map(|side| side.ledger.shard().id());
     let ask = Ask::Relieve(from, to).to_bytes().unwrap();
-    let proofs = [busy, idle].map(|side| side.proof(Strain::KEY));
+    let proofs = [busy, idle].map(|side| side.proof(Burden::KEY));
     directory.settle(&owner(), ask, proofs)
 }
 
@@ -622,7 +633,7 @@ fn the_busiest_namespace_of_a_busy_shard_moves_to_an_idle_one() {
     unrelieved(&ask(
         &mut directory,
         &without,
-        Some(east.proof(Strain::KEY)),
+        Some(east.proof(Burden::KEY)),
     ));
     done(&relieve(&mut directory, &east, &west));
     assert!(matches!(listed(&directory).phase(), Phase::Moving(to) if to.to() == WEST));
@@ -660,14 +671,10 @@ fn a_shard_is_relieved_when_it_is_busy_and_that_helps() {
     ];
     for (shop, game, is_relieved) in cases {
         let (mut directory, east, west) = strained(shop, game);
-        let strains = [&east, &west].map(|side| {
-            let held = side.ledger.kv().get(Strain::KEY).unwrap();
-            let (_, strain, allowed) = Strain::read(held.as_deref(), side.clock).unwrap();
-            (side.ledger.shard().id(), strain, allowed)
-        });
+        let strains = [&east, &west].map(|side| (side.ledger.shard().id(), burden(side)));
         let [all, most] = [shop + game, shop].map(|used| u64::try_from(used).unwrap());
-        assert_eq!(strains[0].1.units(), all);
-        assert_eq!(strains[0].1.most(), Some((SHOP, most)));
+        assert_eq!(strains[0].1.strain().units(), all);
+        assert_eq!(strains[0].1.strain().most(), Some((SHOP, most)));
         let sharers = Tenants::sharers(directory.ledger.kv()).unwrap();
         assert_eq!(sharers, [EAST, WEST]);
         let relief = Tenants::relief(&strains);
@@ -769,4 +776,155 @@ fn a_namespace_that_nobody_pays_for_is_erased_where_it_is() {
     assert_eq!((held(&west), ended(&west)), (vec![], [].into()));
     done(&learn(&mut directory, &west));
     assert_eq!(Tenants::listed(directory.ledger.kv(), SHOP).unwrap(), None);
+}
+
+/// Has the directory take note of what `side` proves to carry.
+fn weigh(directory: &mut Side, side: &Side) -> Settled {
+    let shard = side.ledger.shard().id();
+    let is_news = Tenants::is_news(directory.ledger.kv(), shard, burden(side)).unwrap();
+    let settled = ask(directory, &Ask::Weigh(shard), Some(side.proof(Burden::KEY)));
+    let is_noted = matches!(settled, Settled::Applied(_));
+    assert_eq!(is_news, is_noted, "{settled:?}");
+    settled
+}
+
+/// That what a shard says is no news.
+fn is_old(settled: &Settled) {
+    let why = refusal(settled);
+    assert!(
+        why.contains("no proof shows anything new of what s"),
+        "{why}"
+    );
+}
+
+/// Where the directory opens the next namespace, by this name.
+fn opens(directory: &mut Side, name: &str) -> ShardId {
+    let name = name.parse().unwrap();
+    done(&ask(directory, &Ask::Open(name), None));
+    let kv = directory.ledger.kv();
+    let (_, listed) = Tenants::first(kv, 99).unwrap().pop().unwrap();
+    listed.shard()
+}
+
+/// The directory and the shards it opens namespaces on, `EAST`, where `SHOP`
+/// is, and `WEST`, which hold 1000 bytes each.
+fn small() -> [Side; 3] {
+    let (mut directory, _, _) = three();
+    let small = Shared::new(DIRECTORY).on(Quota::new(0, 9).holding_in_all(1000));
+    let [mut east, mut west] = [(EAST, WEST), (WEST, EAST)]
+        .map(|(here, other)| Side::new(here, &[DIRECTORY, other], Arc::new(small)));
+    run(&directory, &mut east, 0);
+    assert_eq!(opens(&mut directory, "game"), WEST, "the emptiest");
+    run(&directory, &mut west, 0);
+    [directory, east, west]
+}
+
+/// Has `tenant` hold `bytes` on `side`, in one key, in `minute` of its clock,
+/// and lets that minute pass.
+fn fill(side: &mut Side, tenant: Tenant, (bytes, minute): (u64, u64)) {
+    side.clock = seconds(minutes(minute));
+    let key = tenant.key(b"k");
+    done(&write(side, WriteBatch::new().put(key.clone(), "")));
+    let more = bytes.checked_sub(burden(side).held()).unwrap();
+    let more = more.try_into().unwrap();
+    done(&write(side, WriteBatch::new().put(key, "v".repeat(more))));
+    assert_eq!(burden(side).held(), bytes, "filled");
+    side.clock = seconds(minutes(minute.saturating_add(1)));
+}
+
+#[test]
+fn a_namespace_opens_on_no_shard_that_is_nearly_full() {
+    let [mut directory, mut east, mut west] = small();
+    fill(&mut east, SHOP, (100, 1));
+    let roomy = east.proof(Burden::KEY);
+    fill(&mut east, SHOP, (849, 2));
+    is_old(&weigh(&mut directory, &east));
+    fill(&mut east, SHOP, (850, 3));
+    let unproved = ask(&mut directory, &Ask::Weigh(EAST), None);
+    is_old(&unproved);
+    done(&weigh(&mut directory, &east));
+    is_old(&weigh(&mut directory, &east));
+    // The first of two that have as many, but for that.
+    assert_eq!(opens(&mut directory, "blog"), WEST);
+    assert_eq!(opens(&mut directory, "news"), WEST);
+
+    // What it said before that, or says of the same minute, is too old.
+    is_old(&ask(&mut directory, &Ask::Weigh(EAST), Some(roomy)));
+    let less = WriteBatch::new().put(SHOP.key(b"k"), "");
+    done(&write(&mut east, less));
+    is_old(&weigh(&mut directory, &east));
+    fill(&mut east, SHOP, (800, 5));
+    is_old(&weigh(&mut directory, &east));
+    fill(&mut west, GAME, (900, 1));
+    done(&weigh(&mut directory, &west));
+    let open = Ask::Open("wiki".parse().unwrap());
+    let crowded = refusal(&ask(&mut directory, &open, None));
+    assert_eq!(crowded, "every shard that takes namespaces is nearly full");
+
+    fill(&mut east, SHOP, (799, 6));
+    done(&weigh(&mut directory, &east));
+    assert_eq!(opens(&mut directory, "wiki"), EAST);
+    let away = Ask::Weigh(ShardId::new(77));
+    let unshared = ask(&mut directory, &away, Some(east.proof(Burden::KEY)));
+    assert_eq!(refusal(&unshared), "s77 is not shared");
+}
+
+#[test]
+fn a_namespace_opens_on_a_busy_shard_only_while_the_others_are_too() {
+    // Of 60 units a minute.
+    for (used, is_busy) in [(47, false), (48, true)] {
+        let (mut directory, east, _) = strained(used, 0);
+        let weighed = weigh(&mut directory, &east);
+        if is_busy {
+            done(&weighed);
+        } else {
+            is_old(&weighed);
+        }
+    }
+    let (mut directory, mut east, mut west) = strained(48, 0);
+    done(&weigh(&mut directory, &east));
+    for name in ["news", "wiki", "chat", "mail"] {
+        assert_eq!(opens(&mut directory, name), WEST, "{name}");
+    }
+    let shared = Shared::new(DIRECTORY).on(Quota::new(0, 1));
+    west.ledger = west.ledger.ruled(Arc::new(shared));
+    run(&directory, &mut west, 0);
+    let news = Tenant::new(4);
+    strain(&mut west, 2, [(news, 48), (news, 0)]);
+    done(&weigh(&mut directory, &west));
+    assert_eq!(
+        opens(&mut directory, "maps"),
+        EAST,
+        "the fewest of the busy"
+    );
+
+    strain(&mut east, 3, [(SHOP, 30), (GAME, 0)]);
+    is_old(&weigh(&mut directory, &east));
+    strain(&mut east, 4, [(SHOP, 29), (GAME, 0)]);
+    done(&weigh(&mut directory, &east));
+    strain(&mut west, 4, [(news, 29), (news, 0)]);
+    done(&weigh(&mut directory, &west));
+    strain(&mut east, 5, [(SHOP, 40), (GAME, 0)]);
+    is_old(&weigh(&mut directory, &east));
+}
+
+#[test]
+fn a_shard_is_not_relieved_by_one_that_is_nearly_full() {
+    for (bytes, is_relieved) in [(849, true), (850, false)] {
+        let (mut directory, east, _) = strained(30, 18);
+        let small = Shared::new(DIRECTORY).on(Quota::new(0, 9).holding_in_all(1000));
+        let mut west = Side::new(WEST, &[DIRECTORY, EAST], Arc::new(small));
+        assert_eq!(opens(&mut directory, "news"), WEST);
+        run(&directory, &mut west, 0);
+        fill(&mut west, Tenant::new(4), (bytes, 1));
+        let burdens = [&east, &west].map(|side| (side.ledger.shard().id(), burden(side)));
+        let relief = Tenants::relief(&burdens);
+        assert_eq!(relief, is_relieved.then_some((EAST, WEST)), "{bytes}");
+        let settled = relieve(&mut directory, &east, &west);
+        if is_relieved {
+            done(&settled);
+        } else {
+            unrelieved(&settled);
+        }
+    }
 }

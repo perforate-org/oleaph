@@ -266,8 +266,8 @@ fn a_page_of_an_index_of_edges_tells_nothing_and_not_to_go_by_it() {
     let mark = view.catalog().mark();
     let pages = [page.clone(), Page::nothing(one.vgp()), page];
     let told = viewed.paged(&pages).now_or_never().unwrap().unwrap();
-    assert!(told.iter().all(|page| page.entries.is_empty()));
-    let of_use: Vec<_> = told.iter().map(|page| page.mark == mark).collect();
+    assert!(told.iter().all(|paged| paged.entries.is_empty()));
+    let of_use: Vec<_> = told.iter().map(|paged| paged.mark == mark).collect();
     assert_eq!(of_use, [false, true, false], "a mark alone tells nothing");
 }
 

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use super::{Console, alone, awaited, client, key_of, once, principal_of};
+use super::{Console, SLOW_ROUNDS, alone, awaited, client, key_of, once, principal_of};
 
 /// The arguments `args` of a client with the keys in `who`, which is given
 /// `charters`.
@@ -350,6 +350,44 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
         let shown = ask(ann.path(), &charters, (name, &["get", "a"])).1;
         assert_eq!(shown.lines().next(), Some("a = apple"), "{name}");
     }
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The directory places a namespace where the fewest are, but on no shard that
+/// is nearly full, as its member finds.
+#[test]
+fn a_node_opens_no_namespace_on_a_shard_that_is_nearly_full() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    let mut opened = 0..;
+    let mut open = || {
+        lodge(
+            node.path(),
+            &charters,
+            &["open", &format!("n{}", opened.next().unwrap())],
+        )
+        .0
+    };
+    assert!(open(), "opened");
+    let apples = "apple".repeat(200);
+    let put = ask(node.path(), &charters, ("n0", &["put", "a", &apples])).1;
+    assert!(put.starts_with("committed at"), "{put}");
+
+    // One more a round: as many on each, until the first is known to be full.
+    let mut shown = String::new();
+    let mut count = 1;
+    let is_avoided = console.rounds_within("errand", SLOW_ROUNDS, |asked| {
+        assert!(open(), "opened");
+        count += 1;
+        shown = asked.ask("tenants 90", count);
+        let [east, west] = ["s91", "s92"].map(|shard| shown.matches(shard).count());
+        west > east + 1
+    });
+    assert!(is_avoided, "{shown}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
