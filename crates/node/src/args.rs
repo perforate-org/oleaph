@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -34,12 +34,15 @@
 //! `<key> #<passage> <text>`, as each shard's leader finds them in the
 //! index its node keeps.
 //!
-//! `oleaph apps` changes what a BFT namespace installs, `--namespace` or
-//! else `default`, as one of the controllers its
-//! [charter](oleaph_charter) names: it signs with its caller key. The
-//! change is a line of the [console](crate::console)'s without the
-//! namespace, such as `install <app> <file>`, `uninstall <app>` or
-//! `writers apps`. A CFT namespace's are told at the console instead.
+//! `oleaph apps` changes what a namespace installs, `--namespace` or else
+//! `default`, as one of its controllers. The change is a line of the
+//! [console](crate::console)'s without the namespace, such as
+//! `install <app> <file>`, `uninstall <app>` or `writers apps`. A BFT
+//! namespace's controllers are those its [charter](oleaph_charter) names:
+//! one signs with its caller key. A CFT namespace's are the clients its
+//! operator names with the console's `controllers`, by the keys they join
+//! with; they change its apps, their grants and who writes it, and the
+//! console the rest.
 //!
 //! `oleaph namespace` opens a namespace that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
@@ -161,7 +164,12 @@
 //! own, `<app>.<namespace>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
 //! `http://localhost:8080` does with no DNS, and sends a browser that asks
-//! for one at `/<namespace>/<app>/` there. `--http-gql <namespace>`, once
+//! for one at `/<namespace>/<app>/` there. `--http-domains <addr>` serves
+//! apps at domains of their owners' own too, which the name server at
+//! `<addr>`, such as the machine's own `127.0.0.53:53`, tells the apps of:
+//! the domain names its app and the app its domain ([`oleaph_http::LISTED`]).
+//! Whoever answers in that server's place could have a domain show another
+//! app, so it is best one on the same machine. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
 //! query can read all of it, and change nothing. `--http-search
@@ -312,7 +320,7 @@ pub enum Invocation {
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
     Client(Session),
-    /// Change what a BFT namespace installs, as one of its controllers.
+    /// Change what a namespace installs, as one of its controllers.
     Apps(Installing),
     /// Open or erase a namespace that shares its shard with others.
     Namespace(Lodger),
@@ -1021,6 +1029,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-callers" => http.callers(&value("--http-callers")?)?,
             "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
+            "--http-domains" => http.domains(&value("--http-domains")?)?,
             "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
             "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
             "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),

@@ -20,6 +20,7 @@ blake3.workspace = true
 # The binary's allocator: see `src/main.rs`.
 mimalloc = { version = "0.1", default-features = false }
 getrandom.workspace = true
+hickory-resolver.workspace = true
 oleaph-bft.workspace = true
 oleaph-charter.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }

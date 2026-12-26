@@ -31,6 +31,10 @@
 //!                          install in a cft namespace the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
 //! uninstall <name> <app>   remove the app from the namespace
+//! controllers <name> [<key>…|none]
+//!                          let the clients of these keys, and no others, install a cft namespace's apps from afar with
+//!                          `oleaph apps`, remove them, and say their grants and who writes the namespace; `none` for no one
+//!                          (the default). A bft namespace's are those its charter names. Without a key, who they are
 //! writers <name> apps|anyone
 //!                          have only the namespace's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the namespace run at most <n> instructions
@@ -143,8 +147,8 @@ use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
-    Assurance, Day, Durability, Installing, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName,
-    Protecting, Protection,
+    Assurance, Controllers, Controlling, Day, Durability, Keeping, Meta, MetaError, Mix, Mixing,
+    Namespace, NamespaceName, Protecting, Protection,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_objects::Depot;
@@ -167,6 +171,7 @@ use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
+use crate::chores::install::told;
 use crate::chores::report;
 use crate::namespace::{self, Region};
 use crate::restore::Unrestored;
@@ -239,6 +244,10 @@ pub enum Command {
     /// Installs an app in a namespace, removes one, or says who may write
     /// the namespace.
     Install(NamespaceName, Installation),
+    /// Has these control a namespace.
+    Control(NamespaceName, Controllers),
+    /// Shows who controls a namespace.
+    Controllers(NamespaceName),
     /// Lists the apps of each namespace, and who may write it.
     Apps,
     /// Searches the passages this node indexed in a namespace.
@@ -344,7 +353,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -428,6 +437,10 @@ impl Command {
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["after", chore] => Self::After(chore.parse().ok()?),
             ["quit"] => Self::Quit,
+            ["controllers", name] => Self::Controllers(name.parse().ok()?),
+            ["controllers", name, keys @ ..] => {
+                Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
+            }
             [verb, name, words @ ..] => {
                 Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
             }
@@ -480,6 +493,8 @@ pub async fn execute(
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
         Command::Install(name, installation) => install(store, ask, name, installation).await,
+        Command::Control(name, controllers) => control(store, ask, name, controllers).await,
+        Command::Controllers(name) => controllers(store, ask, name).await,
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Region(region) => match meta(store).await {
@@ -1245,17 +1260,45 @@ async fn install(
         Err(error) => return format!("error: {error}"),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
-        Ok(Installing::Installed(_)) => format!(
-            "ok: {name}'s shards install it within {}s",
-            namespace::KEPT_EVERY.as_secs()
-        ),
-        Ok(Installing::Uninstalled(_)) => {
-            format!("error: {name}'s apps are its controllers' to install, with `oleaph apps`")
+        Ok(installing) => match told(&name, installing) {
+            Ok(installed) => installed,
+            Err(uninstalled) => format!("error: {uninstalled}"),
+        },
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has `controllers`, and no one else, control the namespace `name`.
+async fn control(
+    store: &Store,
+    ask: &Quic,
+    name: NamespaceName,
+    controllers: Controllers,
+) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    controlling(Box::pin(Meta::new(&meta, ask).control(name, controllers)).await)
+}
+
+/// Who controls the namespace `name`.
+async fn controllers(store: &Store, ask: &Quic, name: NamespaceName) -> String {
+    let Some(meta) = meta(store).await else {
+        return no_meta();
+    };
+    controlling(Box::pin(Meta::new(&meta, ask).controllers(name)).await)
+}
+
+/// Who controls a namespace, as the meta shard found, on one line.
+fn controlling(found: Result<Controlling, MetaError>) -> String {
+    match found {
+        Ok(Controlling::Controlled(namespace, controllers)) => {
+            format!("ok: {namespace}'s controllers are {controllers}")
         }
-        Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
-        Ok(Installing::Unadmitted(_, unadmitted)) => {
-            format!("error: {name} takes no such app: {unadmitted}")
+        Ok(Controlling::Chartered(namespace)) => {
+            format!("error: {namespace}'s controllers are those its charter names")
         }
+        Ok(Controlling::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }

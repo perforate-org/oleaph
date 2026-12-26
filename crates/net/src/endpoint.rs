@@ -364,7 +364,7 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
     let Ok(connection) = incoming.await else {
         return;
     };
-    let Some(key) = peer_key(&connection) else {
+    let Some(key) = peer_key(&connection).map(Arc::new) else {
         connection.close(quinn::VarInt::from_u32(1), b"no key");
         return;
     };
@@ -382,13 +382,14 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
         };
         match accepted {
             Accepted::Asked((send, recv)) => {
-                drop(tokio::spawn(stream(caller, send, recv, serving.clone())));
+                let asking = (caller, Arc::clone(&key));
+                drop(tokio::spawn(stream(asking, send, recv, serving.clone())));
             }
             Accepted::Posted(recv) => {
                 let posting = Posting {
                     connection: connection.clone(),
                     roster: Arc::clone(&roster),
-                    key: key.clone(),
+                    key: Arc::clone(&key),
                     caller,
                 };
                 drop(tokio::spawn(posted(posting, recv, serving.clone())));
@@ -409,7 +410,7 @@ enum Accepted {
 struct Posting {
     connection: quinn::Connection,
     roster: Arc<Roster>,
-    key: VerifyingKey,
+    key: Arc<VerifyingKey>,
     /// Whom the key identified last.
     caller: Caller,
 }
@@ -525,10 +526,11 @@ fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
 }
 
 /// Reads one request, handles it and writes the answer. A client may use
-/// the client channel only, and a member of a BFT committee the BFT
-/// channel as well.
+/// the client channel only, but for what a controller of a namespace asks
+/// of the meta shard, and a member of a BFT committee the BFT channel as
+/// well.
 async fn stream(
-    caller: Caller,
+    (caller, key): (Caller, Arc<VerifyingKey>),
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     serving: Serving,
@@ -543,10 +545,12 @@ async fn stream(
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
-        (
-            Some((Channel::Raft | Channel::Meta | Channel::Steer, _)),
-            Caller::Client | Caller::Member(_),
-        ) => Response::Refused(Refusal::Forged).encode(),
+        (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
+            controlled(call, &key, &serving.inbox).await
+        }
+        (Some((Channel::Raft | Channel::Steer, _)), Caller::Client | Caller::Member(_)) => {
+            Response::Refused(Refusal::Forged).encode()
+        }
         // Published and BFT messages are posted, never asked.
         (Some((Channel::Publish | Channel::Bft, _)) | None, _) => {
             Response::Refused(Refusal::Malformed).encode()
@@ -577,10 +581,30 @@ fn handled(sender: NodeId, message: Result<Message, DecodeError>, inbox: &Inbox)
 async fn meta(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
     let answer = match (Call::decode(bytes), inbox.replica(ShardId::META)) {
         (Ok(call), Some(replica)) => oleaph_meta::answer(&replica, &call).await,
-        (Ok(_), None) => Answer::Failed("no replica of the meta shard here".to_owned()),
+        (Ok(_), None) => unheld(),
         (Err(error), _) => Answer::Failed(format!("the call does not decode: {error}")),
     };
     answer.encode().unwrap_or_default()
+}
+
+/// Runs the call on the meta shard `bytes` for whoever holds `key`, which
+/// is no node's, as [`meta`] does for a node: refused when it is not a
+/// client's to make.
+async fn controlled(bytes: &[u8], key: &VerifyingKey, inbox: &Inbox) -> Vec<u8> {
+    let refused = || Response::Refused(Refusal::Forged).encode();
+    let Ok(call) = Call::decode(bytes) else {
+        return refused();
+    };
+    let Some(replica) = inbox.replica(ShardId::META) else {
+        return unheld().encode().unwrap_or_default();
+    };
+    let answer = oleaph_meta::answer_client(&replica, &call, key).await;
+    answer.map_or_else(refused, |answer| answer.encode().unwrap_or_default())
+}
+
+/// The answer of a node that holds no replica of the meta shard.
+fn unheld() -> Answer {
+    Answer::Failed("no replica of the meta shard here".to_owned())
 }
 
 /// Does the [`Steer`] `bytes` asks of the shards this node leads, and
