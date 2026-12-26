@@ -22,8 +22,9 @@
 //! tenants/name/<name>              the number of the one that goes by it
 //! tenants/shared/<shard>           a shard that takes some: how many
 //!                                  errands it was asked, how many
-//!                                  namespaces it has, and the minute until
-//!                                  which it is not relieved again
+//!                                  namespaces it has, the minute until
+//!                                  which it is not relieved again, and
+//!                                  whether it is busy or full
 //! tenants/pending/<number>         empty: the directory waits for a proof
 //!                                  of what a shard did about this one
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
@@ -45,7 +46,7 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Disallowed, Errand, Fault, Move, Proofs, Residence, Rules, Strain, Tenancy, Tenant, Undone,
+    Burden, Disallowed, Errand, Fault, Move, Proofs, Residence, Rules, Tenancy, Tenant, Undone,
 };
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
@@ -69,6 +70,22 @@ const LEARN: u8 = 4;
 const MOVE: u8 = 5;
 const RELIEVE: u8 = 6;
 const LAPSE: u8 = 7;
+const WEIGH: u8 = 8;
+
+/// From which percent of what its namespaces may hold on a shard none is
+/// opened there or moved there to relieve another: those on it are to have
+/// room to grow.
+const FULL: u8 = 85;
+
+/// Below which percent of that some are again.
+const ROOMY: u8 = 80;
+
+/// From which percent of what its namespaces may use past their shares in a
+/// minute a shard is busy.
+const BUSY: u8 = 80;
+
+/// Below which percent of that it is not any more.
+const CALM: u8 = 50;
 
 /// For how many minutes after the directory moved a namespace to relieve a
 /// shard it takes no word of how busy that one or the other was: by then the
@@ -98,18 +115,22 @@ pub enum Ask {
     /// To move this namespace to this shard: a steward's to ask.
     Move(Tenant, ShardId),
     /// To move the busiest namespace of the first shard to the second, on
-    /// proofs of the [`Strain`] of both, if that relieves the first: anyone's
+    /// proofs of the [`Burden`] of both, if that relieves the first: anyone's
     /// to ask.
     Relieve(ShardId, ShardId),
     /// To erase this namespace, on a proof that it
     /// [ended](oleaph_bft::Standing::Ended) on its shard: anyone's to ask.
     Lapse(Tenant),
+    /// To take note, on a proof of the [`Burden`] of this shard, that it became
+    /// full or busy, or is so no more, for where the next namespaces open:
+    /// anyone's to ask.
+    Weigh(ShardId),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
-    /// 5 move, 6 relieve or 7 lapse, then the shard's id, `u64`, the name with its
-    /// length, or the number, `u64`, and of a move or a relief the id of the
+    /// 5 move, 6 relieve, 7 lapse or 8 weigh, then the shard's id, `u64`, the
+    /// name with its length, or the number, `u64`, and of a move or a relief the id of the
     /// shard it is to.
     ///
     /// # Errors
@@ -148,6 +169,10 @@ impl Ask {
                 out.push(LAPSE);
                 out.extend_from_slice(&tenant.get().to_le_bytes());
             }
+            Self::Weigh(shard) => {
+                out.push(WEIGH);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -165,6 +190,7 @@ impl Ask {
                 Ok(Self::Relieve(from, ShardId::new(reader.read()?)))
             }
             LAPSE => tenant(reader).map(Self::Lapse),
+            WEIGH => Ok(Self::Weigh(ShardId::new(reader.read()?))),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -368,21 +394,72 @@ impl Listed {
     }
 }
 
+/// Whether namespaces open on a shard, in the order of where they had better.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Door {
+    #[default]
+    Open,
+    /// It is busy: only while the others are, too.
+    Busy,
+    /// It is nearly full: none does.
+    Full,
+}
+
+impl Door {
+    /// What it is of a shard that carries `burden`: it takes less for one to
+    /// stay busy or full than to become so, or it would be told of each write.
+    fn after(self, burden: Burden) -> Self {
+        let (full, busy) = match self {
+            Self::Open => (FULL, BUSY),
+            Self::Busy => (FULL, CALM),
+            Self::Full => (ROOMY, BUSY),
+        };
+        if burden.is_filled(full) {
+            Self::Full
+        } else if burden.is_strained(busy) {
+            Self::Busy
+        } else {
+            Self::Open
+        }
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Open => 0,
+            Self::Busy => 1,
+            Self::Full => 2,
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            0 => Ok(Self::Open),
+            1 => Ok(Self::Busy),
+            2 => Ok(Self::Full),
+            tag => Err(DecodeError::Tag(tag)),
+        }
+    }
+}
+
 /// A shard that takes namespaces: how many errands it was asked, how many
-/// namespaces it has, and the last minute that says nothing of how busy it is
-/// with those, as one came or went.
+/// namespaces it has, the last minute that says nothing of how busy it is
+/// with those, as one came or went, and whether it is busy or full, as it
+/// proved of the minute `weighed`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Load {
     asked: u64,
     held: u64,
     settles: u64,
+    weighed: u64,
+    door: Door,
 }
 
 impl Load {
     fn to_bytes(self) -> Vec<u8> {
-        [self.asked, self.held, self.settles]
-            .map(u64::to_le_bytes)
-            .concat()
+        let counts = [self.asked, self.held, self.settles, self.weighed];
+        let mut bytes = counts.map(u64::to_le_bytes).concat();
+        bytes.push(self.door.tag());
+        bytes
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -390,6 +467,20 @@ impl Load {
             asked: reader.read()?,
             held: reader.read()?,
             settles: reader.read()?,
+            weighed: reader.read()?,
+            door: Door::decode(reader)?,
+        })
+    }
+
+    /// The same, once it proved to carry `burden`; `None` when that says
+    /// nothing new, or is of before what it proved last.
+    fn carrying(self, burden: Burden) -> Option<Self> {
+        let door = self.door.after(burden);
+        let is_news = door != self.door && burden.minute() > self.weighed;
+        is_news.then_some(Self {
+            weighed: burden.minute(),
+            door,
+            ..self
         })
     }
 
@@ -463,6 +554,13 @@ pub enum Unlistable {
     /// A namespace opened while no shard takes any.
     #[error("no shard takes namespaces")]
     Homeless,
+    /// A namespace opened while every shard that takes any is nearly full.
+    #[error("every shard that takes namespaces is nearly full")]
+    Crowded,
+    /// A shard of which nothing proves that it became busy or full, or is so
+    /// no more.
+    #[error("no proof shows anything new of what {0} carries")]
+    Unweighed(ShardId),
     /// A name a namespace goes by already.
     #[error("the name {0} is taken")]
     Taken(NamespaceName),
@@ -634,25 +732,64 @@ impl Tenants {
         Ok(loads.into_iter().map(|(shard, _)| shard).collect())
     }
 
-    /// Between which of the shards of `strains`, each with what its
-    /// namespaces used and might have, an [`Ask::Relieve`] helps most: from
-    /// the busiest that the idlest relieves.
+    /// Between which of the shards of `burdens`, each with what it carries, an
+    /// [`Ask::Relieve`] helps most: from the busiest that the idlest with room
+    /// relieves.
     #[must_use]
-    pub fn relief(strains: &[(ShardId, Strain, u64)]) -> Option<(ShardId, ShardId)> {
-        let (to, idler, _) = strains.iter().min_by_key(|(_, strain, _)| strain.units())?;
-        let busy = strains.iter().filter(|(_, strain, allowed)| {
-            strain.most().is_some() && relieves((*strain, *allowed), *idler)
-        });
-        let (from, ..) = busy.max_by_key(|(_, strain, _)| strain.units())?;
+    pub fn relief(burdens: &[(ShardId, Burden)]) -> Option<(ShardId, ShardId)> {
+        let units = |(_, burden): &&(ShardId, Burden)| burden.strain().units();
+        let roomy = burdens.iter().filter(|(_, burden)| !burden.is_filled(FULL));
+        let (to, idler) = roomy.min_by_key(units)?;
+        let busy = burdens
+            .iter()
+            .filter(|(_, burden)| burden.strain().most().is_some() && relieves(*burden, *idler));
+        let (from, _) = busy.max_by_key(units)?;
         Some((*from, *to))
     }
 
-    /// The shard that has the fewest namespaces, the first of them.
+    /// Whether an [`Ask::Weigh`] of `shard`, which carries `burden`, tells the
+    /// directory whose state is `kv` anything new.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of the shard does not read.
+    pub fn is_news(kv: &FieldedState, shard: ShardId, burden: Burden) -> Result<bool, Unlistable> {
+        let load = Self::load(kv, shard)?;
+        Ok(load.and_then(|load| load.carrying(burden)).is_some())
+    }
+
+    /// Where the next namespace opens: the shard that has the fewest, the first
+    /// of them, of those that are neither busy nor full, or else of the busy
+    /// ones. How many a shard has is known here to the last; what the shards
+    /// carry is told late, and all that open in between would go to the one
+    /// that had carried the least.
     fn emptiest(kv: &FieldedState) -> Result<(ShardId, Load), Unlistable> {
-        let loads = Self::loads(kv)?.into_iter();
-        loads
-            .min_by_key(|(_, load)| load.held)
-            .ok_or(Unlistable::Homeless)
+        let loads = Self::loads(kv)?;
+        let none = if loads.is_empty() {
+            Unlistable::Homeless
+        } else {
+            Unlistable::Crowded
+        };
+        let roomy = loads
+            .into_iter()
+            .filter(|(_, load)| load.door != Door::Full);
+        roomy
+            .min_by_key(|(_, load)| (load.door, load.held))
+            .ok_or(none)
+    }
+
+    /// Notes that `shard` became busy or full, or is so no more, if `proofs`
+    /// show it.
+    fn weigh(
+        kv: &FieldedState,
+        proofs: &Proofs<'_>,
+        shard: ShardId,
+    ) -> Result<WriteBatch, Unlistable> {
+        let load = Self::load(kv, shard)?.ok_or(Unlistable::Unshared(shard))?;
+        let load = Burden::shown(proofs, shard)
+            .and_then(|burden| load.carrying(burden))
+            .ok_or(Unlistable::Unweighed(shard))?;
+        Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
     }
 
     /// How loaded each shard is that takes namespaces, by their ids.
@@ -684,6 +821,7 @@ impl Tenants {
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
+            Ask::Weigh(shard) => Err(Unlistable::Unweighed(shard)),
         }
     }
 
@@ -838,12 +976,14 @@ impl Tenants {
         let unshown = || Unlistable::Unstrained(from, to);
         let giver = Self::load(kv, from)?.ok_or(Unlistable::Unshared(from))?;
         let taker = Self::load(kv, to)?.ok_or(Unlistable::Unshared(to))?;
-        let (minute, strain, allowed) = Strain::shown(proofs, from).ok_or_else(unshown)?;
-        let (then, idler, _) = Strain::shown(proofs, to).ok_or_else(unshown)?;
+        let burden = Burden::shown(proofs, from).ok_or_else(unshown)?;
+        let idler = Burden::shown(proofs, to).ok_or_else(unshown)?;
+        let (minute, then) = (burden.minute(), idler.minute());
         let are_of_now =
             minute.abs_diff(then) <= 1 && giver.settles < minute && taker.settles < then;
-        let (tenant, _) = strain.most().filter(|_| are_of_now).ok_or_else(unshown)?;
-        if !relieves((strain, allowed), idler) {
+        let most = burden.strain().most();
+        let (tenant, _) = most.filter(|_| are_of_now).ok_or_else(unshown)?;
+        if idler.is_filled(FULL) || !relieves(burden, idler) {
             return Err(unshown());
         }
         let entry = Self::listed(kv, tenant)?.filter(|entry| entry.shard == from);
@@ -952,12 +1092,11 @@ impl Tenants {
 /// helps: that one is then under no more than three quarters of the strain
 /// that this one was. So each move leaves the busier of the two less so, and a
 /// namespace that keeps a shard busy alone is not moved about for nothing.
-fn relieves((strain, allowed): (Strain, u64), idler: Strain) -> bool {
-    let (units, wide) = (u128::from(strain.units()), u128::from(allowed));
-    let busiest = strain.most().map_or(0, |(_, most)| most);
-    let after = u128::from(idler.units()).saturating_add(busiest.into());
-    let is_busy = units.saturating_mul(5) >= wide.saturating_mul(4);
-    is_busy && after.saturating_mul(4) <= units.saturating_mul(3)
+fn relieves(burden: Burden, idler: Burden) -> bool {
+    let units = u128::from(burden.strain().units());
+    let busiest = burden.strain().most().map_or(0, |(_, most)| most);
+    let after = u128::from(idler.strain().units()).saturating_add(busiest.into());
+    burden.is_strained(BUSY) && after.saturating_mul(4) <= units.saturating_mul(3)
 }
 
 /// `batch`, which also records `entry` of `tenant`.
@@ -1018,8 +1157,8 @@ impl Rules for Tenants {
         told(asked(command).and_then(|ask| self.answer(kv, sender, ask)))
     }
 
-    /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`] or [`Ask::Lapse`],
-    /// changes on `proofs` of what shards hold. Nothing else is asked on proofs.
+    /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`], [`Ask::Lapse`] or
+    /// [`Ask::Weigh`], changes on `proofs` of what shards hold. Nothing else is asked on proofs.
     fn shown(
         &self,
         kv: &FieldedState,
@@ -1030,6 +1169,7 @@ impl Rules for Tenants {
             Ask::Learn(tenant) => Self::learn(kv, proofs, tenant),
             Ask::Relieve(from, to) => Self::relieve(kv, proofs, (from, to)),
             Ask::Lapse(tenant) => Self::lapse(kv, proofs, tenant),
+            Ask::Weigh(shard) => Self::weigh(kv, proofs, shard),
             Ask::Share(_) | Ask::Open(_) | Ask::Erase(_) | Ask::Move(..) => {
                 Err(Unlistable::Needless)
             }

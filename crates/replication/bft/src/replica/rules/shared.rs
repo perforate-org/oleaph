@@ -13,7 +13,7 @@ pub use self::meter::{Meter, Quota};
 pub use self::residence::{Awaited, Move, Residence};
 pub use self::roll::Roll;
 pub use self::standing::Standing;
-pub use self::strain::Strain;
+pub use self::strain::{Burden, Strain};
 pub use self::tenant::Tenant;
 pub use self::usage::{Stored, Usage};
 
