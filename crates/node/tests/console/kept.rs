@@ -42,7 +42,7 @@ impl Places {
 
     /// Where the directory `place` has the bundles of `copy`.
     fn bundles(&self, place: &str, copy: &str) -> std::path::PathBuf {
-        let copy = self.dir.path().join(place).join("bucket").join(copy);
+        let copy = self.dir.path().join(place).join("copy").join(copy);
         copy.join("bundle")
     }
 
