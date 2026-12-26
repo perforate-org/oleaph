@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use lara_graph::NodeLabel;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::{Record, Value as _};
 use oleaph_graph::{Ends, GlobalVertexId};
 
@@ -22,7 +22,6 @@ use crate::run::Broken;
 use crate::catalog::Catalog;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
-use crate::row::put_count;
 use crate::run::changed::{Changes, Unlinked, is_new, new_vertex};
 use crate::run::facts::{Facts, Read, Want};
 use crate::run::fault::Fault;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use oleaph_client::{Call, Error, Reply, Shards};
+use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
 use oleaph_query::{Answer, Broken, Queries, Statement, Text, Unanswered, Value};
@@ -271,6 +271,20 @@ fn who_knows_the_indexes_does_not_read_of_them_again() {
         // One call finds out that nobody is, with the mark of the indexes.
         let nobody = "MATCH (a:Person {age: 5}) RETURN a.name";
         assert_eq!(led.calls_of(nobody).await, 1);
+    });
+}
+
+#[test]
+fn what_only_the_system_tells_reads_the_names_once() {
+    SimRuntime::with_seed(82).block_on(async {
+        let cluster = cluster(82).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let then = Snapshot::now(&cluster, HERE).moment();
+        let text = Text::sql("SELECT nspname FROM pg_namespace WHERE nspname = 'public'");
+        let answer = queries.read_at((HERE, then), text, &BTreeMap::new()).await;
+        assert_eq!(answer.unwrap().rows(), [[Value::Text("public".to_owned())]]);
+        assert_eq!(led.calls.load(Ordering::Relaxed), 1);
     });
 }
 

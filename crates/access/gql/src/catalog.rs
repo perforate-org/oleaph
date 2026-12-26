@@ -880,8 +880,18 @@ impl Catalog {
     ///
     /// # Errors
     ///
-    /// When it has more names than a length can say.
+    /// When it has more names than a length can say, or is what someone sees
+    /// of another: that is not all there is to keep.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
+        if self.layouts.hide() {
+            return Err(std::io::Error::other("a column of an edge is hidden"));
+        }
+        self.encode_seen()
+    }
+
+    /// As [`Self::encode`], for whoever answers by it, not to be kept: it may
+    /// be what someone sees of another.
+    pub(crate) fn encode_seen(&self) -> std::io::Result<Vec<u8>> {
         let mut out = self.version.to_le_bytes().to_vec();
         self.node_labels.encode(&mut out)?;
         self.edge_labels.encode(&mut out)?;

@@ -178,7 +178,7 @@ fn an_engine_reads_the_names_and_the_records() {
     let batch = WriteBatch::new()
         .put(group::catalog(), "\x01")
         .put(RecordOf::vertex(first).key(), "\x02")
-        .put(RecordOf::edge(second, 7).key(), "\x03");
+        .put(RecordOf::key_beside(second, Some(7)), "\x03");
     let _put = command(&mut state, 4, Command::Kv(batch));
     assert_eq!(told(&mut state, 5, b"c".to_vec()), b"Some([1])");
     let of = [(first, u64::MAX), (second, u64::MAX), (second, 7)];

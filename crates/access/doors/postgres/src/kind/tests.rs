@@ -3,6 +3,7 @@ use std::slice;
 use leaph_gql::ast::Keyword;
 use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
+use oleaph_gql::{Catalog, Parsed, Text};
 
 use super::{Kind, Scalar, Type, Value, ValueType, declared, written};
 
@@ -134,4 +135,21 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
     let of = |values: &[Value]| Kind::of_values(values.iter());
     let numbers = [Value::Uint64(1), Value::Float64(0.5)];
     assert_eq!(of(&numbers), Kind::One(Scalar::Numeric));
+}
+
+#[test]
+fn a_column_of_the_system_has_a_type_of_its_own() {
+    let asked = "SELECT c.relname, c.relkind, i.indkey, i.indclass, c.relhasindex \
+                 FROM pg_class c JOIN pg_index i ON i.indrelid = c.oid";
+    let shape = Parsed::of(Text::sql(asked)).unwrap();
+    let shape = shape.shape(&Catalog::default()).unwrap();
+    let kinds: Vec<_> = shape.columns.iter().map(Kind::of_column).collect();
+    let scalars = [
+        Scalar::Name,
+        Scalar::Letter,
+        Scalar::Int2Vector,
+        Scalar::ObjectVector,
+        Scalar::Bool,
+    ];
+    assert_eq!(kinds, scalars.map(|scalar| Some(Kind::One(scalar))));
 }

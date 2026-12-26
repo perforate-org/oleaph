@@ -3,15 +3,16 @@
 use std::error::Error;
 use std::future::{Future, ready};
 
-use lara_graph::NodeLabel;
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
-use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
+use oleaph_graph::{Ask, Ends, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::bond::{Bond, Numbered, node_of};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
+use crate::catalog::numbers::as_named;
 use crate::catalog::table::preset::{Sequence, Uuids};
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
@@ -19,8 +20,9 @@ use crate::catalog::table::preset::{Sequence, Uuids};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordOf {
     beside: GlobalVertexId,
-    /// Of an edge that leaves the vertex, the number it carries.
-    edge: Option<u64>,
+    /// Of an edge that leaves the vertex, its label, as queries know it, and
+    /// the number it carries.
+    edge: Option<(EdgeLabel, u64)>,
 }
 
 impl RecordOf {
@@ -33,12 +35,12 @@ impl RecordOf {
         }
     }
 
-    /// That of the edge that leaves `from` and carries `number`.
+    /// That of the edge `ends` that carries `number`.
     #[must_use]
-    pub const fn edge(from: GlobalVertexId, number: u64) -> Self {
+    pub const fn edge(ends: Ends, number: u64) -> Self {
         Self {
-            beside: from,
-            edge: Some(number),
+            beside: ends.from(),
+            edge: Some((as_named(ends.label()), number)),
         }
     }
 
@@ -47,7 +49,7 @@ impl RecordOf {
     #[must_use]
     pub const fn of(edge: &Bond) -> Option<Self> {
         if let Bond::Numbered(Numbered { ends, number }) = edge {
-            Some(Self::edge(ends.from(), *number))
+            Some(Self::edge(*ends, *number))
         } else {
             None
         }
@@ -57,7 +59,11 @@ impl RecordOf {
     /// of, if it is an edge's.
     #[must_use]
     pub const fn parts(&self) -> (u64, Option<u64>) {
-        (self.beside.to_bits(), self.edge)
+        let number = match self.edge {
+            Some((_, number)) => Some(number),
+            None => None,
+        };
+        (self.beside.to_bits(), number)
     }
 
     /// The vertex it is beside.
@@ -65,9 +71,9 @@ impl RecordOf {
         self.beside
     }
 
-    /// The number of the edge it is of, if it is an edge's.
-    pub(crate) const fn edge_number(&self) -> Option<u64> {
-        self.edge
+    /// The label of the edge it is of, if it is an edge's.
+    pub(crate) fn edge_label(&self) -> Option<EdgeLabel> {
+        self.edge.map(|(label, _)| label)
     }
 
     /// The partition it is beside.
@@ -79,10 +85,17 @@ impl RecordOf {
     /// The key that keeps it.
     #[must_use]
     pub fn key(&self) -> Vec<u8> {
-        let node = node_of(self.beside);
-        self.edge.map_or_else(
+        Self::key_beside(self.beside, self.edge.map(|(_, number)| number))
+    }
+
+    /// The key that keeps the record of `vertex`, or of the edge that leaves
+    /// it and carries `edge`.
+    #[must_use]
+    pub fn key_beside(vertex: GlobalVertexId, edge: Option<u64>) -> Vec<u8> {
+        let node = node_of(vertex);
+        edge.map_or_else(
             || Beside::records().key(node),
-            |edge| edge_record_key(node, edge),
+            |number| edge_record_key(node, number),
         )
     }
 }
@@ -199,9 +212,9 @@ pub trait Graph: Sync {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::NodeId as Number;
+    use lara_graph::{EdgeLabel, NodeId as Number};
     use oleaph_data::{Beside, NodeId, edge_record_key};
-    use oleaph_graph::{GlobalVertexId, Vgp};
+    use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::RecordOf;
 
@@ -211,7 +224,8 @@ mod tests {
         let node = NodeId::new(0x0301, 0x0705_0402);
         let own = RecordOf::vertex(vertex);
         assert_eq!(own.key(), Beside::records().key(node));
-        let edge = RecordOf::edge(vertex, 9);
+        let ends = Ends::new(vertex, EdgeLabel::new(0x8001), vertex);
+        let edge = RecordOf::edge(ends, 9);
         assert_eq!(edge.key(), edge_record_key(node, 9));
         assert_eq!([own.vgp(), edge.vgp()], [vertex.vgp(); 2]);
         assert_eq!(own.parts(), (vertex.to_bits(), None));

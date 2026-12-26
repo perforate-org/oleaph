@@ -19,7 +19,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql_eval::store::NotStored;
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
 use self::key::{Key, Rank};
@@ -532,16 +532,16 @@ impl Table {
             Orphan::Holds => 0,
             Orphan::Goes => 1,
         });
-        put_len(out, self.keys.len())?;
+        put_count(out, self.keys.len())?;
         self.keys.iter().try_for_each(|key| key.encode(out))?;
-        put_len(out, self.references.len())?;
+        put_count(out, self.references.len())?;
         let mut references = self.references.iter();
         references.try_for_each(|reference| reference.encode(out))?;
-        put_len(out, self.ends.len())?;
+        put_count(out, self.ends.len())?;
         for end in self.ends.iter().flat_map(|(from, to)| [from, to]) {
             out.extend_from_slice(&end.id().to_le_bytes());
         }
-        put_len(out, self.columns.len())?;
+        put_count(out, self.columns.len())?;
         for column in &self.columns {
             column.encode(out)?;
         }
@@ -1048,7 +1048,7 @@ impl Tables {
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_len(out, self.held.len())?;
+        put_count(out, self.held.len())?;
         for (rows, table) in self.iter() {
             out.push(rows.tag());
             out.extend_from_slice(&rows.number().to_le_bytes());
@@ -1193,12 +1193,6 @@ impl Tables {
 fn choice<const N: usize, T: Copy>(reader: &mut Reader<'_>, all: [T; N]) -> Result<T, DecodeError> {
     let at = usize::from(reader.read::<u8>()?);
     all.get(at).copied().ok_or(DecodeError::Invalid)
-}
-
-fn put_len(out: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
-    let len = u32::try_from(len).map_err(std::io::Error::other)?;
-    out.extend_from_slice(&len.to_le_bytes());
-    Ok(())
 }
 
 #[cfg(test)]

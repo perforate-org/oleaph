@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_query::{Named, Queries, Unanswered, Unfit, Value};
+use oleaph_client::Snapshot;
+use oleaph_query::{Named, Queries, Text, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
@@ -43,6 +44,27 @@ fn a_node_is_shown_with_what_it_keeps_by_names_learned_since() {
             ),
         ]);
         assert_eq!(late().await, [vec![shown]]);
+    });
+}
+
+#[test]
+fn a_moment_is_shown_by_names_learned_since_someone_looked() {
+    SimRuntime::with_seed(17).block_on(async {
+        let cluster = cluster(17).await;
+        let queries = Queries::new(&cluster);
+        let given = BTreeMap::new();
+        let late = || async {
+            let then = Snapshot::now(&cluster, HERE).moment();
+            let text = Text::gql("MATCH (n:Late) RETURN COUNT(*) AS count");
+            let answer = queries.read_at((HERE, then), text, &given).await;
+            answer.unwrap().rows().to_vec()
+        };
+        assert_eq!(late().await, [[Value::Int64(0)]]);
+        // Someone else gives the label its number.
+        let other = Queries::new(&cluster);
+        let insert = other.gql(HERE, "INSERT (:Late)", &given).await;
+        assert!(insert.is_ok(), "{insert:?}");
+        assert_eq!(late().await, [[Value::Int64(1)]]);
     });
 }
 

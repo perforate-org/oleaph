@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::fmt;
+use std::sync::Mutex;
 
 use futures_util::FutureExt as _;
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_graph::{
     AnyProperty, AnyRead, Ask, Ends, Failure, Found, GlobalVertexId, GraphRead, Neighbors,
-    PropertyValue, Refusal,
+    PropertyValue, Refusal, Vgp,
 };
 
 use super::{Met, View, Viewed};
@@ -19,6 +21,7 @@ use crate::catalog::table::preset::{Sequence, Uuids};
 use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+use crate::spread::apart::Apart;
 
 #[test]
 fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
@@ -40,14 +43,14 @@ fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
         vgp,
         failure: Failure::Declined,
     };
-    let met = Met {
+    let mut met = Met {
         nodes: BTreeMap::from([
             (vertex(1), Ok(vec![label])),
             (vertex(2), Ok(vec![NodeLabel::new(label.id() + 1)])),
             (vertex(3), Err(absent)),
             (vertex(4), Err(declined)),
         ]),
-        edges: BTreeMap::new(),
+        ..Met::default()
     };
     let seen = [1, 2, 3, 4, 5].map(|bits| met.sees(&visible, vertex(bits)));
     assert_eq!(
@@ -70,7 +73,7 @@ fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
     let wanted = |seen: &[Selected]| {
         let permits = seen.iter().cloned();
         let permits = permits.map(|of| Permit::new(of, Right::See));
-        View::new(&permits.collect(), &catalog).wanted(GraphRead::Degree(out))
+        super::wanted(&catalog.visible(&permits.collect()), GraphRead::Degree(out))
     };
     let knows = Selected::Edges(knows);
     let count = Some(GraphRead::Degree(out));
@@ -292,4 +295,90 @@ fn what_nobody_else_has_is_of_the_graph() {
     assert_eq!(numbers, Ok(vec![40, 41]));
     let uuid = Uuid::from_bytes([7; 16]);
     assert_eq!(viewed.uuids(Uuids::Random, 1), Ok(vec![uuid]));
+}
+
+/// Partition 1 of a graph. Of what lies in 2 it says that it is elsewhere,
+/// and 3 cannot be read.
+#[derive(Debug, Default)]
+struct Corner {
+    /// How many vertices each read was of.
+    asked: Mutex<Vec<usize>>,
+}
+
+impl Corner {
+    fn asked(&self) -> Vec<usize> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Graph for Corner {
+    type Error = Apart<fmt::Error>;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Self::Error> {
+        self.asked.lock().unwrap().push(asks.len());
+        let found = asks.iter().map(|ask| match ask.read().vgp().get() {
+            1 => Ok(Ok(A::found(Found::Labels(Vec::new())).unwrap())),
+            2 => Err(Apart::Elsewhere(ask.read().vgp())),
+            _ => Err(Apart::Unread(fmt::Error)),
+        });
+        found.collect()
+    }
+
+    async fn records(&self, _: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn listing(&self, _: &[Stretch]) -> Result<Listing, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn paged(&self, _: &[Page]) -> Result<Vec<Paged>, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+}
+
+/// What `look` comes to in a [`Corner`] where nothing is seen, and how many
+/// vertices each read there was of.
+fn looked(looks: &[&[u16]]) -> (Vec<bool>, Vec<usize>) {
+    let visible = Catalog::default().visible(&Allowed::default());
+    let corner = Corner::default();
+    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    let vertex = |vgp: &u16| GlobalVertexId::new(Vgp::new(*vgp), NodeId::new(0));
+    let looked = looks.iter().map(|partitions| {
+        let vertices = partitions.iter().map(vertex).collect();
+        viewed.look(vertices).now_or_never().unwrap().is_ok()
+    });
+    (looked.collect(), corner.asked())
+}
+
+#[test]
+fn a_vertex_is_looked_at_once_wherever_it_lies() {
+    let once = (vec![true], vec![2, 1, 1]);
+    assert_eq!(looked(&[&[1, 2]]), once);
+    let (_, asked) = once;
+    assert_eq!(looked(&[&[1, 2], &[2, 1]]), (vec![true; 2], asked));
+}
+
+#[test]
+fn a_partition_that_cannot_be_read_does_not_pass_for_one_elsewhere() {
+    assert_eq!(looked(&[&[3]]), (vec![false], vec![1]));
+    assert_eq!(looked(&[&[2, 3]]), (vec![false], vec![2, 1, 1]));
+}
+
+#[test]
+fn a_part_lists_no_index_and_says_not_to_go_by_it() {
+    let visible = Catalog::default().visible(&Allowed::default());
+    let corner = Corner::default();
+    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    let listing = viewed.listing(&[Stretch::default()]).now_or_never();
+    let listing = listing.unwrap().unwrap();
+    assert_eq!(listing.entries, [Vec::new()]);
+    assert_ne!(listing.mark, Mark::default());
 }

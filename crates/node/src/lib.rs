@@ -27,6 +27,7 @@ use std::io;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
@@ -335,7 +336,7 @@ pub(crate) const fn weigh_app(_body: &[u8]) -> Result<(), NodeError> {
 
 /// How long a replica that lacks the body of an app waits before it looks
 /// in the meta shard's records again.
-const MODULE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+const MODULE_WAIT: Duration = Duration::from_millis(20);
 
 /// Fetches the bodies of the apps this process lacks from its replica of
 /// the meta shard, which keeps every body once recorded.
@@ -435,29 +436,33 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         say(&mut out, &line).await?;
     }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut beats = tokio::time::interval(report::EVERY);
+    let mut beats = rounds(report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
-    let mut sweeps = tokio::time::interval(sweep::EVERY);
-    let mut checks = tokio::time::interval(split::EVERY);
-    let mut records = tokio::time::interval(report::EVERY);
-    let mut follows = tokio::time::interval(follow::EVERY);
-    let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
-    let mut replaces = tokio::time::interval(committees::endorse::EVERY);
-    let mut errands = tokio::time::interval(errand::EVERY);
-    let mut reaps = tokio::time::interval(reap::EVERY);
+    let mut sweeps = rounds(sweep::EVERY);
+    let mut checks = rounds(split::EVERY);
+    let mut records = rounds(report::EVERY);
+    let mut follows = rounds(follow::EVERY);
+    let mut keeps = rounds(namespace::KEPT_EVERY);
+    let mut replaces = rounds(committees::endorse::EVERY);
+    let mut errands = rounds(errand::EVERY);
+    let mover = within(&settings, &store, &server, &anchors)?;
+    let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
+    let mut movers = errand::Movers::new(mover);
+    let mut looks = rounds(errand::MOVES_EVERY);
+    let mut reaps = rounds(reap::EVERY);
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
         within(&settings, &store, &server, &anchors)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
-    let mut archives = tokio::time::interval(archive::LOOKS);
+    let mut archives = rounds(archive::LOOKS);
     let mut archiving = settings
         .archive()
         .map(|kept| {
             let archive = kept.place().open()?;
             let births = settings.dir().join(REPLICAS);
-            let client = Arc::new(anchors.give(client(&store, &quic)));
+            let client = Arc::new(client((&store, &quic, &anchors)));
             let bodies = archive::bodies::Bodies::new(chunks.depot(), client);
             Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
@@ -472,7 +477,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     server.search_with(&indexes);
     server.judge_with(judge(&settings).await?);
     server.route_with(router);
-    let mut indexings = tokio::time::interval(index::EVERY);
+    let mut indexings = rounds(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     // The console reads no line while it waits for a chore's round.
@@ -548,7 +553,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
-                let missed = follow_all(&store, &replicas, &quic, settings.id()).await;
+                let missed = follow_all((&store, &quic, &anchors), &replicas, settings.id()).await;
                 // The shards splits handed on first: a replica that made
                 // the split starts from what it handed on.
                 while let Ok(birth) = born.try_recv() {
@@ -563,13 +568,17 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = replaces.tick() => {
                 let kept = replicas.all();
                 let divided = divisible(kept.keys(), &shared);
-                committees::attend((&store, &quic), &kept, &divided, &credentials).await;
+                committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
                 continue;
             }
             _ = errands.tick(), if !shared.is_empty() => {
-                carry_all(&store, &replicas, &quic, &shared).await;
+                carry_all((&store, &quic, &anchors), &replicas, &shared).await;
                 awaited.ran(Chore::Errand, &mut out).await?;
+                continue;
+            }
+            _ = looks.tick(), if !shared.is_empty() => {
+                movers.look(&replicas.all(), shared.keys());
                 continue;
             }
             _ = indexings.tick() => {
@@ -619,10 +628,18 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Reply::Quit => break,
         }
     }
-    drop(sends);
+    drop((sends, movers));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
+}
+
+/// The rounds of a chore, `every` so often. Those missed while another chore
+/// took long do not come all at once after it.
+fn rounds(every: Duration) -> tokio::time::Interval {
+    let mut rounds = tokio::time::interval(every);
+    rounds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    rounds
 }
 
 /// Writes `text` as a line of the console's.
@@ -952,17 +969,12 @@ async fn s3(
 
 /// Has each shard follow its registry, and finds the shards node `me`
 /// should hold a replica of that splits made and it missed.
-async fn follow_all(
-    store: &Store,
-    replicas: &Replicas,
-    quic: &Quic,
-    me: NodeId,
-) -> Vec<lineage::Adoption> {
+async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
     for shard in committees.keys() {
-        drop(follow::follow(store, &committees, quic, *shard).await);
-        missed.extend(lineage::missed(store, &committees, quic, *shard, me).await);
+        drop(follow::follow(net, &committees, *shard).await);
+        missed.extend(lineage::missed(net, &committees, *shard, me).await);
     }
     missed
 }
@@ -981,16 +993,11 @@ fn divisible<'shards>(
 
 /// Has each of `shared`, the shards many namespaces share and their
 /// directories, take what the others prove for it.
-async fn carry_all(
-    store: &Store,
-    replicas: &Replicas,
-    quic: &Quic,
-    shared: &BTreeMap<ShardId, Keeps>,
-) {
+async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId, Keeps>) {
     let committees = replicas.all();
     for (shard, keeps) in shared {
         // An errand not brought is brought on a later round.
-        drop(errand::carry((store, quic), &committees, (*shard, keeps)).await);
+        drop(errand::carry(net, &committees, (*shard, keeps)).await);
     }
 }
 
@@ -1278,10 +1285,9 @@ async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeErr
 /// `takes`: from this node's own replica of the registry, among
 /// `committees` with its replica of `shard`, if it keeps one whose proofs
 /// it takes, or else from a member of the registry's committee that
-/// `shard`'s terms believe, reached through `quic` as `store` knows them.
+/// `shard`'s terms believe, reached through `net`.
 pub(crate) async fn listed(
-    store: &Store,
-    quic: &Quic,
+    net: Net<'_>,
     committees: &Committees,
     shard: ShardId,
     takes: impl Fn(&Listed) -> bool,
@@ -1298,41 +1304,42 @@ pub(crate) async fn listed(
         return own;
     }
     let members = terms.believes(registry)?.committee().members();
-    client(store, quic)
+    client(net)
         .listed(registry, members, (windows, Deadline::ZERO), takes)
         .await
 }
 
-/// A client that reaches the nodes `store` knows of through `quic`.
+/// How a node reaches others: the nodes its store knows of and the
+/// committees its anchors lead to, through its endpoint.
+pub(crate) type Net<'node> = (&'node Store, &'node Quic, &'node Anchors);
+
+/// A client that reaches others through `net`.
 #[must_use]
-pub(crate) fn client(store: &Store, quic: &Quic) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
+pub(crate) fn client(net: Net<'_>) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
     // It starts no transaction, so its ids need no origin.
-    starting(store, quic, 0)
+    starting(net, 0)
 }
 
 /// A client like [`client`] that starts transactions, under ids no other
-/// client picks, but by chance, and starts from `anchors`.
+/// client picks, but by chance.
 pub(crate) fn transacting(
-    store: &Store,
-    quic: &Quic,
-    anchors: &Anchors,
+    net: Net<'_>,
 ) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
-    Ok(anchors.give(starting(store, quic, oleaph_join::origin()?)))
+    Ok(starting(net, oleaph_join::origin()?))
 }
 
-/// A client that reaches the nodes `store` knows of through `quic`, and
-/// numbers its transactions from `origin`.
+/// A client that reaches others through `net`, and numbers its
+/// transactions from `origin`.
 fn starting(
-    store: &Store,
-    quic: &Quic,
+    (store, quic, anchors): Net<'_>,
     origin: u64,
 ) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
-    oleaph_client::Client::new(
+    anchors.give(oleaph_client::Client::new(
         quic.clone(),
         oleaph_net::Wall::default(),
         store.inbox().memberships().nodes(),
         origin,
-    )
+    ))
 }
 
 #[cfg(test)]

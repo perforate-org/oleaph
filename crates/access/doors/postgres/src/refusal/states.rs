@@ -231,7 +231,7 @@ mod tests {
     use leaph_sql::SqlError;
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
-    use oleaph_gql::{Name, NotStored, Refused, Undeclared, Unfit, Why};
+    use oleaph_gql::{Missed, Name, NotStored, Refused, Undeclared, Unfit, Untold, Why};
     use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
 
     use super::State;
@@ -272,6 +272,22 @@ mod tests {
             (Failure::Overread, State::TooLarge),
             (Failure::Unanswered, State::Unavailable),
         ]);
+    }
+
+    #[test]
+    fn what_the_system_does_not_tell_is_told_by_its_reason() {
+        all([
+            (Untold::Value(Wrong::DivisionByZero), State::DivisionByZero),
+            (Untold::Elsewhere, State::Unsupported),
+        ]);
+        let missing = [
+            (Missed::Relation, State::UndefinedTable),
+            (Missed::Function, State::UndefinedFunction),
+            (Missed::Schema, State::NoSchema),
+            (Missed::Type, State::NoSetting),
+            (Missed::Setting, State::NoSetting),
+        ];
+        all(missing.map(|(what, state)| (Untold::Missing(what, some()), state)));
     }
 
     #[test]

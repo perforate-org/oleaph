@@ -46,7 +46,7 @@ mod tests {
     use crate::catalog::system::{Lore, Missed, Sheet, System, Untold, names};
     use crate::parsed::text::Text;
     use crate::run::graph::{Graph as _, Page};
-    use crate::{Parsed, Query, Unfit};
+    use crate::{Answer, Parsed, Query, ResultColumn, Unfit};
 
     /// Two schemas, and three tables that are in them or in none.
     #[derive(Debug)]
@@ -88,15 +88,27 @@ mod tests {
         }
     }
 
-    /// The rows of the answer to `asked`, in SQL.
-    fn rows(asked: &str) -> Vec<Vec<Value>> {
+    /// The answer to `asked`, in SQL.
+    fn told(asked: &str) -> Answer {
         let parsed = Parsed::of(Text::sql(asked)).unwrap();
         let query = Query::new(&parsed, &Catalog::default(), &BTreeMap::new());
         let Err(Unfit::System(query)) = query else {
             panic!("{asked}: {query:?} is not for the system");
         };
         let told = tell(&query, Arc::new(Shop)).now_or_never().unwrap();
-        told.unwrap().rows().to_vec()
+        told.unwrap()
+    }
+
+    /// The rows of the answer to `asked`, in SQL.
+    fn rows(asked: &str) -> Vec<Vec<Value>> {
+        told(asked).rows().to_vec()
+    }
+
+    #[test]
+    fn an_answer_says_what_its_columns_are_called() {
+        let answer = told("SELECT oid, relname AS called FROM pg_class");
+        let names = answer.columns().iter().map(ResultColumn::name);
+        assert!(names.eq(["oid", "called"]), "{answer:?}");
     }
 
     #[test]
@@ -147,6 +159,14 @@ mod tests {
         for (order, first) in [("", 7), (" DESC", 9)] {
             let query = format!("SELECT oid FROM pg_class ORDER BY oid{order} LIMIT 1");
             assert_eq!(rows(&query), [[Value::Int32(first)]], "{order}");
+        }
+    }
+
+    #[test]
+    fn many_become_one_in_the_order_that_was_asked_for() {
+        for (order, all) in [("oid", "person,city"), ("relname", "city,person")] {
+            let query = format!("SELECT string_agg(relname, ',' ORDER BY {order}) FROM pg_class");
+            assert_eq!(rows(&query), [[text(all)]], "{order}");
         }
     }
 
