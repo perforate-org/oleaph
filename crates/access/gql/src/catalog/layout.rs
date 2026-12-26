@@ -581,6 +581,12 @@ mod tests {
             ),
             (ValueType::Date, Fixed::Date),
             (ValueType::Time, Fixed::Time),
+            (
+                ValueType::LocalTime {
+                    keyword: named("LOCAL TIME"),
+                },
+                Fixed::LocalTime,
+            ),
             (ValueType::DateTime, Fixed::DateTime),
             (ValueType::Timestamp, Fixed::LocalDateTime),
         ] {
