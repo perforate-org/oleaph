@@ -44,7 +44,7 @@ use crate::fixture::{
 };
 use crate::order::Gist;
 use crate::order::callers::Callers;
-use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
+use crate::order::{Asked, Forgery, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Keys,
@@ -596,7 +596,8 @@ fn a_command_longer_than_a_batch_waits_for_no_other_to_sign() {
     let replica = cluster.replica(3);
     let (sender, _waits) = oneshot::channel();
     let draft = replica.draft(write("a", b"1"));
-    assert_eq!(replica.desk.put(draft, sender), Charge::First);
+    let asked = Asked::of(&draft);
+    assert_eq!(replica.desk.put((draft, asked), sender), Charge::First);
     let mut fits: Waited<'_> = Box::pin(replica.issue(vec![7; SignedBatch::ROOM]));
     assert!(poll(&mut fits).is_none());
     assert_eq!(handed_in(replica), [], "it waits with the first");

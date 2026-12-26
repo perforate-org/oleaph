@@ -78,7 +78,12 @@ fn ends(rows: &[Entry]) -> Option<(Version, Version)> {
 /// The tree over the versions of a key before the newest: what a state keeps
 /// for a key written often, so that a write hashes only what it changes.
 #[derive(Debug, Clone, Default)]
-pub struct Older(Tree);
+pub struct Older {
+    tree: Tree,
+    /// The first and the last of them, which lie far apart in the tree: every
+    /// write asks for them.
+    ends: Option<(Version, Version)>,
+}
 
 impl Older {
     /// Those of `forgotten` and, after them, of `rows`. `known` are those of
@@ -89,7 +94,7 @@ impl Older {
         rows: &[Entry],
     ) -> Cow<'k, Self> {
         let mut older = known.map_or_else(Cow::default, Cow::Borrowed);
-        if older.ends() != ends(rows) {
+        if older.ends != ends(rows) {
             older.to_mut().fit(rows);
         }
         if !forgotten.is_empty() {
@@ -100,26 +105,28 @@ impl Older {
 
     /// Puts back `forgotten`.
     fn restore(&mut self, forgotten: &[Forgotten]) {
-        let mut batch = self.0.batch();
+        let mut batch = self.tree.batch();
         for (version, digest) in forgotten.iter().map(Forgotten::named) {
             let _new = batch.insert(&label(version), digest);
         }
+        drop(batch);
+        self.ends = self.found();
     }
 
     /// The root over them, if there are any.
     pub(super) fn root(&self) -> Option<Digest> {
-        (!self.0.is_empty()).then(|| self.0.root())
+        (!self.tree.is_empty()).then(|| self.tree.root())
     }
 
     /// Shows what `seeing` sees of them.
     pub(super) fn witness(&self, seeing: &Seeing) -> Witness {
-        self.0.witness(seeing.range())
+        self.tree.witness(seeing.range())
     }
 
-    /// The first and the last of them.
-    fn ends(&self) -> Option<(Version, Version)> {
+    /// The first and the last of them, as the tree has them.
+    fn found(&self) -> Option<(Version, Version)> {
         let version = |label: &[u8]| Some(Version::new(u64::from_be_bytes(label.try_into().ok()?)));
-        let (first, last) = self.0.ends(&[])?;
+        let (first, last) = self.tree.ends(&[])?;
         Some((version(first)?, version(last)?))
     }
 
@@ -128,29 +135,31 @@ impl Older {
     /// those it had not.
     pub(in crate::state::medium) fn fit(&mut self, rows: &[Entry]) {
         let first = rows.first().map(|(version, _)| *version);
-        let mut held = self.ends();
-        while let Some((oldest, _)) = held
+        while let Some((oldest, _)) = self.ends
             && first.is_none_or(|first| oldest < first)
         {
-            let Some(_forgotten) = self.0.remove(&label(oldest)) else {
-                break;
-            };
-            held = self.ends();
+            self.remove(oldest);
         }
         let last = rows.last().map(|(version, _)| *version);
-        while let Some((_, newest)) = held
+        while let Some((_, newest)) = self.ends
             && last.max(Some(newest)) != last
         {
-            let Some(_later) = self.0.remove(&label(newest)) else {
-                break;
-            };
-            held = self.ends();
+            self.remove(newest);
         }
-        let held = held.map(|(_, newest)| newest);
+        let held = self.ends.map(|(_, newest)| newest);
         let known = rows.partition_point(|(version, _)| Some(*version) <= held);
-        let mut batch = self.0.batch();
+        let mut batch = self.tree.batch();
         for (version, value) in rows.iter().skip(known).map(row) {
             let _new = batch.insert(&label(version), digest(value));
         }
+        drop(batch);
+        let oldest = self.ends.map(|(oldest, _)| oldest);
+        self.ends = oldest.or(first).zip(last);
+    }
+
+    /// Lets go of `version`, the first or the last of them.
+    fn remove(&mut self, version: Version) {
+        let _gone = self.tree.remove(&label(version));
+        self.ends = self.found();
     }
 }
