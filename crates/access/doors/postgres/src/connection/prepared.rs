@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
-use oleaph_query::{Queries, Text, Transaction, Unanswered, Value};
+use oleaph_query::{Text, Transaction, Unanswered, Value};
 use oleaph_shard::NamespaceId;
 
+use super::block::Client;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
@@ -100,8 +101,8 @@ impl Data {
 /// What says which tables there are.
 #[derive(Debug)]
 pub(super) enum Tables<'b, 'a, S> {
-    /// A namespace.
-    Of(&'b Queries<'a, S>, NamespaceId),
+    /// A namespace, as far as the client sees it.
+    Of(&'b Client<'a, S>, NamespaceId),
     /// A transaction, which may have declared some itself.
     Within(&'b Transaction<'a, S>),
 }
@@ -110,7 +111,7 @@ impl<S: Shards> Tables<'_, '_, S> {
     /// What `parsed` takes and gives over them.
     async fn shape(self, parsed: &Parsed) -> Result<Shape, Unanswered> {
         match self {
-            Self::Of(queries, namespace) => queries.shape(namespace, parsed).await,
+            Self::Of(client, namespace) => client.shape(namespace, parsed).await,
             Self::Within(transaction) => transaction.shape(parsed).await,
         }
     }
