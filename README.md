@@ -609,8 +609,9 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   `jsonb`、日付と時刻、`interval` と、それらの配列。
 - `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの
   演算子と、`jsonb_set` や `jsonb_agg` などの関数がある。GQL では型を `JSON` と書き、中の値を
-  `n.doc.title` のように読む。`UNIQUE` と `PRIMARY KEY` にはできず、行を返す関数
-  (`jsonb_array_elements` など)と `jsonpath` はまだない。
+  `n.doc.title` のように読む。`jsonb_array_elements`・`jsonb_each`・`jsonb_to_recordset` などは
+  文書から行を作り、`row_to_json(t)` や `jsonb_agg(t)` は表 `t` の行をそのまま文書にする。
+  `UNIQUE` と `PRIMARY KEY` にはできず、`jsonpath` はまだない。
 - 数(`round`、`trunc`、`greatest` など)、文字列(`concat`、`substring`、`split_part`、
   `regexp_replace`、`format` など)、日時(`date_trunc`、`extract`、`age`、`to_char`、`to_date`
   など)、配列(`array_append`、`array_position` など)のよく使う関数があり、PostgreSQL と同じ
