@@ -30,9 +30,8 @@ use oleaph_bft::{
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
-use oleaph_join::Anchors;
 use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable};
-use oleaph_net::{BftReplica, Quic, Store, Wall};
+use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
 
@@ -40,7 +39,7 @@ pub use self::moving::{EVERY as MOVES_EVERY, Movers};
 use super::endorse::prove;
 use crate::charter::Committees;
 use crate::charter::directory::taken;
-use crate::client;
+use crate::{Net, client};
 
 /// How often a node looks for errands to bring, and how long a member's
 /// turn is.
@@ -96,13 +95,14 @@ pub enum Unbrought {
 /// are not paid for; to a directory, what it waits for of its namespaces, from
 /// their shards, that some ended there, that one of those became busy or full,
 /// and that one is busy, or about to be full, and another is not. What the
-/// directory moves then, [`Movers`] bring there. To any other shard, nothing. It finds the others' members by `anchors` too.
+/// directory moves then, [`Movers`] bring there. To any other shard, nothing.
+/// It reaches the others through `net`.
 ///
 /// # Errors
 ///
 /// [`Unbrought`]; what it brought before stays.
 pub async fn carry(
-    (store, quic, anchors): (&Store, &Quic, &Anchors),
+    net: Net<'_>,
     committees: &Committees,
     (shard, keeps): (ShardId, &Keeps),
 ) -> Result<usize, Unbrought> {
@@ -113,7 +113,7 @@ pub async fn carry(
         return Ok(0);
     }
     let bringing = Bringing {
-        client: anchors.give(client(store, quic)),
+        client: client(net),
         committees,
         replica,
     };

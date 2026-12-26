@@ -10,9 +10,9 @@ mod record;
 
 use std::collections::BTreeSet;
 
-use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 
+use crate::Net;
 use crate::charter::Committees;
 use crate::charter::votes::Credentials;
 
@@ -25,19 +25,19 @@ use crate::charter::votes::Credentials;
 /// the key that the node of `credentials` votes with where it is seated
 /// next. What does not come about is tried again on the next round.
 pub async fn attend(
-    (store, quic): (&Store, &Quic),
+    net: Net<'_>,
     committees: &Committees,
     divided: &BTreeSet<ShardId>,
     credentials: &Credentials,
 ) {
     for shard in committees.keys() {
-        drop(endorse::replace(store, committees, quic, *shard).await);
+        drop(endorse::replace(net, committees, *shard).await);
         if divided.contains(shard) {
-            drop(endorse::divide(store, committees, quic, *shard).await);
+            drop(endorse::divide(net, committees, *shard).await);
         }
-        drop(record::record(store, committees, quic, *shard).await);
-        drop(record::reshape(store, committees, quic, *shard).await);
+        drop(record::record(net, committees, *shard).await);
+        drop(record::reshape(net, committees, *shard).await);
         convey::keep_up(committees, *shard).await;
     }
-    drop(pledge::pledge(store, committees, quic, credentials).await);
+    drop(pledge::pledge(net, committees, credentials).await);
 }
