@@ -4667,7 +4667,7 @@ dependencies = [
 [[package]]
 name = "sextant-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/sextant?rev=8c4442a9168d9b36d023a0db01e346b3fb9db06d#8c4442a9168d9b36d023a0db01e346b3fb9db06d"
+source = "git+https://github.com/perforate-org/sextant?rev=a178fcb258f6c2e18fb62459351cb62ffb469058#a178fcb258f6c2e18fb62459351cb62ffb469058"
 
 [[package]]
 name = "sha1"
