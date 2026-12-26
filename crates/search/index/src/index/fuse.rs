@@ -24,17 +24,20 @@ const UNIT: f64 = 16_777_216.0;
 /// passages' order.
 pub(super) type Scored<P> = (P, f64);
 
-/// The `k` best passages of a BM25 ranking and, when the index embeds, an
-/// embedding ranking, by [`normalized`] with [`TEXT_SHARE`].
+/// A BM25 ranking, which is all there is when the index does not embed,
+/// [`normalized`].
+pub(super) fn alone<P: Ord + Clone>(lexical: &[Scored<P>]) -> Vec<Scored<P>> {
+    normalized([(lexical, 1.0)], lexical.len())
+}
+
+/// The `k` best passages of a BM25 ranking and an embedding ranking, by
+/// [`normalized`] with [`TEXT_SHARE`].
 pub(super) fn hybrid<P: Ord + Clone>(
     lexical: &[Scored<P>],
-    nearest: Option<&[Scored<P>]>,
+    nearest: &[Scored<P>],
     k: usize,
 ) -> Vec<Scored<P>> {
-    nearest.map_or_else(
-        || normalized([(lexical, 1.0)], k),
-        |nearest| normalized([(lexical, TEXT_SHARE), (nearest, 1.0 - TEXT_SHARE)], k),
-    )
+    normalized([(lexical, TEXT_SHARE), (nearest, 1.0 - TEXT_SHARE)], k)
 }
 
 /// The `k` best passages of `lists`, each a ranking and its share, by the
@@ -134,7 +137,7 @@ impl MinMax {
 
 #[cfg(test)]
 mod tests {
-    use super::{Scored, fixed, hybrid, normalized, rerank};
+    use super::{Scored, alone, fixed, hybrid, normalized, rerank};
 
     fn scored(list: &[(&str, f64)]) -> Vec<Scored<Vec<u8>>> {
         list.iter()
@@ -164,13 +167,13 @@ mod tests {
     fn the_embedding_gives_most_of_a_hybrid_score() {
         let words = scored(&[("a", 2.0), ("b", 1.0)]);
         let meaning = scored(&[("b", 0.9), ("a", 0.1)]);
-        let scores: Vec<u32> = hybrid(&words, Some(&meaning), 2)
+        let scores: Vec<u32> = hybrid(&words, &meaning, 2)
             .iter()
             .map(|(_, score)| fixed(*score))
             .collect();
         // b: 0.7 from the embedding alone; a: 0.3 from words alone.
         assert_eq!(scores, [11_744_051, 5_033_164]);
-        let alone: Vec<u32> = hybrid(&words, None, 2)
+        let alone: Vec<u32> = alone(&words)
             .iter()
             .map(|(_, score)| fixed(*score))
             .collect();

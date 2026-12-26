@@ -3,17 +3,19 @@
 mod columns;
 mod cut;
 mod image;
+mod runs;
 mod vectors;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
-use std::ops::Range;
+use std::io::{self, Write};
+use std::ops::{Range, RangeFrom};
 use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_segment::{
-    CorruptSegment, Deletions, Document, FieldId, FieldSpec, Schema, Segment, SegmentWriter, View,
+    CorruptSegment, Deletions, Document, FieldId, FieldSpec, Frequencies, Key, LengthNorms, Schema,
+    Segment, SegmentWriter, View,
 };
 use oleaph_codec::DecodeError;
 use sextant_index::U4Row;
@@ -22,29 +24,38 @@ use super::docids::Docids;
 use super::error::IndexError;
 use super::key;
 use super::stored::{Section, Stored};
-use crate::analyze::{ANALYZER, terms};
+use crate::analyze::{ANALYZER, Unit, units};
 use crate::filter::Filter;
 use columns::{Columns, Merging};
 pub(super) use cut::{Cut, Kept};
-use image::Layout;
 pub(super) use image::Record;
+use image::{Layout, Segments};
+use runs::Runs;
 use vectors::{Vector, Vectors};
 
-/// The one field a passage has: its words.
-pub(super) const TEXT: FieldId = FieldId::new(0);
+/// The stems of a text: of a passage in the segment of those, of all its
+/// document's in the segment of documents.
+pub(super) const STEMS: FieldId = FieldId::new(0);
+/// The stems of what a document is called.
+pub(super) const TITLE: FieldId = FieldId::new(1);
+/// The words of a document as it has them, to look up those like one: no
+/// document is scored by them.
+pub(super) const SURFACES: FieldId = FieldId::new(2);
 
-/// A document's key, the docid of its first passage in a part, and the hash
-/// of its value.
+/// A document's key, its docid in a part, and the hash of its value.
 type Valued<'k> = (&'k [u8], u32, Hash);
 
 /// Immutable passages, each by its docid in the concorde segment of their
-/// words. All of a document's passages are in one part.
+/// words, and the documents they are of, each by its docid in a segment of
+/// its own. All of a document's passages are in one part, one after another.
 ///
 /// Codes of the embeddings are in memory, for a search to compare each with
 /// its query; the rest is read where the part is stored.
 #[derive(Debug)]
 pub(super) struct Part {
     words: Segment<Section>,
+    documents: Segment<Section>,
+    runs: Runs,
     records: Section,
     /// Where each record ends.
     ends: Vec<u64>,
@@ -62,20 +73,21 @@ impl Part {
         if passages.is_empty() {
             return Ok(None);
         }
-        let mut writer = SegmentWriter::new(schema()?);
-        let mut facts: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
-        for (docid, (key, record, _)) in (0..).zip(&passages) {
-            for term in record.facts().terms() {
-                facts.entry(term.to_vec()).or_default().push(docid);
-            }
-            let mut document = Document::new(key.clone());
-            document.add(TEXT, terms(record.text()));
-            writer.add(document)?;
+        let mut writing = Writing::new()?;
+        for of_one in passages.chunk_by(|((a, _), ..), ((b, _), ..)| a == b) {
+            writing.add(of_one)?;
         }
+        let Writing {
+            words,
+            whole,
+            starts,
+            facts,
+            ..
+        } = writing;
         let mut bytes = Vec::new();
         image::write(
             &mut bytes,
-            &writer.finish()?,
+            Segments::new(&words.finish()?, &whole.finish()?, &starts),
             passages
                 .iter()
                 .map(|(_, record, _)| Ok(Cow::Owned(record.encode()?))),
@@ -97,13 +109,14 @@ impl Part {
             .iter()
             .map(|end| u64::from_le_bytes(*end))
             .collect();
-        let dense = stored
-            .read(layout.dense())?
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|docid| u32::from_le_bytes(*docid))
-            .collect();
+        let docids = |range| -> Result<Vec<u32>, IndexError> {
+            let bytes = stored.read(range)?;
+            let docids = bytes.as_chunks::<4>().0.iter();
+            Ok(docids.map(|docid| u32::from_le_bytes(*docid)).collect())
+        };
+        let dense = docids(layout.dense())?;
+        let runs = Runs::new(docids(layout.starts())?, layout.count());
+        let runs = runs.ok_or(DecodeError::Invalid)?;
         let Range { start, end } = layout.codes();
         let mut codes = stored.split_off(start)?;
         let len = end.saturating_sub(start);
@@ -111,13 +124,21 @@ impl Part {
         codes.shrink_to_fit();
         let stored = Arc::new(stored);
         let words = Segment::open(Section::new(&stored, layout.words())?)?;
-        if words.doc_count() != layout.count() || words.schema() != schema()? {
+        let documents = Segment::open(Section::new(&stored, layout.whole())?)?;
+        let counted = usize::try_from(documents.doc_count());
+        if words.doc_count() != layout.count()
+            || counted != Ok(runs.starts().len())
+            || words.schema() != passage_schema()?
+            || documents.schema() != document_schema()?
+        {
             return Err(DecodeError::Invalid.into());
         }
         let vector = usize::try_from(layout.vector()).map_err(|_| DecodeError::Invalid)?;
         let rows = Section::new(&stored, layout.vectors())?;
         Ok(Self {
             words,
+            documents,
+            runs,
             records: Section::new(&stored, layout.records())?,
             ends,
             columns: Columns::open(Section::new(&stored, layout.columns())?, layout.count())?,
@@ -125,13 +146,22 @@ impl Part {
         })
     }
 
-    /// Writes to `out` the image of a part whose segment is `words` and whose
-    /// passages are `passages`, by docid.
-    pub(super) fn write<'a>(
+    /// Writes to `out` the image of a part of `documents`, by docid: each the
+    /// part it is in and its docid there. `words` is the segment of their
+    /// passages and `whole` that of the documents.
+    pub(super) fn write(
         out: &mut dyn Write,
-        words: &[u8],
-        passages: impl Iterator<Item = Passage<'a>> + Clone,
+        (words, whole): (&[u8], &[u8]),
+        documents: &[(&Self, u32)],
     ) -> Result<(), IndexError> {
+        let mut starts = Vec::with_capacity(documents.len());
+        let mut passages = Vec::new();
+        for &(part, document) in documents {
+            starts.push(u32::try_from(passages.len()).map_err(io::Error::other)?);
+            passages.extend(part.passages_of(document).map(|docid| part.passage(docid)));
+        }
+        let passages = passages.iter().copied();
+        let segments = Segments::new(words, whole, &starts);
         // The few parts they come from, and each one's place among those.
         let mut parts: Vec<&Self> = Vec::new();
         let mut origins = Vec::new();
@@ -146,7 +176,7 @@ impl Part {
         let columns: Vec<&Columns> = parts.iter().map(|part| &part.columns).collect();
         image::write(
             out,
-            words,
+            segments,
             passages
                 .clone()
                 .map(|passage| passage.part.encoded(passage.docid)),
@@ -158,7 +188,7 @@ impl Part {
         )
     }
 
-    /// Its words, less the passages in `deleted`.
+    /// The words of its passages, less those in `deleted`.
     pub(super) fn words<'a>(&'a self, deleted: &'a dyn Deletions) -> View<'a, Section> {
         View::new(&self.words, deleted)
     }
@@ -173,45 +203,58 @@ impl Part {
         self.words.doc_count()
     }
 
-    /// Each document at `keys` it holds, with the docid of its first passage
-    /// and the hash of its value.
+    /// The words of its documents, less those in `deleted`.
+    pub(super) fn documents<'a>(&'a self, deleted: &'a dyn Deletions) -> View<'a, Section> {
+        View::new(&self.documents, deleted)
+    }
+
+    /// How many documents its passages are of.
+    pub(super) const fn document_count(&self) -> u32 {
+        self.documents.doc_count()
+    }
+
+    /// The passages of the document `docid`.
+    pub(super) fn passages_of(&self, docid: u32) -> Range<u32> {
+        self.runs.of(docid)
+    }
+
+    /// The document that the passage `docid` is of.
+    pub(super) fn holder_of(&self, docid: u32) -> u32 {
+        self.runs.holder(docid)
+    }
+
+    /// The keys of the documents `docids`.
+    pub(super) fn keys_of(&self, docids: &[u32]) -> Result<Vec<Key>, CorruptSegment> {
+        self.documents.keys_of(docids)
+    }
+
+    /// Each document at `keys` it holds, by its docid, with the hash of its
+    /// value.
     pub(super) fn values_at<'k>(
         &self,
         keys: &BTreeSet<&'k [u8]>,
     ) -> Result<Vec<Valued<'k>>, IndexError> {
         self.documents_at(keys)?
             .into_iter()
-            .map(|(key, docid)| Ok((key, docid, self.passage(docid).record()?.value())))
+            .map(|(key, docid)| {
+                let first = self.passage(self.passages_of(docid).start);
+                Ok((key, docid, first.record()?.value()))
+            })
             .collect()
     }
 
-    /// The docid of the first passage of each document at `keys` it holds.
-    fn documents_at<'k>(
+    /// The docid of each document at `keys` it holds.
+    pub(super) fn documents_at<'k>(
         &self,
         keys: &BTreeSet<&'k [u8]>,
     ) -> Result<Vec<(&'k [u8], u32)>, CorruptSegment> {
-        // In order, as the keys they start with are.
-        let first: Vec<Vec<u8>> = keys.iter().map(|key| key::passage(key, 0)).collect();
-        let docids = self.words.docids_of(&first)?;
+        let sorted: Vec<&[u8]> = keys.iter().copied().collect();
+        let docids = self.documents.docids_of(&sorted)?;
         Ok(keys
             .iter()
             .zip(docids)
             .filter_map(|(&key, docid)| Some((key, docid?)))
             .collect())
-    }
-
-    /// The docids of every passage of the documents at `keys` it holds.
-    pub(super) fn passages_at(&self, keys: &BTreeSet<&[u8]>) -> Result<Vec<u32>, IndexError> {
-        let mut docids = Vec::new();
-        let mut later: Vec<Vec<u8>> = Vec::new();
-        for (document, docid) in self.documents_at(keys)? {
-            docids.push(docid);
-            let count = self.passage(docid).record()?.count();
-            later.extend((1..count).map(|number| key::passage(document, number)));
-        }
-        later.sort_unstable();
-        docids.extend(self.words.docids_of(&later)?.into_iter().flatten());
-        Ok(docids)
     }
 
     pub(super) const fn passage(&self, docid: u32) -> Passage<'_> {
@@ -233,6 +276,54 @@ impl Part {
             .copied()
             .unwrap_or(0);
         Ok(self.records.slice(start..end)?)
+    }
+}
+
+/// The words and facts of documents, as they are written.
+struct Writing {
+    words: SegmentWriter,
+    whole: SegmentWriter,
+    /// The docid of each document's first passage.
+    starts: Vec<u32>,
+    facts: BTreeMap<Vec<u8>, Vec<u32>>,
+    /// The docids of the passages to come.
+    docids: RangeFrom<u32>,
+}
+
+impl Writing {
+    fn new() -> Result<Self, IndexError> {
+        Ok(Self {
+            words: SegmentWriter::new(passage_schema()?),
+            whole: SegmentWriter::new(document_schema()?),
+            starts: Vec::new(),
+            facts: BTreeMap::new(),
+            docids: 0..,
+        })
+    }
+
+    /// Adds the document that has `passages`.
+    fn add(&mut self, passages: &[Kept]) -> Result<(), IndexError> {
+        let Some(((key, _), ..)) = passages.first() else {
+            return Ok(());
+        };
+        self.starts.push(self.docids.start);
+        let mut document = Document::new(key.clone());
+        for (((_, number), record, _), docid) in passages.iter().zip(self.docids.by_ref()) {
+            for term in record.facts().terms() {
+                let docids = self.facts.entry(term.to_vec()).or_default();
+                docids.push(docid);
+            }
+            document.add(TITLE, units(record.title()).iter().map(Unit::stem));
+            let units = units(record.text());
+            document.add(SURFACES, units.iter().filter_map(Unit::surface));
+            let stems: Vec<String> = units.iter().map(Unit::stem).collect();
+            document.add(STEMS, &stems);
+            let mut passage = Document::new(key::passage(key, *number));
+            passage.add(STEMS, stems);
+            self.words.add(passage)?;
+        }
+        self.whole.add(document)?;
+        Ok(())
     }
 }
 
@@ -258,40 +349,77 @@ impl<'a> Passage<'a> {
     }
 }
 
-fn schema() -> Result<Schema, IndexError> {
-    Schema::new([FieldSpec::new(TEXT, ANALYZER)]).map_err(IndexError::Schema)
+/// What a segment of passages holds of each.
+fn passage_schema() -> Result<Schema, IndexError> {
+    Schema::new([FieldSpec::new(STEMS, ANALYZER)]).map_err(IndexError::Schema)
+}
+
+/// What a segment of documents holds of each.
+fn document_schema() -> Result<Schema, IndexError> {
+    Schema::new([
+        FieldSpec::new(STEMS, ANALYZER),
+        FieldSpec::new(TITLE, ANALYZER),
+        FieldSpec::new(SURFACES, ANALYZER)
+            .with_frequencies(Frequencies::Omitted)
+            .with_norms(LengthNorms::Omitted),
+    ])
+    .map_err(IndexError::Schema)
 }
 
 #[cfg(test)]
 mod tests {
-    use concorde_segment::{Document, SegmentWriter};
+    use concorde_segment::{Document, Schema, SegmentWriter};
 
-    use super::{Cow, Part, Stored, image, schema};
+    use super::{Cow, Part, Segments, Stored, document_schema, image, passage_schema};
 
-    /// An image of `records` passages whose segment holds one.
-    fn image_of(records: usize) -> Vec<u8> {
-        let mut words = SegmentWriter::new(schema().unwrap());
-        words.add(Document::new(*b"key")).unwrap();
-        let words = words.finish().unwrap();
+    fn segment(schema: Schema, documents: u8) -> Vec<u8> {
+        let mut writer = SegmentWriter::new(schema);
+        for n in 0..documents {
+            writer.add(Document::new([n])).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    /// Whether an image of `records` passages, whose segments are `words`
+    /// and `whole` and whose documents start at `starts`, is a part.
+    fn is_part(records: usize, words: &[u8], whole: &[u8], starts: &[u32]) -> bool {
         let records = std::iter::repeat_n((), records).map(|()| Ok(Cow::Borrowed(&b""[..])));
         let mut bytes = Vec::new();
-        image::write(
-            &mut bytes,
-            &words,
-            records,
-            std::iter::empty(),
-            std::iter::empty(),
-        )
-        .unwrap();
-        bytes
+        let segments = Segments::new(words, whole, starts);
+        let none = (std::iter::empty(), std::iter::empty());
+        image::write(&mut bytes, segments, records, none.0, none.1).unwrap();
+        match Part::open(Stored::Memory(bytes)) {
+            Ok(_) => true,
+            Err(error) => {
+                assert!(error.is_damage(), "{error}");
+                false
+            }
+        }
     }
 
     #[test]
-    fn a_part_has_a_record_for_each_passage_of_its_segment() {
-        assert!(Part::open(Stored::Memory(image_of(1))).is_ok());
-        for records in [0, 2] {
-            let part = Part::open(Stored::Memory(image_of(records)));
-            assert!(part.is_err_and(|error| error.is_damage()), "{records}");
-        }
+    fn the_pieces_of_a_part_are_of_the_same_passages() {
+        let words = |count| segment(passage_schema().unwrap(), count);
+        let whole = |count| segment(document_schema().unwrap(), count);
+        assert!(is_part(3, &words(3), &whole(2), &[0, 1]));
+        assert!(!is_part(2, &words(3), &whole(2), &[0, 1]), "a record less");
+        assert!(!is_part(4, &words(3), &whole(2), &[0, 1]), "one more");
+        assert!(
+            !is_part(3, &words(3), &whole(1), &[0, 1]),
+            "a document less"
+        );
+        assert!(!is_part(3, &words(3), &whole(3), &[0, 1]), "one more");
+        assert!(
+            !is_part(3, &words(3), &whole(2), &[1, 2]),
+            "whose is the first?"
+        );
+        assert!(
+            !is_part(3, &whole(3), &whole(2), &[0, 1]),
+            "not of passages"
+        );
+        assert!(
+            !is_part(3, &words(3), &words(2), &[0, 1]),
+            "not of documents"
+        );
     }
 }

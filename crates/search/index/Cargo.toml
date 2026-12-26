@@ -20,6 +20,7 @@ oleaph-codec.workspace = true
 oleaph-infer.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
+rust-stemmers.workspace = true
 serde_json.workspace = true
 sextant-index.workspace = true
 thiserror.workspace = true

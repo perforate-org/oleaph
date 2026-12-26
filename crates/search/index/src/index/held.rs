@@ -3,28 +3,44 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::ops::Range;
 use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, View, merge};
+use oleaph_codec::DecodeError;
 use sextant_index::U4Row;
 
 use super::docids::Docids;
 use super::error::IndexError;
 use super::folder::{FileId, Folder, Listed};
-use super::key;
 use super::part::{Kept, Part, Passage};
 use super::stored::{Section, Stored};
 use super::tiers::Fill;
 use crate::filter::Filter;
 
-/// A part, its passages deleted since it was written, and the file it is
+/// What was deleted from a part: documents, and all their passages.
+#[derive(Debug, Clone, Default)]
+struct Gone {
+    documents: DeletedDocs,
+    passages: DeletedDocs,
+}
+
+/// What a search looks among in a part.
+#[derive(Debug)]
+pub(super) struct Among {
+    documents: Docids,
+    /// All of those documents'.
+    passages: Docids,
+}
+
+/// A part, what was deleted from it since it was written, and the file it is
 /// in, when it is in one.
 #[derive(Debug, Clone)]
 pub(super) struct Held {
     part: Arc<Part>,
-    deleted: Arc<DeletedDocs>,
+    gone: Arc<Gone>,
     file: Option<FileId>,
 }
 
@@ -32,38 +48,50 @@ impl Held {
     pub(super) fn new(part: Part) -> Self {
         Self {
             part: Arc::new(part),
-            deleted: Arc::default(),
+            gone: Arc::default(),
             file: None,
         }
     }
 
-    /// The part in the file `file`, less the passages in `deleted`.
+    /// The part in the file `file`, less the documents in `deleted`.
     pub(super) fn filed(part: Part, (file, deleted): Listed) -> Self {
-        let count = part.count();
-        let docids = deleted.iter().flat_map(|run| run.start..run.end.min(count));
-        Self {
-            part: Arc::new(part),
-            deleted: Arc::new(docids.collect()),
+        let count = part.document_count();
+        let documents = deleted.iter().flat_map(|run| run.start..run.end.min(count));
+        let filed = Self {
             file: Some(file),
-        }
+            ..Self::new(part)
+        };
+        filed.less(documents)
     }
 
     /// What a save lists of it; `None` while it is in memory alone.
     pub(super) fn listed(&self) -> Option<Listed> {
-        Some((self.file?, self.deleted()))
+        Some((self.file?, runs(&self.gone.documents)))
     }
 
     pub(super) const fn is_filed(&self) -> bool {
         self.file.is_some()
     }
 
-    /// The keys of the passages `docids`.
-    pub(super) fn keys_of(&self, docids: &[u32]) -> Result<Vec<Key>, CorruptSegment> {
-        self.words().segment().keys_of(docids)
-    }
-
     pub(super) fn passage(&self, docid: u32) -> Passage<'_> {
         self.part.passage(docid)
+    }
+
+    /// The passages of the document `docid`.
+    pub(super) fn passages_of(&self, docid: u32) -> Range<u32> {
+        self.part.passages_of(docid)
+    }
+
+    /// The key of the document that the passage `docid` is of.
+    pub(super) fn key_of(&self, docid: u32) -> Result<Vec<u8>, IndexError> {
+        let keys = self.part.keys_of(&[self.part.holder_of(docid)])?;
+        Ok(keys.first().ok_or(DecodeError::Invalid)?.to_vec())
+    }
+
+    /// The first of the passages of the document that the passage `docid` is
+    /// of.
+    pub(super) fn first_beside(&self, docid: u32) -> u32 {
+        self.passages_of(self.part.holder_of(docid)).start
     }
 
     /// Whether `other` holds the same part, whatever was deleted from each.
@@ -71,24 +99,38 @@ impl Held {
         Arc::ptr_eq(&self.part, &other.part)
     }
 
-    /// The part's words, less the deleted passages.
-    fn words(&self) -> View<'_, Section> {
-        self.part.words(&*self.deleted)
+    /// The words of its live passages.
+    pub(super) fn words(&self) -> View<'_, Section> {
+        self.part.words(&self.gone.passages)
     }
 
-    /// The live passages whose documents `filter` holds of.
-    pub(super) fn matching(&self, filter: &Filter) -> Result<Docids, IndexError> {
-        Ok(self.part.matching(filter)?.without(&self.deleted()))
+    /// The words of its live documents, or of those `among` them.
+    pub(super) fn documents_among<'a>(&'a self, among: Option<&'a Among>) -> View<'a, Section> {
+        among.map_or_else(
+            || self.part.documents(&self.gone.documents),
+            |among| self.part.documents(&among.documents),
+        )
     }
 
-    /// The words of its live passages, or of those `among` them.
-    pub(super) fn words_among<'a>(&'a self, among: Option<&'a Docids>) -> View<'a, Section> {
-        among.map_or_else(|| self.words(), |among| self.part.words(among))
+    /// The live documents `filter` holds of.
+    pub(super) fn matching(&self, filter: &Filter) -> Result<Among, IndexError> {
+        let passages = self.part.matching(filter)?;
+        let passages = passages.without(&runs(&self.gone.passages));
+        let mut documents = Docids::none(self.part.document_count());
+        for docid in self.live_documents() {
+            if passages.contains(self.passages_of(docid).start) {
+                documents.insert(docid);
+            }
+        }
+        Ok(Among {
+            documents,
+            passages,
+        })
     }
 
     /// How many of its passages are live and how many deleted.
     pub(super) fn fill(&self) -> Fill {
-        let deleted = self.deleted.len();
+        let deleted = self.gone.passages.len();
         let size = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
         Fill::new(
             size(self.part.count().saturating_sub(deleted)),
@@ -96,26 +138,14 @@ impl Held {
         )
     }
 
-    /// The docids of its live passages, in order.
-    pub(super) fn live(&self) -> impl Iterator<Item = u32> {
-        (0..self.part.count()).filter(|&docid| self.is_live(docid))
+    /// The docids of its live documents, in order.
+    fn live_documents(&self) -> impl Iterator<Item = u32> {
+        (0..self.part.document_count()).filter(|&docid| self.is_live(docid))
     }
 
+    /// Whether the document `docid` is live.
     fn is_live(&self, docid: u32) -> bool {
-        !self.deleted.is_deleted(docid)
-    }
-
-    /// The runs of docids deleted.
-    fn deleted(&self) -> Vec<Range<u32>> {
-        let mut runs = Vec::new();
-        let mut next = Some(0);
-        while let Some((at, live)) = next.and_then(|at| Some((at, self.deleted.live_run(at)?))) {
-            if at < *live.start() {
-                runs.push(at..*live.start());
-            }
-            next = live.end().checked_add(1);
-        }
-        runs
+        !self.gone.documents.is_deleted(docid)
     }
 
     /// The live documents at `keys` it holds, each with the hash of its value.
@@ -130,99 +160,113 @@ impl Held {
             .collect())
     }
 
-    /// The live passages of the documents at `keys`, as they were cut.
+    /// The passages of the live documents at `keys`, as they were cut.
     pub(super) fn cut_at(&self, keys: &BTreeSet<&[u8]>) -> Result<Vec<Kept>, IndexError> {
-        let mut docids = self.part.passages_at(keys)?;
-        docids.retain(|&docid| self.is_live(docid));
-        docids.sort_unstable();
-        self.keys_of(&docids)?
-            .into_iter()
-            .zip(docids)
-            .map(|(key, docid)| {
+        let mut cut = Vec::new();
+        for (key, document) in self.part.documents_at(keys)? {
+            if !self.is_live(document) {
+                continue;
+            }
+            for (number, docid) in (0..).zip(self.passages_of(document)) {
                 let passage = self.passage(docid);
                 let vector = passage.vector()?.map(Cow::into_owned);
-                Ok((key.to_vec(), passage.record()?, vector))
-            })
-            .collect()
+                cut.push(((key.to_vec(), number), passage.record()?, vector));
+            }
+        }
+        Ok(cut)
     }
 
     /// The docid and the code of the embedding of each of its live passages
     /// that has one, or of each of those `among` them.
     pub(super) fn codes_among<'a>(
         &'a self,
-        among: Option<&'a Docids>,
+        among: Option<&'a Among>,
     ) -> impl Iterator<Item = (u32, U4Row<'a>)> {
         self.part.codes().filter(move |&(docid, _)| {
-            among.map_or_else(|| self.is_live(docid), |among| among.contains(docid))
+            among.map_or_else(
+                || !self.gone.passages.is_deleted(docid),
+                |among| among.passages.contains(docid),
+            )
         })
     }
 
     /// The keys of the documents of its first `most` live passages that are
     /// not embedded.
     pub(super) fn unembedded(&self, most: usize) -> Result<BTreeSet<Vec<u8>>, CorruptSegment> {
-        let docids: Vec<u32> = self
-            .live()
-            .filter(|&docid| !self.passage(docid).is_embedded())
+        let mut documents: Vec<u32> = self
+            .live_documents()
+            .flat_map(|document| {
+                self.passages_of(document)
+                    .map(move |docid| (document, docid))
+            })
+            .filter(|&(_, docid)| !self.passage(docid).is_embedded())
+            .map(|(document, _)| document)
             .take(most)
             .collect();
-        Ok(self
-            .keys_of(&docids)?
-            .iter()
-            .filter_map(|key| Some(key::split(key)?.0.to_vec()))
-            .collect())
+        documents.dedup();
+        let keys = self.part.keys_of(&documents)?;
+        Ok(keys.iter().map(|key| key.to_vec()).collect())
     }
 
-    /// The key and docid of each of its live passages, in order.
-    fn live_keys(&self) -> Result<Vec<(Key, u32)>, CorruptSegment> {
-        let docids: Vec<u32> = self.live().collect();
-        Ok(self.keys_of(&docids)?.into_iter().zip(docids).collect())
-    }
-
-    /// The keys of its live documents.
-    pub(super) fn documents(&self) -> Result<Vec<Vec<u8>>, CorruptSegment> {
-        Ok(self
-            .live_keys()?
-            .iter()
-            .filter_map(|(key, _)| key::split(key))
-            .filter(|&(_, number)| number == 0)
-            .map(|(document, _)| document.to_vec())
-            .collect())
+    /// The key and docid of each of its live documents, in order.
+    pub(super) fn documents(&self) -> Result<Vec<(Key, u32)>, CorruptSegment> {
+        let docids: Vec<u32> = self.live_documents().collect();
+        let keys = self.part.keys_of(&docids)?;
+        Ok(keys.into_iter().zip(docids).collect())
     }
 
     /// It without the documents at `keys`.
     pub(super) fn without(&self, keys: &BTreeSet<&[u8]>) -> Result<Self, IndexError> {
-        Ok(self.less(self.part.passages_at(keys)?))
+        let documents = self.part.documents_at(keys)?;
+        Ok(self.less(documents.into_iter().map(|(_, docid)| docid)))
     }
 
-    /// It with the passages `docids` deleted too.
+    /// It with the documents `docids` deleted too.
     fn less(&self, docids: impl IntoIterator<Item = u32>) -> Self {
-        let mut deleted = Arc::clone(&self.deleted);
+        let mut gone = Arc::clone(&self.gone);
         for docid in docids {
-            Arc::make_mut(&mut deleted).insert(docid);
+            let gone = Arc::make_mut(&mut gone);
+            gone.documents.insert(docid);
+            for passage in self.passages_of(docid) {
+                gone.passages.insert(passage);
+            }
         }
         Self {
-            deleted,
+            gone,
             ..self.clone()
         }
     }
+}
+
+/// The runs of docids in `deleted`.
+fn runs(deleted: &DeletedDocs) -> Vec<Range<u32>> {
+    let mut runs = Vec::new();
+    let mut next = Some(0);
+    while let Some((at, live)) = next.and_then(|at| Some((at, deleted.live_run(at)?))) {
+        if at < *live.start() {
+            runs.push(at..*live.start());
+        }
+        next = live.end().checked_add(1);
+    }
+    runs
 }
 
 /// Several parts written as one, to take their place in the index.
 #[derive(Debug)]
 pub(super) struct Merged {
     inputs: Vec<Held>,
-    /// The part written, and the input and docid each of its passages came
-    /// from; `None` when the inputs had no live passage.
+    /// The part written, and the input and docid each of its documents came
+    /// from; `None` when the inputs had no live document.
     output: Option<(Held, Vec<(usize, u32)>)>,
 }
 
 impl Merged {
-    /// The live passages of `inputs` as one part, in a file of `folder` if
+    /// The live documents of `inputs` as one part, in a file of `folder` if
     /// given, or else in memory.
     pub(super) fn of(inputs: Vec<Held>, folder: Option<&Folder>) -> Result<Self, IndexError> {
         let mut from: Vec<(Key, (usize, u32))> = Vec::new();
         for (input, held) in inputs.iter().enumerate() {
-            let live = held.live_keys()?.into_iter();
+            let live = held.documents()?.into_iter();
             from.extend(live.map(|(key, docid)| (key, (input, docid))));
         }
         if from.is_empty() {
@@ -231,20 +275,25 @@ impl Merged {
                 output: None,
             });
         }
-        // The merged segment numbers its documents in the keys' order.
+        // The merged segments number documents, and their passages, in the
+        // keys' order.
         from.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let origins: Vec<(usize, u32)> = from.into_iter().map(|(_, origin)| origin).collect();
-        let views: Vec<View<'_, Section>> = inputs.iter().map(Held::words).collect();
-        let words = merge(&views)?;
-        let passages = origins
+        let documents: Vec<(&Part, u32)> = origins
             .iter()
-            .filter_map(|&(input, docid)| Some(inputs.get(input)?.passage(docid)));
+            .filter_map(|&(input, docid)| Some((&*inputs.get(input)?.part, docid)))
+            .collect();
+        let words: Vec<View<'_, Section>> = inputs.iter().map(Held::words).collect();
+        let whole = inputs.iter().map(|held| held.documents_among(None));
+        let whole: Vec<View<'_, Section>> = whole.collect();
+        let (words, whole) = (merge(&words)?, merge(&whole)?);
+        let write = |out: &mut dyn Write| Part::write(out, (&words, &whole), &documents);
         let output = if let Some(folder) = folder {
-            let (part, file) = folder.put(|out| Part::write(out, &words, passages))?;
+            let (part, file) = folder.put(write)?;
             Held::filed(part, (file, Vec::new()))
         } else {
             let mut image = Vec::new();
-            Part::write(&mut image, &words, passages)?;
+            write(&mut image)?;
             Held::new(Part::open(Stored::Memory(image))?)
         };
         Ok(Self {
@@ -254,7 +303,7 @@ impl Merged {
     }
 
     /// `parts` with the merged one in place of those it was made of, less
-    /// the passages deleted from them since.
+    /// the documents deleted from them since.
     pub(super) fn replace(self, parts: &[Held]) -> Vec<Held> {
         let now: Vec<Option<&Held>> = self
             .inputs
@@ -286,16 +335,20 @@ mod tests {
     use crate::index::part::{Cut, Part};
 
     #[test]
-    fn deleted_passages_are_told_as_runs() {
+    fn deleted_documents_are_told_as_runs() {
         let mut documents = Cut::default();
         for n in 0..8 {
             let value = (Hash::from_bytes([n; 32]), Facts::default());
-            documents.add(&[n], value, vec!["ship".to_owned()]);
+            let passages = vec!["ship".to_owned(); 2];
+            documents.add(&[n], &value, (String::new(), passages));
         }
         let held = Held::new(Part::of(documents).unwrap().unwrap());
-        assert_eq!(held.deleted(), []);
-        assert_eq!(held.less([0, 1, 4, 7]).deleted(), [0..2, 4..5, 7..8]);
-        let all = held.less(0..8).deleted();
+        let gone = |of: &Held| [&of.gone.documents, &of.gone.passages].map(super::runs);
+        assert_eq!(gone(&held), [vec![], vec![]]);
+        let some = gone(&held.less([0, 1, 4, 7]));
+        assert_eq!(some[0], [0..2, 4..5, 7..8]);
+        assert_eq!(some[1], [0..4, 8..10, 14..16], "with all their passages");
+        let [all, _] = gone(&held.less(0..8));
         assert!(matches!(&*all, [run] if *run == (0..8)), "{all:?}");
     }
 }

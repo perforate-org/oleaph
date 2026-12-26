@@ -89,8 +89,8 @@ glev-student = { git = "https://github.com/perforate-org/glev", rev = "5b830552e
 glev-decide = { git = "https://github.com/perforate-org/glev", rev = "5b830552e2f5c0fa43d485550f291627c9dba0f2" }
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "5b830552e2f5c0fa43d485550f291627c9dba0f2" }
 # concorde's immutable inverted-index segments, searched with BM25.
-concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
-concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "51dd62e6c4da78fdde34d4bb2eb03706d97705df" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "51dd62e6c4da78fdde34d4bb2eb03706d97705df" }
 # sextant's distance kernels, the same on every target.
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
@@ -108,6 +108,7 @@ sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "01ece
 lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a" }
 lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a", features = ["serde"] }
 lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a" }
+rust-stemmers = "1.2"
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
