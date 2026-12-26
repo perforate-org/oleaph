@@ -339,8 +339,8 @@ fn a_hidden_name_is_as_one_that_nobody_wrote() {
 
 /// Two who met twice, which keeps what is `INLINE` with the edge, and once
 /// more alike, which has it apart.
-fn met() -> crate::asked::Asked {
-    let mut asked = crate::asked::Asked::default();
+fn met() -> crate::graph::asked::Asked {
+    let mut asked = crate::graph::asked::Asked::default();
     asked.does("CREATE TABLE person (no INTEGER PRIMARY KEY)");
     asked.does(
         "CREATE EDGE TABLE met (FROM person TO person, \
@@ -352,6 +352,14 @@ fn met() -> crate::asked::Asked {
     let ends = "MATCH (a:person {no: 1}), (b:person {no: 2})";
     asked.writes(&format!("{ends} INSERT {edges}"));
     asked
+}
+
+/// Whether `value` has something under `name` in it.
+fn says(value: &Value, name: &str) -> bool {
+    let bytes = value.to_binary_bytes().unwrap();
+    bytes
+        .windows(name.len())
+        .any(|part| part == name.as_bytes())
 }
 
 #[test]
@@ -378,7 +386,37 @@ fn a_column_beside_its_edge_is_read_where_it_may_be() {
     let whole = "MATCH ()-[m:met]->() RETURN m";
     let told = gql(asked.held(), &some("year"), whole);
     assert_eq!(told.len(), 3);
-    assert!(!format!("{told:?}").contains("price"), "{told:?}");
+    assert!(told.iter().flatten().all(|edge| says(edge, "year")));
+    assert!(!told.iter().flatten().any(|edge| says(edge, "price")));
     let hidden = [see(nodes("person")), see(Selected::AllNodes)];
     assert_eq!(gql(asked.held(), &hidden, whole), Vec::<Vec<_>>::new());
+}
+
+#[test]
+fn a_column_beside_its_vertex_is_read_where_it_may_be() {
+    let mut asked = crate::graph::asked::Asked::default();
+    asked.does(
+        "CREATE TABLE person (no INTEGER PRIMARY KEY, \
+         year INTEGER STORAGE INLINE, price INTEGER STORAGE INLINE)",
+    );
+    asked.writes("INSERT (:person {no: 1, year: 2020, price: 7}), (:person {no: 2, price: 8})");
+    let int = Value::Int32;
+    let some = |property| vec![see(nodes("person")), read(nodes("person"), property)];
+    let both = "MATCH (p:person) RETURN p.year, p.price ORDER BY p.year, p.price";
+    let years = [vec![int(2020), Value::Null], vec![Value::Null; 2]];
+    let told = gql(asked.held(), &some("year"), both);
+    assert!(
+        told.len() == 2 && years.iter().all(|row| told.contains(row)),
+        "{told:?}"
+    );
+    let prices = [7, 8].map(|price| vec![Value::Null, int(price)]);
+    assert_eq!(gql(asked.held(), &some("price"), both), prices);
+    let by_price = "MATCH (p:person) WHERE p.price = 7 RETURN COUNT(*)";
+    let count = |allowed: &[Permit]| gql(asked.held(), allowed, by_price);
+    assert_eq!(count(&some("year")), [[Value::Int64(0)]]);
+    assert_eq!(count(&some("price")), [[Value::Int64(1)]]);
+    let whole = "MATCH (p:person) RETURN p";
+    let told = gql(asked.held(), &some("year"), whole);
+    assert!(told.iter().flatten().any(|person| says(person, "year")));
+    assert!(!told.iter().flatten().any(|person| says(person, "price")));
 }

@@ -6,8 +6,8 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_graph::{
-    AnyProperty, AnyRead, Ask, Ends, Failure, Found, GlobalVertexId, GraphRead, Neighbors,
-    PropertyValue, Refusal,
+    AnyProperty, AnyRead, Ask, Ends, FIRST_NAMED, Failure, Found, GlobalVertexId, GraphRead,
+    Neighbors, PropertyValue, Refusal,
 };
 
 use super::{Met, View, Viewed};
@@ -80,8 +80,15 @@ fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
     assert_eq!(wanted(&[Selected::AllNodes]), None);
 }
 
+/// Where the graph keeps properties of vertices.
+const COLUMNS: [AnyProperty; 3] = [
+    AnyProperty::new(FIRST_NAMED),
+    AnyProperty::new(FIRST_NAMED + 1),
+    AnyProperty::new(FIRST_NAMED + 2),
+];
+
 /// A person, 1, who knows another, 2, and a spy, 3, who knows them too. All
-/// have the property 1.
+/// have 7 in each of [`COLUMNS`].
 #[derive(Debug)]
 struct Ring {
     spy: NodeLabel,
@@ -102,6 +109,10 @@ impl Ring {
             GraphRead::Degree(_) => Found::Degree(2),
             GraphRead::Between(_) => Found::Between(vec![None]),
             GraphRead::Property(..) => Found::Property(PropertyValue::of(&7_u64).ok()),
+            GraphRead::Properties(_) => {
+                let value = PropertyValue::of(&7_u64).unwrap();
+                Found::Properties(COLUMNS.map(|column| (column, value)).to_vec())
+            }
             GraphRead::Labels(vertex) => {
                 let label = if vertex == spy.to() {
                     self.spy
@@ -167,7 +178,7 @@ impl Graph for Ring {
 #[test]
 fn every_read_leaves_out_what_is_hidden() {
     let [person, spy, knows, name] =
-        ["Person", "Spy", "KNOWS", "name"].map(|text| Name::new(text).unwrap());
+        ["person", "Spy", "KNOWS", "name"].map(|text| Name::new(text).unwrap());
     let named = [
         Named::NodeLabel(person.clone()),
         Named::NodeLabel(spy.clone()),
@@ -175,6 +186,8 @@ fn every_read_leaves_out_what_is_hidden() {
         Named::Property(name.clone()),
     ];
     let catalog = Catalog::default().learn(&named).unwrap();
+    let inline = "CREATE TABLE person (name INT STORAGE INLINE, secret INT STORAGE INLINE)";
+    let (catalog, _) = done(&catalog, inline);
     let label = catalog.edge_label(&knows).unwrap();
     let [person_label, spy_label] = [&person, &spy].map(|of| catalog.node_label(of).unwrap());
     let vertex = |bits| GlobalVertexId::from_bits(bits).unwrap();
@@ -203,9 +216,8 @@ fn every_read_leaves_out_what_is_hidden() {
     };
 
     let of = Neighbors::new(one, label, Direction::Outgoing);
-    let property = |at, number| GraphRead::Property(at, AnyProperty::new(number));
-    let name = catalog.property(&name).unwrap().get();
-    let value = PropertyValue::of(&7_u64).ok();
+    let [name, secret, newer] = COLUMNS;
+    let value = PropertyValue::of(&7_u64).unwrap();
     for (read, found) in [
         (GraphRead::Neighbors(of), Found::Neighbors(vec![two])),
         (GraphRead::Edges(of), Found::Edges(vec![(two, None)])),
@@ -224,8 +236,14 @@ fn every_read_leaves_out_what_is_hidden() {
             GraphRead::Incident(one, 9),
             Found::Incident(vec![ends(one, two)]),
         ),
-        (property(one, name), Found::Property(value)),
-        (property(one, name + 1), Found::Property(None)),
+        (GraphRead::Property(one, name), Found::Property(Some(value))),
+        (GraphRead::Property(one, secret), Found::Property(None)),
+        // Of what lies in a column that the catalog lacks, whoever reads it
+        // is told, and learns a newer one.
+        (
+            GraphRead::Properties(one),
+            Found::Properties(vec![(name, value), (newer, value)]),
+        ),
     ] {
         assert_eq!(find(read), Ok(found), "{read:?}");
     }
@@ -237,7 +255,8 @@ fn every_read_leaves_out_what_is_hidden() {
         GraphRead::Labels(three),
         GraphRead::Incident(three, 9),
         GraphRead::Between(ends(three, one)),
-        property(three, name),
+        GraphRead::Property(three, name),
+        GraphRead::Properties(three),
     ] {
         assert_eq!(find(read), Err(gone), "{read:?}");
     }

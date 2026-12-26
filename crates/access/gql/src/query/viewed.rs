@@ -13,8 +13,8 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
-    AnyProperty, AnyRead, Ask, EdgeValue, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead, NodeLabels,
-    Refusal,
+    AnyProperty, AnyRead, Ask, EdgeValue, Ends, Failure, Finding, Found, GlobalVertexId, GraphRead,
+    NodeLabels, Refusal,
 };
 
 use crate::catalog::Catalog;
