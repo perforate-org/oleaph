@@ -92,7 +92,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Unanswered`], with
+    /// [`Unanswered`], with [`Unanswered::Alone`] when it says who sees what,
+    /// and with
     /// [`Error::Contended`](oleaph_client::Error::Contended) when the
     /// transaction is to be begun anew.
     pub async fn ask(
@@ -107,6 +108,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
             Err(Unfit::Defining(defining)) => {
                 return self.define(so_far, Definition::Tables(defining)).await;
+            }
+            Err(Unfit::Granting(_)) => {
+                return Err(Unanswered::Alone);
             }
             parsed => parsed?,
         };
@@ -218,7 +222,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         }
         let edits = match edits {
             Err(Unfit::System(query)) => {
-                let answer = told(&query, own.latest(), parameters).await?;
+                let answer = told(own.latest(), &query, parameters).await?;
                 self.so_far = Some(SoFar::of(before, Names::Own(own, counted)));
                 return Ok(answer);
             }

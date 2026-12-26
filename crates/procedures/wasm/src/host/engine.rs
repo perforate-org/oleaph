@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{Mark, Outline, RecordOf, Stretch};
+use oleaph_grants::Grants;
 use oleaph_graph::{GlobalVertexId, GraphRead, Vgp, found};
-use oleaph_storage::{Calling, End, Limit, Span, Window, group};
+use oleaph_storage::{Caller, Calling, End, Limit, Span, Window, group};
 
 use crate::host::Host;
 use crate::host::edit;
@@ -44,6 +45,25 @@ fn find(session: &mut Calling<'_, '_>, reads: &[GraphRead]) -> Served<Vec<u8>> {
         .iter()
         .try_for_each(|finding| found::encode(finding, &mut out));
     Ok(told.map(|()| out).map_err(|_too_many| Refusal::Crowded))
+}
+
+/// What `caller` may see of the graph by the grants that it keeps as `held`:
+/// `None` when that is all of it.
+fn allowed(held: Option<&[u8]>, caller: Caller) -> Result<Option<Vec<u8>>, Refusal> {
+    let grants = Grants::decode(held).map_err(|_malformed| Refusal::Declined)?;
+    let principal = match &caller {
+        Caller::Principal(principal) => Some(principal),
+        // No one, a shard, or a caller of a kind this host does not know:
+        // neither is anyone to whom something was granted.
+        Caller::Anonymous | Caller::Shard | _ => None,
+    };
+    let Some(allowed) = grants.of(principal) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    let encoded = allowed.encode(&mut out);
+    encoded.map_err(|_too_many| Refusal::Crowded)?;
+    Ok(Some(out))
 }
 
 /// The keys of the records `of` nodes and edges.
@@ -168,6 +188,14 @@ impl engine::Host for Host {
         on(self.mailbox(), |session, _| {
             let mut held = session.read_beside(&[group::catalog()])?;
             Ok(Ok(held.pop().flatten()))
+        })
+        .await
+    }
+
+    async fn allowed(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
+        on(self.mailbox(), |session, call| {
+            let held = session.read_beside(&[group::grants()])?.pop().flatten();
+            Ok(allowed(held.as_deref(), call.caller()))
         })
         .await
     }

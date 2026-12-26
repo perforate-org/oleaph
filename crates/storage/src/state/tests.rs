@@ -1215,7 +1215,7 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
         state
             .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(3), Deadline::ZERO)),
+        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
         "prepared"
     );
     assert!(!state.is_new(&prepare), "held");

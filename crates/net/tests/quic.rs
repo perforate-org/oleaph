@@ -19,7 +19,9 @@ use oleaph_client::{
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
-use oleaph_meta::{Answer, Ask as _, Call, Meta, MetaError, Placement, Registry, Reported};
+use oleaph_meta::{
+    Answer, Ask as _, Call, Meta, MetaError, NamespaceName, Placement, Registry, Reported,
+};
 use oleaph_net::{
     Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
 };
@@ -565,7 +567,7 @@ async fn mapped(client: &Quic, (id, node): (NodeId, &Node)) -> (Registry, BTreeM
             .await
             .unwrap();
         if let Reply::Map { registry, peers } = reply {
-            return (registry, peers);
+            return (*registry, peers);
         }
         change.await.unwrap();
     }
@@ -804,6 +806,34 @@ impl oleaph_net::Holding for Kept {
     }
 }
 
+/// A client asks the meta shard who controls a namespace, but nothing a
+/// node asks it, and takes no part in replication.
+async fn a_client_makes_no_call_of_a_node(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let (first, peer) = (NodeId::new(1), &nodes[&1].peer);
+    let controls = Call::Controllers(NamespaceName::default_name());
+    let told = client.ask(first, peer, &controls).await.unwrap();
+    assert!(
+        matches!(told, Answer::Controlling(_) | Answer::NotLeader(_)),
+        "who controls it: {told:?}"
+    );
+    let barred = client.ask(first, peer, &Call::Allocate).await;
+    assert!(
+        !matches!(barred, Ok(Answer::Allocated(_) | Answer::NotLeader(_))),
+        "a node's call: {barred:?}"
+    );
+
+    // A client may not take part in replication.
+    let mut link = client.connect(first, peer);
+    let refused = link
+        .call(mail_from(7), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(
+        matches!(refused, Response::Refused(Refusal::Forged)),
+        "a client's vote: {refused:?}"
+    );
+}
+
 /// A client hands a chunk to the replicas of the shard that holds a key,
 /// and it is held once a majority of them keep it; it fetches it back
 /// from any that does.
@@ -1024,16 +1054,7 @@ async fn client_requests() {
     a_kept_connection_serves_one_peer(&client, &nodes).await;
     a_node_reaches_itself_without_the_network(&nodes).await;
 
-    // A client may not take part in replication.
-    let mut link = client.connect(first, &nodes[&1].peer);
-    let refused = link
-        .call(mail_from(7), Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert!(
-        matches!(refused, Response::Refused(Refusal::Forged)),
-        "a client's vote: {refused:?}"
-    );
+    a_client_makes_no_call_of_a_node(&client, &nodes).await;
 
     // A key no node serves gets no answer.
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(8), BTreeMap::new())

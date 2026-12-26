@@ -298,6 +298,19 @@ impl Answer {
         response
     }
 
+    /// Its status, and its body as text, with what is not UTF-8 replaced.
+    pub(crate) fn into_text(self) -> (StatusCode, String) {
+        let body = match self.body {
+            Body::Reply(bytes) | Body::Object(_, bytes) => {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Body::Visited(_, bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Body::Found(found) => found.to_string(),
+            Body::Why(why) => why,
+        };
+        (self.status, body)
+    }
+
     const fn reply(status: StatusCode, reply: Vec<u8>) -> Self {
         Self {
             status,
@@ -390,6 +403,7 @@ const fn status(error: &Error) -> StatusCode {
 const fn unqueried(unanswered: &Unanswered) -> StatusCode {
     match unanswered {
         Unanswered::Catalog(oleaph_query::Error::Client(error))
+        | Unanswered::Ungranted(oleaph_query::Ungranted::Client(error))
         | Unanswered::Broken(Broken::Unread(error)) => status(error),
         Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach { .. } => {
             StatusCode::UNPROCESSABLE_ENTITY

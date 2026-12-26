@@ -1,8 +1,7 @@
 //! Copying buckets to their places, again and again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use oleaph_objects::{
@@ -10,16 +9,21 @@ use oleaph_objects::{
 };
 
 use crate::head::Head;
-use crate::keeper::gathering::Gathering;
-use crate::keeper::line::{Ended, Lines};
+use crate::keeper::line::Ended;
+use crate::keeper::rack::Rack;
+use crate::keeper::source::Shelved;
 use crate::page::Identity;
 use crate::place::Place;
 use crate::place::audit::{Drawn, Finding};
 use crate::trouble::Trouble;
 
+pub(crate) mod archiving;
+mod filed;
 mod gathering;
 mod line;
 mod packing;
+mod rack;
+mod source;
 
 /// How the copying of a bucket went at each of its places.
 #[derive(Debug)]
@@ -41,15 +45,16 @@ pub struct Report {
 /// of another's. One remembers what it read of the copies, so one that runs
 /// on reads little.
 ///
+/// A place where each copy costs a fee may have one less often than a round
+/// comes ([`Files::every`](crate::Files::every)).
+///
 /// Each round reads back a little of what lies at the places, and puts what
 /// was lost there again ([`Finding`]).
 #[derive(Debug)]
 pub struct Keeper<S> {
     catalog: Catalog<S>,
     namespace: String,
-    places: BTreeMap<PlaceName, Place>,
-    /// The heads of the copies it saw, by folder.
-    known: BTreeMap<String, BTreeMap<PlaceName, Arc<Head>>>,
+    rack: Rack,
 }
 
 impl<S: Store> Keeper<S> {
@@ -57,14 +62,10 @@ impl<S: Store> Keeper<S> {
     /// `namespace`, which knows `places`. One set of keys seals all it puts:
     /// what is at one place goes to another as it is.
     pub fn new(catalog: Catalog<S>, namespace: String, places: Vec<Place>) -> Self {
-        let named = places
-            .into_iter()
-            .map(|place| (place.name().clone(), place));
         Self {
             catalog,
             namespace,
-            places: named.collect(),
-            known: BTreeMap::new(),
+            rack: Rack::new(places),
         }
     }
 
@@ -84,6 +85,11 @@ impl<S: Store> Keeper<S> {
         Ok(reports)
     }
 
+    /// Until when each place is paid for, of those that know.
+    pub async fn paid(&self) -> Vec<(PlaceName, io::Result<SystemTime>)> {
+        self.rack.paid().await
+    }
+
     /// Copies `bucket` to `places`.
     async fn copy(
         &mut self,
@@ -91,23 +97,11 @@ impl<S: Store> Keeper<S> {
         places: &BTreeSet<PlaceName>,
         now: SystemTime,
     ) -> Report {
-        let of = Identity {
-            namespace: self.namespace.clone(),
-            bucket: bucket.clone(),
-            created: record.created(),
-        };
-        let Ended {
-            held,
-            failed,
-            found,
-        } = match self.kept(&of, places, now).await {
-            Ok(ended) => ended,
+        let of = (bucket, record.created());
+        let (rested, ended) = match self.kept(of, places, now).await {
+            Ok(kept) => kept,
             Err(why) => {
-                let why = why.to_string();
-                let failed = |place: &PlaceName| {
-                    let trouble = io::Error::other(why.clone());
-                    (place.clone(), Err(trouble.into()))
-                };
+                let failed = |place: &PlaceName| (place.clone(), Err(why.for_another()));
                 return Report {
                     bucket: bucket.clone(),
                     places: places.iter().map(failed).collect(),
@@ -115,12 +109,19 @@ impl<S: Store> Keeper<S> {
                 };
             }
         };
+        let Ended {
+            held,
+            failed,
+            found,
+        } = ended;
         let failed = failed.into_iter();
-        let mut done: Vec<_> = failed
-            .map(|(place, trouble)| (place, Err(trouble)))
-            .collect();
+        let failed = failed.map(|(place, trouble)| (place, Err(trouble)));
+        let rested = rested.into_iter().map(|(place, last)| (place, Ok(last)));
+        let mut done: Vec<_> = failed.chain(rested).collect();
         for (place, head) in held {
-            let copied = self.note((bucket, &place), &head, now).await;
+            let copied = self
+                .note((bucket, record.created(), &place), &head, now)
+                .await;
             done.push((place, copied));
         }
         Report {
@@ -130,51 +131,57 @@ impl<S: Store> Keeper<S> {
         }
     }
 
-    /// Has the copies of the bucket `of` at `places` hold what it holds.
+    /// Has the copies of `bucket`, made at `created`, at `places` hold what it
+    /// holds, but those that are not due yet, of which it tells what they held
+    /// last.
     async fn kept(
         &mut self,
-        of: &Identity,
+        (bucket, created): (&BucketName, Moment),
         places: &BTreeSet<PlaceName>,
         now: SystemTime,
-    ) -> Result<Ended, Trouble> {
-        let folder = of.folder()?;
+    ) -> Result<(Vec<(PlaceName, Copied)>, Ended), Trouble> {
         let copying = Copying::of(&self.catalog);
         let as_of = Moment::of(now);
-        let mut ours = Vec::new();
-        for place in places.iter().filter_map(|place| self.places.get(place)) {
-            let last = copying.copied(&of.bucket, place.name()).await?;
+        let (mut rested, mut ours) = (Vec::new(), Vec::new());
+        for place in places.iter().filter_map(|place| self.rack.place(place)) {
+            let last = copying.copied(bucket, place.name()).await?;
+            let last = match last {
+                // One of another bucket of that name says nothing of this one.
+                Some(last)
+                    if last.bucket == created && !place.files().is_due(last.through, as_of) =>
+                {
+                    rested.push((place.name().clone(), last));
+                    continue;
+                }
+                last => last,
+            };
             let drawn = last.map(|last| Drawn::between(last.through, as_of));
             ours.push((place.clone(), drawn));
         }
-        let known = self.known.entry(folder.clone()).or_default();
-        let ring = ours.first().map(|(place, _)| Arc::clone(place.ring()));
-        let mut lines = Lines::open(ours, &folder, known, as_of).await?;
-        for place in places {
-            if !self.places.contains_key(place) {
-                lines.fail(place.clone(), Trouble::Unknown);
-            }
-        }
-        let Some(ring) = ring else {
-            return Ok(lines.end());
+        let unknown = places.iter().filter(|name| self.rack.place(name).is_none());
+        let unknown: Vec<_> = unknown.map(|it| (it.clone(), Trouble::Unknown)).collect();
+        let of = Identity::Bucket {
+            namespace: self.namespace.clone(),
+            bucket: bucket.clone(),
+            created,
         };
-        let contents = Contents::of(&self.catalog);
-        let gathering = Gathering::new(&contents, (of.clone(), as_of), (lines, folder), ring);
-        let ended = gathering.gather().await?.end();
-        known.extend(ended.held.iter().cloned());
-        Ok(ended)
+        let source = Shelved::new(Contents::of(&self.catalog), bucket);
+        let mut ended = self.rack.hold(source, (of, as_of), ours, as_of).await?;
+        ended.failed.extend(unknown);
+        Ok((rested, ended))
     }
 
     /// Notes in the catalog what the copy of a bucket at a place, whose head is
     /// `head`, holds.
     async fn note(
         &self,
-        (bucket, place): (&BucketName, &PlaceName),
+        (bucket, created, place): (&BucketName, Moment, &PlaceName),
         head: &Head,
         now: SystemTime,
     ) -> Result<Copied, Trouble> {
         let holds = head.holds();
         let through = Moment::of(now).max(holds.through);
-        let mut copied = Copied::new(holds.created, through, head.name().to_string());
+        let mut copied = Copied::new(created, through, head.name().to_string());
         copied.objects = holds.objects;
         copied.bytes = holds.bytes;
         copied.lacking = u64::try_from(holds.lacking.len()).unwrap_or(u64::MAX);

@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Bond, Broken, End, Fault, Sharing, Value};
+use futures_util::FutureExt as _;
+use oleaph_gql::{Bond, Broken, End, Fault, Parsed, Query, Sharing, Value};
 
 use crate::asked::Asked;
-use crate::graph::Failed;
+use crate::graph::{Failed, Held};
 
 /// Two rows between which edges go that say when.
 fn two() -> Asked {
@@ -44,6 +45,33 @@ fn carriers(asked: &Asked, label: &str) -> [usize; 2] {
     let (packed, numbered): (Vec<_>, Vec<_>) =
         edges.partition(|(edge, _)| matches!(edge, Bond::Packed(..)));
     [packed.len(), numbered.len()]
+}
+
+#[test]
+fn who_finds_nothing_by_an_old_number_says_there_are_newer_ones() {
+    let mut asked = two();
+    let id = asked.gql("MATCH (p:person {no: 1}) RETURN ELEMENT_ID(p)");
+    let [Value::Uint64(id)] = *id.concat() else {
+        panic!("{id:?} is no number");
+    };
+    let old = asked.held().catalog().clone();
+    asked.does("DROP TABLE met");
+    asked.does("CREATE EDGE TABLE met (FROM person TO person, no BIGINT STORAGE INLINE)");
+    let text = format!("MATCH (p)-[m:met]->() WHERE ELEMENT_ID(p) = {id} RETURN m.at");
+    let parsed = Parsed::gql(&text).unwrap();
+    let mark = |held: &Held, catalog| {
+        let query = Query::new(&parsed, catalog, &BTreeMap::new()).unwrap();
+        let found = query.run(held).now_or_never().unwrap().unwrap();
+        found.mark()
+    };
+    let held = asked.held();
+    assert_eq!(mark(held, &old), Some(held.catalog().mark()));
+    asked.writes("MATCH (a:person {no: 1}), (b:person {no: 2}) INSERT (a)-[:met {no: 5}]->(b)");
+    assert_eq!(
+        mark(asked.held(), asked.held().catalog()),
+        None,
+        "one that finds some asks no more"
+    );
 }
 
 /// When they met, the first time first, as either language says.

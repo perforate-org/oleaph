@@ -196,7 +196,8 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
     }
 }
 
-fn named(name: &str) -> Result<Name, Refused> {
+/// The name that `name` is.
+pub(super) fn named(name: &str) -> Result<Name, Refused> {
     Name::new(name).map_err(|error: BadName| Refused::Unsupported(error.to_string()))
 }
 

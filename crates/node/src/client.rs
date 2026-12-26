@@ -10,6 +10,7 @@ pub mod copies;
 pub mod daemon;
 mod faces;
 pub mod keeping;
+mod names;
 mod sql;
 pub mod tending;
 
@@ -30,10 +31,11 @@ use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::Principal;
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
-use oleaph_meta::{Assurance, NamespaceName};
+use oleaph_meta::{Assurance, NamespaceName, Outside};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -52,8 +54,10 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use self::faces::{Faces, Named};
+use self::names::Names;
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::chores::install::told;
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -91,14 +95,16 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
-/// Has a BFT namespace install what `installing` names, as one of its
-/// controllers, and says so.
+/// Has a namespace install what `installing` names, as one of its
+/// controllers, and says so: each shard of a BFT one is told, and the meta
+/// shard of a CFT one records it.
 ///
 /// # Errors
 ///
 /// When it cannot join the cluster, the cluster has no such namespace,
 /// the file of an app cannot be read or holds none, or a shard refuses
-/// it, as one does whose terms name this client no controller.
+/// it, as one does whose terms name this client no controller, or the
+/// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, installation) = installing.into_parts();
     let install = installation.read()?;
@@ -106,8 +112,16 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    let (_endpoint, client) = joining.entry().join().await?;
+    let (endpoint, client) = joining.entry().join().await?;
     let namespace = resolve(&client, joining.namespace()).await?;
+    if client.assurance(namespace) == Some(Assurance::Cft) {
+        let name = joining.namespace();
+        let (nodes, ask) = (client.peers(), endpoint.transport());
+        let recorded = Outside::new(&nodes, &ask)
+            .install(name.clone(), install)
+            .await?;
+        return Ok(told(name, recorded)?);
+    }
     Controller::new(&client)
         .install(namespace, &install)
         .await?;
@@ -439,25 +453,32 @@ pub struct Serving {
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
+    /// What tells which app a domain is of, if it serves any.
+    names: Option<Names>,
     /// The namespaces that anyone who reaches it may read, and how.
     open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
-    /// own origins under `hosting` if given, and lets anyone read the
+    /// own origins under `hosting` if given, and at the domains that the name
+    /// server at `domains` says are theirs, if given, and lets anyone read the
     /// namespaces `open` as it says.
-    #[must_use]
-    pub const fn new(
+    ///
+    /// # Errors
+    ///
+    /// When what asks the name server cannot be made.
+    pub fn new(
         trust: oleaph_crypto::Trust,
-        hosting: Option<oleaph_http::Hosting>,
+        (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, NamespaceName)>,
-    ) -> Self {
-        Self {
+    ) -> std::io::Result<Self> {
+        Ok(Self {
             trust,
             hosting,
+            names: domains.map(Names::told_by).transpose()?,
             open,
-        }
+        })
     }
 }
 
@@ -611,6 +632,13 @@ impl oleaph_http::Apps for Apps {
         named(&self.client, name).await
     }
 
+    async fn texts(&self, name: &str) -> Result<Vec<String>, oleaph_http::Untold> {
+        match &self.serving.names {
+            Some(names) => names.texts(name).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
     async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
         let Some((digest, allowance)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
@@ -685,10 +713,11 @@ impl oleaph_http::Apps for Apps {
     async fn query(
         &self,
         namespace: NamespaceId,
+        caller: Option<&Principal>,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .read(namespace, query.text().clone(), query.parameters())
+            .read_as(namespace, caller, query.text().clone(), query.parameters())
             .await
     }
 }

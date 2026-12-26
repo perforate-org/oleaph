@@ -67,7 +67,7 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             // Those that go by themselves came where they may not.
-            Unfit::Indexing(_) | Unfit::Defining(_) => Self::Within,
+            Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) => Self::Within,
             _ => Self::Syntax,
         }
     }

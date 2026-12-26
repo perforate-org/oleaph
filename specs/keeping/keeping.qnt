@@ -40,6 +40,10 @@
 /// bundles first and pages from the oldest on. So what a page there lacks is
 /// what the first place had lost.
 ///
+/// A place where each request costs a fee takes files some at a time. They are
+/// put as it takes them, which it does in order, and a keeper waits for the
+/// page to be taken before it says that there is a copy.
+///
 /// The model has one clock. The code leaves room between `Round` and what a
 /// keeper allows itself, for clocks that differ.
 module keeping {

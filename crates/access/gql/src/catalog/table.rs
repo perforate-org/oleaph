@@ -1278,6 +1278,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn edges_have_the_columns_with_them_that_they_had_first() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        let met = "CREATE EDGE TABLE met (FROM person TO person, day DATE STORAGE INLINE)";
+        let (met, rows) = done(&people, met);
+        let more = "ALTER TABLE met ADD COLUMN no INTEGER STORAGE INLINE";
+        let refused = Undeclared::Laid(met.called(rows));
+        assert_eq!(begun(&met, more).0, Err(refused));
+        // They still have one that went, for it to come again.
+        let (gone, _) = begun(&met, "ALTER TABLE met DROP COLUMN day");
+        let again = "ALTER TABLE met ADD COLUMN day DATE STORAGE INLINE";
+        assert!(begun(&gone.unwrap(), again).0.is_ok());
+    }
+
+    #[test]
     fn a_column_that_numbers_rows_has_numbers_of_its_own() {
         let mut names = BTreeSet::new();
         let mut catalog = Catalog::default();
@@ -1580,9 +1594,30 @@ pub(crate) mod tests {
         );
         assert_eq!(narrow.leaving(rows), [key]);
         assert_eq!(narrow.table(rows).unwrap().primary(), None);
-        let leaving = two.leave(rows).unwrap();
+        // Those of another table stay.
+        let (both, others) = done(&two, "CREATE TABLE city (id INTEGER)");
+        let (both, theirs) = indexed(&both, "cities", others, "id");
+        let leaving = both.leave(rows).unwrap();
         let gone = leaving.undeclare(rows, since(&leaving, rows)).unwrap();
         assert_eq!(gone.leaving(rows), [key, mine]);
+        assert_eq!(gone.leaving(others), []);
+        assert_eq!(phase(&gone, theirs), Phase::Ready);
+    }
+
+    #[test]
+    fn the_indexes_of_edges_go_with_their_table() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        let (one, knows) = done(&people, KNOWS);
+        let (both, saw) = done(
+            &one,
+            "CREATE EDGE TABLE saw (FROM person TO person, at DATE)",
+        );
+        let (some, mine) = indexed(&both, "since", knows, "since");
+        let (all, theirs) = indexed(&some, "ats", saw, "at");
+        let leaving = all.leave(knows).unwrap();
+        let gone = leaving.undeclare(knows, since(&leaving, knows)).unwrap();
+        assert_eq!(gone.leaving(knows), [mine]);
+        assert_eq!(phase(&gone, theirs), Phase::Ready);
     }
 
     #[test]

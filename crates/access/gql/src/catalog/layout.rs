@@ -136,7 +136,7 @@ impl Fixed {
             (Self::Float32, Value::Float32(value)) => {
                 let bits = value.to_bits();
                 (if bits >> 31 == 0 {
-                    bits | 1 << 31
+                    bits.saturating_add(1 << 31)
                 } else {
                     !bits
                 })
@@ -145,7 +145,7 @@ impl Fixed {
             (Self::Float64, Value::Float64(value)) => {
                 let bits = value.to_bits();
                 if bits >> 63 == 0 {
-                    bits | 1 << 63
+                    bits.saturating_add(1 << 63)
                 } else {
                     !bits
                 }
@@ -292,7 +292,7 @@ impl Layout {
             let value = Value::from_binary_bytes(record.get((*property)?)?).ok()?;
             let above = packed.checked_shl(u32::from(fixed.width()).saturating_mul(8));
             // The first may take all of it: there was nothing before.
-            Some(above.unwrap_or_default() | fixed.pack(&value)?)
+            above.unwrap_or_default().checked_add(fixed.pack(&value)?)
         })
     }
 
@@ -407,6 +407,7 @@ impl Layouts {
 
 #[cfg(test)]
 mod tests {
+    use leaph_gql::ast::Keyword;
     use leaph_gql::value::cmp::compare_values;
     use proptest::prelude::*;
 
@@ -506,6 +507,94 @@ mod tests {
             prop_assert_eq!(Layouts::decode(&mut reader), Ok(layouts));
             prop_assert!(reader.finish().is_ok());
         }
+    }
+
+    #[test]
+    fn the_types_of_a_fixed_width_are_told() {
+        let named = |name: &str| Keyword::new(name);
+        for (kind, fixed) in [
+            (
+                ValueType::Bool {
+                    keyword: named("BOOL"),
+                },
+                Fixed::Bool,
+            ),
+            (
+                ValueType::Int8 {
+                    keyword: named("INT8"),
+                },
+                Fixed::Int8,
+            ),
+            (
+                ValueType::Int16 {
+                    keyword: named("INT16"),
+                },
+                Fixed::Int16,
+            ),
+            (
+                ValueType::Int32 {
+                    keyword: named("INT32"),
+                },
+                Fixed::Int32,
+            ),
+            (
+                ValueType::Int64 {
+                    keyword: named("INT64"),
+                },
+                Fixed::Int64,
+            ),
+            (
+                ValueType::Uint8 {
+                    keyword: named("UINT8"),
+                },
+                Fixed::Uint8,
+            ),
+            (
+                ValueType::Uint16 {
+                    keyword: named("UINT16"),
+                },
+                Fixed::Uint16,
+            ),
+            (
+                ValueType::Uint32 {
+                    keyword: named("UINT32"),
+                },
+                Fixed::Uint32,
+            ),
+            (
+                ValueType::Uint64 {
+                    keyword: named("UINT64"),
+                },
+                Fixed::Uint64,
+            ),
+            (
+                ValueType::Float32 {
+                    keyword: named("FLOAT32"),
+                },
+                Fixed::Float32,
+            ),
+            (
+                ValueType::Float64 {
+                    keyword: named("FLOAT64"),
+                },
+                Fixed::Float64,
+            ),
+            (ValueType::Date, Fixed::Date),
+            (ValueType::Time, Fixed::Time),
+            (
+                ValueType::LocalTime {
+                    keyword: named("LOCAL TIME"),
+                },
+                Fixed::LocalTime,
+            ),
+            (ValueType::DateTime, Fixed::DateTime),
+            (ValueType::Timestamp, Fixed::LocalDateTime),
+        ] {
+            assert_eq!(Fixed::of(&kind), Some(fixed), "{kind:?}");
+            let never_null = ValueType::NotNull(Box::new(kind));
+            assert_eq!(Fixed::of(&never_null), Some(fixed));
+        }
+        assert_eq!(Fixed::of(&ValueType::Json), None);
     }
 
     #[test]

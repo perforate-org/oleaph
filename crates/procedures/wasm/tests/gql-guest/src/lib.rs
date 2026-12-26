@@ -14,7 +14,7 @@ mod bindings {
     });
 }
 
-use bindings::oleaph::db::gql as carried;
+use bindings::oleaph::db::gql::{self as engine, Eyes};
 
 struct Guest;
 
@@ -24,6 +24,19 @@ fn linked(update: &mut Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
     let answer = update.ask(&statement);
     let answer = answer.map_err(|error| error.to_string())?;
     frame::answer(&answer).map_err(|error| error.to_string())
+}
+
+/// The same of what whoever made the call may see.
+fn linked_for_caller(update: &Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
+    let statement = Statement::decode(asked).map_err(|error| error.to_string())?;
+    let answer = update.for_caller().ask(&statement);
+    let answer = answer.map_err(|error| error.to_string())?;
+    frame::answer(&answer).map_err(|error| error.to_string())
+}
+
+/// What the engine carried here answers to `eyes`.
+fn carried(asked: &[u8], eyes: Eyes) -> Result<Vec<u8>, String> {
+    engine::query(asked, eyes).map_err(|failure| failure.message)
 }
 
 /// The frame of what `ask` answers to the first of `args`, SQL whose
@@ -46,6 +59,11 @@ impl Procedures for Guest {
         let name = call.name().to_owned();
         match name.as_str() {
             "select" => return sql(&args, |text, given| call.query().sql(text, given)),
+            "shown" => {
+                return sql(&args, |text, given| {
+                    call.query().for_caller().sql(text, given)
+                });
+            }
             "edit" => return sql(&args, |text, given| call.update().sql(text, given)),
             _ => {}
         }
@@ -54,7 +72,9 @@ impl Procedures for Guest {
         for asked in &args {
             answer = match name.as_str() {
                 "linked" => linked(&mut update, asked),
-                _ => carried::query(asked).map_err(|failure| failure.message),
+                "linked for the caller" => linked_for_caller(&update, asked),
+                "carried for the caller" => carried(asked, Eyes::Caller),
+                _ => carried(asked, Eyes::App),
             };
         }
         answer.map_err(Failed::with)
