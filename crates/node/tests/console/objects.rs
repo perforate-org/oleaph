@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
+use std::net::UdpSocket;
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -9,7 +10,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::archive::{archived, archived_until, chartered, past, rewound};
 use super::{
-    ANSWER_TIMEOUT, Console, SLOW_ROUNDS, amend, ask_for, http_get, metrics_at, principal_of,
+    ANSWER_TIMEOUT, Console, SLOW_ROUNDS, amend, ask_for, http_get, key_of, metrics_at,
+    principal_of,
 };
 
 /// The access key the node takes, and its secret.
@@ -247,6 +249,51 @@ fn a_node_that_offers_room_is_a_keeper_until_it_is_dismissed() {
     assert_eq!(console.ask("dismiss 1", 1), gone);
     assert_eq!(console.ask("dismiss 1", 1), "error: n1 is no keeper");
     assert_eq!(console.ask("rooms", 1), "whole at layout 0");
+}
+
+#[test]
+fn nodes_that_offer_room_are_seated_once_there_are_enough() {
+    let root = tempfile::tempdir().unwrap();
+    let node = |id: u64| root.path().join(format!("n{id}"));
+    let free = || {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap().to_string()
+    };
+    std::fs::create_dir_all(node(1)).unwrap();
+    let listen = free();
+    let peer = format!("1={listen},{}", key_of(&node(1).join("node")));
+    let offer = ["--room", "1", "--listen", &listen];
+    let (mut first, _) = keeping(&node(1), &offer);
+    let mut others = Vec::new();
+    for id in 2..=3 {
+        let (own, at) = (id.to_string(), free());
+        let args = [
+            "--id", &own, "--listen", &at, "--peer", &peer, "--room", "1",
+        ];
+        others.push(Console::start(&args, &node(id)));
+        let add = format!("add {id} {at} {}", key_of(&node(id)));
+        let _added = ask_for(&mut first, &add, 1, "ok");
+    }
+    let mut shown = Vec::new();
+    let is_seated = first.rounds_within("beat", 100, |first| {
+        shown = vec![first.ask("rooms", 1)];
+        // Another answer says where the list of the keepers ends.
+        shown.push(first.ask("dismiss 9", 1));
+        while shown.last().unwrap() != "error: n9 is no keeper" {
+            shown.push(first.read(1));
+        }
+        let _end = shown.pop();
+        shown[0] != "whole at layout 0"
+    });
+    assert!(is_seated, "{shown:?}");
+    assert!(shown[0].ends_with(" at layout 1"), "{shown:?}");
+    assert_eq!(shown[1..].len(), 3);
+    for keeper in &shown[1..] {
+        assert!(keeper.ends_with(": 256 seats"), "in each group: {shown:?}");
+    }
+    for console in others.into_iter().chain([first]) {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
 }
 
 #[test]

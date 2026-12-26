@@ -27,7 +27,7 @@ use crate::chores::split;
 /// How long a keeper may be silent before others take its seats: longer
 /// than a restart, or a repair of the network, as its pieces are made and
 /// sent anew.
-pub const SILENT: Duration = Duration::from_secs(60 * 60);
+pub const SILENT: Duration = Duration::from_secs(3_600);
 
 /// When each keeper was last heard, counted from when the seating began.
 #[derive(Debug, Default)]
@@ -97,19 +97,16 @@ impl Seating {
         let registry = oleaph_meta::registry(&meta).await.ok()?;
         let keepers: Vec<Keeper> = registry.keepers().cloned().collect();
         let peers = store.inbox().memberships().nodes();
-        let asked = keepers.iter().map(|keeper| {
-            let node = keeper.node();
+        let answering = answering(&keepers, me, |node| {
             let peer = peers.get(&node);
             async move {
-                let answers = match peer {
-                    _ if node == me => true,
+                match peer {
                     Some(peer) => ask.steer(node, peer, &Steer::Busy).await.is_ok(),
                     None => false,
-                };
-                answers.then_some(node)
+                }
             }
         });
-        let answering: BTreeSet<NodeId> = join_all(asked).await.into_iter().flatten().collect();
+        let answering = answering.await;
         let silent = self
             .heard
             .silent(&keepers, &answering, self.began.elapsed());
@@ -124,6 +121,22 @@ impl Seating {
         self.settled = Some(given);
         None
     }
+}
+
+/// The nodes of `keepers` that are there: `me`, and those that `ask` finds
+/// to answer.
+async fn answering<Asked: Future<Output = bool>>(
+    keepers: &[Keeper],
+    me: NodeId,
+    ask: impl Fn(NodeId) -> Asked,
+) -> BTreeSet<NodeId> {
+    let nodes = keepers.iter().map(Keeper::node);
+    let asked = nodes.filter(|node| *node != me).map(|node| {
+        let answers = ask(node);
+        async move { answers.await.then_some(node) }
+    });
+    let answered = join_all(asked).await.into_iter().flatten();
+    answered.chain([me]).collect()
 }
 
 /// What follows `layouts` for the keepers `given`, worked out off the
@@ -143,7 +156,19 @@ mod tests {
     use oleaph_meta::keepers::Keeper;
     use oleaph_raft::NodeId;
 
-    use super::{Heard, SILENT};
+    use super::{Heard, SILENT, answering};
+
+    #[tokio::test]
+    async fn a_node_does_not_ask_itself_whether_it_is_there() {
+        let [me, there, gone] = [1, 2, 3].map(NodeId::new);
+        let keepers = [me, there, gone].map(|id| Keeper::new(id, "1".parse().unwrap(), None));
+        let answer = |node| {
+            assert_ne!(node, me);
+            std::future::ready(node == there)
+        };
+        let answered = answering(&keepers, me, answer).await;
+        assert_eq!(answered, BTreeSet::from([me, there]));
+    }
 
     #[test]
     fn a_keeper_is_silent_once_it_did_not_answer_for_long() {
