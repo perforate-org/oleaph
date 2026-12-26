@@ -146,6 +146,7 @@ fn a_column_that_others_name_or_that_numbers_rows_stays_what_it_is() {
     asked.does("CREATE TABLE bought (what INTEGER REFERENCES item (no), many SMALLINT)");
     // What nobody names is another matter.
     asked.does("ALTER TABLE item ALTER COLUMN at TYPE INTEGER");
+    asked.does("ALTER TABLE item ALTER COLUMN own TYPE BIGINT");
     asked.does("ALTER TABLE bought ALTER COLUMN many TYPE INTEGER");
     for query in [
         "ALTER TABLE item ALTER COLUMN no TYPE BIGINT",
