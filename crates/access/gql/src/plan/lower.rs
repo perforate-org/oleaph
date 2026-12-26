@@ -125,7 +125,7 @@ pub(crate) fn lower(
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
-        terms: Terms::new(catalog, parameters),
+        terms: Terms::new(catalog, parameters)?,
         purpose,
     };
     let mut scope = Scope::default();

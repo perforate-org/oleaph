@@ -62,7 +62,7 @@ pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;
 pub use plan::column::ResultColumn;
-pub use plan::given::{NOW, USER};
+pub use plan::given::{NOW, USER, ZONE};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;

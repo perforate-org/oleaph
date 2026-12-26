@@ -684,10 +684,14 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   1 つもされないかになる。`ALTER COLUMN` では型・`NOT NULL`・`DEFAULT` を変えられる。型を変えると、
   入っている値は `CAST` と同じように変わる(`USING` はまだない)。列の型を変える文と、変更を並べた
   文は、入っている行が多い表(約 6 万行から)ではできない。
-- `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
+- `now()` と `current_date` などは、取引の始まりの時刻を答える。列の `DEFAULT` にも書ける。
+- `SET TimeZone = 'Asia/Tokyo'` で、接続の時計を合わせられる(初めは `UTC`)。`timestamptz` の表示、
+  日付や文字との変換、`extract` などが、その時計で答える。保存する時刻と索引は UTC のままで、
+  変えても答えの行は変わらない。`CHECK` の中と、`DEFAULT` に文字で書いた日時は、いつも UTC で読む。
 - `AT TIME ZONE 'Asia/Tokyo'`・`timezone(…)` と、`date_trunc` の 3 つめの引数で、よその時刻に直せる。
   タイムゾーンの規則は Oleaph DB に組み込んだものを使うので、どのノードも同じ答えになる。
-  `SET TIME ZONE` で変えられるのは `UTC` へだけ。
+- 期間は「1 日」と「24 時間」を区別しない。`timestamptz` に足すと丸 1 日ごとに日付が進み、夏時間の
+  変わり目でも時刻は同じになる(PostgreSQL の `interval '1 day'` と同じ)。
 - 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
   `jsonb`、日付と時刻、`interval` と、それらの配列。
 - `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの

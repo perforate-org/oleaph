@@ -8,8 +8,10 @@ mod settings;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::Session;
 use oleaph_client::Shards;
+use oleaph_gql::Answer;
 use oleaph_query::{Known, Queries};
 use oleaph_shard::NamespaceId;
 
@@ -180,7 +182,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         };
         for statement in statements {
             let prepared = self.block.prepare(statement, &[]).await?;
-            let values = prepared.read(&[], &Formats::TEXT)?;
+            let values = prepared.read(&[], &Formats::TEXT, None)?;
             let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
             self.run(&mut portal, company, replies).await?;
             let _rows = portal.announce(replies);
@@ -214,7 +216,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 results,
             } => {
                 let prepared = Arc::clone(self.statement(&statement)?);
-                let values = prepared.read(&values, &formats)?;
+                let values = prepared.read(&values, &formats, self.settings.zone())?;
                 let bound = Portal::new(prepared, values, results);
                 let _was = self.portals.insert(portal, bound);
                 replies.bound();
@@ -289,6 +291,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                     .block
                     .ask(statement, parameters, with, &self.settings)
                     .await?;
+                let answer = shown(answer, self.settings.zone())?;
                 for (name, value) in data.sets(parameters) {
                     self.set(name, value, replies)?;
                 }
@@ -379,6 +382,15 @@ impl<'a, S: Shards> Connection<'a, S> {
         }
         Ok(())
     }
+}
+
+/// `answer`, its moments by clocks that are set to `zone`.
+fn shown(answer: Answer, zone: Option<&SessionZone>) -> Result<Answer, Refusal> {
+    let Some(zone) = zone else {
+        return Ok(answer);
+    };
+    let shown = answer.map(|value| zone.told(value));
+    shown.map_err(|why| Refusal::new(State::OutOfRange, why.to_string()))
 }
 
 /// `messages` in groups that belong together, up to where the client waits.

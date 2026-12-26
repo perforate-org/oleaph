@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{ListQuantifier, ValueType};
+use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
@@ -157,6 +158,7 @@ impl<'f> Sight<'f> {
             Expr::Or(either) => self.either(either, scalar::eval_or_expr, row),
             Expr::Apply(function, arguments) => self.applied(*function, arguments, row),
             Expr::Cast(of, target) => self.cast(of, target, row),
+            Expr::Local(zone, of) => self.local(zone, of, row),
             Expr::Case(cases, otherwise) => self.case(cases, otherwise, row),
             Expr::Coalesce(of) => self.first(of, row),
             Expr::Record(fields) => self.fields(fields, row),
@@ -193,6 +195,21 @@ impl<'f> Sight<'f> {
     /// `of` as a `target`.
     fn cast(&self, of: &Expr, target: &ValueType, row: &Row) -> Result<Value, Fault> {
         function::cast(self.eval(of, row)?, target)
+    }
+
+    /// `expr`, a function of values or a `CAST`, by clocks set to `zone`.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "nothing else goes by clocks"
+    )]
+    fn local(&self, zone: &SessionZone, expr: &Expr, row: &Row) -> Result<Value, Fault> {
+        match expr {
+            Expr::Cast(of, target) => Ok(zone.cast(self.eval(of, row)?, target)?),
+            Expr::Apply(function, arguments) => {
+                function::local(zone, *function, self.each(arguments, row)?)
+            }
+            other => self.eval(other, row),
+        }
     }
 
     /// The result of the first of `cases` whose condition is true, or what it

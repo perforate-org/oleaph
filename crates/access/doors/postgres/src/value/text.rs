@@ -2,6 +2,7 @@
 
 use leaph_gql::ast::ValueType;
 use leaph_gql::spelling;
+use leaph_gql_eval::postgres::SessionZone;
 use oleaph_gql::{Value, store};
 
 use super::{from_json, to_json};
@@ -33,11 +34,11 @@ fn scalar(value: &Value) -> String {
 
 /// `value`, whose list is an array.
 fn array(value: &Value) -> String {
-    spelling::write(value).unwrap_or_else(|| to_json(value))
+    spelling::write_on_clock(value).unwrap_or_else(|| to_json(value))
 }
 
-/// What `spelt` says as `kind`.
-pub(super) fn read(kind: Kind, spelt: &str) -> Option<Value> {
+/// What `spelt` says as `kind`, by clocks that are set to `zone`.
+pub(super) fn read(kind: Kind, spelt: &str, zone: Option<&SessionZone>) -> Option<Value> {
     match kind {
         Kind::One(Scalar::Json) => from_json(spelt),
         Kind::Many(Scalar::Json) => {
@@ -54,14 +55,31 @@ pub(super) fn read(kind: Kind, spelt: &str) -> Option<Value> {
             });
             entries.collect::<Option<_>>().map(Value::List)
         }
-        Kind::One(scalar) => stored(spelt, &declared(scalar)),
-        Kind::Many(scalar) => stored(spelt, &listed(scalar)),
+        Kind::One(scalar) => stored(spelt, &declared(scalar), zone),
+        Kind::Many(scalar) => stored(spelt, &listed(scalar), zone),
     }
 }
 
-/// The value that `spelt` is of `declared`.
-fn stored(spelt: &str, declared: &ValueType) -> Option<Value> {
+/// The value that `spelt` is of `declared`, by clocks that are set to `zone`.
+fn stored(spelt: &str, declared: &ValueType, zone: Option<&SessionZone>) -> Option<Value> {
     let said = spelling::read(spelt, declared);
     let said = said.unwrap_or_else(|| Value::Text(spelt.to_owned()));
-    store(said, declared).ok()
+    kept(said, declared, zone)
+}
+
+/// `value` as one of `declared`, by clocks that are set to `zone`.
+pub(super) fn kept(
+    value: Value,
+    declared: &ValueType,
+    zone: Option<&SessionZone>,
+) -> Option<Value> {
+    let one = if let ValueType::List { element_type, .. } = declared {
+        element_type
+    } else {
+        declared
+    };
+    match zone.filter(|_| matches!(one, ValueType::ZonedDateTime { .. })) {
+        Some(zone) => zone.cast(value, declared).ok(),
+        None => store(value, declared).ok(),
+    }
 }

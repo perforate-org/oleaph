@@ -156,7 +156,7 @@ impl<'a, S: Shards> Block<'a, S> {
         settings: &Settings,
     ) -> Result<Answer, Refusal> {
         self.check()?;
-        let parameters = &*self.told(text, parameters, settings);
+        let parameters = &*settings.placed(self.told(text, parameters, settings));
         if self.open.is_none() && company == Company::Alone {
             let asked = self.queries.ask(self.namespace, text.clone(), parameters);
             return if verb == Verb::Select {

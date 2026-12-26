@@ -218,7 +218,7 @@ fn a_query_sets_what_the_connection_is_set_to() {
                 ("SHOW search_path", "gives [search_path:25], (), SHOW, idle"),
                 (
                     "SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE",
-                    "SET, idle",
+                    "TimeZone = <+00>-00, SET, idle",
                 ),
             ],
         )
@@ -865,5 +865,142 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
         late.cancel(&client).await;
         let told = client.sql("SELECT count(*) AS c FROM t").await;
         assert_eq!(told, "gives [c:20], (2), SELECT 1, idle");
+    });
+}
+
+/// Asks each of the queries, which come to the rows beside them, as in
+/// PostgreSQL 16.
+async fn come_to(client: &mut Client, all: &[(&str, &str)]) {
+    for (sql, rows) in all {
+        let told = client.sql(sql).await;
+        let (_, told) = told.split_once("], ").unwrap_or(("", &told));
+        let end = told.rfind(", SELECT ").unwrap_or(told.len());
+        assert_eq!(&told[..end], *rows, "{sql}");
+    }
+}
+
+/// A table of moments, in a session whose clocks are those of New York.
+async fn of_new_york(client: &mut Client) {
+    for sql in [
+        "SET TimeZone = 'america/new_york'",
+        "CREATE TABLE z (k INT PRIMARY KEY, at timestamptz, day date, seen timestamp, \
+         many timestamptz[])",
+        "CREATE INDEX z_at ON z (at)",
+        "INSERT INTO z VALUES (1, '2026-01-01 03:00Z', '2026-01-01', '2026-01-01 05:00', \
+         '{2026-03-08 02:30,2026-07-01 00:00Z}')",
+        "INSERT INTO z (k, at) \
+         VALUES (2, '2026-01-01'), (3, '2026-07-01 12:00'), (4, DATE '2026-03-09')",
+        "UPDATE z SET seen = at, day = at WHERE k = 3",
+        "INSERT INTO z (k, at) SELECT 5, day FROM z WHERE k = 1",
+    ] {
+        let told = client.sql(sql).await;
+        assert!(
+            told.ends_with(", idle") && !told.contains("error"),
+            "{sql}: {told}"
+        );
+    }
+}
+
+#[test]
+fn moments_are_told_by_the_clocks_of_the_zone_that_is_set() {
+    over(19, async |server| {
+        let mut client = Client::of(server).await;
+        of_new_york(&mut client).await;
+        let all = [
+            (
+                "SELECT k, at, day, seen, many FROM z WHERE k IN (1, 3) ORDER BY k",
+                "(1 2025-12-31 22:00:00-05 2026-01-01 2026-01-01 05:00:00 \
+                 {\"2026-03-08 03:30:00-04\",\"2026-06-30 20:00:00-04\"}), \
+                 (3 2026-07-01 12:00:00-04 2026-07-01 2026-07-01 12:00:00 null)",
+            ),
+            (
+                "SELECT date_trunc('month', at) AS m, extract(hour FROM at) AS h, \
+                 to_char(at, 'HH24:MI TZ') AS c, at + interval '1 month' AS l FROM z WHERE k = 1",
+                "(2025-12-01 00:00:00-05 22 22:00 EST 2026-01-31 22:00:00-05)",
+            ),
+            (
+                "SELECT at AT TIME ZONE 'Asia/Tokyo' AS t, at::text AS s, 'at ' || at AS c, \
+                 to_json(at) AS j FROM z WHERE k = 1",
+                "(2026-01-01 12:00:00 2025-12-31 22:00:00-05 at 2025-12-31 22:00:00-05 \
+                 \"2025-12-31T22:00:00-05:00\")",
+            ),
+            (
+                "SELECT string_agg(at::text, ' ' ORDER BY k) AS s, \
+                 array_agg(at ORDER BY k)::text AS a FROM z WHERE k < 3",
+                "(2025-12-31 22:00:00-05 2026-01-01 00:00:00-05 \
+                 {\"2025-12-31 22:00:00-05\",\"2026-01-01 00:00:00-05\"})",
+            ),
+            (
+                "SELECT concat(at, '!') AS c, format('%s', at) AS f, greatest(at, seen) AS g, \
+                 coalesce(at, now()) AS o, CASE WHEN k = 1 THEN at END AS e FROM z WHERE k = 1",
+                "(2025-12-31 22:00:00-05! 2025-12-31 22:00:00-05 2026-01-01 05:00:00-05 \
+                 2025-12-31 22:00:00-05 2025-12-31 22:00:00-05)",
+            ),
+            (
+                "SELECT age(at, '2025-12-01') AS a, at - timestamp '2025-12-31' AS b, \
+                 at::time AS c, at::timetz AS e, date_part('day', at) AS f FROM z WHERE k = 1",
+                "(30 days 22:00:00 22:00:00 22:00:00 22:00:00-05 31)",
+            ),
+            (
+                "SELECT d FROM generate_series(date '2026-03-08', '2026-03-09', '1 day') AS d",
+                "(2026-03-08 00:00:00-05), (2026-03-09 00:00:00-04)",
+            ),
+            (
+                "SELECT CURRENT_DATE = now()::date AS d, LOCALTIMESTAMP = now()::timestamp AS l, \
+                 CURRENT_TIME = now()::timetz AS t, now()::text LIKE '%-0_' AS z",
+                "(t t t t)",
+            ),
+        ];
+        come_to(&mut client, &all).await;
+    });
+}
+
+#[test]
+fn moments_are_found_by_the_clocks_of_the_zone_that_is_set() {
+    over(20, async |server| {
+        let mut client = Client::of(server).await;
+        of_new_york(&mut client).await;
+        let all = [
+            (
+                "SELECT k FROM z WHERE at = '2026-01-01' ORDER BY k",
+                "(2), (5)",
+            ),
+            (
+                "SELECT k FROM z WHERE at = DATE '2026-01-01' ORDER BY k",
+                "(2), (5)",
+            ),
+            (
+                "SELECT k FROM z WHERE at >= timestamp '2026-03-09 00:00' ORDER BY k",
+                "(3), (4)",
+            ),
+            (
+                "SELECT z.k FROM z JOIN z y ON z.at = y.day WHERE y.k = 1 ORDER BY 1",
+                "(2), (5)",
+            ),
+            (
+                "SELECT k FROM z WHERE at BETWEEN '2025-12-31 22:00' AND '2025-12-31 22:00' \
+                 OR at IN ('2026-01-01', '2026-07-01 12:00-04') ORDER BY k",
+                "(1), (2), (3), (5)",
+            ),
+            (
+                "SELECT at::date AS d, count(*) AS n FROM z GROUP BY at::date ORDER BY 1",
+                "(2025-12-31 1), (2026-01-01 2), (2026-03-09 1), (2026-07-01 1)",
+            ),
+            (
+                "SELECT max(at) AS m, min(at)::date AS d FROM z",
+                "(2026-07-01 12:00:00-04 2025-12-31)",
+            ),
+            ("SHOW TimeZone", "(America/New_York), SHOW, idle"),
+        ];
+        come_to(&mut client, &all).await;
+        // Nothing but how it is told changes with the clocks.
+        for (set, told) in [
+            ("SET TIME ZONE 9", "(2026-01-01 12:00:00+09 2026-01-01)"),
+            ("RESET TimeZone", "(2026-01-01 03:00:00+00 2026-01-01)"),
+        ] {
+            let _set = client.sql(set).await;
+            let ask = "SELECT at, at::date AS d FROM z WHERE at = '2026-01-01 03:00Z'";
+            come_to(&mut client, &[(ask, told)]).await;
+        }
     });
 }

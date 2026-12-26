@@ -71,6 +71,18 @@ impl Answer {
         &self.rows
     }
 
+    /// It, with what `make` makes of each of its values.
+    ///
+    /// # Errors
+    ///
+    /// The first of `make`.
+    pub fn map<E>(mut self, make: impl Fn(Value) -> Result<Value, E>) -> Result<Self, E> {
+        for value in self.rows.iter_mut().flatten() {
+            *value = make(std::mem::replace(value, Value::Null))?;
+        }
+        Ok(self)
+    }
+
     /// Appends it to `out`.
     ///
     /// # Errors
