@@ -116,6 +116,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/access/napi` | TypeScript のドライバ `@oleaph/client`(Node.js): `oleaph-driver` を Node-API で呼ぶ。キーと値の並びは TypeScript 側(`crates/access/data/js` の `@oleaph/data`)が決めるので、境界を越えるのはバイト列だけ |
 | `crates/access/python` | Python のドライバ `oleaph`(asyncio): `oleaph-driver` を PyO3 で呼ぶ。終わった呼び出しの答えは、イベントループのスレッドがまとめて受け取る |
 | `crates/access/gql` | GQL と SQL の解析から答えまで(`oleaph-gql`)。構文解析と計画は [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かす。グラフの読み方は trait `Graph` で受け取るので、シャードにもクライアントにも依存しない。グラフを変える問い合わせは、元のグラフの上に変更を重ねて実行し、最後に何を変えるかを言うだけで、確定は呼び手がする。`MERGE` は、行ごとの照合を先に済ませてから、合わなかった行の分を 1 度だけ作る。最短路・式の中の問い合わせはまだ断る。辺のプロパティは、辺が出る側の頂点の横にレコードとして置き、辺には 8 バイトの番号だけを持たせる。プロパティのない辺は何も持たない。名前と番号の対応 `Catalog` もここにある。配る番号は 32768 以上で、一度付いた番号は変わらない。辺のラベルには 2 つずつ配り、プロパティのない辺とある辺を分ける。索引もここで決める: 項の並び、頂点や辺が変わるとどの項が変わるか、いつ信じてよいか(`Indexes`)。SQL で宣言した表(`Tables`)もここにあり、GQL と SQL のどちらの書き込みも、終わりに表と突き合わせる。値が決まっている条件は索引で探し、経路は索引で探せる端から辿る。変更の中身だけを `Outline` にして渡すと、受け取った側が今のグラフの上で同じ変更を作り直すので、アプリの言うことをそのまま信じなくて済む |
+| `crates/access/gql/grants` | 名前空間のグラフの何をだれに見せるか(`oleaph-grants`): `GRANT` と `REVOKE` が変える許しの一覧と、名前空間の中での並び。クライアント側の問い合わせも、App の中の問い合わせも、同じ一覧で答える |
 | `crates/access/query` | 名前空間への問い合わせ(`oleaph-query`)。`Queries::gql` と `Queries::sql` は、どのシャードにあるグラフにも、1 つの時点の答えを返し、変更は、読んだものが確定のときにも同じなら全部のシャードで一度に確定する。`Queries::all` は、いくつかの問い合わせを順に実行して 1 つの取引にする。GQL を書かないプログラムには、名前でグラフを読み書きする文を `Statement` が組み立てる(頂点と辺の追加・削除・変更、隣・数・多段の辿り)。`Queries::read_at` は過去の時点で読む。CFT の名前空間を変える問い合わせは、読むもののあるシャードのリーダーのノードに送り、そこで実行して確定するので、呼び手からは 1 往復で済む。返事を失ったときは、取引の決着を確かめてからやり直すので、変更が 2 度起きることはない。`Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。型つきグラフの番号にも後から名前を付けられる。索引を作る・消す文もここで進める。みなが読み書きしている間に、小さい取引に分けて埋める(`specs/indexes`)。表の宣言・変更・削除も同じように進める(`Tabling`、`specs/tables`) |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
@@ -484,9 +485,9 @@ HTTP(outcall)と publish はまだできない。
 ### グラフに GQL と SQL で問い合わせる
 
 ノードは `--http <addr> --http-gql <名前空間>` で、その名前空間のグラフへの問い合わせに HTTP で答える。
-`--http-gql` は名前空間ごとに 1 回ずつ書く。問い合わせはグラフの全部を読めて、だれが聞いたかは確かめないので、
-書かなければ 403 で断る。グラフを変える問い合わせ(`INSERT`・`SET`・`DELETE` など)は、開いていても
-400 で断る。値は `parameters` に分けて渡し、問い合わせの中では `$` を付けて呼ぶ。
+`--http-gql` は名前空間ごとに 1 回ずつ書く。だれでも聞けて、`GRANT` を一度もしていなければ
+グラフの全部を読めるので、書かなければ 403 で断る。グラフを変える問い合わせ(`INSERT`・`SET`・`DELETE`
+など)は、開いていても 400 で断る。値は `parameters` に分けて渡し、問い合わせの中では `$` を付けて呼ぶ。
 
 ```sh
 curl -X POST 'http://127.0.0.1:8080/default/_gql' \
@@ -505,6 +506,30 @@ curl -X POST 'http://127.0.0.1:8080/default/_sql' \
 ```
 
 正しくない問い合わせとまだ支えていない構文は 400、見つけた値で計算できなかったときは 422 になる。
+
+#### 見せるものを人ごとに決める
+
+書き込める人が `GRANT` で、だれに何が見えるかを決める。見えないものは、無いものとして答える。
+件数にも経路にも出ず、「見る権限がない」というエラーにもならない。答えが全体と違っても、聞いた人には分からない。
+
+```text
+GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC
+GRANT READ ON GRAPH CURRENT_GRAPH NODES Person {name} TO PUBLIC
+GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES * TO PRINCIPAL '<principal>'
+REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
+```
+
+- `MATCH`(辺には `TRAVERSE` とも書ける)は、頂点や辺があることを見せる。`READ` はプロパティを
+  見せるが、`MATCH` のないものには効かない。
+- 頂点は、見えるラベルを 1 つでも持てば見え、見えるラベルだけを示す。辺は、そのラベルと両端の頂点が
+  どれも見えるときに見える。
+- 相手は `PUBLIC`(だれでも)か、HTTP の要求に署名した principal。許したことは足し算で、取り消せるのは
+  与えたとおりの許しだけ。与えていないものを取り消そうとすると、エラーになる。
+- 最初の `GRANT` から、その名前空間では許したものだけが見える。全部を取り消しても、全部が見える状態には
+  戻らず、だれにも何も見えなくなる。
+- 取り消しに返事が返った後に始まった問い合わせは、必ず取り消した後の許しで答える(`specs/grants`)。
+- 効くのは `_gql` と `_sql` での読みだけ。書き込める人のクライアント(PostgreSQL の入口も)、App、`_search` と `_ask` には
+  まだ効かない。応答の時間から、隠したものがあると推し量られることもある。
 
 書けるクライアント(ドライバと `oleaph-query`)からは、索引を作り、消せる。
 

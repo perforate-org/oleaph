@@ -3,9 +3,12 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
+use oleaph_crypto::Principal;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
-use oleaph_query::{Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Value};
+use oleaph_query::{
+    Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Ungranted, Value,
+};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response,
@@ -242,19 +245,27 @@ impl Apps for Echo {
             }
     }
 
-    /// The query and its parameters, or why there is no answer.
-    async fn query(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
+    /// The query, its parameters and who signed it, or why there is no answer.
+    async fn query(
+        &self,
+        _namespace: NamespaceId,
+        caller: Option<&Principal>,
+        query: Query,
+    ) -> Result<Answer, Unanswered> {
         match query.text().as_str() {
             "down" => Err(Broken::Unread(Error::Unanswered).into()),
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
             "fault" => Err(Broken::Fault(Fault::NotAList).into()),
             "large" => Err(Broken::TooMany.into()),
+            "ungranted" => Err(Ungranted::Client(Error::Unanswered).into()),
             "refused" => Err(Unfit::from(Refused::Unsupported("a change".to_owned())).into()),
             text => {
                 let (names, mut values): (Vec<_>, Vec<_>) =
                     query.parameters().clone().into_iter().unzip();
                 values.push(Value::Text(text.to_owned()));
+                values.extend(caller.map(|caller| Value::Text(caller.to_string())));
                 let names = names.into_iter().chain(["query".to_owned()]);
+                let names = names.chain(caller.map(|_| "caller".to_owned()));
                 let columns = names.map(ResultColumn::new).collect();
                 Ok(Answer::new(columns, vec![values]))
             }
@@ -406,6 +417,7 @@ async fn a_post_answers_the_query_of_an_open_namespace() {
     for (method, target, query, status) in [
         ("POST", "/open/_gql", "down", "503"),
         ("POST", "/open/_gql", "lost", "503"),
+        ("POST", "/open/_gql", "ungranted", "503"),
         ("POST", "/open/_gql", "fault", "422"),
         ("POST", "/open/_gql", "large", "422"),
         ("POST", "/open/_gql", "refused", "400"),
@@ -567,8 +579,8 @@ async fn a_handler_that_gives_no_response_answers_why() {
 
 /// A signer whose key speaks for itself, of an algorithm that stands
 /// against a quantum computer, and the principal it signs as.
-fn signer_of(seed: u8) -> (Signer, oleaph_crypto::Principal) {
-    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+fn signer_of(seed: u8) -> (Signer, Principal) {
+    use oleaph_crypto::{Algorithm, Chain, SigningKey};
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
     let principal = Principal::of(&key.verifying_key());
     (
@@ -648,6 +660,20 @@ async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     assert_eq!(by_them.caller(), Caller::Principal(principal));
     assert_eq!(by_them.delivery(), None);
     assert_eq!(by_no_one.caller(), Caller::Anonymous);
+}
+
+#[tokio::test]
+async fn a_query_of_the_graph_is_its_signers() {
+    use hyper::Method;
+    let apps = Arc::new(Echo::default());
+    let (signer, principal) = signer_of(1);
+    let (target, body) = ("/open/_gql", r#"{"query": "RETURN 1"}"#);
+    let headers = signer
+        .headers((&Method::POST, "x", target), body.as_bytes(), soon())
+        .unwrap();
+    let told = exchange(&apps, &request_with("POST", target, body, &headers)).await;
+    let rows = format!(r#"{{"columns":["query","caller"],"rows":[["RETURN 1","{principal}"]]}}"#);
+    assert!(told.ends_with(&rows), "{told}");
 }
 
 #[tokio::test]

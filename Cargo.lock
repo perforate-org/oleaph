@@ -2137,12 +2137,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 dependencies = [
  "ethnum",
  "half",
@@ -2159,7 +2159,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 dependencies = [
  "half",
  "leaph-decimal",
@@ -2170,12 +2170,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2186,7 +2186,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2195,7 +2195,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 dependencies = [
  "ethnum",
  "half",
@@ -2209,7 +2209,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=2c73371ca5f71bf812bbb20e96f880d332f0fe42#2c73371ca5f71bf812bbb20e96f880d332f0fe42"
+source = "git+https://github.com/perforate-org/leaph?rev=8f8746e795e8aaceb2f326f5375233ca0ebd4498#8f8746e795e8aaceb2f326f5375233ca0ebd4498"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -3091,6 +3091,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-grants"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-gql",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
@@ -3531,8 +3541,10 @@ dependencies = [
  "leaph-gql",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-crypto",
  "oleaph-data",
  "oleaph-gql",
+ "oleaph-grants",
  "oleaph-graph",
  "oleaph-join",
  "oleaph-meta",
@@ -4703,7 +4715,7 @@ dependencies = [
 [[package]]
 name = "sextant-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/sextant?rev=8c4442a9168d9b36d023a0db01e346b3fb9db06d#8c4442a9168d9b36d023a0db01e346b3fb9db06d"
+source = "git+https://github.com/perforate-org/sextant?rev=a178fcb258f6c2e18fb62459351cb62ffb469058#a178fcb258f6c2e18fb62459351cb62ffb469058"
 
 [[package]]
 name = "sha1"

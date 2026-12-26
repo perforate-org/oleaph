@@ -7,6 +7,7 @@
 //! moment.
 
 mod catalogs;
+mod grants;
 mod indexing;
 mod known;
 mod queries;
@@ -16,6 +17,7 @@ mod transaction;
 mod unanswered;
 
 pub use catalogs::{Catalogs, Error};
+pub use grants::Ungranted;
 pub use known::Known;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
@@ -24,6 +26,7 @@ pub use oleaph_gql::{
     ResultColumn, Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why,
     frame, numbered,
 };
+pub use oleaph_grants::Mistaken;
 pub use queries::Queries;
 pub use transaction::{Saved, Transaction};
 pub use unanswered::{Broken, Unanswered};
