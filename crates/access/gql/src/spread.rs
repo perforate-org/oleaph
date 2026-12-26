@@ -7,8 +7,9 @@ pub(crate) mod asked;
 mod details;
 pub(crate) mod fragment;
 pub(crate) mod list;
+pub(crate) mod viewed;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -27,6 +28,7 @@ use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::fragment::{Carried, Fragment, Placed, Standing, advance};
 use crate::spread::list::Place;
+use crate::spread::viewed::Viewed;
 
 /// A graph in parts, each of which can carry out part of a query.
 pub trait Parted: Graph {
@@ -37,6 +39,15 @@ pub trait Parted: Graph {
         &self,
         fragment: Fragment,
     ) -> impl Future<Output = Result<Carried, Self::Error>> + Send;
+}
+
+impl<G: Parted> Parted for Viewed<'_, G> {
+    /// Each part is told what is seen, so that it takes rows as far as it
+    /// would for whoever sees all.
+    async fn carry(&self, fragment: Fragment) -> Result<Carried, G::Error> {
+        let fragment = fragment.seen_as(self.visible().clone());
+        self.whole().carry(fragment).await
+    }
 }
 
 /// A part of a graph that holds nothing of it: a row goes on in it for as
@@ -140,7 +151,7 @@ struct Sorted {
     done: Vec<Row>,
     wanting: Vec<(Vgp, Placed)>,
     /// Those that want the whole graph, by the step they are at.
-    whole: BTreeMap<u32, Vec<Row>>,
+    whole: BTreeMap<u32, Vec<Placed>>,
     left: Vec<Placed>,
 }
 
@@ -150,7 +161,7 @@ impl Sorted {
             match standing {
                 Standing::Done => self.done.push(placed.row),
                 Standing::Wanting(vgp) => self.wanting.push((vgp, placed)),
-                Standing::Whole => self.whole.entry(placed.step).or_default().push(placed.row),
+                Standing::Whole => self.whole.entry(placed.step).or_default().push(placed),
                 Standing::Left => self.left.push(placed),
             }
         }
@@ -236,6 +247,7 @@ impl<G: Parted> Trip<'_, G> {
             for (step, torn) in sorted.whole {
                 let next = step.saturating_add(1);
                 let place = usize::try_from(step).unwrap_or(usize::MAX);
+                let torn = paid(run, torn).await?;
                 let found = self.here(run, place, torn, &[]).await?.into_iter();
                 ahead.extend(found.map(|row| Placed::new(next, row)));
             }
@@ -283,7 +295,97 @@ impl<G: Parted> Trip<'_, G> {
     }
 }
 
+/// Those of `rows` that owe nothing, or a vertex that is there.
+async fn paid<G: Graph>(
+    run: &mut Run<'_, G>,
+    rows: Vec<Placed>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let owed: BTreeSet<_> = rows.iter().filter_map(|placed| placed.owes).collect();
+    let there = run.there(&owed).await?;
+    let is_paid = |placed: &Placed| placed.owes.is_none_or(|vertex| there.contains(&vertex));
+    let paid = rows.into_iter().filter(is_paid);
+    Ok(paid.map(|placed| placed.row).collect())
+}
+
 /// The number of the step `at`, as rows on their way have it.
 fn number(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use futures_util::FutureExt as _;
+    use lara_graph::NodeLabel;
+    use leaph_gql::Value;
+    use oleaph_graph::{Ask, Failure, Found, GlobalVertexId, Refusal};
+
+    use super::{Placed, paid};
+    use crate::catalog::index::entry::Stretch;
+    use crate::catalog::layout::Layouts;
+    use crate::catalog::mark::Mark;
+    use crate::plan::Slot;
+    use crate::row::Row;
+    use crate::run::Run;
+    use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+
+    /// A graph of one vertex.
+    #[derive(Debug)]
+    struct Alone(GlobalVertexId);
+
+    impl Graph for Alone {
+        type Error = Infallible;
+
+        async fn read<A: Ask + Send + Sync>(
+            &self,
+            asks: &[A],
+        ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
+            let found = |ask: &A| {
+                let read = ask.read();
+                let is_there = read.vertex() == Some(self.0);
+                let found = is_there.then(|| A::found(Found::nothing(&read)).unwrap());
+                found.ok_or_else(|| Refusal::Failed {
+                    vgp: read.vgp(),
+                    failure: Failure::Missing,
+                })
+            };
+            Ok(asks.iter().map(found).collect())
+        }
+
+        async fn records(&self, _: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
+            Ok(Vec::new())
+        }
+
+        async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
+            Ok(vec![self.0])
+        }
+
+        async fn listing(&self, _: &[Stretch]) -> Result<Listing, Infallible> {
+            Ok(Listing {
+                mark: Mark::default(),
+                entries: Vec::new(),
+            })
+        }
+
+        async fn paged(&self, _: &[Page]) -> Result<Vec<Paged>, Infallible> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_row_that_owes_a_vertex_that_is_not_there_is_none() {
+        let [here, gone] = [1, 2].map(|bits| GlobalVertexId::from_bits(bits).unwrap());
+        let row = |held| Row::of([(Slot::FIRST, Value::Int64(held))]);
+        let rows = [(1, None), (2, Some(gone)), (3, Some(here))];
+        let rows = rows.map(|(held, owes)| Placed {
+            step: 0,
+            owes,
+            row: row(held),
+        });
+        let graph = Alone(here);
+        let mut run = Run::new(&graph, Layouts::default());
+        let paid = paid(&mut run, rows.to_vec()).now_or_never().unwrap();
+        assert_eq!(paid.unwrap(), [row(1), row(3)]);
+    }
 }

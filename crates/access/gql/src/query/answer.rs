@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::io;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
 use crate::plan::Slot;
 use crate::plan::column::ResultColumn;
 use crate::row::element::Element;
-use crate::row::{Row, put_count, put_value, read_value};
+use crate::row::{Row, put_value, read_value};
 use crate::run::Broken;
 use crate::run::graph::Graph;
 use crate::run::known::Known;

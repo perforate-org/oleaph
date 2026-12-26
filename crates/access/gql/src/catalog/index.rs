@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -525,10 +525,9 @@ impl Indexes {
     /// carriers u8 | label u16 | property u16 | sharing u8 | phase u8 |
     /// since u64) * count`, the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.held.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&self.mark.encode());
         out.extend_from_slice(&self.next.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, self.held.len())?;
         for (id, index) in self.iter() {
             out.extend_from_slice(&id.0.to_le_bytes());
             put_bytes(out, index.name.as_str().as_bytes())?;
