@@ -106,7 +106,7 @@ impl Wasm {
         let Some(procedures) = linked.procedures() else {
             return Ok(Vec::new());
         };
-        let _slot = self.slots.take(body.heap());
+        let _slot = self.slots.take(&body);
         // Its cards depend on no moment and no key: a body that asks the
         // host for one while it says them stalls.
         let host = Host::new(
@@ -137,7 +137,7 @@ impl Wasm {
         let Some(procedures) = linked.procedures() else {
             return Ran::Refused(Refused::NoProcedures);
         };
-        let _slot = self.slots.take(body.heap());
+        let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
         let fuel = body.fuel().get();
@@ -182,7 +182,7 @@ impl Wasm {
         let Some(request) = web::request(incoming) else {
             return Err(Ran::Refused(Refused::Unasked));
         };
-        let _slot = self.slots.take(body.heap());
+        let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
         let visitor = Visitor::new(host, call.args());

@@ -59,6 +59,12 @@ impl Opening {
         }
         Ok(())
     }
+
+    /// An option that was given, if any was.
+    pub(super) fn unused(&self) -> Option<&'static str> {
+        let keys = self.keys.as_ref().map(|_| "--archive-keys");
+        keys.or_else(|| self.seal.as_ref().map(|_| "--archive-seal"))
+    }
 }
 
 impl Place {

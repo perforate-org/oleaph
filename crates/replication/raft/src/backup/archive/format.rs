@@ -42,6 +42,11 @@ impl Section {
         self.shard
     }
 
+    /// The entry before the first.
+    pub(super) const fn before(&self) -> Index {
+        self.before
+    }
+
     /// The index of the last entry, or of the one before the first when
     /// there is none.
     pub(super) fn last(&self) -> Index {
@@ -363,9 +368,14 @@ impl Marks {
         let _before = self.0.insert(shard, mark);
     }
 
-    /// Every mark.
-    pub(super) fn iter(&self) -> impl Iterator<Item = &Mark> {
-        self.0.values()
+    /// The last moment every shard is held at, if there is one.
+    pub(super) fn until(&self) -> Option<Deadline> {
+        self.0.values().map(|mark| mark.closed().before()).min()
+    }
+
+    /// The shards it holds something of.
+    pub(super) fn shards(&self) -> impl Iterator<Item = ShardId> {
+        self.0.keys().copied()
     }
 
     /// Learns what `others` say that these do not know yet.

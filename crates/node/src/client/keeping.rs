@@ -5,14 +5,21 @@ use std::io::{self, Write as _};
 use std::time::{Duration, SystemTime};
 
 use oleaph_join::resolve;
-use oleaph_keeper::{Brought, Copies, Keeper, Kept, Report};
-use oleaph_objects::{Catalog, Copied, Copying, Keys, ObjectKey, PlaceName, Refused};
+use oleaph_keeper::{Archiving, Brought, Copies, Holds, Identity, Keeper, Kept, Report};
+use oleaph_objects::{
+    Catalog, Copied as Fared, Copying, Keys, ObjectKey, PlaceName, Refused, Store,
+};
 use oleaph_raft::Deadline;
 use tokio::time::MissedTickBehavior;
 
 use crate::NodeError;
-use crate::args::keeping::{Assigning, Bringing, Pace, Rounds, Showing};
+use crate::args::keeping::{Assigning, Bringing, Copied, Pace, Rounds, Showing, Target};
 use crate::args::moment::Moment;
+use crate::client::keeping::archivist::{Archivist, off};
+use crate::restore;
+
+mod archivist;
+mod last;
 
 /// Has a bucket copied to where `assigning` tells, if it does, and says where
 /// it is copied to.
@@ -44,27 +51,60 @@ pub async fn keep(assigning: &Assigning) -> Result<String, NodeError> {
     Ok(lines.join("\n"))
 }
 
-/// Copies the buckets of a namespace as `rounds` tells: once, and says how
+/// Copies the buckets of a namespace, or an archive, as `rounds` tells: once, and says how
 /// each fared, or again and again until the process ends, each time showing
 /// it.
 ///
 /// # Errors
 ///
 /// When the places cannot be told, it cannot join the cluster, or, told to
-/// copy once, some bucket is not copied to a place.
+/// copy once, something is not copied to a place.
 pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
     let places = rounds.places().open()?;
-    let joining = rounds.joining();
-    let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
-    let catalog = Catalog::new(Keys::of(&client, namespace));
-    let mut keeper = Keeper::new(catalog, joining.namespace().to_string(), places);
-    let pace = match rounds.pace() {
+    match rounds.copied() {
+        Copied::Buckets(joining) => {
+            let (_endpoint, client) = joining.entry().join().await?;
+            let namespace = resolve(&client, joining.namespace()).await?;
+            let catalog = Catalog::new(Keys::of(&client, namespace));
+            let named = joining.namespace().to_string();
+            turn(Keeper::new(catalog, named, places), rounds.pace()).await
+        }
+        Copied::Archive(place, name) => {
+            let archiving = Archiving::new(name.clone(), places);
+            let archive = place.open()?;
+            turn(Archivist { archiving, archive }, rounds.pace()).await
+        }
+    }
+}
+
+/// Something that copies in rounds.
+trait Turns {
+    /// Does a round as of `now`, and says how it fared: an error when
+    /// something is not copied to a place.
+    async fn turn(&mut self, now: SystemTime) -> Result<Result<String, String>, NodeError>;
+
+    /// Until when each place is paid for, of those that know.
+    async fn paid(&self) -> Vec<(PlaceName, io::Result<SystemTime>)>;
+}
+
+impl<S: Store> Turns for Keeper<S> {
+    async fn turn(&mut self, now: SystemTime) -> Result<Result<String, String>, NodeError> {
+        Ok(told(&self.round(now).await.map_err(refused)?))
+    }
+
+    async fn paid(&self) -> Vec<(PlaceName, io::Result<SystemTime>)> {
+        Self::paid(self).await
+    }
+}
+
+/// Has `turns` do its rounds at `pace`, as [`keeper`] says.
+async fn turn(mut turns: impl Turns, pace: Pace) -> Result<String, NodeError> {
+    let pace = match pace {
         Pace::Once => {
             let now = SystemTime::now();
-            let reports = keeper.round(now).await.map_err(refused)?;
-            let unpaid = unpaid(keeper.paid().await, now);
-            return told(&reports)
+            let told = turns.turn(now).await?;
+            let unpaid = unpaid(turns.paid().await, now);
+            return told
                 .map(|shown| shown + &unpaid)
                 .map_err(|shown| NodeError::Uncopied(shown + &unpaid));
         }
@@ -77,10 +117,10 @@ pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
         // What fails now is tried again: the next round copies what this one
         // did not.
         let now = SystemTime::now();
-        match keeper.round(now).await {
-            Ok(reports) => {
-                let shown = told(&reports).unwrap_or_else(|shown| shown);
-                let unpaid = unpaid(keeper.paid().await, now);
+        match turns.turn(now).await {
+            Ok(told) => {
+                let shown = told.unwrap_or_else(|shown| shown);
+                let unpaid = unpaid(turns.paid().await, now);
                 writeln!(io::stdout(), "{shown}{unpaid}")?;
             }
             Err(error) => writeln!(io::stderr(), "oleaph: {error}")?,
@@ -108,22 +148,32 @@ pub async fn kept(showing: &Showing) -> Result<String, NodeError> {
 /// # Errors
 ///
 /// When the places cannot be told, it cannot join the cluster, no place has
-/// the copy, or the bucket cannot be written.
+/// the copy, the bucket or the archive cannot be written, or not every file of
+/// the archive comes back.
 pub async fn bring(bringing: &Bringing) -> Result<String, NodeError> {
     let from = bringing.from();
     let copies = Copies::at(from.places().open()?);
-    let joining = bringing.joining();
-    let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
-    let catalog = Catalog::new(Keys::of(&client, namespace));
-    let brought = copies
-        .bring(
-            (bringing.copy(), from.at().map(objects_moment)),
-            (&catalog, bringing.to()),
-            SystemTime::now(),
-        )
-        .await?;
-    Ok(format!("{}: {}", bringing.to(), Told(&brought)))
+    let copy = (bringing.copy(), from.at().map(objects_moment));
+    match bringing.to() {
+        Target::Bucket(joining, bucket) => {
+            let (_endpoint, client) = joining.entry().join().await?;
+            let namespace = resolve(&client, joining.namespace()).await?;
+            let catalog = Catalog::new(Keys::of(&client, namespace));
+            let to = (&catalog, bucket);
+            let brought = copies.bring(copy, to, SystemTime::now()).await?;
+            Ok(format!("{bucket}: {}", Told(&brought)))
+        }
+        Target::Archive(place) => {
+            let archive = place.open()?;
+            let brought = copies.bring_archive(copy, archive.shared()).await?;
+            let shown = Told(&brought).to_string();
+            if !brought.lacking.is_empty() || !brought.differing.is_empty() {
+                return Err(NodeError::Unbrought(shown));
+            }
+            let covered = off(move || restore::covered(archive)).await??;
+            Ok(format!("{shown}\nit gives back {covered}"))
+        }
+    }
 }
 
 /// The error of a namespace whose buckets answered with `refused`.
@@ -188,9 +238,9 @@ fn unpaid(paid: Vec<(PlaceName, io::Result<SystemTime>)>, now: SystemTime) -> St
 /// Something, as an operator is told of it.
 struct Told<'a, T>(&'a T);
 
-impl fmt::Display for Told<'_, Copied> {
+impl fmt::Display for Told<'_, Fared> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Copied {
+        let Fared {
             through,
             objects,
             bytes,
@@ -206,6 +256,19 @@ impl fmt::Display for Told<'_, Copied> {
     }
 }
 
+impl fmt::Display for Told<'_, Holds> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let holds = self.0;
+        let through = read_moment(holds.through);
+        let what = match holds.of {
+            Identity::Archive { .. } => "files",
+            Identity::Bucket { .. } | _ => "objects",
+        };
+        let (objects, bytes) = (holds.objects, holds.bytes);
+        write!(f, "{objects} {what}, {bytes} bytes, as of {through}")
+    }
+}
+
 impl fmt::Display for Told<'_, Kept> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Kept {
@@ -214,15 +277,7 @@ impl fmt::Display for Told<'_, Kept> {
         write!(f, "{copy} at {place}: ")?;
         match holds {
             Ok(holds) => {
-                write!(
-                    f,
-                    "{} of {}, {} objects, {} bytes, as of {}",
-                    holds.bucket,
-                    holds.namespace,
-                    holds.objects,
-                    holds.bytes,
-                    read_moment(holds.through)
-                )?;
+                write!(f, "{}, {}", holds.of, Told(holds))?;
                 write!(f, "{}", Without(&holds.lacking))
             }
             Err(error) => write!(f, "{error}"),
@@ -277,14 +332,20 @@ impl fmt::Display for Each<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     use oleaph_client::ChunkName;
-    use oleaph_keeper::{Copies, Files, Keeper, Place};
+    use oleaph_keeper::{Archiving, Copies, Files, Keeper, Place};
     use oleaph_objects::{BucketName, Catalog, Copying, Memory, Upload, When};
+    use oleaph_raft::Archive;
+    use oleaph_vault::{Directory, Ranged, Vault};
 
-    use super::{SOON, Told, objects_moment, told, unpaid};
+    use super::archivist::Archivist;
+    use super::{SOON, Told, objects_moment, told, turn, unpaid};
+    use crate::NodeError;
+    use crate::args::keeping::Pace;
     use crate::args::moment::Moment;
 
     /// A minute into 2027, and how it reads.
@@ -316,13 +377,89 @@ mod tests {
         assert_eq!(told(Ok(now + SOON)), soon);
         let gone = told(Ok(now - Duration::from_secs(60)));
         assert!(gone.contains("until 2027-01-01T00:00:00"), "{gone}");
-        let error = told(Err(std::io::Error::other("no answer")));
+        let error = told(Err(io::Error::other("no answer")));
         assert_eq!(error, "\nhere may be paid for or not: no answer");
+    }
+
+    /// A directory that was paid for until 1970.
+    #[derive(Debug)]
+    struct Owing(Directory);
+
+    impl Vault for Owing {
+        fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+            self.0.put(folder, name, bytes)
+        }
+
+        fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+            self.0.get(folder, name)
+        }
+
+        fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+            self.0.holds(folder, name)
+        }
+
+        fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+            self.0.names(folder)
+        }
+
+        fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+            self.0.dated(folder)
+        }
+
+        fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+            self.0.remove(folder, name)
+        }
+
+        fn place(&self, folder: &str, name: &str) -> String {
+            self.0.place(folder, name)
+        }
+    }
+
+    impl Ranged for Owing {
+        fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+            self.0.part(folder, name, range)
+        }
+
+        fn settle(&self) -> io::Result<()> {
+            self.0.settle()
+        }
+
+        fn paid(&self) -> io::Result<Option<SystemTime>> {
+            Ok(Some(SystemTime::UNIX_EPOCH))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_round_tells_of_a_place_that_is_not_paid_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = || {
+            let vault = Arc::new(Owing(Directory::new(dir.path().join("here"))));
+            let ring = Arc::new("01".repeat(32).parse().unwrap());
+            vec![Place::new(Files::new("here".parse().unwrap(), vault), ring)]
+        };
+        let owes = "\nhere is paid for until 1970-01-01T00:00:00.000000000Z: pay in more";
+        let catalog = Catalog::new(Memory::default());
+        let keeper = Keeper::new(catalog, "app".to_owned(), places());
+        let shown = turn(keeper, Pace::Once).await.unwrap();
+        assert_eq!(shown, format!("no bucket is to be copied{owes}"));
+
+        let archivist = Archivist {
+            archiving: Archiving::new("tokyo".to_owned(), places()),
+            archive: Archive::new(dir.path().join("archive")),
+        };
+        let NodeError::Uncopied(told) = turn(archivist, Pace::Once).await.unwrap_err() else {
+            panic!("nothing to copy yet");
+        };
+        assert!(
+            told.starts_with("the archive at here: not copied: "),
+            "{told}"
+        );
+        assert!(told.ends_with(owes), "{told}");
     }
 
     /// The place `here`, which is `dir`.
     fn here(dir: &std::path::Path) -> Vec<Place> {
-        let vault = Arc::new(oleaph_vault::Directory::new(dir.to_owned()));
+        let vault = Arc::new(Directory::new(dir.to_owned()));
         let ring = Arc::new("01".repeat(32).parse().unwrap());
         vec![Place::new(Files::new("here".parse().unwrap(), vault), ring)]
     }
@@ -340,7 +477,7 @@ mod tests {
         Copying::of(&catalog).keep(&photos, &places).await.unwrap();
         let mut keeper = Keeper::new(Catalog::new(store), "app".to_owned(), here(dir.path()));
         let _first = keeper.round(now).await.unwrap();
-        let copies = dir.path().join("bucket");
+        let copies = dir.path().join("copy");
         let [copy] = [std::fs::read_dir(copies).unwrap().next().unwrap().unwrap()];
         let bundles = copy.path().join("bundle");
         let [bundle] = [std::fs::read_dir(bundles).unwrap().next().unwrap().unwrap()];
@@ -420,7 +557,7 @@ mod tests {
             )
         );
 
-        let pages = dir.path().join("bucket").join(copy).join("page");
+        let pages = dir.path().join("copy").join(copy).join("page");
         for page in std::fs::read_dir(&pages).unwrap() {
             std::fs::write(page.unwrap().path(), b"").unwrap();
         }

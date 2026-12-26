@@ -9,7 +9,7 @@ use std::io;
 use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
-use oleaph_shard::{Ceiling, Reading, Shard, Split};
+use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, Split};
 use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
@@ -143,6 +143,12 @@ impl Holding {
     /// graph.
     pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Fielded>) -> R) -> R {
         read(self.ledger().reading())
+    }
+
+    /// A copy of the state the ledger holds, for whoever reads it for long.
+    #[must_use]
+    pub fn copy(&self) -> FieldedShard {
+        self.ledger().state().clone()
     }
 
     /// A proof of `claim` against the attested root of the ledger at

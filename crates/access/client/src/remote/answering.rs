@@ -6,11 +6,12 @@ use std::time::SystemTime;
 
 use oleaph_consensus::{Accepted, Replicated};
 use oleaph_graph::GraphRead;
-use oleaph_shard::{Reading, Sketch};
+use oleaph_shard::{Reading, Source};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
-    Abort, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Keys, KvStateOn, Lock,
-    Medium, Outcome, ParcelDigest, Script, Sought, Span, Spans, Stamp, Unreadable, Version, Window,
+    Abort, Access, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
+    KvStateOn, Lock, Medium, Outcome, ParcelDigest, Script, Sought, Span, Spans, Stamp, Unreadable,
+    Version, Window,
 };
 
 use self::writers::Writers;
@@ -256,48 +257,62 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
     }
     let moment = Deadline::of(SystemTime::now());
     let read = replica
-        .read(|state| {
-            let (kv, held) = (state.kv(), state.shard().keys());
+        .read_apart(move |state| {
+            let held = state.shard().keys();
             let fits = call.fits(held);
-            unwritten_call((kv, state.sketch()), &kv.opened(&call, held), moment)
-                .map(|tried| (tried, fits))
+            unwritten_call(state, &state.kv().opened(&call, held), moment)
+                .map(|tried| (tried, fits, call))
         })
         .await;
     match read {
-        Ok(Ok((Some(outcome), true))) => Reply::Applied(outcome),
-        Ok(Ok((None, _))) => {
+        Ok(Ok((Some(outcome), true, _))) => Reply::Applied(outcome),
+        Ok(Ok((None, _, tried))) => {
             // A call that carries its body writes the body, whatever the
             // script does.
-            if call.body().is_none() {
-                WRITERS.wrote(&call);
+            if tried.body().is_none() {
+                WRITERS.wrote(&tried);
             }
-            propose(replica, Command::Call(call)).await
+            propose(replica, Command::Call(tried)).await
         }
-        Ok(Ok((Some(_), _))) => propose(replica, Command::Call(call)).await,
+        Ok(Ok((Some(_), _, tried))) => propose(replica, Command::Call(tried)).await,
         Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
         Err(error) => failed(error),
     }
 }
 
-/// What `call` comes to on `kv`'s newest values, judged at `moment` or
-/// later, if it writes nothing there: `None` when it would write, or
-/// `kv` holds a prepared transaction.
-fn unwritten_call<M: Medium>(
-    (kv, mut sketch): (&KvStateOn<M>, Sketch<'_>),
+/// What a call that `state` answers runs with, of what it keeps for `call`: a
+/// call that only reads may burn more than one that writes, but not where the
+/// shard's writes wait for it.
+fn answering<M>(state: Reading<'_, M>, kept: Kept, call: &oleaph_storage::Call) -> Kept {
+    match state.source() {
+        Source::Copy => kept.answering(call.access()),
+        Source::State | _ => kept,
+    }
+}
+
+/// What `call` comes to on the newest values of `state`, judged at `moment` or
+/// later, if it writes nothing there: `None` when it would write, or may and
+/// a transaction is prepared there.
+pub(super) fn unwritten_call<M: Medium>(
+    state: Reading<'_, M>,
     call: &oleaph_storage::Call,
     moment: Deadline,
 ) -> Result<Option<Outcome>, M::Error> {
-    if kv.is_locked() {
+    let (kv, mut sketch) = (state.kv(), state.sketch());
+    if kv.is_locked() && call.access() == Access::Write {
         return Ok(None);
     }
     let kept = match kv.resolve(call) {
-        Ok(resolved) => resolved,
+        Ok(resolved) => answering(state, resolved, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
     Ok(
         match call.run_beside(moment.max(kv.now()), (&mut holding, &mut sketch), &kept)? {
             Ok(ran) => {
+                if let Some(abort) = kv.contends(call, &ran, sketch.touched()) {
+                    return Ok(Some(Outcome::Aborted(abort)));
+                }
                 let keeps = ran.keeps().is_some();
                 match ran.into_parts() {
                     (_, _, _, Some(abort)) => Some(Outcome::Aborted(abort)),
@@ -499,22 +514,46 @@ async fn held<R: Replicated, T: Send>(
     reply: impl FnOnce(T) -> Reply + Send,
     read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send,
 ) -> Reply {
+    let read = replica.read(|state| found(state, holds, reply, read)).await;
+    told(read)
+}
+
+/// As [`held`], of a read that may take long ([`Replicated::read_apart`]).
+async fn held_apart<R: Replicated, T: Send>(
+    replica: &R,
+    holds: impl FnOnce(&Spans) -> bool + Send + 'static,
+    reply: impl FnOnce(T) -> Reply + Send + 'static,
+    read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send + 'static,
+) -> Reply {
     let read = replica
-        .read(|state| {
-            let shard = state.shard();
-            if !holds(shard.keys()) {
-                return Ok(Reply::Misrouted(shard.clone()));
-            }
-            Ok(match read(state)? {
-                Ok(value) => reply(value),
-                Err(unreadable) => Reply::Refused(Abort::Unreadable(unreadable)),
-            })
-        })
+        .read_apart(|state| found(state, holds, reply, read))
         .await;
-    read.and_then(|read: Result<_, <R::Medium as Keys>::Error>| {
-        read.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error)))
+    told(read)
+}
+
+/// The reply to what `read` reads of `state`, if its shard `holds` it there.
+fn found<M: Medium, T>(
+    state: Reading<'_, M>,
+    holds: impl FnOnce(&Spans) -> bool,
+    reply: impl FnOnce(T) -> Reply,
+    read: impl FnOnce(Reading<'_, M>) -> Result<Result<T, Unreadable>, M::Error>,
+) -> Result<Reply, M::Error> {
+    let shard = state.shard();
+    if !holds(shard.keys()) {
+        return Ok(Reply::Misrouted(shard.clone()));
+    }
+    Ok(match read(state)? {
+        Ok(value) => reply(value),
+        Err(unreadable) => Reply::Refused(Abort::Unreadable(unreadable)),
     })
-    .unwrap_or_else(failed)
+}
+
+/// The reply a read of a replica came to, or why there is none.
+fn told<E: std::error::Error + Send + Sync + 'static>(
+    read: oleaph_consensus::Result<Result<Reply, E>>,
+) -> Reply {
+    read.and_then(|read| read.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error))))
+        .unwrap_or_else(failed)
 }
 
 /// What a read of a replica's state comes to: `T`, unless the state

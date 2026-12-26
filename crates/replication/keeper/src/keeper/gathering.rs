@@ -1,17 +1,19 @@
-//! Reading a bucket, and putting what its places lack of it in bundles.
+//! Reading what is copied, and putting what its places lack of it in bundles.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use oleaph_client::{Chunk, ChunkName};
-use oleaph_objects::{Body, Contents, Entry, Moment, ObjectKey, Refused, Store};
+use oleaph_client::ChunkName;
+use oleaph_objects::{Moment, ObjectKey};
 use oleaph_seal::Keyring;
 
 use crate::keeper::line::Lines;
+use crate::keeper::source::{Lies, Source, Wanted};
 use crate::name::Kind;
-use crate::page::{Identity, Laid, Object, Placement};
+use crate::page::Identity;
+use crate::page::{Object, Placement};
 use crate::place::aside;
 use crate::sealed::bundle::Bundling;
 use crate::state::{Objects, State};
@@ -20,10 +22,10 @@ use crate::trouble::Trouble;
 /// How many chunks are asked for at once.
 const ABREAST: usize = 8;
 
-/// A bucket being read.
+/// Something being read.
 #[derive(Debug)]
-pub(crate) struct Gathering<'c, S> {
-    contents: &'c Contents<'c, S>,
+pub(crate) struct Gathering<S> {
+    source: S,
     /// What was read so far, and where a chunk lies at one place under way at
     /// least.
     held: State,
@@ -46,27 +48,11 @@ enum Orphans {
     Read,
 }
 
-/// A chunk that no place has.
-#[derive(Debug)]
-struct Wanted {
-    name: ChunkName,
-    source: Source,
-}
-
-/// Where a chunk is got from.
-#[derive(Debug)]
-enum Source {
-    /// It was in the entry of its object.
-    Here(Vec<u8>),
-    /// It lies beside the shard of this object.
-    Beside(ObjectKey),
-}
-
-impl<'c, S: Store> Gathering<'c, S> {
-    /// The reading of the bucket `of` as of `through`, whose copies in `folder`
+impl<S: Source> Gathering<S> {
+    /// The reading of `source`, which is `of`, as of `through`, whose copies in `folder`
     /// are `lines`, and whose bundles `ring` seals.
     pub(crate) fn new(
-        contents: &'c Contents<'c, S>,
+        source: S,
         (of, through): (Identity, Moment),
         (lines, folder): (Lines, String),
         ring: Arc<Keyring>,
@@ -80,7 +66,7 @@ impl<'c, S: Store> Gathering<'c, S> {
             lacking: BTreeSet::new(),
         };
         Self {
-            contents,
+            source,
             held,
             loose,
             folder,
@@ -96,10 +82,7 @@ impl<'c, S: Store> Gathering<'c, S> {
     pub(crate) async fn gather(mut self) -> Result<Lines, Trouble> {
         let mut after = None;
         while !self.lines.is_over() {
-            let entries = self
-                .contents
-                .objects(&self.held.of.bucket, after.as_ref())
-                .await?;
+            let entries = self.source.objects(after.as_ref()).await?;
             let Some((last, _)) = entries.last() else {
                 break;
             };
@@ -116,10 +99,10 @@ impl<'c, S: Store> Gathering<'c, S> {
 
     /// The entries at `keys` as they are now: those put over or deleted since
     /// they were read are others, or none.
-    async fn entries(&self, keys: Vec<ObjectKey>) -> Result<Vec<(ObjectKey, Entry)>, Refused> {
+    async fn entries(&self, keys: Vec<ObjectKey>) -> Result<Vec<(ObjectKey, S::Record)>, Trouble> {
         let mut entries = Vec::new();
         for key in keys {
-            let entry = self.contents.object(&self.held.of.bucket, &key).await?;
+            let entry = self.source.object(&key).await?;
             entries.extend(entry.map(|entry| (key, entry)));
         }
         Ok(entries)
@@ -127,25 +110,24 @@ impl<'c, S: Store> Gathering<'c, S> {
 
     /// Takes the objects that `entries` record: those whose bodies cannot be
     /// read.
-    async fn take(&mut self, entries: Vec<(ObjectKey, Entry)>) -> Result<Vec<ObjectKey>, Trouble> {
+    async fn take(
+        &mut self,
+        entries: Vec<(ObjectKey, S::Record)>,
+    ) -> Result<Vec<ObjectKey>, Trouble> {
         let mut unread = Vec::new();
         let mut taken = Vec::new();
         let mut wanted = Vec::new();
         for (key, entry) in entries {
-            let object = match self.unchanged(&key, &entry) {
-                Some(object) => object,
-                None => match self.lay(&key, &entry).await {
-                    Ok((object, sources)) => {
-                        wanted.extend(sources);
-                        Arc::new(object)
-                    }
-                    Err(Refused::InvalidPart) => {
-                        unread.push(key);
-                        continue;
-                    }
-                    Err(refused) => return Err(refused.into()),
-                },
+            let known = self.unchanged(&key, &entry);
+            let laid = match known {
+                Some(object) => Some((object, Vec::new())),
+                None => self.laid(&key, &entry).await?,
             };
+            let Some((object, chunks)) = laid else {
+                unread.push(key);
+                continue;
+            };
+            wanted.extend(chunks);
             taken.push((key, object));
         }
         let lost = self.bundle(wanted).await?;
@@ -161,47 +143,21 @@ impl<'c, S: Store> Gathering<'c, S> {
 
     /// The object at `key` as a copy has it, when `entry` still records it and
     /// all of it lies at a place.
-    fn unchanged(&self, key: &ObjectKey, entry: &Entry) -> Option<Arc<Object>> {
+    fn unchanged(&self, key: &ObjectKey, entry: &S::Record) -> Option<Arc<Object>> {
         let is_placed = |chunk| self.held.placed.contains_key(&chunk);
-        let fits = |object: &Object| object.is_of(entry) && object.chunks().all(is_placed);
+        let fits =
+            |object: &Object| self.source.is_of(object, entry) && object.chunks().all(is_placed);
         self.lines.object(key, fits)
     }
 
-    /// The object at `key` that `entry` records, and its chunks.
-    async fn lay(&self, key: &ObjectKey, entry: &Entry) -> Result<(Object, Vec<Wanted>), Refused> {
-        let mut wanted = Vec::new();
-        let mut parts = Vec::new();
-        let mut whole = Vec::new();
-        for (number, body) in self.contents.bodies(&self.held.of.bucket, entry).await? {
-            let chunks = match body {
-                Body::Inline(bytes) if bytes.is_empty() => Vec::new(),
-                Body::Inline(bytes) => {
-                    let name = ChunkName::of(&bytes);
-                    let source = Source::Here(bytes);
-                    wanted.push(Wanted { name, source });
-                    vec![name]
-                }
-                Body::Chunks(names) => {
-                    wanted.extend(names.iter().map(|name| Wanted {
-                        name: *name,
-                        source: Source::Beside(key.clone()),
-                    }));
-                    names
-                }
-                // No part lies in parts, nor does this know another body.
-                Body::Parts(_) | _ => return Err(Refused::Corrupt),
-            };
-            match number {
-                Some(number) => parts.push((number, chunks)),
-                None => whole = chunks,
-            }
-        }
-        let laid = if parts.is_empty() {
-            Laid::Whole(whole)
-        } else {
-            Laid::Parts(parts)
-        };
-        Ok((Object::of(entry, laid), wanted))
+    /// The object at `key` that `entry` records, read anew, and its chunks.
+    async fn laid(
+        &self,
+        key: &ObjectKey,
+        entry: &S::Record,
+    ) -> Result<Option<(Arc<Object>, Vec<Wanted>)>, Trouble> {
+        let laid = self.source.lay(key, entry).await?;
+        Ok(laid.map(|(object, chunks)| (Arc::new(object), chunks)))
     }
 
     /// Whether the chunk `name` lies at a place, or is about to.
@@ -243,16 +199,10 @@ impl<'c, S: Store> Gathering<'c, S> {
     }
 
     /// The bytes of `wanted`, if they are held.
-    async fn fetch(&self, wanted: Wanted) -> (ChunkName, Result<Option<Vec<u8>>, Refused>) {
-        let bytes = match wanted.source {
-            Source::Here(bytes) => Ok(Some(bytes)),
-            Source::Beside(key) => {
-                let chunk = self
-                    .contents
-                    .chunk((&self.held.of.bucket, &key), wanted.name)
-                    .await;
-                chunk.map(|chunk| chunk.map(Chunk::into_bytes))
-            }
+    async fn fetch(&self, wanted: Wanted) -> (ChunkName, Result<Option<Vec<u8>>, Trouble>) {
+        let bytes = match wanted.lies {
+            Lies::Here(bytes) => Ok(Some(bytes)),
+            Lies::There(key) => self.source.chunk(&key, wanted.name).await,
         };
         (wanted.name, bytes)
     }
