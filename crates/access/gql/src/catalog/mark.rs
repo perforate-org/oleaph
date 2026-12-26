@@ -31,7 +31,7 @@ impl Mark {
 
     /// That of what comes after one more change, of which there are fewer
     /// than 2^35, eight for each index.
-    pub(super) const fn next(self) -> Self {
+    pub(crate) const fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
 

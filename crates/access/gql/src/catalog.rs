@@ -7,8 +7,10 @@ pub(crate) mod layout;
 pub(crate) mod mark;
 pub(crate) mod name;
 pub(crate) mod numbers;
+pub(crate) mod permit;
 pub(crate) mod system;
 pub(crate) mod table;
+pub(crate) mod visible;
 
 use std::collections::BTreeSet;
 
@@ -27,9 +29,11 @@ use self::layout::{Layouts, packed};
 use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
+use self::permit::Allowed;
 use self::table::key::Key;
 use self::table::reference::Reference;
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
+use self::visible::Visible;
 
 /// Which number each name of a namespace's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -798,6 +802,45 @@ impl Catalog {
         }
     }
 
+    /// What `allowed` lets see of the graph, by its numbers.
+    pub(crate) fn visible(&self, allowed: &Allowed) -> Visible {
+        let names = [&self.node_labels, &self.edge_labels, &self.properties];
+        Visible::new(allowed, names)
+    }
+
+    /// What it says of what is `visible`: nothing tells the names of the rest
+    /// from those that nobody ever wrote.
+    pub(crate) fn seen(&self, visible: &Visible) -> Self {
+        let nodes = self.node_labels();
+        let nodes = nodes.filter(|(label, _)| visible.has_nodes(*label));
+        let edges = self.edge_labels();
+        let edges = edges.filter(|(label, _)| visible.has_edges(*label));
+        let properties = self.properties.iter();
+        let properties =
+            properties.filter(|(number, _)| visible.shows_somewhere(PropertyId::new(*number)));
+        let names = |(_, name): (_, &Name)| name.clone();
+        Self {
+            version: self.version,
+            node_labels: self
+                .node_labels
+                .only(&nodes.map(|(_, name)| name.clone()).collect()),
+            edge_labels: self
+                .edge_labels
+                .only(&edges.map(|(_, name)| name.clone()).collect()),
+            properties: self.properties.only(&properties.map(names).collect()),
+            indexes: self.indexes.seen(visible),
+            layouts: self.layouts.seen(visible),
+            tables: self.tables.seen(visible),
+        }
+    }
+
+    /// Whether all of `stretch` lies among the entries of one of its indexes.
+    pub(crate) fn has_stretch(&self, stretch: &Stretch) -> bool {
+        let indexes = self.indexes.iter();
+        let mut whole = indexes.flat_map(|(id, index)| index.stretches(id));
+        whole.any(|(_, whole)| whole.and(stretch.clone()) == *stretch)
+    }
+
     /// What it says of `names` and of the tables they name, those that edges
     /// go between among them, whose keys are what `src` and `dst` read; and
     /// nothing of the others.
@@ -879,6 +922,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::index::{Phase, Sharing, Unindexed};
+    use super::permit::{Allowed, Extent, Permit, Right, Selected};
     use super::{Catalog, Name, Named, Unnamed};
 
     fn name(text: &str) -> Name {
@@ -1058,6 +1102,28 @@ mod tests {
         assert!(last.version() > catalog.version(), "a newer one");
         assert_eq!(last.indexes().get(id), None);
         assert_eq!(last.forget(id), Err(Unindexed::Missing(id)));
+    }
+
+    #[test]
+    fn a_stretch_of_an_index_that_is_not_seen_is_none() {
+        let names = [
+            Named::NodeLabel(name("Person")),
+            Named::Property(name("Age")),
+        ];
+        let catalog = Catalog::default().learn(&names).unwrap();
+        let person = catalog.node_label(&name("Person")).unwrap();
+        let age = (person, catalog.property(&name("Age")).unwrap());
+        let (catalog, id) = catalog.index(&name("i"), age, Sharing::Many).unwrap();
+        let (_, stretch) = catalog.stretches(id).pop().unwrap();
+        assert!(catalog.has_stretch(&stretch));
+        let nodes = |right| Permit::new(Selected::Nodes(name("Person")), right);
+        let see = nodes(Right::See);
+        let read = nodes(Right::Read(Extent::All));
+        for (permits, is_there) in [(vec![see.clone(), read], true), (vec![see], false)] {
+            let allowed: Allowed = permits.into_iter().collect();
+            let seen = catalog.seen(&catalog.visible(&allowed));
+            assert_eq!(seen.has_stretch(&stretch), is_there, "{allowed:?}");
+        }
     }
 
     #[test]

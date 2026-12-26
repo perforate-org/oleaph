@@ -790,7 +790,7 @@ mod web;
 #[test]
 fn a_body_of_up_to_its_namespaces_size_is_admitted() {
     interpreting();
-    let most = 32 << 20;
+    let most = 64 << 20;
     let sizes = Sizes::DEFAULT;
     assert_eq!(
         admit(Language::Wasm, &vec![0; most], &sizes),
