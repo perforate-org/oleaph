@@ -51,11 +51,11 @@ fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer:
 }
 
 /// A node with the keys in `dir`, which lets the clients of the transport
-/// keys `clients` in. It keeps a directory of namespaces, shard 90, of
-/// which its own caller and `agent`, if any, are stewards, and shards 91 and
-/// 92, which they share, each believing the others' committees: each may use
-/// 100 units of one in a second, and none is spare. The charters of the
-/// three come with it.
+/// keys `clients` in, or takes everyone as a guest when there are none. It
+/// keeps a directory of namespaces, shard 90, of which its own caller and
+/// `agent`, if any, are stewards, and shards 91 and 92, which they share, each
+/// believing the others' committees: each may use 100 units of one in a
+/// second, and none is spare. The charters of the three come with it.
 fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [String; 3]) {
     letting(dir, clients, (agent, "100 0"))
 }
@@ -94,6 +94,9 @@ fn chartering(
     let mut args = vec!["--id", "1", "--listen", &listen];
     args.extend(["--bft", &directory, "--bft", &east, "--bft", &west]);
     args.extend(clients.iter().flat_map(|key| ["--client", key]));
+    if clients.is_empty() {
+        args.extend(["--guests", "100"]);
+    }
     // Held until now, so that no test beside this one takes the port.
     drop(socket);
     let mut console = Console::start(&args, dir);
@@ -138,7 +141,7 @@ fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
     starts((&bob, "game", &both), "a = axe\nb = (none)\n");
 
     // Not his to write to, nor to erase.
-    let stolen = "refused: the shard does not let the sender write this";
+    let stolen = "refused: the shard does not let the sender do this";
     starts((&bob, "shop", &["put", "a", "stolen"]), stolen);
     // Nor may she write more than her share, and all that is spare.
     let long = "x".repeat(110 << 10);
@@ -186,6 +189,40 @@ fn where_openers_are_named_only_they_open_namespaces() {
 }
 
 #[test]
+fn a_guest_reads_and_writes_what_is_its_own_alone() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let (mut console, charters) = landlord(node.path(), &[], None);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |who: &tempfile::TempDir, verb, name| lodge(who.path(), &charters, &[verb, name]);
+    let ask =
+        |who: &tempfile::TempDir, name: &str, ops: &[&str]| ask(who.path(), &charters, (name, ops));
+    for (who, name) in [(&ann, "shop"), (&bob, "game")] {
+        let opened = (true, format!("ok: {name} is open"));
+        assert_eq!(lodge(who, "open", name), opened);
+        let held = format!("a = {name}\na = {name}\n");
+        let asked: [(&[&str], &str); 2] = [
+            (&["put", "a", name], "committed at"),
+            (&["get", "a", "get", "a"], &held),
+        ];
+        for (ops, with) in asked {
+            let (_, shown) = ask(who, name, ops);
+            assert!(shown.starts_with(with), "{ops:?}: {shown}");
+        }
+        assert!(lodge(who, "balance", name).0, "{name} is its own");
+    }
+    let unallowed = "oleaph: refused: the shard does not let the sender do this";
+    for ops in [&["get", "a"][..], &["put", "a", "b"]] {
+        let (done, shown) = ask(&bob, "shop", ops);
+        assert!(!done && shown.starts_with(unallowed), "{ops:?}: {shown}");
+    }
+    let taken = (false, "oleaph: the name is taken".to_owned());
+    assert_eq!(lodge(&bob, "balance", "shop"), taken);
+    // What the node's operator does not share is nobody's.
+    let (_, shown) = ask(&bob, "default", &["get", "a"]);
+    assert!(!shown.contains("a = "), "{shown}");
+}
+
+#[test]
 fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     // Twenty credits a command, and one for each GiB held for a second: five
@@ -208,7 +245,7 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
         (true, broke.to_owned())
     );
 
-    let hers = lodge(ann.path(), &["pay", "shop", "9"]);
+    let hers = lodge(ann.path(), &["pay", "shop", "41"]);
     assert_eq!(
         hers,
         (

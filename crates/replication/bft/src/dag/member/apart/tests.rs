@@ -11,7 +11,7 @@ use oleaph_storage::{Command as Write, WriteBatch};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{Ahead, Applier, Applying, Audience, Does, LATE, QUEUED, Until};
+use super::{Ahead, Applier, Applying, Audience, CROWDED, Does, LATE, QUEUED, Until};
 use crate::checkpoint::{Height, Interval};
 use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
@@ -366,6 +366,30 @@ fn a_thread_runs_ahead_what_another_then_takes() {
     assert_eq!([(); 60].map(|()| stand.hear()).last(), Some(&60));
 }
 
+/// A height that waits for many others runs ahead, though nobody foretold
+/// it: but for one with a change.
+#[test]
+fn a_height_that_waits_for_many_runs_ahead() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    let known = |at: &Stand| {
+        let ahead = at.applier.ahead.as_deref().unwrap();
+        let known = at.loads.values().filter(|load| ahead.knows(load));
+        known.map(Load::height).collect::<Vec<_>>()
+    };
+    for _ in 0..CROWDED {
+        stand.hand().unwrap();
+    }
+    assert_eq!(known(&stand), [], "it keeps up");
+    stand.hand().unwrap();
+    stand.hand().unwrap();
+    assert_eq!(known(&stand), [5, 6].map(Height::new));
+    let change = Order::Change(change_to(2, &[1, 2, 3, 4])).encode();
+    let changing = Load::new((Height::new(7), Time::new(7)), vec![change]);
+    let due = Due::new(changing.clone(), Naming::Latest);
+    stand.applier.hand(due).unwrap();
+    assert!(!stand.applier.ahead.as_deref().unwrap().knows(&changing));
+}
+
 #[test]
 fn an_applier_that_starts_again_lets_go_of_what_was_foretold() {
     let mut stand = Stand::new(Applying::Deferred, 100);
@@ -464,7 +488,10 @@ fn a_height_tells_what_fuel_its_calls_burned() {
         });
         let at = (holding.height().next().unwrap(), Time::new(1));
         let due = Due::new(Load::new(at, calls), Naming::Latest);
-        holding.run(due, None, |_parted| {}).unwrap().burned()
+        holding
+            .run(due, None, |_by, _runner| {}, |_parted| {})
+            .unwrap()
+            .burned()
     };
     assert_eq!(burned(&["7", "5"]), 12);
     assert_eq!(burned(&[]), 0);

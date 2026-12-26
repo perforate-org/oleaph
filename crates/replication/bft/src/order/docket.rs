@@ -232,22 +232,11 @@ impl Gist {
         asked.filter_map(|(place, asked)| asked.request().map(|_| place))
     }
 
-    /// Whether the ingress at `place` carries a request that a user signed
-    /// for its very call, as [`Asked::is_by_user`] checks, of an app that
-    /// meets the web as the call says. As the order applies, the ledger knows
-    /// how it does.
+    /// Whether the ingress at `place` carries a request as
+    /// [`Asked::foretells`] says.
     pub(crate) fn foretells(&self, place: usize, name: &str, when: (Deadline, &Trust)) -> bool {
-        let Some(asked) = self.asked.get(place) else {
-            return false;
-        };
-        asked.request().is_some_and(|call| {
-            let face = if call.is_web() {
-                Face::Handler
-            } else {
-                Face::Procedures
-            };
-            asked.is_by_user(call, (name, face), when).is_ok()
-        })
+        let asked = self.asked.get(place);
+        asked.is_some_and(|asked| asked.foretells(name, when))
     }
 
     /// The ingresses of the order, each with what it asks, once they show
@@ -343,6 +332,26 @@ impl Asked {
     pub(crate) fn request(&self) -> Option<&Call> {
         let call = self.command.as_ref()?.call()?;
         call.proof().map(|_| call)
+    }
+
+    /// Whether it carries a request that a user signed for its very call, as
+    /// [`Asked::is_by_user`] checks, of an app that meets the web as the call
+    /// says. As the order applies, the ledger knows how it does.
+    pub(crate) fn foretells(&self, name: &str, when: (Deadline, &Trust)) -> bool {
+        self.request().is_some_and(|call| {
+            let face = if call.is_web() {
+                Face::Handler
+            } else {
+                Face::Procedures
+            };
+            self.is_by_user(call, (name, face), when).is_ok()
+        })
+    }
+
+    /// Whether a request it carries was checked.
+    #[cfg(test)]
+    pub(crate) fn is_checked(&self) -> bool {
+        self.by_user.get().is_some()
     }
 
     /// Checks that `call`, which is its own, is the one its user signed the

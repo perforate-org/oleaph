@@ -174,6 +174,15 @@ impl Residence {
         Self::Here { since: 0, tenancy }
     }
 
+    /// What the shard knows of whose it is: nothing before the first of it
+    /// came.
+    pub(crate) fn whose(&self) -> Option<&Tenancy> {
+        match self {
+            Self::Here { tenancy, .. } | Self::Given(_, tenancy) => Some(tenancy),
+            Self::Awaited(awaited) => awaited.came.as_ref().map(|came| &came.tenancy),
+        }
+    }
+
     /// Where `tenant` is, as `kv` says; `None` when it has no record of it.
     ///
     /// # Errors
