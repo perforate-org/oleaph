@@ -296,8 +296,12 @@ fn scores_fall_with_rank() {
         .iter()
         .map(oleaph_index::Hit::score)
         .collect();
-    // BM25 min-max scaled to [0, 1], 1 being 2^24: words alone rank once.
-    assert_eq!(scores, [1 << 24, 0]);
+    // BM25 beside the best of it, which scores 2^24.
+    let [best, next] = *scores else {
+        panic!("both have the word: {scores:?}");
+    };
+    assert_eq!(best, 1 << 24);
+    assert!((1..best).contains(&next), "{next}");
 }
 
 #[test]
@@ -416,4 +420,21 @@ proptest! {
             prop_assert_eq!(got, expected, "{}", word);
         }
     }
+}
+
+#[test]
+fn a_new_document_is_found_by_a_word_of_its_own_before_it_is_embedded() {
+    let index = Index::new(tiny().unwrap());
+    let old = (0..40).map(|n| {
+        put(
+            &format!("old{n}"),
+            &format!("The ship {n} left the harbour."),
+        )
+    });
+    assert_eq!(index.apply(Version::new(1), old).unwrap(), Applied::Indexed);
+    embed(&index).unwrap();
+    let new = [put("new", "A zeppelin flew.")];
+    assert_eq!(index.apply(Version::new(2), new).unwrap(), Applied::Indexed);
+    let first = found(&index, "zeppelin").unwrap().into_iter().next();
+    assert_eq!(first.as_deref(), Some("new"));
 }

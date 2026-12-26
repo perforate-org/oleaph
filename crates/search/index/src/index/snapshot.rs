@@ -216,7 +216,8 @@ impl Snapshot {
         let mut ranked = if let Some(probe) = encoder.query(query)? {
             let nearest = self.nearest(probe.embedding(), &within, wanted)?;
             let lexical = self.passages(lexical, &asked, &nearest)?;
-            let fused = fuse::hybrid(&lexical, &nearest, wanted);
+            let near = self.beside(nearest, &lexical, probe.embedding())?;
+            let fused = fuse::hybrid(&lexical, &near, wanted);
             self.reranked(fused, encoder, &probe)?
         } else {
             let mut best = fuse::alone(&lexical);
@@ -228,6 +229,25 @@ impl Snapshot {
             .iter()
             .map(|(spot, score)| self.hit(spot, *score))
             .collect()
+    }
+
+    /// `nearest`, and those of `passages` that are embedded but not among
+    /// them, each with the dot product of its embedding and `query`.
+    fn beside(
+        &self,
+        mut nearest: Vec<Scored<Spot>>,
+        passages: &[Scored<Spot>],
+        query: &[f32],
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
+        let held: BTreeSet<Spot> = nearest.iter().map(|(spot, _)| spot.clone()).collect();
+        for (spot, _) in passages.iter().filter(|(spot, _)| !held.contains(spot)) {
+            let vector = self.part_of(spot)?.passage(spot.docid).vector()?;
+            if let Some(vector) = vector {
+                let score = F32Row::new(&vector).dot(query);
+                nearest.push((spot.clone(), f64::from(score)));
+            }
+        }
+        Ok(nearest)
     }
 
     /// `fused` as late interaction with `probe` ranks them.
@@ -522,6 +542,11 @@ mod tests {
             .map(|n| (u32::from(n), f64::from(exact(row(n)))))
             .collect();
         assert_eq!(found, expected);
+
+        let nearest = |wanted| snapshot.nearest(&query, &vec![None], wanted).unwrap();
+        let mut beside = snapshot.beside(nearest(16), &nearest(64), &query).unwrap();
+        beside.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        assert_eq!(beside, nearest(64), "each once, as near as it is");
     }
 
     #[test]
