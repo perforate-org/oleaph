@@ -307,9 +307,9 @@ impl Guest {
             let Some(chunk) = chunk.map(|chunk| chunk.bytes) else {
                 return Some(asked);
             };
-            if asked.bytes.len().saturating_add(chunk.len()) > LONGEST {
-                return None;
-            }
+            let _left = LONGEST
+                .checked_sub(asked.bytes.len())?
+                .checked_sub(chunk.len())?;
             let room = self.visit.room(chunk.len()).await?;
             asked.room = Some(match asked.room.take() {
                 Some(held) => held.and(room),
@@ -374,13 +374,20 @@ pub(crate) fn introduced(bytes: &[u8]) -> Option<(Introduction, &[u8])> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::Duration;
 
+    use oleaph_crypto::NodeSecret;
+    use oleaph_raft::{Member, NodeId, Settings};
+    use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
     use tokio::time::timeout;
 
-    use super::{Guests, LONGEST, Place, ROOM, ROOM_EACH, Room, SEATS_EACH};
+    use super::{Guests, KNOCKS_UNSHOWN, LONGEST, Place, ROOM, ROOM_EACH, Room, SEATS_EACH};
+    use crate::roster::{Roster, Strangers};
+    use crate::tls::Identity;
+    use crate::{Endpoint, Store};
 
     fn guests(most: u32) -> Arc<Guests> {
         Arc::new(Guests::new(NonZeroU32::new(most).unwrap()))
@@ -422,6 +429,11 @@ mod tests {
             drop(guests.visit([192, 0, 2, last].into()));
         }
         assert_eq!(guests.places.lock().len(), 1, "but the last");
+
+        let here = guests.visit([192, 0, 2, 1].into()).unwrap();
+        drop(guests.visit([192, 0, 2, 2].into()));
+        let again = guests.visit([192, 0, 2, 1].into()).unwrap();
+        assert!(Arc::ptr_eq(&here.lot, &again.lot), "while one is here");
     }
 
     /// A visit from the `last`th address of a network, and room for `bytes`
@@ -465,5 +477,49 @@ mod tests {
         let left = [&guests.room, &visit.lot.room].map(|room| room.available_permits());
         drop(visit);
         assert_eq!(left, [ROOM, ROOM_EACH], "all given back");
+    }
+
+    #[tokio::test]
+    async fn one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands() {
+        let here = "127.0.0.1:0".parse().unwrap();
+        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let identity = Identity::new(member.secret()).unwrap();
+        let bound = Endpoint::bind(here, member.secret(), BTreeMap::new()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let located = member.at(bound.local_addr().unwrap());
+        let settings = Settings::default();
+        let store = Store::open(located, dir.path(), settings, bound.transport()).unwrap();
+        let memberships = store.inbox().memberships();
+        let known = (Vec::new(), Strangers::Guests);
+        let roster = Roster::new(BTreeMap::new(), memberships, None, known);
+        let tls = QuicServerConfig::try_from(identity.server(Arc::new(roster)).unwrap());
+        let config = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
+        let node = quinn::Endpoint::server(config, here).unwrap();
+        let client = quinn::Endpoint::client(here).unwrap();
+        let tls = identity.client(&identity.key().unwrap()).unwrap();
+        let tls = Arc::new(QuicClientConfig::try_from(tls).unwrap());
+        let config = quinn::ClientConfig::new(tls);
+        let comes = || {
+            let to = node.local_addr().unwrap();
+            client.connect_with(config.clone(), to, "oleaph").unwrap()
+        };
+        let guests = guests(9);
+        let knocks = async || {
+            let incoming = timeout(Duration::from_secs(5), node.accept()).await;
+            guests.knock(incoming.expect("it comes").unwrap())
+        };
+
+        let _first = comes();
+        let (_incoming, knock) = knocks().await.expect("few do");
+        assert!(knock.unshown.is_some(), "it is counted");
+        assert_eq!(guests.knocks.available_permits(), KNOCKS_UNSHOWN - 1);
+        drop(knock);
+
+        let many = u32::try_from(KNOCKS_UNSHOWN).unwrap();
+        let _many = guests.knocks.try_acquire_many(many).unwrap();
+        let _second = comes();
+        assert!(knocks().await.is_none(), "it is asked to");
+        let (_incoming, knock) = knocks().await.expect("it did");
+        assert!(knock.unshown.is_none(), "it is not one of them");
     }
 }

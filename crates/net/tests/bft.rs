@@ -516,6 +516,11 @@ async fn hosted() {
     assert!(late.is_err(), "{late:?}");
     let known = ask(&client(), &nodes, 2, latest("his")).await;
     assert!(matches!(known, Reply::Values(..)), "{known:?}");
+
+    // Longer than any order.
+    let long = Request::Shard(SHARD, Call::Submit(vec![0; 9 << 20]));
+    let cut_off = ann.reach(NodeId::new(2), &peer, &long).await;
+    assert!(cut_off.is_err(), "{cut_off:?}");
 }
 
 /// A client inside a node asks it to run an app beside whatever else the
