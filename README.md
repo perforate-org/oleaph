@@ -910,7 +910,7 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
 で見る。
 
 | 指標 | 意味 |
-|---|---|
+| --- | --- |
 | `oleaph_bucket_copy_asked{namespace,bucket,place}` | その場所に写すと決めたバケットごとに 1 |
 | `oleaph_bucket_copied_timestamp_seconds{namespace,bucket,place}` | その場所の最後の写しが、いつの中身か |
 
