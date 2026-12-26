@@ -14,7 +14,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::tenant::{ERRANDS_RAN, Tenant};
-use super::{Disallowed, Move, Proofs, Residence, Tenancy, residence};
+use super::{Disallowed, Move, Proofs, Residence, Roll, Tenancy, residence};
 use crate::rejection::{Faulty as _, Undone};
 
 /// What the directory's keys of errands start with.
@@ -105,11 +105,9 @@ impl Errand {
             Self::Expect(tenant, by) => ran(expected(kv, *tenant, *by)?),
             Self::Erase(tenant) => {
                 let batch = erased(kv, *tenant)?;
-                if batch.ops().len() < MOST_ERASED {
-                    ran(batch)
-                } else {
-                    batch
-                }
+                let is_last = batch.ops().len() < MOST_ERASED;
+                let batch = Roll::ENDED.without(kv, *tenant, batch)?;
+                if is_last { ran(batch) } else { batch }
             }
         };
         Ok(Command::Kv(batch))

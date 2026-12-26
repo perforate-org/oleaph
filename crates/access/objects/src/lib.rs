@@ -46,11 +46,12 @@ pub use store::keys::Keys;
 pub use store::memory::Memory;
 pub use store::{Failed, Found, Put, Store, When};
 pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
+pub use view::contents::Contents;
 pub use view::copying::{Copied, Copying};
 pub use view::multipart::Uploads;
 pub use view::vouching::{Vouched, Vouchers};
 pub use voucher::{
-    Access, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
+    Access, Claimant, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
 };
 
 #[cfg(test)]
