@@ -8,6 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::Method;
 use hyper::header::{COOKIE, HeaderMap, HeaderName, HeaderValue};
 use oleaph_objects::{Access, Catalog, Holder, Moment, Secret, Upload, Voucher, Vouchers, When};
+use oleaph_storage::Response;
 
 use super::{Echo, NOW, exchange, request, request_with, signer_of, soon};
 
@@ -301,4 +302,89 @@ async fn an_apps_origin_fetches_its_namespaces_objects() {
     let got = exchange(&apps, fetched.as_bytes()).await;
     assert_eq!(status(&got), "200", "{got}");
     assert!(got.ends_with("\r\n\r\nhello world"), "{got}");
+}
+
+/// What the handler of `site` responds to a request whose path names a
+/// file: where the object is.
+pub(super) fn pointing(args: &[u8]) -> Option<Response> {
+    let at = [
+        ("/file/own", 200, "/_objects/files/a%20b.txt"),
+        ("/file/open", 200, "/_objects/open/a.txt"),
+        ("/file/theirs", 200, "/_objects/attached/a/x.txt"),
+        ("/file/gone", 200, "/_objects/files/none"),
+        ("/file/nowhere", 200, "https://elsewhere.example/a"),
+        ("/file/denied", 403, "/_objects/files/a%20b.txt"),
+    ];
+    let asks = |path: &str| args.windows(path.len()).any(|part| part == path.as_bytes());
+    let (_, status, pointer) = at.into_iter().find(|(path, ..)| asks(path))?;
+    let headers = [
+        ("X-Accel-Redirect", pointer),
+        ("etag", "\"page\""),
+        ("cache-control", "public, max-age=9"),
+        ("oleaph-kept-while", "a"),
+        ("connection", "upgrade"),
+        ("Content-Length", "4"),
+    ];
+    let headers = headers.map(|(name, value)| (name.into(), value.as_bytes().to_vec()));
+    Some(Response::new(status, headers.into(), b"page".to_vec()))
+}
+
+#[tokio::test]
+async fn a_handler_points_to_an_object_the_server_answers_with() {
+    let apps = vouched(bearer(Access::Read)).await;
+    let now = UNIX_EPOCH.checked_add(Duration::from_millis(NOW)).unwrap();
+    let files = [("files", "a b.txt", Some("site")), ("open", "a.txt", None)];
+    for (bucket, key, app) in files {
+        let store = app.map_or_else(|| apps.objects.clone(), |app| apps.objects.of_app(app));
+        let catalog = Catalog::new(store);
+        let bucket = bucket.parse().unwrap();
+        catalog.create(&bucket, now).await.unwrap();
+        let upload = Upload::of(b"hello file".to_vec()).typed("text/x");
+        let at = (&bucket, &key.parse().unwrap());
+        let _put = catalog.put(at, upload, When::Always, now).await.unwrap();
+    }
+    let asked = |method: &'static str, path: &'static str, said: &'static [(&str, &str)]| {
+        let apps = Arc::clone(&apps);
+        async move {
+            let request = request_with(method, &format!("/games/site{path}"), "", &headers(said));
+            exchange(&apps, &request).await
+        }
+    };
+    for path in ["/file/own", "/file/open"] {
+        let whole = asked("GET", path, &[]).await;
+        assert!(whole.starts_with("HTTP/1.1 200 OK\r\n"), "{whole}");
+        assert!(whole.ends_with("\r\n\r\nhello file"), "{whole}");
+        for said in ["content-type: text/x", "cache-control: public, max-age=9"] {
+            assert_eq!(whole.matches(said).count(), 1, "{whole}");
+        }
+        for unsaid in ["accel", "page", "no-cache", "sandbox", "oleaph-", "upgrade"] {
+            assert!(!whole.contains(unsaid), "{unsaid}: {whole}");
+        }
+    }
+    let part = asked("GET", "/file/own", &[("range", "bytes=6-")]).await;
+    assert!(part.starts_with("HTTP/1.1 206 "), "{part}");
+    assert!(part.contains("content-range: bytes 6-9/10\r\n"), "{part}");
+    assert!(part.ends_with("\r\n\r\nfile"), "{part}");
+    let head = asked("HEAD", "/file/own", &[]).await;
+    assert!(head.contains("content-length: 10\r\n"), "{head}");
+    assert!(head.ends_with("\r\n\r\n"), "{head}");
+    let posted = asked("POST", "/file/own", &[]).await;
+    assert!(posted.ends_with("hello file"), "{posted}");
+    let same = asked("GET", "/file/own", &[("if-none-match", "*")]).await;
+    assert!(same.starts_with("HTTP/1.1 304 "), "{same}");
+    for (path, status) in [
+        ("/file/theirs", 403),
+        ("/file/gone", 404),
+        ("/file/nowhere", 500),
+    ] {
+        let refused = asked("GET", path, &[]).await;
+        assert!(
+            refused.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{refused}"
+        );
+    }
+    let denied = asked("GET", "/file/denied", &[]).await;
+    assert!(denied.starts_with("HTTP/1.1 403 "), "{denied}");
+    assert!(denied.ends_with("\r\n\r\npage"), "{denied}");
+    assert!(!denied.contains("_objects"), "{denied}");
 }

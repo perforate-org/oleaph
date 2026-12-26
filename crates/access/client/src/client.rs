@@ -21,7 +21,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId};
+use oleaph_storage::{Allowance, AppName, Deadline, Digest, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -162,9 +162,9 @@ struct Known {
     mixes: BTreeSet<Mix>,
     /// The map of each namespace whose shards this client knows.
     maps: BTreeMap<NamespaceId, ShardMap>,
-    /// The digest of the version of each app installed, and the fuel a
-    /// call may burn, by namespace.
-    apps: BTreeMap<NamespaceId, (BTreeMap<AppName, Digest>, Fuel)>,
+    /// The digest of the version of each app installed, and what a
+    /// call may use, by namespace.
+    apps: BTreeMap<NamespaceId, (BTreeMap<AppName, Digest>, Allowance)>,
     peers: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
@@ -1154,7 +1154,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                     .apps(id)
                     .map(|(app, digest)| (app.clone(), digest))
                     .collect();
-                (id, (apps, registry.fuel(id)))
+                (id, (apps, registry.allowance(id)))
             })
             .collect();
         for (_, namespace) in heard {
@@ -1858,12 +1858,12 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         sought
     }
 
-    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {
+    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Allowance)> {
         let known = self.known.lock();
         let installed = known
             .apps
             .get(&namespace)
-            .and_then(|(apps, fuel)| Some((*apps.get(app)?, *fuel)));
+            .and_then(|(apps, allowance)| Some((*apps.get(app)?, *allowance)));
         drop(known);
         installed
     }

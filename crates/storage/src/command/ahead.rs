@@ -522,7 +522,7 @@ impl Ahead {
             Ok(Err(abort)) => return Founded::refused(0, abort),
             // What it burned until then is not told: it counts as all it
             // may.
-            Err(_missing) => return Founded::refused(kept.fuel().get(), unfounded),
+            Err(_missing) => return Founded::refused(kept.allowance().fuel().get(), unfounded),
         };
         let burned = ran.burned();
         let (reply, writes, asked, stopped) = ran.into_parts();
