@@ -33,7 +33,6 @@ impl Startup {
             match name.as_str() {
                 "database" => startup.database = value,
                 "options" => startup.set.extend(options(&value)),
-                // Whoever reaches the port is let in, by any name.
                 "user" => startup.user = value,
                 _ => startup.set.push((name, value)),
             }

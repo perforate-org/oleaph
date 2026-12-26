@@ -170,6 +170,8 @@ parking_lot = "0.12"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 hyper = { version = "1.8", default-features = false, features = ["client", "http1", "server"] }
 # Pooled connections to an S3 server elsewhere, over TLS.
+# Certificates for tests.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 hyper-rustls = { version = "0.27.11", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
 hyper-util = { version = "0.1.17", default-features = false, features = ["tokio"] }
 http-body-util = "0.1.3"

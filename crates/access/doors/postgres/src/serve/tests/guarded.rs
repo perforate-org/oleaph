@@ -1,0 +1,357 @@
+//! Who is let in, and what they see then.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use oleaph_client::Shards as _;
+use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+use rcgen::{CertifiedKey, generate_simple_self_signed};
+use tokio_rustls::rustls::crypto::aws_lc_rs;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+use super::super::Databases as _;
+use super::client::{Asks, Client, Server, over};
+use crate::guard::Guard;
+use crate::guests::{Guests, Known};
+use crate::pass::Pass;
+use crate::tls::{Privacy, Tls};
+
+/// What a client sends to ask for encryption.
+const ENCRYPT: u32 = 80_877_103;
+
+fn key(seed: u8) -> SigningKey {
+    SigningKey::from_seed(Algorithm::MlDsa65Ed25519, [seed; 32])
+}
+
+fn who(seed: u8) -> Principal {
+    Principal::of(&key(seed).verifying_key())
+}
+
+/// A pass of whom `seed` gives the key, to `database`, for an hour.
+fn pass(server: &Server, seed: u8, database: &str) -> String {
+    let key = key(seed);
+    let chain = Chain::direct(key.verifying_key());
+    let expiry = server.shards().now().after(Duration::from_secs(3600));
+    Pass::sign((chain, &key), database, expiry)
+        .and_then(|pass| pass.text())
+        .unwrap()
+}
+
+/// The first writes, and whoever is there reads the databases that are
+/// `open`.
+fn guests(open: &[&str]) -> Guests {
+    let open = open.iter().map(|name| (*name).to_owned()).collect();
+    Guests::Known(Known::new([who(1)].into(), open))
+}
+
+fn guard(open: &[&str]) -> Guard {
+    Guard::new(guests(open), None)
+}
+
+/// What a client is told that connects to a server with `guard` as `user`,
+/// with a pass of whom `seed` gives the key to `database`.
+async fn shown(server: &'static Server, guard: Guard, user: &str, pass: &str) -> (Client, String) {
+    let mut client = Client::before(server, guard, Privacy::Private);
+    let asked = client.begin(0, &[("user", user)]).await;
+    assert_eq!(asked, "password", "of {user}");
+    let told = client.password(pass).await;
+    (client, told)
+}
+
+/// A client whose principal is that of `seed`, let in where `default` is
+/// open.
+async fn let_in(server: &'static Server, seed: u8) -> Client {
+    let pass = pass(server, seed, "default");
+    let user = who(seed).to_string();
+    let (client, told) = shown(server, guard(&["default"]), &user, &pass).await;
+    assert!(told.starts_with("welcome, "), "{told}");
+    client
+}
+
+/// One that says of nobody that it is them.
+async fn anyone(server: &'static Server) -> Client {
+    let mut client = Client::before(server, guard(&["default"]), Privacy::Open);
+    let told = client.begin(0, &[("user", "public")]).await;
+    assert!(told.starts_with("welcome, "), "{told}");
+    client
+}
+
+#[test]
+fn who_shows_nobody_is_told_nothing() {
+    over(31, async |server| {
+        let first = who(1).to_string();
+        let good = pass(server, 1, "default");
+        let elsewhere = pass(server, 1, "other");
+        for (user, pass, why) in [
+            (first.as_str(), "", "none is given"),
+            (&first, "secret", "it is no pass"),
+            (&first, elsewhere.as_str(), "it is of another database"),
+            (&who(2).to_string(), &good, "it is of someone else"),
+            ("me", &good, "nobody has such a name"),
+        ] {
+            let (_, told) = shown(server, guard(&["default"]), user, pass).await;
+            assert_eq!(told, "error 28P01, left", "{why}");
+        }
+        // Something else than a password.
+        let mut client = Client::before(server, guard(&[]), Privacy::Private);
+        assert_eq!(client.begin(0, &[("user", &first)]).await, "password");
+        let asked = Asks::default().query("SELECT 1");
+        assert_eq!(client.told(asked).await, "error 08P01, left");
+        let (_, told) = shown(server, guard(&[]), &first, &good).await;
+        assert!(told.starts_with("welcome, "), "{told}");
+    });
+}
+
+#[test]
+fn a_pass_is_asked_for_only_where_nobody_else_reads_it() {
+    over(32, async |server| {
+        let mut client = Client::before(server, guard(&["default"]), Privacy::Open);
+        let told = client.begin(0, &[("user", &who(1).to_string())]).await;
+        assert_eq!(told, "error 28000, left");
+    });
+}
+
+#[test]
+fn a_database_that_is_not_open_is_as_one_that_there_is_not() {
+    over(33, async |server| {
+        for (open, database) in [(&[][..], "default"), (&["default"], "no"), (&["no"], "no")] {
+            let mut client = Client::before(server, guard(open), Privacy::Open);
+            let settings = [("user", "public"), ("database", database)];
+            let told = client.begin(0, &settings).await;
+            assert_eq!(told, "error 3D000, left", "{database} of {open:?}");
+        }
+        let user = who(2).to_string();
+        let (_, told) = shown(server, guard(&[]), &user, &pass(server, 2, "default")).await;
+        assert_eq!(told, "error 3D000, left", "a pass opens nothing by itself");
+    });
+}
+
+#[test]
+fn a_reader_sees_what_they_were_granted() {
+    over(34, async |server| {
+        let mut writer = let_in(server, 1).await;
+        for sql in [
+            "CREATE TABLE person (k INT PRIMARY KEY, name TEXT, ill TEXT)",
+            "CREATE TABLE secret (k INT PRIMARY KEY)",
+            "INSERT INTO person (k, name, ill) VALUES (1, 'Ada', 'yes')",
+            "INSERT INTO secret (k) VALUES (7)",
+        ] {
+            let told = writer.sql(sql).await;
+            assert!(!told.contains("error"), "{sql}: {told}");
+        }
+        let (all, secret) = ("SELECT k, name, ill FROM person", "SELECT k FROM secret");
+        let mut reader = let_in(server, 2).await;
+        let whole = "gives [k:23 name:25 ill:25], (1 Ada yes), SELECT 1, idle";
+        assert_eq!(reader.sql(all).await, whole, "nobody ever said who may");
+
+        for grant in [
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES person TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES person {k, name} TO PUBLIC",
+            &format!(
+                "GRANT READ ON GRAPH CURRENT_GRAPH NODES person {{ill}} TO PRINCIPAL '{}'",
+                who(2)
+            ),
+        ] {
+            server.gql(grant).await;
+        }
+        let mut public = anyone(server).await;
+        assert_eq!(reader.sql(all).await, whole);
+        assert_eq!(public.sql(all).await, "error 42703, idle");
+        let named = "gives [k:23 name:25], (1 Ada), SELECT 1, idle";
+        assert_eq!(public.sql("SELECT k, name FROM person").await, named);
+        let system = "SELECT relname FROM pg_class WHERE relname IN ('person', 'secret') \
+                      ORDER BY relname";
+        let columns = "SELECT column_name FROM information_schema.columns \
+                       WHERE table_name IN ('person', 'secret') ORDER BY column_name";
+        // As where nothing ever had such a label.
+        let nothing = "gives [k:25], SELECT 0, idle";
+        for client in [&mut reader, &mut public] {
+            assert_eq!(client.sql("SELECT k FROM never").await, nothing);
+            assert_eq!(client.sql(secret).await, nothing);
+            let told = client.sql(system).await;
+            assert_eq!(told, "gives [relname:19], (person), SELECT 1, idle");
+            // Nor is it told as a statement is prepared, or in a transaction.
+            for sql in [secret, "SELECT k FROM never"] {
+                let described = Asks::default().parse("", sql, &[]).describe("S").sync();
+                let shape = client.told(described).await;
+                assert_eq!(shape, "parsed, takes [], gives [k:25], idle", "{sql}");
+            }
+            let within = ["BEGIN", system, "COMMIT"]
+                .map(|sql| format!("{sql};"))
+                .concat();
+            assert_eq!(
+                client.sql(&within).await,
+                "BEGIN, gives [relname:19], (person), SELECT 1, COMMIT, idle"
+            );
+        }
+        let two = "gives [column_name:19], (k), (name), SELECT 2, idle";
+        assert_eq!(public.sql(columns).await, two);
+        let found = writer.sql(secret).await;
+        assert_eq!(found, "gives [k:23], (7), SELECT 1, idle");
+    });
+}
+
+#[test]
+fn a_reader_changes_nothing() {
+    over(35, async |server| {
+        let mut writer = let_in(server, 1).await;
+        let _made = writer.sql("CREATE TABLE t (k INT PRIMARY KEY)").await;
+        let mut reader = let_in(server, 2).await;
+        for sql in [
+            "INSERT INTO t (k) VALUES (1)",
+            "CREATE TABLE u (k INT)",
+            "DROP TABLE t",
+            "DELETE FROM t",
+        ] {
+            assert_eq!(reader.sql(sql).await, "error 42501, idle", "{sql}");
+            let begun = reader.sql("BEGIN READ WRITE").await;
+            assert_eq!(begun, "BEGIN, within");
+            assert_eq!(reader.sql(sql).await, "error 42501, failed", "{sql}");
+            assert_eq!(reader.sql("ROLLBACK").await, "ROLLBACK, idle");
+        }
+        let none = "gives [k:23], SELECT 0, idle";
+        assert_eq!(writer.sql("SELECT k FROM t").await, none);
+    });
+}
+
+#[test]
+fn a_transaction_tells_of_no_time_when_one_saw_something_else() {
+    over(36, async |server| {
+        let mut writer = let_in(server, 1).await;
+        let _made = writer
+            .sql("CREATE TABLE t (k INT PRIMARY KEY, v INT)")
+            .await;
+        let _put = writer.sql("INSERT INTO t (k, v) VALUES (1, 1)").await;
+        let grant = "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES t TO PUBLIC";
+        let read = "GRANT READ ON GRAPH CURRENT_GRAPH NODES t {k, v} TO PUBLIC";
+        server.gql(grant).await;
+        server.gql(read).await;
+        let mut public = anyone(server).await;
+        assert_eq!(public.sql("BEGIN").await, "BEGIN, within");
+        let one = "gives [k:23], (1), SELECT 1, within";
+        assert_eq!(public.sql("SELECT k FROM t").await, one);
+        // All of the transaction is of the moment that it began at.
+        let _another = writer.sql("INSERT INTO t (k, v) VALUES (2, 2)").await;
+        assert_eq!(public.sql("SELECT k FROM t").await, one);
+        server
+            .gql("REVOKE READ ON GRAPH CURRENT_GRAPH NODES t {v} FROM PUBLIC")
+            .await;
+        let told = public.sql("SELECT k FROM t").await;
+        assert_eq!(told, "error 40001, failed");
+        assert_eq!(public.sql("ROLLBACK").await, "ROLLBACK, idle");
+        let both = "gives [k:23], (1), (2), SELECT 2, idle";
+        assert_eq!(public.sql("SELECT k FROM t ORDER BY k").await, both);
+        // What was hidden at the time is not told later, though it is seen now.
+        assert_eq!(
+            public.sql("BEGIN; SELECT 1 AS one").await,
+            "BEGIN, gives [one:23], (1), SELECT 1, within"
+        );
+        server.gql(read).await;
+        let late = public.sql("SELECT v FROM t").await;
+        assert_eq!(late, "error 40001, failed");
+    });
+}
+
+/// A certificate of this machine that vouches for itself, with its key.
+fn certificate() -> CertifiedKey<rcgen::KeyPair> {
+    generate_simple_self_signed(["localhost".to_owned()]).unwrap()
+}
+
+fn tls(certificate: &CertifiedKey<rcgen::KeyPair>) -> Tls {
+    let key = certificate.signing_key.serialize_pem();
+    Tls::new(certificate.cert.pem().as_bytes(), key.as_bytes()).unwrap()
+}
+
+/// A client that trusts `certificate` alone, and says that it speaks
+/// `protocols`.
+fn trusting(certificate: &CertifiedKey<rcgen::KeyPair>, protocols: &[&[u8]]) -> ClientConfig {
+    let mut roots = RootCertStore::empty();
+    roots.add(certificate.cert.der().clone()).unwrap();
+    let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = protocols.iter().map(|one| one.to_vec()).collect();
+    config
+}
+
+#[test]
+fn a_pass_is_taken_over_what_is_encrypted() {
+    over(37, async |server| {
+        let certificate = certificate();
+        let tls = tls(&certificate);
+        let guard = || Guard::new(guests(&[]), Some(tls.clone()));
+        let user = who(1).to_string();
+        let pass = pass(server, 1, "default");
+
+        let mut open = Client::before(server, guard(), Privacy::Open);
+        open.first(80_877_104, &[]).await;
+        assert_eq!(open.byte().await, b'N', "Kerberos is not spoken");
+        assert_eq!(open.begin(0, &[("user", &user)]).await, "error 28000, left");
+
+        for asks in [true, false] {
+            let mut client = Client::before(server, guard(), Privacy::Open);
+            if asks {
+                client.first(ENCRYPT, &[]).await;
+                assert_eq!(client.byte().await, b'S');
+            }
+            let spoken: &[&[u8]] = if asks { &[] } else { &[b"postgresql"] };
+            let config = trusting(&certificate, spoken);
+            let mut client = client.encrypt(config).await.unwrap();
+            // What is encrypted is not encrypted again.
+            client.first(ENCRYPT, &[]).await;
+            assert_eq!(client.byte().await, b'N');
+            assert_eq!(client.begin(0, &[("user", &user)]).await, "password");
+            let told = client.password(&pass).await;
+            assert!(told.starts_with("welcome, "), "{told}");
+            let one = "gives [one:23], (1), SELECT 1, idle";
+            assert_eq!(client.sql("SELECT 1 AS one").await, one);
+        }
+        // One that encrypts at once may mean another server.
+        let client = Client::before(server, guard(), Privacy::Open);
+        let told = match client.encrypt(trusting(&certificate, &[])).await {
+            Ok(mut client) => client.until(b'Z').await,
+            Err(_) => "left".to_owned(),
+        };
+        assert_eq!(told, "left");
+    });
+}
+
+#[test]
+fn what_is_said_before_it_is_encrypted_is_not_taken_for_encrypted() {
+    over(38, async |server| {
+        let guard = Guard::new(guests(&["default"]), Some(tls(&certificate())));
+        let mut client = Client::before(server, guard, Privacy::Open);
+        // Both arrive at once.
+        client.first_two(ENCRYPT, &[("user", "public")]).await;
+        assert_eq!(client.until(b'Z').await, "left");
+    });
+}
+
+#[test]
+fn a_certificate_is_renewed_as_it_runs() {
+    over(39, async |server| {
+        let (old, new) = (certificate(), certificate());
+        let tls = tls(&old);
+        let connects = async |to: &CertifiedKey<rcgen::KeyPair>| {
+            let guard = Guard::new(Guests::Anyone, Some(tls.clone()));
+            let client = Client::before(server, guard, Privacy::Open);
+            let client = client.encrypt(trusting(to, &[b"postgresql"]));
+            client.await.is_ok()
+        };
+        assert!(connects(&old).await && !connects(&new).await);
+        let (chain, key) = (new.cert.pem(), new.signing_key.serialize_pem());
+        for (one, other) in [
+            ("", key.as_str()),
+            (&chain, ""),
+            (&chain, &old.signing_key.serialize_pem()),
+        ] {
+            let refused = tls.renew(one.as_bytes(), other.as_bytes());
+            assert!(refused.is_err(), "{refused:?}");
+        }
+        assert!(connects(&old).await, "the old one stays");
+        tls.renew(chain.as_bytes(), key.as_bytes()).unwrap();
+        assert!(connects(&new).await && !connects(&old).await);
+    });
+}

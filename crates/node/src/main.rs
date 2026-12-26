@@ -27,6 +27,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         Invocation::Key(dir, purpose) => oleaph_node::key(&dir, purpose)?.to_string(),
         Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
         Invocation::Caller(dir) => oleaph_node::caller(&dir)?.to_string(),
+        Invocation::Pass(passing) => passing.sign()?,
         Invocation::Operator(path) => {
             let key = oleaph_node::operator_key(&path)?;
             format!("{key}\n{}", key.principal())
