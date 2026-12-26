@@ -1,17 +1,26 @@
-//! The text of a stored value.
+//! What a search reads in a stored value.
 
 use serde_json::Value;
 
-/// The text search reads in `value`: the strings of a JSON object or array,
+use crate::facts::Facts;
+
+/// What a search reads in `value`, if it has any text: that, to cut into
+/// passages, and its facts, for filters. The text is the strings of a JSON object or array,
 /// one paragraph each (an object's in the order of their keys), a JSON string, or the value itself when it is UTF-8
 /// and not JSON. Other JSON (numbers, booleans, null) and bytes that are not
 /// UTF-8 hold no text.
-pub(crate) fn text_of(value: &[u8]) -> Option<String> {
-    let text = match serde_json::from_slice::<Value>(value) {
-        Ok(json) => strings(json).join("\n\n"),
-        Err(_) => std::str::from_utf8(value).ok()?.to_owned(),
+pub(crate) fn contents_of(value: &[u8]) -> Option<(String, Facts)> {
+    let (text, facts) = match serde_json::from_slice::<Value>(value) {
+        Ok(json) => {
+            let facts = Facts::of(&json);
+            (strings(json).join("\n\n"), facts)
+        }
+        Err(_) => (
+            std::str::from_utf8(value).ok()?.to_owned(),
+            Facts::default(),
+        ),
     };
-    (!text.trim().is_empty()).then_some(text)
+    (!text.trim().is_empty()).then_some((text, facts))
 }
 
 /// The strings in `json`: an array's in order, an object's by key.
@@ -31,7 +40,11 @@ fn strings(json: Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::text_of;
+    use super::contents_of;
+
+    fn text_of(value: &[u8]) -> Option<String> {
+        contents_of(value).map(|(text, _)| text)
+    }
 
     #[test]
     fn plain_text_is_its_own_text() {
