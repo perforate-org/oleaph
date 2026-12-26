@@ -45,7 +45,7 @@ knows_src_fkey | knows | FOREIGN KEY (src) REFERENCES person(id)
 -- psql, 14
 -- psql, 15
 -- psql, 16
-0 | r | true | false | true | false | false | false | false | - | 0 |  | p | d | heap
+0 | r | true | false | true | false | false | false | false |  | 0 |  | p | d | heap
 -- psql, 17
 src | bigint | - | true | - |  |  | p |  | - | -
 dst | bigint | - | true | - |  |  | p |  | - | -
