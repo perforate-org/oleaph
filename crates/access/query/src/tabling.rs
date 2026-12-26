@@ -158,7 +158,7 @@ impl<L: Site> Tabling<L> {
             }
         };
         self.or_back(altered, rows, back).await?;
-        if after.sequence(rows) == before.sequence(rows) {
+        if after.sequence(rows).is_some() {
             return Ok(());
         }
         self.forget(rows, std::slice::from_ref(before)).await
@@ -173,9 +173,7 @@ impl<L: Site> Tabling<L> {
         let lax: Vec<_> = lax
             .map(|column| [column.clone(), column.required()])
             .collect();
-        if !lax.is_empty()
-            && let Err(error @ Undeclared::Keyed(_)) = catalog.bind(rows, key)
-        {
+        if let Err(error @ Undeclared::Keyed(_)) = catalog.bind(rows, key) {
             return Err(error.into());
         }
         let mut bound = Ok(());
