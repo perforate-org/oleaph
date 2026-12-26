@@ -8,9 +8,10 @@ use blake3::Hash;
 use concorde_rank::Bm25Params;
 use concorde_segment::{CorruptSegment, View, search};
 use oleaph_storage::Version;
-use sextant_index::F32Row;
+use sextant_index::{F32Row, U4Query};
 
 use super::dense::Encoder;
+use super::docids::Docids;
 use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Held, Merged};
@@ -20,10 +21,20 @@ use super::stored::Section;
 use super::tiers::{Fill, pick};
 use super::{Hit, IndexError};
 use crate::analyze::terms;
+use crate::filter::Filter;
 
 /// The passages a search looks at in each ranking before fusing them, at
 /// least.
 const CANDIDATES: usize = 50;
+
+/// How many passages, for each wanted, the codes of the embeddings pick for
+/// the embeddings to rank: as many hold all those wanted, as
+/// [`part`](super::part) measured.
+const PICKED: usize = 2;
+
+/// The passages of each part a search looks among: `None` for all that are
+/// live.
+type Among = Vec<Option<Docids>>;
 
 /// The parts of the index at a version. A document is live in one part at
 /// most.
@@ -186,15 +197,20 @@ impl Snapshot {
     pub(super) fn search(
         &self,
         encoder: &Encoder,
-        query: &str,
+        (query, filter): (&str, Option<&Filter>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
+        let among = self
+            .parts
+            .iter()
+            .map(|held| filter.map(|filter| held.matching(filter)).transpose())
+            .collect::<Result<Among, _>>()?;
         let wanted = CANDIDATES.max(k);
-        let lexical = self.lexical(query, wanted)?;
+        let lexical = self.lexical(query, &among, wanted)?;
         let probe = encoder.query(query)?;
         let nearest = probe
             .as_ref()
-            .map(|probe| self.nearest(probe.embedding(), wanted))
+            .map(|probe| self.nearest(probe.embedding(), &among, wanted))
             .transpose()?;
         let fused = fuse::hybrid(&lexical, nearest.as_deref(), wanted);
         let mut ranked = match &probe {
@@ -229,12 +245,20 @@ impl Snapshot {
         Ok(hits)
     }
 
-    /// The `wanted` live passages BM25 ranks highest for the words of
-    /// `query`, best first.
-    fn lexical(&self, query: &str, wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
+    /// The `wanted` passages `among` those of each part that BM25 ranks
+    /// highest for the words of `query`, best first.
+    fn lexical(
+        &self,
+        query: &str,
+        among: &Among,
+        wanted: usize,
+    ) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
         let terms = terms(query);
         let terms: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
-        let views: Vec<View<'_, Section>> = self.parts.iter().map(Held::words).collect();
+        let views: Vec<View<'_, Section>> = self
+            .each(among)
+            .map(|(held, among)| held.words_among(among))
+            .collect();
         let found = search(&views, TEXT, &terms, Bm25Params::default(), wanted)?;
         Ok(found
             .into_iter()
@@ -249,19 +273,33 @@ impl Snapshot {
             .collect())
     }
 
-    /// The `wanted` live passages whose embeddings lie nearest `query` by
-    /// dot product, nearest first.
-    fn nearest(&self, query: &[f32], wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
+    /// The `wanted` passages `among` those of each part whose embeddings lie
+    /// nearest `query` by dot product, nearest first.
+    fn nearest(
+        &self,
+        query: &[f32],
+        among: &Among,
+        wanted: usize,
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
+        let coded = U4Query::new(query);
         let all = self
-            .parts
-            .iter()
+            .each(among)
             .enumerate()
-            .flat_map(|(place, held)| {
-                held.vectors()
-                    .map(move |(docid, vector)| (F32Row::new(vector).dot(query), place, docid))
+            .flat_map(|(place, (held, among))| {
+                let coded = &coded;
+                held.codes_among(among)
+                    .map(move |(docid, code)| (code.dot(coded), place, docid))
             })
             .collect();
-        let near = first(all, wanted);
+        let mut near = Vec::new();
+        for (_, place, docid) in first(all, wanted.saturating_mul(PICKED)) {
+            let held = self.parts.get(place);
+            let vector = held.map(|held| held.passage(docid).vector()).transpose()?;
+            if let Some(vector) = vector.flatten() {
+                near.push((F32Row::new(&vector).dot(query), place, docid));
+            }
+        }
+        let near = first(near, wanted);
         let mut spots = Vec::with_capacity(near.len());
         for (score, place, docid) in near {
             let Some(held) = self.parts.get(place) else {
@@ -277,6 +315,17 @@ impl Snapshot {
             }
         }
         Ok(spots)
+    }
+
+    /// Each part, with the passages of it to look among.
+    fn each<'a>(
+        &'a self,
+        among: &'a Among,
+    ) -> impl Iterator<Item = (&'a Held, Option<&'a Docids>)> {
+        self.parts
+            .iter()
+            .zip(among)
+            .map(|(held, among)| (held, among.as_ref()))
     }
 
     fn record(&self, spot: &Spot) -> Result<Option<Record>, IndexError> {
@@ -306,12 +355,13 @@ fn first(mut near: Vec<Near>, wanted: usize) -> Vec<Near> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use oleaph_storage::Version;
 
     use super::{Near, Snapshot, first};
-    use crate::index::dense::Encoder;
+    use crate::facts::Facts;
+    use crate::index::dense::{Dense, Encoder};
     use crate::index::part::{Cut, Part};
 
     /// `snapshot` at `at`, with each of `documents` as the passages given
@@ -321,8 +371,8 @@ mod tests {
         let mut cut = Cut::default();
         for (key, passages) in documents {
             let passages = passages.iter().map(|&text| text.to_owned()).collect();
-            cut.add(key.as_bytes(), blake3::hash(b"value"), passages)
-                .unwrap();
+            let value = (blake3::hash(b"value"), Facts::default());
+            cut.add(key.as_bytes(), value, passages);
         }
         let part = Part::of(cut).unwrap();
         snapshot.after(Version::new(at), &changed, part).unwrap()
@@ -330,7 +380,7 @@ mod tests {
 
     fn found(snapshot: &Snapshot, query: &str) -> Vec<String> {
         let mut found: Vec<String> = snapshot
-            .search(&Encoder::Lexical, query, 100)
+            .search(&Encoder::Lexical, (query, None), 100)
             .unwrap()
             .iter()
             .map(|hit| {
@@ -379,6 +429,42 @@ mod tests {
             let expected: Vec<Near> = order.iter().copied().take(wanted).collect();
             assert_eq!(first(near.clone(), wanted), expected, "{wanted}");
         }
+    }
+
+    #[test]
+    fn the_nearest_are_ranked_by_their_whole_embeddings() {
+        // Half of them so close to each other that their codes are the same.
+        let row = |n: u16| {
+            let (n, tiny) = (f32::from(n), f32::from(n % 32) / 1e6);
+            let apart = if n < 32.0 { 0.0 } else { n / 128.0 };
+            [1.0 - apart, 0.5 + tiny, 0.25, -0.5]
+        };
+        let query = [1.0, 1.0, 0.0, 0.0];
+        let exact = |[a, b, _, _]: [f32; 4]| a + b;
+        let mut cut = Cut::default();
+        let mut made = BTreeMap::new();
+        for n in 0..64_u16 {
+            let value = (blake3::hash(b"value"), Facts::default());
+            cut.add(&n.to_be_bytes(), value, vec![n.to_string()]);
+            let bytes = row(n).iter().flat_map(|v| v.to_le_bytes()).collect();
+            let _none = made.insert(n.to_string(), Dense::new(bytes, None));
+        }
+        cut.embed(&made);
+        let part = Part::of(cut).unwrap();
+        let snapshot = Snapshot::default()
+            .after(Version::new(1), &BTreeSet::new(), part)
+            .unwrap();
+        let found: Vec<(u32, f64)> = snapshot
+            .nearest(&query, &vec![None], 16)
+            .unwrap()
+            .into_iter()
+            .map(|(spot, score)| (spot.docid, score))
+            .collect();
+        let expected: Vec<(u32, f64)> = (16..32)
+            .rev()
+            .map(|n| (u32::from(n), f64::from(exact(row(n)))))
+            .collect();
+        assert_eq!(found, expected);
     }
 
     #[test]

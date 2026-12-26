@@ -1,6 +1,8 @@
 //! What a request asks: the call of an app's procedure on a namespace,
 //! a search of its passages, a question, or a query.
 
+use std::fmt;
+
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_query::json::Request;
@@ -8,8 +10,6 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
-use crate::answer::Answer;
-use crate::fetched::sent;
 use crate::signed::{Signing, Witness, target_of};
 use crate::{Apps, Hosting, Standing};
 
@@ -48,6 +48,30 @@ pub(crate) enum Asked {
         /// The query and its parameters.
         request: Request,
     },
+}
+
+/// A way to read a namespace without a procedure of its apps. It can show
+/// all of it to whoever asks, so that a server answers it only over the
+/// namespaces it is told to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a node opens each door by an option of its own, so a new one must fail to build until a node does"
+)]
+pub enum Door {
+    /// Queries of its graph, in GQL or SQL.
+    Queries,
+    /// Searches of its passages, and questions about them.
+    Searches,
+}
+
+impl fmt::Display for Door {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Queries => "queries",
+            Self::Searches => "searches",
+        })
+    }
 }
 
 /// What a path that names no app asks of its namespace.
@@ -225,22 +249,9 @@ impl Visit {
         apps.standing(namespace, &self.app, keys).await
     }
 
-    /// What `answer`, of the app's handler on `namespace` to a request of
-    /// `head`, comes to, once an object it points to stands in it
-    /// ([`POINTER`](crate::POINTER)).
-    pub(crate) async fn sent<A: Apps>(
-        &self,
-        apps: &A,
-        namespace: NamespaceId,
-        head: (&Method, &HeaderMap),
-        answer: Answer,
-    ) -> Answer {
-        sent(
-            (apps.objects(namespace), &self.app, apps.now()),
-            head,
-            answer,
-        )
-        .await
+    /// The app it visits.
+    pub(crate) const fn app(&self) -> &AppName {
+        &self.app
     }
 
     /// What it asks the app's handler for: a path and a query.

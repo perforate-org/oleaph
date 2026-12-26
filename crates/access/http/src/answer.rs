@@ -12,6 +12,7 @@ use oleaph_storage::{
 };
 use oleaph_web::Unasked;
 
+use crate::Door;
 use crate::signed::Forged;
 
 /// What a request is answered.
@@ -153,12 +154,12 @@ impl Answer {
         }
     }
 
-    /// The answer to a query of the namespace `name`, which is not open to
-    /// them.
-    pub(crate) fn closed(name: &str) -> Self {
+    /// The answer through `door` to the namespace `name`, which is not open
+    /// to them.
+    pub(crate) fn closed(name: &str, door: Door) -> Self {
         Self::why(
             StatusCode::FORBIDDEN,
-            format!("{name} is not open to queries here"),
+            format!("{name} is not open to {door} here"),
         )
     }
 
