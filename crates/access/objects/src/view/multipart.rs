@@ -14,8 +14,6 @@
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
-
 use crate::catalog::{Catalog, Filling, Refused, keys_of, part_key, upload_key};
 use crate::entry::{Body, ETag, Entry, Moment, Upload};
 use crate::name::{BucketName, ObjectKey};
@@ -56,9 +54,9 @@ impl<'c, S: Store> Uploads<'c, S> {
         self.catalog.exists(bucket).await?;
         let described = described(upload, now)?;
         let id = UploadId::new(&keys_of(bucket, key.as_str()), now);
-        let mut record = Vec::new();
-        put_bytes(&mut record, key.as_str().as_bytes()).map_err(|_| Refused::TooLarge)?;
-        record.extend(described.encode().map_err(|_| Refused::MetadataTooLarge)?);
+        let record = described
+            .encode_of(key)
+            .map_err(|_| Refused::MetadataTooLarge)?;
         let begun = upload_key(bucket, id);
         let (Put::Stored | Put::Present) = self
             .catalog
@@ -189,7 +187,7 @@ impl<'c, S: Store> Uploads<'c, S> {
             .get(&upload_key(bucket, id))
             .await?
             .ok_or(Refused::NoSuchUpload)?;
-        let (begun_at, entry) = begun(&record).map_err(|_| Refused::Corrupt)?;
+        let (begun_at, entry) = Entry::decode_of(&record).map_err(|_| Refused::Corrupt)?;
         if begun_at != *key {
             return Err(Refused::NoSuchUpload);
         }
@@ -241,17 +239,6 @@ fn described(upload: Upload, now: SystemTime) -> Result<Entry, Refused> {
         (0, ETag::of(&[])),
         Body::Inline(Vec::new()),
     ))
-}
-
-/// The key and description a begun upload's record holds.
-pub(crate) fn begun(record: &[u8]) -> Result<(ObjectKey, Entry), DecodeError> {
-    let mut reader = Reader::new(record);
-    let key = std::str::from_utf8(reader.bytes()?)
-        .map_err(|_| DecodeError::Invalid)?
-        .parse()
-        .map_err(|_| DecodeError::Invalid)?;
-    let rest = reader.take(reader.remaining())?;
-    Ok((key, Entry::decode(rest)?))
 }
 
 /// The number a part's key ends with.

@@ -89,7 +89,8 @@ impl Found {
     }
 
     /// What `read` finds of a vertex that has nothing.
-    pub(crate) const fn nothing(read: &GraphRead) -> Self {
+    #[must_use]
+    pub const fn nothing(read: &GraphRead) -> Self {
         match read {
             GraphRead::Neighbors(_) => Self::Neighbors(Vec::new()),
             GraphRead::Edges(_) => Self::Edges(Vec::new()),

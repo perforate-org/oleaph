@@ -111,7 +111,7 @@ fn signed(
 
 /// A node in `dir`, started with `args` too, and where it answers S3
 /// requests.
-fn answering(dir: &Path, args: &[&str]) -> (Console, String) {
+pub(super) fn answering(dir: &Path, args: &[&str]) -> (Console, String) {
     let keys = dir.join("s3.keys");
     std::fs::write(&keys, format!("# the tests\n{KEY} default {SECRET}\n")).unwrap();
     let own = [
@@ -135,16 +135,22 @@ fn answering(dir: &Path, args: &[&str]) -> (Console, String) {
 /// The same, which founds a cluster and keeps a bucket, `notes`.
 pub(super) fn keeping(dir: &Path, args: &[&str]) -> (Console, String) {
     let (mut console, addr) = answering(dir, &[&["--found"], args].concat());
+    making(&mut console, &addr);
+    (console, addr)
+}
+
+/// Has the cluster that `console` founded and that answers at `addr` keep a
+/// bucket, `notes`.
+pub(super) fn making(console: &mut Console, addr: &str) {
     // The cluster takes writes once its shard has a leader.
     let mut made = String::new();
     assert!(
         console.rounds_until("keep", |_| {
-            made = s3(&addr, ("PUT", "/notes"), SECRET, "");
+            made = s3(addr, ("PUT", "/notes"), SECRET, "");
             made.starts_with("HTTP/1.1 200 ")
         }),
         "{made}"
     );
-    (console, addr)
 }
 
 #[test]
