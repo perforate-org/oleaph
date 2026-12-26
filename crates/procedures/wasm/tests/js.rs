@@ -16,12 +16,14 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use oleaph_gql::{Granting, Permit, Right, Selected, Whom};
+use oleaph_grants::Grants;
 use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
     Face, Header, Incoming, Install, Interpreted, KEPT_WHILE, KvState, Language, Method, Noted,
-    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version,
+    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -871,4 +873,32 @@ fn a_js_app_keeps_objects_and_vouches_for_them() {
         state.kv().get(key.as_bytes()).unwrap().is_some()
     });
     assert_eq!(recorded, [true, true, false, false]);
+}
+
+#[test]
+fn a_js_app_tells_its_caller_what_they_may_see() {
+    let mut state = granted();
+    let insert = "INSERT (:Person {name: $name}), (:Person {name: 'bob'})";
+    let _inserted = asked(&mut state, 3, (Access::Write, insert));
+    let seen = |state: &mut ShardState, version| {
+        let text = "MATCH (p:Person WHERE p.name = $name) RETURN count(*) AS n";
+        let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
+        let call = Call::app(js(), "seen".into(), Vec::new(), args);
+        replied(state, version, Access::Read, call)
+    };
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let all = told(r#"{"rows":[{"n":"1n"}],"count":[{"n":"2n"}]}"#);
+    assert_eq!(seen(&mut state, 4), all, "nobody said who sees what");
+
+    let people = Selected::Nodes("Person".parse().unwrap());
+    let grant = Granting::Grant {
+        to: Whom::Everyone,
+        permits: vec![Permit::new(people, Right::See)],
+    };
+    let grants = Grants::default().after(&grant).unwrap();
+    let kept = grants.encode().unwrap().unwrap();
+    let batch = WriteBatch::new().put(group::grants(), kept);
+    let _granted = done(&mut state, 5, Command::Kv(batch));
+    let none = told(r#"{"rows":[{"n":"0n"}],"count":[{"n":"2n"}]}"#);
+    assert_eq!(seen(&mut state, 6), none, "but not what they are called");
 }

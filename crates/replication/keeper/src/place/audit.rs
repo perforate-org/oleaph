@@ -65,7 +65,7 @@ impl fmt::Display for Mended {
         f.write_str(match self {
             Self::Again => "it was put again, as another place has it",
             Self::Anew => {
-                "no other place has it whole; what the bucket holds now is copied anew, \
+                "no other place has it whole; what the original holds now is copied anew, \
                  but moments before may be lost there"
             }
             Self::Not => "it was not put again",

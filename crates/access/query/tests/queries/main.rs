@@ -13,6 +13,7 @@
 mod app;
 mod declared;
 mod edits;
+mod granted;
 mod graph;
 mod indexes;
 mod inline;

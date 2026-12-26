@@ -30,7 +30,8 @@
 //!   of its replicas' memberships, and before it has one, the peers it was started
 //!   with, and the client keys it was given
 //!   ([`Endpoint::with_clients`]). A client may use the client channel
-//!   only.
+//!   only, but for a controller of a namespace, which has the meta shard
+//!   install the namespace's apps ([`oleaph_meta::answer_client`]).
 //! - **No impersonation.** A request names its sender in its vote; the
 //!   server refuses a request whose sender is not the node that
 //!   authenticated the connection, and drops a connection whose node left

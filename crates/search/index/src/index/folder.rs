@@ -54,8 +54,8 @@ pub(super) struct Folder {
     made: Vec<u8>,
 }
 
-/// A part as a save lists it: its file, and the runs of docids deleted from
-/// it.
+/// A part as a save lists it: its file, and the runs of documents deleted
+/// from it, by docid.
 pub(super) type Listed = (FileId, Vec<Range<u32>>);
 
 /// An index as it was saved: its watermark and its parts.

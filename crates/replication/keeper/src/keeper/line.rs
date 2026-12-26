@@ -1,4 +1,4 @@
-//! The copies of one bucket under way, one at each place.
+//! The copies of one original under way, one at each place.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -21,7 +21,7 @@ use crate::sealed::bundle::listed;
 use crate::state::State;
 use crate::trouble::Trouble;
 
-/// The copy of a bucket at one place.
+/// The copy of an original at one place.
 #[derive(Debug)]
 struct Line {
     shelf: Shelf,
@@ -146,7 +146,9 @@ impl Line {
             let file = file.ok_or_else(|| Trouble::Gone(bundle.to_string()))?;
             self.put_bundle(bundle, &file)?;
         }
-        self.put_page(state)
+        self.put_page(state)?;
+        self.shelf.place.files().settle()?;
+        Ok(())
     }
 
     /// What each of `lines` has at its place.
@@ -211,7 +213,7 @@ fn donated(donors: &[Shelf], name: &FileName) -> Option<Vec<u8>> {
     having.find_map(|donor| donor.file(name).ok().flatten())
 }
 
-/// The copies of a bucket once it was read.
+/// The copies of an original once it was read.
 #[derive(Debug)]
 pub(crate) struct Ended {
     /// What each holds.
@@ -222,7 +224,7 @@ pub(crate) struct Ended {
     pub found: Vec<Finding>,
 }
 
-/// The copies of a bucket under way, and those that failed.
+/// The copies of an original under way, and those that failed.
 #[derive(Debug, Default)]
 pub(crate) struct Lines {
     going: Vec<Line>,

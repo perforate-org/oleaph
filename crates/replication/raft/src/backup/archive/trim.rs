@@ -8,7 +8,9 @@ use oleaph_storage::Deadline;
 
 use crate::backup::archive::audit::checks;
 use crate::backup::archive::format::Manifest;
-use crate::backup::archive::{Archive, CHUNK, LOG, Result, apart_from, bases, hex, moment, number};
+use crate::backup::archive::{
+    Archive, BASES, CHUNK, LOG, Result, apart_from, bases, hex, moment, number,
+};
 
 /// How long a chunk no base names is kept: the base a node is sending names
 /// it once it is whole. What that base shares with the one before it, which
@@ -52,7 +54,7 @@ impl Trim {
         let mut trimmed = Trimmed::default();
         let mut first: Option<Deadline> = None;
         let mut named = BTreeSet::new();
-        for shard in self.0.vault.names("base")? {
+        for shard in self.0.vault.names(BASES)? {
             let Some(shard) = number(&shard).map(ShardId::new) else {
                 continue;
             };

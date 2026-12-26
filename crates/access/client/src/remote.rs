@@ -530,7 +530,7 @@ pub enum Reply {
     /// The answer to [`Request::Map`].
     Map {
         /// The shards and their replicas.
-        registry: Registry,
+        registry: Box<Registry>,
         /// How to reach each node.
         peers: BTreeMap<NodeId, Peer>,
     },
@@ -1257,7 +1257,7 @@ impl Reply {
         let mut reader = Reader::new(bytes);
         let reply = match reader.read::<u8>()? {
             MAPPED => Self::Map {
-                registry: Registry::decode(&mut reader)?,
+                registry: Box::new(Registry::decode(&mut reader)?),
                 peers: read_peers(&mut reader)?,
             },
             BEGUN => Self::Begun {

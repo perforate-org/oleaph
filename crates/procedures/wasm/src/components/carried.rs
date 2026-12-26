@@ -74,6 +74,21 @@ struct Failure {
     message: String,
 }
 
+/// Whose eyes a query sees the graph with, by the names of the interface.
+#[derive(Clone, Copy, ComponentType, Lift, Lower)]
+#[component(enum)]
+#[repr(u8)]
+#[expect(
+    dead_code,
+    reason = "apps give them, and engines take them, through the host"
+)]
+enum Eyes {
+    #[component(name = "app")]
+    App,
+    #[component(name = "caller")]
+    Caller,
+}
+
 /// What a query comes to: a frame, or why it has no answer.
 type Answered = (Result<Vec<u8>, Failure>,);
 
@@ -97,7 +112,7 @@ impl<T: Hosting> Asked<T> {
     async fn ask(
         self,
         mut store: StoreContextMut<'_, T>,
-        asked: (Vec<u8>,),
+        asked: (Vec<u8>, Eyes),
     ) -> wasmtime::Result<Answered> {
         let running = *store.data_mut().host().engine();
         let instance = if let Some(instance) = running {
@@ -172,7 +187,7 @@ fn give<T: Hosting>(engine: &Asked<T>, linker: &mut Linker<T>) -> wasmtime::Resu
 pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker
         .instance(INTERFACE)?
-        .func_wrap(QUERY, |_, _asked: (Vec<u8>,)| {
+        .func_wrap(QUERY, |_, _asked: (Vec<u8>, Eyes)| {
             let message = "the app carries no engine that answers GQL or SQL".to_owned();
             let code = Code::Internal;
             Ok::<Answered, _>((Err(Failure { code, message }),))

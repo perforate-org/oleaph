@@ -957,6 +957,20 @@ fn what_an_older_catalog_has_no_name_for_is_shown_by_its_number() {
 }
 
 #[test]
+fn a_query_holds_while_its_edges_go_by_the_same_numbers() {
+    let knows = || Named::EdgeLabel("KNOWS".parse().unwrap());
+    let catalog = Catalog::default().learn(&[knows()]).unwrap();
+    let query = Parsed::gql("MATCH ()-[:KNOWS]->() RETURN 1 AS one").unwrap();
+    let query = Query::new(&query, &catalog, &BTreeMap::new()).unwrap();
+    let more = Named::EdgeLabel("LIKES".parse().unwrap());
+    let newer = catalog.learn(std::slice::from_ref(&more)).unwrap();
+    assert!(query.holds_by(&newer));
+    let other = Catalog::default().learn(&[more]).unwrap();
+    let other = other.learn(&[knows()]).unwrap();
+    assert!(!query.holds_by(&other), "it is another edge there");
+}
+
+#[test]
 fn a_query_says_which_names_the_catalog_lacks() {
     let query = Parsed::gql("MATCH (n:Ghost)-[:HAUNTS]->() RETURN n.since").unwrap();
     let query = Query::new(&query, &Catalog::default(), &BTreeMap::new()).unwrap();

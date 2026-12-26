@@ -7,7 +7,7 @@ pub const MAX_PASSAGE_CHARS: usize = 320;
 
 /// Tells how passages are cut: a change to [`passages`] or to what text a
 /// value has gives it a new number, so that no index mixes two ways.
-pub(crate) const CUTTING: u32 = 1;
+pub(crate) const CUTTING: u32 = 2;
 
 /// The passages of `text`, in order: its non-empty lines, packed together
 /// up to [`MAX_PASSAGE_CHARS`] characters, and a line longer than that cut

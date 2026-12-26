@@ -89,6 +89,19 @@ impl Channel {
 /// included.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How many microseconds each byte of a request is given to travel: an app
+/// a controller installs from afar holds tens of megabytes.
+const TRAVELS: u64 = 8;
+
+/// How long a request of `length` bytes may travel before it is answered.
+fn travel(length: usize) -> Duration {
+    Duration::from_micros(
+        u64::try_from(length)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(TRAVELS),
+    )
+}
+
 /// How long a client's request waits for a connection to a node before the
 /// client asks another, however slowly a machine that answers shakes hands.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(1);
@@ -456,7 +469,8 @@ impl Ask for Quic {
     async fn ask(&self, node: NodeId, peer: &Peer, call: &Call) -> io::Result<Answer> {
         let request = call.encode()?;
         let mut link = self.connect(node, peer);
-        let reply = timeout(ASK_TIMEOUT, link.exchange(Channel::Meta, &request))
+        let patience = ASK_TIMEOUT.saturating_add(travel(request.len()));
+        let reply = timeout(patience, link.exchange(Channel::Meta, &request))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         Answer::decode(&reply).map_err(io::Error::other)

@@ -1,5 +1,6 @@
-//! Fusing rankings of passages and reranking them: the same arithmetic as Gleaph's `SEARCH … RERANK` (its ADRs 0153 and 0157), so a
-//! namespace ranks as a Gleaph search with the default weights does.
+//! Fusing a ranking by words and one by meaning, and reranking the best: a
+//! convex combination of scores, as Gleaph's `SEARCH … RERANK` (its ADRs 0153
+//! and 0157), but with every passage scored by both.
 #![expect(
     clippy::float_arithmetic,
     reason = "the scores are the model's and BM25's, fused on a [0, 1] scale"
@@ -8,9 +9,11 @@
 use std::collections::BTreeMap;
 
 /// The share of a fused score that BM25 gives; the embedding gives the
-/// rest. With bekko-embedding-v1-a8m an embedding share of 0.65 to 0.8 was
-/// best on MIRACL-ja, MIRACL-fr and MLDR-en (Gleaph ADR 0153).
-const TEXT_SHARE: f64 = 0.3;
+/// rest. With bekko-embedding-v1-a8m, over 50,000 documents each of MIRACL's
+/// English and Japanese articles and ESCI's American and Japanese products,
+/// 0.3 was best for the articles and 0.5 for the products, mistyped queries
+/// above all; 0.4 is within 0.005 nDCG@10 of the best for each asked in full.
+const TEXT_SHARE: f64 = 0.4;
 
 /// The share of a reranked score that late interaction gives; the fused
 /// score gives the rest. 0.5 gained +0.074, +0.049 and +0.033 nDCG@10 over
@@ -24,35 +27,39 @@ const UNIT: f64 = 16_777_216.0;
 /// passages' order.
 pub(super) type Scored<P> = (P, f64);
 
-/// The `k` best passages of a BM25 ranking and, when the index embeds, an
-/// embedding ranking, by [`normalized`] with [`TEXT_SHARE`].
-pub(super) fn hybrid<P: Ord + Clone>(
-    lexical: &[Scored<P>],
-    nearest: Option<&[Scored<P>]>,
-    k: usize,
-) -> Vec<Scored<P>> {
-    nearest.map_or_else(
-        || normalized([(lexical, 1.0)], k),
-        |nearest| normalized([(lexical, TEXT_SHARE), (nearest, 1.0 - TEXT_SHARE)], k),
-    )
+/// A BM25 ranking, which is all there is when the index does not embed, on
+/// its [`Scale::of_words`].
+pub(super) fn alone<P: Clone>(lexical: &[Scored<P>]) -> Vec<Scored<P>> {
+    let scale = Scale::of_words(lexical);
+    lexical
+        .iter()
+        .map(|(passage, score)| (passage.clone(), scale.scale(*score)))
+        .collect()
 }
 
-/// The `k` best passages of `lists`, each a ranking and its share, by the
-/// shares' sum of each ranking's min-max normalized scores (a convex
-/// combination; Bruch, Gai and Ingber, TOIS 2023): best first, ties in
-/// passage order. A passage a ranking lacks earns nothing from it; a ranking whose
-/// scores are all equal scores each of its passages 1.
-fn normalized<P: Ord + Clone, const N: usize>(
-    lists: [(&[Scored<P>], f64); N],
+/// The `k` best passages by BM25 and by the embedding, by the sum of both
+/// scores, each scaled into `[0, 1]`, with [`TEXT_SHARE`] (a convex
+/// combination; Bruch, Gai and Ingber, TOIS 2023).
+///
+/// `near` holds the embedding's score of the passages nearest the query and
+/// of those of `lexical`. BM25 alone scores one of `lexical` that is not
+/// among them: it is not embedded yet, which says nothing against it.
+pub(super) fn hybrid<P: Ord + Clone>(
+    lexical: &[Scored<P>],
+    near: &[Scored<P>],
     k: usize,
 ) -> Vec<Scored<P>> {
-    let mut fused: BTreeMap<&P, f64> = BTreeMap::new();
-    for (list, share) in lists {
-        let scale = MinMax::over(list.iter().map(|(_, score)| *score));
-        for (key, score) in list {
-            let fused = fused.entry(key).or_default();
-            *fused = share.mul_add(scale.scale(*score), *fused);
-        }
+    let (words, meaning) = (Scale::of_words(lexical), Scale::over(scores(near)));
+    let mut fused: BTreeMap<&P, f64> = near
+        .iter()
+        .map(|(passage, score)| (passage, (1.0 - TEXT_SHARE) * meaning.scale(*score)))
+        .collect();
+    for (passage, score) in lexical {
+        let score = words.scale(*score);
+        let _fused = fused
+            .entry(passage)
+            .and_modify(|fused| *fused = TEXT_SHARE.mul_add(score, *fused))
+            .or_insert(score);
     }
     let mut ranked: Vec<Scored<P>> = fused
         .into_iter()
@@ -63,29 +70,27 @@ fn normalized<P: Ord + Clone, const N: usize>(
     ranked
 }
 
+fn scores<P>(ranking: &[Scored<P>]) -> impl Iterator<Item = f64> {
+    ranking.iter().map(|(_, score)| *score)
+}
+
 /// `window` (best first) reranked by
 /// `(1 − RERANK_SHARE)·minmax(score) + RERANK_SHARE·minmax(late)`, where
-/// `late` holds each passage's late-interaction score in window order and
-/// a passage without one takes the window's lowest. Ties keep the window's
-/// order.
+/// `late` holds each passage's late-interaction score in window order. One
+/// without it, as it is not embedded yet, is scored by `minmax(score)`
+/// alone. Ties keep the window's order.
 pub(super) fn rerank<P>(window: Vec<Scored<P>>, late: &[Option<f32>]) -> Vec<Scored<P>> {
-    let scale = MinMax::over(window.iter().map(|(_, score)| *score));
-    let floor = late
-        .iter()
-        .flatten()
-        .copied()
-        .reduce(f32::min)
-        .map(f64::from);
-    let late_scale = MinMax::over(late.iter().flatten().map(|&score| f64::from(score)));
+    let scale = Scale::over(scores(&window));
+    let late_scale = Scale::over(late.iter().flatten().map(|&score| f64::from(score)));
     let mut mixed: Vec<Scored<P>> = window
         .into_iter()
         .zip(late.iter().copied().chain(std::iter::repeat(None)))
         .map(|((key, score), late)| {
-            let late = late
-                .map(f64::from)
-                .or(floor)
-                .map_or(0.0, |late| late_scale.scale(late));
-            let mixed = RERANK_SHARE.mul_add(late, (1.0 - RERANK_SHARE) * scale.scale(score));
+            let fused = scale.scale(score);
+            let mixed = late.map_or(fused, |late| {
+                let late = late_scale.scale(f64::from(late));
+                RERANK_SHARE.mul_add(late, (1.0 - RERANK_SHARE) * fused)
+            });
             (key, mixed)
         })
         .collect();
@@ -104,15 +109,22 @@ pub(super) fn fixed(score: f64) -> u32 {
     (score.clamp(0.0, 1.0) * UNIT) as u32
 }
 
-/// Scales values into `[0, 1]` over the lowest and highest of a list;
-/// every value is 1 when they are all equal.
+/// Scales values into `[0, 1]`, from a lowest to a highest; every value is 1
+/// when they are equal.
 #[derive(Debug, Clone, Copy)]
-struct MinMax {
+struct Scale {
     low: f64,
     span: f64,
 }
 
-impl MinMax {
+impl Scale {
+    /// From 0, which a document with none of the words scores, to the
+    /// highest of a BM25 ranking: the last of it still has some.
+    fn of_words<P>(ranking: &[Scored<P>]) -> Self {
+        Self::over(std::iter::once(0.0).chain(scores(ranking)))
+    }
+
+    /// From the lowest of `values` to the highest.
     fn over(values: impl Iterator<Item = f64>) -> Self {
         let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
             (low.min(value), high.max(value))
@@ -134,7 +146,7 @@ impl MinMax {
 
 #[cfg(test)]
 mod tests {
-    use super::{Scored, fixed, hybrid, normalized, rerank};
+    use super::{Scored, alone, fixed, hybrid, rerank};
 
     fn scored(list: &[(&str, f64)]) -> Vec<Scored<Vec<u8>>> {
         list.iter()
@@ -149,53 +161,55 @@ mod tests {
             .collect()
     }
 
+    fn points(ranked: &[Scored<Vec<u8>>]) -> Vec<(&str, u32)> {
+        let points = ranked.iter().map(|(_, score)| fixed(*score));
+        order(ranked).into_iter().zip(points).collect()
+    }
+
+    /// What the best of the words alone, or of the embedding alone, scores.
+    const WORDS: u32 = 6_710_886;
+    const MEANING: u32 = 10_066_329;
+
     #[test]
-    fn a_passage_both_rankings_hold_rises() {
-        let words = scored(&[("a", 9.0), ("b", 5.0), ("c", 1.0)]);
-        let meaning = scored(&[("d", 0.9), ("b", 0.8), ("a", 0.1)]);
-        let fused = normalized([(&words, 0.3), (&meaning, 0.7)], 3);
-        assert_eq!(order(&fused), ["b", "d", "a"], "{fused:?}");
-        let first = fused.first().map_or(0.0, |(_, score)| *score);
-        // 0.3·(5 − 1)/8 + 0.7·(0.8 − 0.1)/0.8
-        assert!((first - 0.7625).abs() < 1e-12, "b gains from both: {first}");
+    fn a_passage_both_rankings_like_rises() {
+        let words = scored(&[("a", 8.0), ("b", 4.0)]);
+        let near = scored(&[("c", 1.0), ("b", 0.75), ("a", 0.0)]);
+        let fused = hybrid(&words, &near, 10);
+        // b: 0.4·4/8 + 0.6·0.75
+        let expected = [("b", 10_905_190), ("c", MEANING), ("a", WORDS)];
+        assert_eq!(points(&fused), expected);
+        assert_eq!(order(&hybrid(&words, &near, 1)), ["b"], "k cuts");
     }
 
     #[test]
-    fn the_embedding_gives_most_of_a_hybrid_score() {
-        let words = scored(&[("a", 2.0), ("b", 1.0)]);
-        let meaning = scored(&[("b", 0.9), ("a", 0.1)]);
-        let scores: Vec<u32> = hybrid(&words, Some(&meaning), 2)
-            .iter()
-            .map(|(_, score)| fixed(*score))
-            .collect();
-        // b: 0.7 from the embedding alone; a: 0.3 from words alone.
-        assert_eq!(scores, [11_744_051, 5_033_164]);
-        let alone: Vec<u32> = hybrid(&words, None, 2)
-            .iter()
-            .map(|(_, score)| fixed(*score))
-            .collect();
-        assert_eq!(alone, [1 << 24, 0], "words alone weigh fully");
+    fn words_alone_score_a_passage_not_embedded_yet() {
+        let words = scored(&[("new", 8.0), ("a", 8.0), ("newer", 2.0)]);
+        let near = scored(&[("b", 0.75), ("a", 0.25)]);
+        let expected = [
+            ("new", 1 << 24),
+            ("b", MEANING),
+            ("a", WORDS),
+            ("newer", 1 << 22),
+        ];
+        assert_eq!(points(&hybrid(&words, &near, 10)), expected);
     }
 
     #[test]
-    fn equal_scores_all_count_as_the_best_and_k_cuts() {
-        let words = scored(&[("b", 2.0), ("a", 2.0)]);
-        let fused = normalized([(&words, 0.3)], 1);
-        assert_eq!(order(&fused), ["a"], "ties go by key");
-        assert_eq!(
-            fixed(fused.first().map_or(0.0, |(_, score)| *score)),
-            5_033_164
-        );
+    fn words_alone_are_scored_beside_the_best() {
+        let words = scored(&[("a", 8.0), ("b", 2.0)]);
+        assert_eq!(points(&alone(&words)), [("a", 1 << 24), ("b", 1 << 22)]);
+        let same = scored(&[("a", 0.0)]);
+        assert_eq!(points(&alone(&same)), [("a", 1 << 24)], "all are the best");
     }
 
     #[test]
     fn late_interaction_reorders_the_window() {
-        let window = scored(&[("a", 1.0), ("b", 0.9), ("c", 0.0)]);
-        let reranked = rerank(window, &[Some(0.1), Some(0.9), None]);
-        assert_eq!(order(&reranked), ["b", "a", "c"], "{reranked:?}");
+        let window = scored(&[("a", 1.0), ("b", 0.9), ("new", 0.6), ("c", 0.0)]);
+        let reranked = rerank(window, &[Some(0.1), Some(0.9), None, Some(0.1)]);
+        assert_eq!(order(&reranked), ["b", "new", "a", "c"], "{reranked:?}");
         let scores: Vec<u32> = reranked.iter().map(|(_, score)| fixed(*score)).collect();
-        // b: 0.5·0.9 + 0.5·1; a: 0.5·1 + 0.5·0; c takes the lowest late score.
-        assert_eq!(scores, [15_938_355, 8_388_608, 0]);
+        // b: 0.5·0.9 + 0.5·1; new: its 0.6 alone; a: 0.5·1 + 0.5·0.
+        assert_eq!(scores, [15_938_355, 10_066_329, 8_388_608, 0]);
     }
 
     #[test]

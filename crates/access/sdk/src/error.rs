@@ -44,6 +44,7 @@ impl From<Unanswered> for Error {
         if let Unanswered::Broken(Broken::Unread(Refused(Abort::Graph(refusal)))) = unanswered {
             Self::Refused(refusal)
         } else if let Unanswered::Catalog(oleaph_query::Error::Client(error))
+        | Unanswered::Ungranted(oleaph_query::Ungranted::Client(error))
         | Unanswered::Broken(Broken::Unread(error)) = unanswered
         {
             Self::Client(error)
