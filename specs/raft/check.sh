@@ -37,6 +37,8 @@ if runs mutants; then
     "a new incarnation keeps what the old told|s/if \(m\.incarnation > known\) m\.index\n      else if \(m\.incarnation == known\)/if (m.incarnation >= known)/"
     "an old incarnation tells|s/      else s\.matched\.get\(m\.from\)\n/      else max(s.matched.get(m.from), m.index)\n/"
     "tightens before it syncs|s/      s\.disk == s\.log,\n      replicas' = replicas\.set\(r, \{ \.\.\.s, loose: false \}\),/      replicas' = replicas.set(r, { ...s, loose: false }),/"
+    "a leader remembers a member it left out|s/if \(followed\(m\)\.contains\(p\)\) s\.matched\.get\(p\) else 0/s.matched.get(p)/"
+    "a replica that is no member tells|s/ and followed\(membersOf\(s\.log\)\)\.contains\(m\.from\)\)/)/"
     "commits an earlier term's entry by counting|s/    s\.log\[n - 1\]\.term == s\.term,\n//"
     "votes for an out-of-date log|s/      upToDate\(s, m\.lastTerm, m\.lastIndex\),\n      not\(s\.forgetful\) or m\.revive,/      true,\n      not(s.forgetful) or m.revive,/"
     "would vote for an out-of-date log|s/val behind = upToDate\(s, m\.lastTerm, m\.lastIndex\) and /val behind = /"
@@ -153,7 +155,8 @@ if runs simulate; then
     "witness heldLease n3 0x5b06a4b0a1d94" \
     "witness committedSomething n3 0xdb0ff2210de1b" \
     "witness changedVoters m4 0x1cf32768b45489" \
-    "witness ledByHandover m4 0x1462060da1ea63"
+    "witness ledByHandover m4 0x1462060da1ea63" \
+    "witness tookBackAVoter m4 0x1b634efce2d5b9"
 fi
 
 if runs replay; then
@@ -165,9 +168,11 @@ if runs replay; then
   # a change of voters commits, in n3-installed-snapshot.itf.json
   # (`installedSnapshot`) a follower takes the leader's snapshot in place
   # of its log, in m4-handed.itf.json (`ledByHandover`) a leader hands its
-  # lead to a voter, which the others elect. A change to the model that they no longer
-  # follow needs new ones, made the same way: `quint run --mbt --out-itf`
-  # with the witness as the invariant, and m4's options above.
+  # lead to a voter, which the others elect, in m4-took-back.itf.json
+  # (`tookBackAVoter`) a leader takes back a voter it left out. A change to
+  # the model that they no longer follow needs new ones, made the same way:
+  # `quint run --mbt --out-itf` with the witness as the invariant, and m4's
+  # options above.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
   cp traces/*.itf.json "$replayed/"

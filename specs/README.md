@@ -31,6 +31,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 | `mend/mend.qnt` | Oleaph Storage の塊がシャードのレプリカについて行くこと(`crates/access/objects` の `Mending`・`Depot`): 塊を持たないレプリカは取り寄せ、持ち主でなくなったノードは、今の持ち主の全員が持つと答えてから自分の写しを消す。名前のある塊は、書いたときの写しの数からディスクが失った数を引いただけ残る |
 | `pieces/pieces.qnt` | Oleaph Storage の塊を片で持つこと(`crates/disk/pieces` の符号、`crates/meta` の `keepers`、`crates/access/client` の `Seats`、`crates/access/objects` の `Mending`・`Depot`): 登録簿の配置が決めた席に、塊の片を 1 つずつ置く。配置も符号も目録を書き換えずに変えられ、どのノードも、自分が知る配置の全席が片を持つと答えてから、席の求めない片を消す。名前のある塊は、どれか 1 つの符号で、戻すのに要る数と予備から、ディスクが失った数を引いただけ残る |
+| `audit/audit.qnt` | Oleaph Storage の抜き打ち検査(`crates/access/objects` の `Auditing`): 片を持つノードどうしが、相手の片の一部を抜き打ちで見せてもらう。見せられなかった片は、直すだけの時間を置いてもう一度尋ね、それでも見せられなければ落第にする。時間内に直すノードは落第せず、直さないノードは落第する |
 | `curp/curp.qnt` | CFT シャードの速い経路(CURP。核は `crates/replication/cft` の `witness.rs` と `Core::witness`・`Core::accept`・`Core::take_back`・`Core::commit_to`): 書き込みをリーダーと全レプリカへ同時に送り、リーダーの追記と超過半数(f + ⌈f/2⌉ + 1)の証人の記録で1往復で完了する。証人は同じキーの別の記録を持てば断り、記録には自分の任期を付け、書き手はリーダーの任期の記録だけを数える。新しいリーダーは投票した過半数の記録から ⌈f/2⌉ + 1 個以上にある書き込みを取り戻す |
 | `ahead/ahead.qnt` | 信用できない調整役のもとで、アプリの呼び出しを複数の BFT シャードにまたがって走らせること(`crates/storage` の `Claim`・`Ahead`・`KvState::run_ahead`、`crates/access/client` の `across/ahead.rs`): 読んだ値の一覧を全シャードに渡し、各シャードが自分の分を確かめて走らせ直し、自分の分だけを準備する。署名つきの要求は、最初のキーのシャードが確定と同時に受け取りを記録し、何度届いても 1 回だけ走る。外部への頼みの答えやタイマーを受ける手続きも同じ形で 1 回だけ走る |
 | `messages/messages.qnt` | アプリ間メッセージのちょうど 1 回の配達(`crates/storage` の `outcall/message.rs`・`kept/received.rs` の `Received`、`crates/node` の outcall 雑務): 送り手の outbox から何度でも配達し、受け手は取ったメッセージを期限の 1 時間後まで覚えて 2 回目には最初の返事を返す。期限後に取っていないものは「期限切れ」、覚えていない時期は「不明」と答える。送り手に伝わることが真であること(返事なら走った、期限切れなら走らない)を時計のずれ込みで確かめる。相手のことを聞いた側は時計をその時刻以上に進めるので、どの時刻で両シャードを切っても「送っていないのに走った」「走っていないのに返事がある」状態はない(記録からの復元の前提) |
@@ -1017,6 +1018,8 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   投票者(`eligible`)。後者がないと、自分を外す未コミットの変更を持つレプリカが立候補もせず、
   ログの遅れた投票者全員に投票を断って、誰もリーダーになれなくなる。
   learner はログを受け取るが投票しない。
+  リーダーはメンバーでないレプリカの確認を読まず、メンバーから外したレプリカについて知っていた
+  こと(持つ番号・世代・印)を忘れる(`appends`)。後で戻ったレプリカは新しい相手として扱う。
 - 時刻: 全レプリカが読む一つの時計 `now` を `pass` が進める。フォロワーはリーダーから最後に聞いてから
   (または再起動してから)少なくとも `Patience` 待つ(`deadline`)。リーダーは追記に時刻を押し(`stamp`)、
   フォロワーは受け取った最新の印を確認に付けて返す。過半数の印が `Patience` より新しく、自分の任期の
@@ -1080,8 +1083,8 @@ pre-vote と選挙の往復が要るので 2 倍の手数)・
 `traces/n3-later-term.itf.json` は後の任期のリーダーが前の任期の項目を自分の項目と一緒に
 コミットする実行、`traces/m4-changed-voters.itf.json` は投票者の変更がコミットされる実行、
 `traces/n3-installed-snapshot.itf.json` はフォロワーがリーダーのスナップショットでログを置き換える
-実行、`traces/m4-handed.itf.json` はリーダーが投票者にリーダーを譲り、他の投票者がそれを選ぶ実行で、
-次で作り直す。
+実行、`traces/m4-handed.itf.json` はリーダーが投票者にリーダーを譲り、他の投票者がそれを選ぶ実行、
+`traces/m4-took-back.itf.json` はリーダーが外した投票者をメンバーに戻す実行で、次で作り直す。
 
 ```sh
 quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
@@ -1092,6 +1095,8 @@ quint run --backend typescript --main n3 --step progress --invariant installedSn
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/n3-installed-snapshot.itf.json raft.qnt
 quint run --backend typescript --main m4 --init ledInit --step progress --invariant ledByHandover \
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/m4-handed.itf.json raft.qnt
+quint run --backend typescript --main m4 --init ledInit --step progress --invariant tookBackAVoter \
+  --mbt --max-samples 6000 --max-steps 80 --out-itf traces/m4-took-back.itf.json raft.qnt
 ```
 
 ### raft: 感度分析
@@ -1102,7 +1107,7 @@ quint run --backend typescript --main m4 --init ledInit --step progress --invari
 受け取ったスナップショットがディスクに載らない、遅れたスナップショットが後ろの項目を消す、
 スナップショットの中から追記を送る、クラッシュがスナップショットのコミットを忘れる)は `n3` の、メンバー変更の変異体(joint の決定に新の
 過半数だけを要る、前の変更のコミット前に変える、自分の任期のコミット前に変える、joint を飛ばす、
-learner が立候補する、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
+learner が立候補する、外したレプリカのことを覚えている、メンバーでないレプリカの確認を読む、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
 pre-vote の変異体(古いログに「する」と答える、待っているフォロワーが投票の依頼を読む・pre-vote に
 「する」と答える、後の任期・クラッシュで待つのをやめる、立候補できないレプリカが待ち続ける、
 聞かずに立候補する、立候補者が pre-vote を数える、後の任期の拒否を取らない、拒否が聞かれた任期を運ぶ)と
@@ -1219,6 +1224,39 @@ pre-vote の変異体(古いログに「する」と答える、待っている�
 `check.sh` の変異体 8 個(預かり直した片を手放す、全席が答える前に手放す、「ある」と答えた片を新しくしない、
 予備なしで名前をつける、嘘をつくノードを数えずに名前をつける、違う符号の片を合わせて数える、同じ片を 2 回数える、最近預かった片を掃除する、
 名前のある塊の片を掃除する)は、どれも `n5`・`n4`・`n4f1` のどれかのシナリオが捕まえる。
+
+## `audit/audit.qnt`
+
+### audit: モデル
+
+- 尋ねるノード 1 台、尋ねられるノード 1 台、そのノードが持つはずの片 1 つだけを見る。
+- 尋ねる側は、ときどき目録と席を読み、しばらくあと(`Round` 以内)に片を見せてもらう。見せるものは
+  作れないので、片を持つときだけ見せられる。
+- 見せられなかった片は疑いになる。最初の回から `Patience` 以上たってからもう一度尋ね、また見せられなければ
+  落第。見せられれば疑いは消える。
+- オブジェクトが消えるか席が移って、そのノードの片でなくなったら、次に目録を読んだときに疑いを消す。
+- 答えないときは何も変えない。
+- 正直なノードも片を失う(ディスク、受け取り損ね、席が来たばかり)。`Mends` 以内に作り直す。
+
+### audit: 保証すること(`safety`、不変条件)
+
+- `honestPass`: 時間内に直すノードは、1 度失っただけでは落第しない。落第するのは、疑われてから
+  もう一度失うか、片の割り当てが変わったところを尋ねられたときだけで、次に見せれば消える。
+- `doubtsAreFresh`: 疑いが残っているのは、最後に聞いた答えが「見せられない」だったときだけ。
+
+直さないノードが落第することは、シナリオ(`lax`)が確かめる。
+
+### audit: 保証しないこと
+
+- **他のノードから取り寄せる嘘**: 片を捨てたノードが、尋ねられるたびに他のノードから片を集めて答える
+  ことは見ない。検査だけでは防げない(README の「Oleaph Storage」)。
+- **見つけるまでの時間**: どの片を尋ねるかの乱数と、その確率は見ない。
+
+### audit: 感度分析
+
+`check.sh` の変異体 6 個(1 度で落第させる、時間を置かずに落第させる、直す時間ぎりぎりしか待たない、
+見せられても疑いを消さない、ノードの片でなくなっても疑いを消さない、落第させない)は、`honest` か `lax` の
+シナリオが捕まえる。
 
 ## `curp/curp.qnt`
 

@@ -1,23 +1,41 @@
 //! A client, and what it is told in words.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_query::Known;
+use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults};
 use openraft_rt_sim::SimRuntime;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::ClientConfig;
+use tokio_rustls::rustls::pki_types::ServerName;
 
-use super::super::{Databases, answer};
+use super::super::{Databases, Meets, answer};
 use crate::cancel::Running;
+use crate::guard::Guard;
+use crate::guests::Guests;
+use crate::line::Duplex;
+use crate::tls::Privacy;
 
 /// A simulated cluster, whose one namespace is the database `default`.
 pub(super) struct Server {
     cluster: Cluster,
     known: Arc<Known>,
     running: Arc<Running>,
+}
+
+impl Server {
+    /// Has someone who may do it do as `text` says in GQL.
+    pub(super) async fn gql(&self, text: &str) {
+        let queries = Queries::knowing(&self.cluster, Arc::clone(&self.known));
+        let none = BTreeMap::new();
+        let done = queries.gql(NamespaceId::DEFAULT, text, &none);
+        let _none = Box::pin(done).await.unwrap();
+    }
 }
 
 impl Databases for Server {
@@ -129,23 +147,35 @@ impl Asks {
 
 /// The connection of a client.
 pub(super) struct Client {
-    stream: DuplexStream,
+    stream: Box<dyn Duplex>,
     /// What cancels what it runs.
     key: Vec<u8>,
 }
 
 impl Client {
-    /// One that said nothing yet.
+    /// One that said nothing yet, to a server that lets anyone in.
     pub(super) fn dialed(server: &'static Server) -> Self {
+        let guard = Guard::new(Guests::Anyone, None);
+        Self::before(server, guard, Privacy::Open)
+    }
+
+    /// One that said nothing yet, before a `guard`.
+    pub(super) fn before(server: &'static Server, guard: Guard, privacy: Privacy) -> Self {
         // Less than what some answers take, which are sent as they are read.
         let (stream, far) = tokio::io::duplex(256);
         drop(SimRuntime::spawn(async move {
-            Box::pin(answer(far, server, &server.running))
-                .await
-                .unwrap();
+            let meets = Meets {
+                databases: server,
+                guard: &guard,
+                running: &server.running,
+            };
+            // What goes wrong here ends the connection, as the client sees.
+            if let Ok(Some((line, connection))) = Box::pin(meets.begin(far, privacy)).await {
+                Box::pin(answer(line, connection)).await.unwrap();
+            }
         }));
         Self {
-            stream,
+            stream: Box::new(stream),
             key: Vec::new(),
         }
     }
@@ -162,19 +192,49 @@ impl Client {
     pub(super) async fn first(&mut self, code: u32, body: &[u8]) {
         let body = [&code.to_be_bytes(), body].concat();
         self.stream.write_all(&framed(&body)).await.unwrap();
+        self.stream.flush().await.unwrap();
+    }
+
+    /// Encrypts what is said from here on, by `config`.
+    pub(super) async fn encrypt(self, config: ClientConfig) -> std::io::Result<Self> {
+        let name = ServerName::try_from("localhost").unwrap();
+        let stream = TlsConnector::from(Arc::new(config)).connect(name, self.stream);
+        let stream = SimRuntime::timeout(Duration::from_mins(1), stream).await;
+        Ok(Self {
+            stream: Box::new(stream.expect("the server answers")?),
+            key: self.key,
+        })
+    }
+
+    /// Gives `password`, as it was asked to.
+    pub(super) async fn password(&mut self, password: &str) -> String {
+        self.told(Asks::default().told(b'p', &texts(&[password])))
+            .await
+    }
+
+    /// Sends the first message `code`, and begins with `settings` before it is
+    /// told anything.
+    pub(super) async fn first_two(&mut self, code: u32, settings: &[(&str, &str)]) {
+        let both = [framed(&code.to_be_bytes()), beginning(0, settings)].concat();
+        self.stream.write_all(&both).await.unwrap();
     }
 
     /// Begins with `settings`, by the `minor` version of the protocol.
     pub(super) async fn begin(&mut self, minor: u32, settings: &[(&str, &str)]) -> String {
-        let settings: Vec<&str> = settings.iter().flat_map(|(a, b)| [*a, *b]).collect();
-        let body = [texts(&settings), vec![0]].concat();
-        self.first((3 << 16) | minor, &body).await;
+        let message = beginning(minor, settings);
+        self.stream.write_all(&message).await.unwrap();
+        self.stream.flush().await.unwrap();
         self.until(b'Z').await
     }
 
-    /// Stops what `other` runs.
-    pub(super) async fn cancel(&mut self, other: &Self) {
-        self.first(80_877_102, &other.key).await;
+    /// What stops what it runs.
+    pub(super) fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Stops what the client with `key` runs.
+    pub(super) async fn cancel(&mut self, key: &[u8]) {
+        self.first(80_877_102, key).await;
         assert_eq!(self.until(b'Z').await, "left");
     }
 
@@ -185,6 +245,7 @@ impl Client {
 
     pub(super) async fn send(&mut self, asks: Asks) {
         soon(self.stream.write_all(&asks.0)).await.unwrap();
+        soon(self.stream.flush()).await.unwrap();
     }
 
     /// What it is told of `sql`.
@@ -218,7 +279,8 @@ impl Client {
             } else {
                 told.push(said(next, &body));
             }
-            if next == tag {
+            // It waits for a password as well as for a statement.
+            if next == tag || (tag == b'Z' && next == b'R' && body == [0, 0, 0, 3]) {
                 break;
             }
         }
@@ -237,7 +299,11 @@ async fn soon<T>(answer: impl Future<Output = T> + Send) -> T {
 fn said(tag: u8, body: &[u8]) -> String {
     let mut body = Body(body);
     match tag {
-        b'R' => "welcome".to_owned(),
+        b'R' => match body.long() {
+            0 => "welcome".to_owned(),
+            3 => "password".to_owned(),
+            other => panic!("no way to say who one is {other}"),
+        },
         b'v' => {
             let (minor, count) = (body.long(), body.long());
             let unknown: Vec<String> = (0..count).map(|_| body.text()).collect();
@@ -332,6 +398,14 @@ impl Body<'_> {
         self.0 = rest;
         String::from_utf8(value.to_vec()).unwrap()
     }
+}
+
+/// The message that begins with `settings`, by the `minor` version of the
+/// protocol.
+fn beginning(minor: u32, settings: &[(&str, &str)]) -> Vec<u8> {
+    let settings: Vec<&str> = settings.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let version = (3 << 16) | minor;
+    framed(&[&version.to_be_bytes()[..], &texts(&settings), &[0]].concat())
 }
 
 fn framed(body: &[u8]) -> Vec<u8> {

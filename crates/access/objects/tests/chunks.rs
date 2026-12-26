@@ -15,12 +15,16 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Call, ChunkName, Look, Part, Reply, Request, Shards, Sharing, Sight, Swept};
+use oleaph_client::{
+    Audited, Call, Chunk, ChunkName, Look, Part, Reply, Request, Shards, Share, Sharing, Sight,
+    Swept,
+};
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_meta::keepers::{Keeper, Layouts, Room};
 use oleaph_objects::{
-    BucketName, Catalog, Depot, Following, Keys, Mended, Mending, ObjectKey, Refused, Upload, When,
+    Auditing, BucketName, Catalog, Depot, Doubts, Following, Keys, Marked, Mended, Mending,
+    ObjectKey, Refused, Seed, Upload, When,
 };
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -58,6 +62,8 @@ struct Told {
     shards: BTreeMap<ShardId, KvState>,
     holders: BTreeMap<ShardId, BTreeSet<NodeId>>,
     down: BTreeSet<NodeId>,
+    /// Those that show a leaf of another chunk for one that they lack.
+    lying: BTreeSet<NodeId>,
     layouts: Arc<Layouts>,
     /// How the namespaces are kept: as crash fault tolerant ones, if nothing
     /// is said.
@@ -188,9 +194,38 @@ impl World {
 
     /// Mends the chunks that node `id` keeps of [`NOTES`].
     async fn mend(&self, id: u64) -> Mended {
+        self.mend_at(id, NOW).await
+    }
+
+    /// Mends them `seconds` after the epoch.
+    async fn mend_at(&self, id: u64, seconds: u64) -> Mended {
         let id = NodeId::new(id);
+        let marked = Marked::read(self, NOTES, at(seconds)).await.unwrap();
         let mending = Mending::new(self, &self.depots[&id], id);
-        mending.mend(NOTES, at(NOW)).await.unwrap()
+        mending.mend(&marked).await.unwrap()
+    }
+
+    /// What node `id` finds of each other whose chunks of [`NOTES`] it audits
+    /// `hours` hours after [`NOW`]: the node, what it did, and how often.
+    async fn audit(&self, id: u64, hours: u64, doubts: &mut Doubts) -> Vec<(u64, Audited, u64)> {
+        let now = at(NOW + hours * 3600);
+        let marked = Marked::read(self, NOTES, now).await.unwrap();
+        let id = NodeId::new(id);
+        let auditing = Auditing::new(self, &self.depots[&id], id);
+        let seed = Seed::new([u8::try_from(hours).unwrap(); 32]);
+        let audits = auditing.audit(&marked, seed, doubts).await.unwrap();
+        let each = audits.iter();
+        each.map(|(node, found, count)| (node.get(), found, count))
+            .collect()
+    }
+
+    /// Has node `id` lose every part it has of the chunk `name`.
+    fn lose_parts(&self, id: u64, name: ChunkName) {
+        let depot = &self.depots[&NodeId::new(id)];
+        for part in depot.kept(NOTES).unwrap().remove(&name).unwrap() {
+            let leaving = depot.leave(NOTES, name, part).unwrap().unwrap();
+            assert!(leaving.go().unwrap(), "lost");
+        }
     }
 
     /// Moves the entries of `from` to `into`, as a move of its keys does.
@@ -372,6 +407,15 @@ impl Shards for World {
                 .unwrap()
                 .map_or(Reply::Shares(Vec::new()), Reply::Held),
             Sharing::Any(name) => Reply::Shares(depot.shares(namespace, name).unwrap()),
+            Sharing::Prove(name, part, leaf) => {
+                let given = depot.give(namespace, name, part).unwrap();
+                let other = Share::Whole(Chunk::new(vec![9; MEBIBYTE]).unwrap());
+                let lie = self.told().lying.contains(&node).then_some(other);
+                given
+                    .or(lie)
+                    .and_then(|share| share.prove(leaf))
+                    .map_or_else(|| Reply::Shares(Vec::new()), Reply::Proof)
+            }
             _ => return None,
         })
     }
@@ -500,9 +544,7 @@ async fn a_chunk_nothing_names_is_swept_once_old() {
     let to: ObjectKey = "a".parse().unwrap();
     world.catalog(NOTES).delete(&bucket(), &to).await.unwrap();
     assert_eq!(world.mend(1).await.swept(), 0, "it may be of a put");
-    let one = NodeId::new(1);
-    let mending = Mending::new(&world, &world.depots[&one], one);
-    let mended = mending.mend(NOTES, at(4_000_000_000)).await.unwrap();
+    let mended = world.mend_at(1, 4_000_000_000).await;
     assert_eq!(mended.swept(), 1);
     assert!(!world.keep(NOTES, names[0]).contains(&1));
 }
@@ -513,9 +555,7 @@ async fn members_that_tell_of_an_old_catalog_have_nothing_swept() {
     world.elect(&[1, 2, 3, 4]);
     let names = world.put(NOTES, "a", &[1]).await;
     world.told().behind = Some(KvState::new(Retention::DEFAULT));
-    let one = NodeId::new(1);
-    let mending = Mending::new(&world, &world.depots[&one], one);
-    let mended = mending.mend(NOTES, at(4_000_000_000)).await.unwrap();
+    let mended = world.mend_at(1, 4_000_000_000).await;
     assert_eq!(mended.swept(), 0, "it is named");
     assert_ne!(world.kept_parts(NOTES, names[0]), Vec::new());
     assert!(!mended.is_whole(), "the others are yet to cut their pieces");
@@ -741,4 +781,118 @@ async fn pieces_follow_a_committee_whose_members_change() {
             assert_eq!(kept, in_order(code, committee));
         }
     }
+}
+
+/// The nodes `ids`, each found so `count` times.
+fn each(ids: &[u64], found: Audited, count: u64) -> Vec<(u64, Audited, u64)> {
+    ids.iter().map(|id| (*id, found, count)).collect()
+}
+
+/// How many parts node `id` fails to show.
+fn failing(doubts: &Doubts, id: u64) -> u64 {
+    let failing = doubts.failing();
+    failing.get(&NodeId::new(id)).copied().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn keepers_show_each_other_that_they_have_their_pieces() {
+    let world = World::new();
+    world.seat(&[1, 2, 3, 4, 5, 6]);
+    let _names = world.put(NOTES, "a", &[1, 2]).await;
+    mend_all(&world).await;
+    let mut doubts = Doubts::default();
+    let kept = each(&[2, 3, 4, 5, 6], Audited::Kept, 2);
+    assert_eq!(world.audit(1, 0, &mut doubts).await, kept);
+    assert_eq!(world.audit(7, 0, &mut doubts).await, [], "it has none");
+    assert_eq!(doubts.failing(), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn a_keeper_that_lost_a_piece_fails_unless_it_mends_it_within_a_day() {
+    let world = World::new();
+    world.seat(&[1, 2, 3, 4, 5, 6]);
+    let names = world.put(NOTES, "a", &[1, 2]).await;
+    mend_all(&world).await;
+    world.lose_parts(3, names[1]);
+    let mut doubts = Doubts::default();
+    for (hours, fails) in [(0, 0), (23, 0), (24, 1), (25, 1)] {
+        let found = world.audit(1, hours, &mut doubts).await;
+        assert!(found.contains(&(3, Audited::Lacking, 1)), "{found:?}");
+        assert!(found.contains(&(3, Audited::Kept, 1)), "{found:?}");
+        assert_eq!(failing(&doubts, 3), fails, "after {hours} hours");
+        assert_eq!(doubts.failing().len(), usize::try_from(fails).unwrap());
+    }
+    assert_eq!(world.mend(3).await.pulled(), 1);
+    let found = world.audit(1, 26, &mut doubts).await;
+    assert_eq!(found, each(&[2, 3, 4, 5, 6], Audited::Kept, 2));
+    assert_eq!(doubts.failing(), BTreeMap::new(), "it has it again");
+}
+
+#[tokio::test]
+async fn a_node_that_lies_fails_and_one_that_is_silent_does_not() {
+    let world = World::new();
+    world.seat(&[1, 2, 3, 4, 5, 6]);
+    let names = world.put(NOTES, "a", &[1]).await;
+    mend_all(&world).await;
+    for id in [2, 3] {
+        world.lose_parts(id, names[0]);
+    }
+    world.told().lying = nodes(&[2]);
+    world.down(&[3]);
+    let mut doubts = Doubts::default();
+    for hours in [0, 24, 48] {
+        let found = world.audit(1, hours, &mut doubts).await;
+        assert!(found.contains(&(2, Audited::Wrong, 1)), "{found:?}");
+        assert!(found.contains(&(3, Audited::Silent, 1)), "{found:?}");
+    }
+    assert_eq!(doubts.failing(), BTreeMap::from([(NodeId::new(2), 1)]));
+    // What nothing names any more is no one's to keep.
+    let to: ObjectKey = "a".parse().unwrap();
+    world.catalog(NOTES).delete(&bucket(), &to).await.unwrap();
+    assert_eq!(world.audit(1, 49, &mut doubts).await, []);
+    assert_eq!(doubts.failing(), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn a_node_does_not_fail_what_others_are_to_keep_now() {
+    let world = World::new();
+    world.seat(&[1, 2, 3, 4, 5, 6]);
+    let names = world.put(NOTES, "a", &[1]).await;
+    mend_all(&world).await;
+    world.lose_parts(6, names[0]);
+    let mut doubts = Doubts::default();
+    for hours in [0, 24] {
+        let _found = world.audit(1, hours, &mut doubts).await;
+    }
+    assert_eq!(failing(&doubts, 6), 1);
+    world.seat(&[1, 2, 3, 4, 5, 7]);
+    let found = world.audit(1, 25, &mut doubts).await;
+    assert!(found.contains(&(7, Audited::Lacking, 1)), "{found:?}");
+    assert_eq!(found.iter().filter(|(id, ..)| *id == 6).count(), 0);
+    assert_eq!(doubts.failing(), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn members_of_a_committee_and_replicas_show_that_they_have_theirs() {
+    let world = World::new();
+    let names = world.put(NOTES, "a", &[1]).await;
+    let _mended = world.mend(3).await;
+    let mut doubts = Doubts::default();
+    let kept = each(&[2, 3], Audited::Kept, 1);
+    assert_eq!(world.audit(1, 0, &mut doubts).await, kept, "replicas");
+    // One that has the whole still can tell the pieces of others, and they
+    // whether it has its own.
+    world.elect(&[1, 2, 3, 4]);
+    world.down(&[4]);
+    assert_eq!(came(world.mend(1).await), [1, 0, 0, 1]);
+    world.down(&[]);
+    let lacking = [(4, Audited::Lacking, 1)].to_vec();
+    let found = world.audit(1, 0, &mut doubts).await;
+    assert_eq!(found, [kept, lacking].concat());
+    for id in [1, 4, 1, 2, 3] {
+        let _each = world.mend(id).await;
+    }
+    assert_eq!(world.keep(NOTES, names[0]), Vec::<u64>::new());
+    let shown = world.audit(4, 0, &mut doubts).await;
+    assert_eq!(shown, each(&[1, 2, 3], Audited::Kept, 1));
 }

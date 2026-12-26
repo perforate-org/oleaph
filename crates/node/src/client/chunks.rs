@@ -1,20 +1,22 @@
-//! The chunks a node keeps beside its replicas: what it answers of them,
-//! and what it does, on its own, for them to stay whole and with the nodes
-//! that are to keep them ([`Mending`]).
+//! The chunks a node keeps beside its replicas.
+//!
+//! What it answers of them, what it does, on its own, for them to stay whole
+//! and with the nodes that are to keep them ([`Mending`]), and how it finds
+//! out whether the others do ([`Auditing`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{ChunkName, Client, Direct, Part, Shards, Share, Stake};
+use oleaph_client::{Audited, ChunkName, Client, Direct, Part, Shards, Share, Stake};
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
-use oleaph_metrics::{Exposition, Values};
+use oleaph_metrics::{Exposition, Label, Values};
 use oleaph_net::{Near, Offer, Wall};
-use oleaph_objects::{Depot, Mended, Mending};
+use oleaph_objects::{Auditing, Audits, Depot, Doubts, Marked, Mended, Mending, Seed};
 use oleaph_shard::NamespaceId;
 use tokio::time::Instant;
 
@@ -99,6 +101,7 @@ impl Chunks {
     /// Mends the namespaces that are due, for good.
     async fn mend(&self, me: NodeId, client: &Client<Near, Wall>) {
         let mut rounds = Rounds::default();
+        let mut doubts = BTreeMap::<NamespaceId, Doubts>::new();
         let began = Instant::now();
         let mut every = tokio::time::interval(LOOK_EVERY);
         loop {
@@ -109,27 +112,47 @@ impl Chunks {
                 continue;
             };
             let stakes = Direct::new(client).stakes(me, client.shards(), kept);
+            doubts.retain(|namespace, _| stakes.contains_key(namespace));
+            self.tally()
+                .keep(|namespace| stakes.contains_key(namespace));
             for namespace in rounds.due(stakes, began.elapsed()) {
-                let mended = self.round(me, client, namespace).await;
+                let doubts = doubts.entry(namespace).or_default();
+                let mended = self.round(me, client, (namespace, doubts)).await;
                 rounds.ended(namespace, mended.as_ref(), began.elapsed());
             }
         }
     }
 
-    /// Mends the chunks of `namespace` once, and counts what it came to:
-    /// `None` when it could not read what they are.
+    /// Mends the chunks of `namespace` once, has the other nodes show that
+    /// they have theirs, and counts what both came to: `None` when it could
+    /// not read what the chunks are.
     async fn round(
         &self,
         me: NodeId,
         client: &Client<Near, Wall>,
-        namespace: NamespaceId,
+        (namespace, doubts): (NamespaceId, &mut Doubts),
     ) -> Option<Mended> {
-        let mending = Mending::new(client, &self.depot, me);
-        let mended = mending.mend(namespace, SystemTime::now()).await.ok()?;
-        let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
-        tally.note(namespace, mended);
-        drop(tally);
+        let marked = Marked::read(client, namespace, SystemTime::now())
+            .await
+            .ok()?;
+        let mended = Mending::new(client, &self.depot, me)
+            .mend(&marked)
+            .await
+            .ok()?;
+        self.tally().note(namespace, mended);
+        let auditing = Auditing::new(client, &self.depot, me);
+        // What was not asked for now is as likely to be the next time.
+        if let Some(seed) = seed()
+            && let Ok(audits) = auditing.audit(&marked, seed, doubts).await
+        {
+            self.tally().audited(namespace, &audits, doubts);
+        }
         Some(mended)
+    }
+
+    /// What the rounds came to.
+    fn tally(&self) -> MutexGuard<'_, Tally> {
+        self.tally.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Scrubs a share of the chunks after another, for good.
@@ -149,9 +172,16 @@ impl Chunks {
     /// What became of the chunks, as a page of metrics.
     #[must_use]
     pub fn metrics(&self) -> String {
-        let tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
-        tally.page(self.depot.rotted())
+        self.tally().page(self.depot.rotted())
     }
+}
+
+/// What picks what a round of audits asks for: `None` when the system has no
+/// random bytes.
+fn seed() -> Option<Seed> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).ok()?;
+    Some(Seed::new(random))
 }
 
 /// The share of the chunks to scrub at `now`, by the first byte of their
@@ -234,6 +264,10 @@ struct Tally {
     left: u64,
     /// What the last round of each namespace came to.
     last: BTreeMap<NamespaceId, Mended>,
+    /// What each node was found to have, or not to, when it was to show it.
+    audited: BTreeMap<(NodeId, Audited), u64>,
+    /// How many parts each node fails to show again and again, by namespace.
+    failing: BTreeMap<NamespaceId, BTreeMap<NodeId, u64>>,
 }
 
 const LACKING: Values = Values::gauge(
@@ -261,7 +295,44 @@ const ROTTED: Values = Values::counter(
     "Chunks or pieces this node removed, as their bytes had changed on its disk.",
 );
 
+const AUDITED: Values = Values::counter(
+    "oleaph_audits_total",
+    "Chunks or pieces this node had another show that it keeps, by that node and what it did.",
+);
+const FAILING: Values = Values::gauge(
+    "oleaph_audits_failing",
+    "Chunks or pieces that a node is to keep and did not show for a day or longer, by that node.",
+);
+
+/// How the page calls what was `found` of a node.
+const fn called(found: Audited) -> &'static str {
+    match found {
+        Audited::Kept => "kept",
+        Audited::Lacking => "lacking",
+        Audited::Wrong => "wrong",
+        Audited::Silent => "silent",
+        _ => "other",
+    }
+}
+
 impl Tally {
+    /// Forgets what the last rounds came to of the namespaces that `are_kept`
+    /// does not say this node keeps chunks of still.
+    fn keep(&mut self, are_kept: impl Fn(&NamespaceId) -> bool) {
+        self.last.retain(|namespace, _| are_kept(namespace));
+        self.failing.retain(|namespace, _| are_kept(namespace));
+    }
+
+    /// Counts what a round of audits of `namespace` found, and what it leaves
+    /// to doubt.
+    fn audited(&mut self, namespace: NamespaceId, audits: &Audits, doubts: &Doubts) {
+        for (node, found, count) in audits.iter() {
+            let total = self.audited.entry((node, found)).or_default();
+            *total = total.saturating_add(count);
+        }
+        let _last = self.failing.insert(namespace, doubts.failing());
+    }
+
     /// Counts what a round of `namespace` came to.
     fn note(&mut self, namespace: NamespaceId, mended: Mended) {
         self.swept = self.swept.saturating_add(mended.swept());
@@ -283,6 +354,22 @@ impl Tally {
             (ROTTED, rotted),
         ] {
             out.value(&family, &[], value);
+        }
+        for ((node, found), count) in &self.audited {
+            let labels = [
+                Label::new("node", &node.get()),
+                Label::new("found", &called(*found)),
+            ];
+            out.value(&AUDITED, &labels, *count);
+        }
+        let nodes: BTreeSet<NodeId> = self.audited.keys().map(|(node, _)| *node).collect();
+        for node in nodes {
+            let each = self
+                .failing
+                .values()
+                .filter_map(|failing| failing.get(&node));
+            let failing = each.copied().fold(0, u64::saturating_add);
+            out.value(&FAILING, &[Label::new("node", &node.get())], failing);
         }
         out.into_text()
     }
@@ -349,11 +436,11 @@ mod tests {
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, UNIX_EPOCH};
 
-    use oleaph_client::{Call, Chunk, Client, Part, Reply, Shards, Share, Stake};
+    use oleaph_client::{Audited, Call, Chunk, Client, Part, Reply, Shards, Share, Stake};
     use oleaph_consensus::NodeId;
     use oleaph_meta::Assurance;
     use oleaph_net::{Holding as _, Near, Offer, Wall};
-    use oleaph_objects::Mended;
+    use oleaph_objects::{Audits, Doubts, Mended};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Deadline, TxnId};
 
@@ -485,6 +572,52 @@ mod tests {
                 "oleaph_chunks_rotted_total 3",
             ]
         );
+    }
+
+    /// What the page of `tally` tells of the audits.
+    fn lines(tally: &Tally) -> Vec<String> {
+        let page = tally.page(0);
+        let audits = page
+            .lines()
+            .filter(|line| line.starts_with("oleaph_audits"));
+        audits.map(ToOwned::to_owned).collect()
+    }
+
+    #[test]
+    fn the_page_tells_of_each_node_what_it_showed() {
+        let other = NamespaceId::new(8);
+        let two = NodeId::new(2);
+        let mut tally = Tally::default();
+        tally.audited.extend([
+            ((two, Audited::Kept), 5),
+            ((two, Audited::Lacking), 4),
+            ((two, Audited::Wrong), 3),
+            ((two, Audited::Silent), 2),
+            ((NodeId::new(3), Audited::Kept), 1),
+        ]);
+        let failing = |count| BTreeMap::from([(two, count)]);
+        tally
+            .failing
+            .extend([(NOTES, failing(1)), (other, failing(2))]);
+        assert_eq!(
+            lines(&tally),
+            [
+                "oleaph_audits_total{node=\"2\",found=\"kept\"} 5",
+                "oleaph_audits_total{node=\"2\",found=\"lacking\"} 4",
+                "oleaph_audits_total{node=\"2\",found=\"wrong\"} 3",
+                "oleaph_audits_total{node=\"2\",found=\"silent\"} 2",
+                "oleaph_audits_total{node=\"3\",found=\"kept\"} 1",
+                "oleaph_audits_failing{node=\"2\"} 3",
+                "oleaph_audits_failing{node=\"3\"} 0",
+            ]
+        );
+        tally.note(NOTES, Mended::default());
+        tally.keep(|namespace| *namespace == other);
+        assert_eq!(tally.last.len(), 0);
+        assert!(lines(&tally).contains(&"oleaph_audits_failing{node=\"2\"} 2".to_owned()));
+        // Of a namespace, what the last round left to doubt counts.
+        tally.audited(other, &Audits::default(), &Doubts::default());
+        assert!(lines(&tally).contains(&"oleaph_audits_failing{node=\"2\"} 0".to_owned()));
     }
 
     #[tokio::test(start_paused = true)]
