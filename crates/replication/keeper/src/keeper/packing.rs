@@ -100,8 +100,10 @@ mod tests {
             are_loose([(mib, 1), (5 * mib, 5), (6 * mib, 6)]),
             [true, true, true]
         );
-        assert_eq!(are_loose([(128 * mib, 1), (128 * mib, 1)]), [false, false]);
-        assert_eq!(are_loose([(127 * mib, 1), (127 * mib, 1)]), [true, true]);
+        // Half of the 255 MiB that a bundle holds is not short.
+        let half = (255 * mib) >> 1;
+        assert_eq!(are_loose([(half, 1), (half, 1)]), [false, false]);
+        assert_eq!(are_loose([(half - 1, 1), (half - 1, 1)]), [true, true]);
     }
 
     #[test]

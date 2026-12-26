@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::OBJECTS;
@@ -235,12 +236,10 @@ pub fn standings<E>(
         from = if let Some((place, record)) = asked.or_else(copied) {
             standings.extend(standing(place, record).map(|(place, told)| (bucket, place, told)));
             next_key(&key)
-        } else if rest < PLACES {
-            places_of(&bucket, "")
-        } else if rest < COPIED {
-            copied_of(&bucket, "")
         } else {
-            whole
+            let parts = BTreeSet::from([places_of(&bucket, ""), copied_of(&bucket, "")]);
+            let mut after = parts.range::<Vec<u8>, _>((Bound::Excluded(&key), Bound::Unbounded));
+            after.next().cloned().unwrap_or(whole)
         };
     }
     Ok(standings)

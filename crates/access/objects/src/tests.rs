@@ -1676,6 +1676,7 @@ async fn a_shard_tells_how_far_the_copies_are_from_a_few_keys() {
         asks.set(0);
         standings(|from| {
             asks.set(asks.get() + 1);
+            assert!(asks.get() < 20, "more than a few keys are read");
             let first = held.range(from.to_vec()..).next();
             Ok::<_, ()>(first.map(|(key, value)| (key.clone(), value.clone())))
         })
@@ -1693,10 +1694,10 @@ async fn a_shard_tells_how_far_the_copies_are_from_a_few_keys() {
         (notes.clone(), b2, of_then),
     ];
     assert_eq!(told(&keys), all);
-    assert!(asks.get() < 20, "{} keys were read", asks.get());
 
     // What another wrote there is passed over, and ends where the catalog does.
     for (stray, value) in [
+        ("objects/notes/a", ""),
         ("objects/notes/c/NOT A PLACE", ""),
         ("objects/notes/r/home", "no record"),
         ("objects/notes/z", ""),
