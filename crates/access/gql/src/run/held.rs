@@ -703,13 +703,13 @@ mod tests {
         let people = People::new();
         let one = vertex(1);
         let mut known = people.unknown();
-        let is_absent = |property, cells: &[Cell], known: &Properties| {
+        let is_absent = |property, cells: &[Cell], beside: &Properties| {
             let read = Read {
                 apart: BTreeSet::from([(one, property)]),
                 cells: BTreeMap::from([(one, cells.to_vec())]),
                 ..Read::default()
             };
-            read.absent(known).contains(&one)
+            read.absent(beside).contains(&one)
         };
         let cells = [people.seven()];
         assert!(!is_absent(people.age, &cells, &known));
