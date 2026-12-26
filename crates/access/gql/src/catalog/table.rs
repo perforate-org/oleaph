@@ -1346,7 +1346,7 @@ pub(crate) mod tests {
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::parsed::{Parsed, Unfit};
-    use crate::{Definition, TableChange, Text};
+    use crate::{Definition, Pace, TableChange, Text};
 
     pub(crate) const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, \
                           age SMALLINT DEFAULT 18)";
@@ -1421,6 +1421,53 @@ pub(crate) mod tests {
         assert_eq!(table.altered().map(Column::property), age);
         let kept = Catalog::decode(&altering.encode().unwrap()).unwrap();
         assert_eq!(kept, altering);
+    }
+
+    #[test]
+    fn a_column_gets_another_type_at_one_moment() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        for (change, pace) in [
+            ("DROP COLUMN age", Pace::Staged),
+            ("ALTER COLUMN age SET NOT NULL", Pace::Staged),
+            ("ALTER COLUMN age TYPE INTEGER", Pace::AtOnce),
+            ("DROP COLUMN age, DROP COLUMN name", Pace::AtOnce),
+        ] {
+            let sql = format!("ALTER TABLE person {change}");
+            let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(&sql)) else {
+                panic!("{sql} declares nothing");
+            };
+            let definition = Definition::of(&defining, &people).unwrap();
+            assert_eq!(definition.pace(), pace, "{change}");
+        }
+    }
+
+    #[test]
+    fn what_asks_no_more_of_a_row_holds_at_once() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        let alter = |catalog: &Catalog, column, said| {
+            let sql = format!("ALTER TABLE person ALTER COLUMN {column} {said}");
+            begun(catalog, &sql)
+        };
+        let looked_for = |catalog: &Catalog, rows| catalog.table(rows).unwrap().altered().is_some();
+        for (column, said, is_to_be_seen) in [
+            ("age", "SET DEFAULT 20", false),
+            ("age", "SET NOT NULL", true),
+            ("age", "TYPE INTEGER", true),
+            ("name", "SET DEFAULT 'none'", false),
+            ("name", "DROP NOT NULL", false),
+        ] {
+            let (altered, rows) = alter(&people, column, said);
+            let altered = altered.unwrap();
+            assert_eq!(looked_for(&altered, rows), is_to_be_seen, "{column} {said}");
+        }
+        // One that is begun may be taken back, but nothing else goes on.
+        let needing = alter(&people, "age", "SET NOT NULL").0.unwrap();
+        let (back, rows) = alter(&needing, "age", "DROP NOT NULL");
+        assert!(!looked_for(&back.unwrap(), rows));
+        let (still, _) = alter(&needing, "age", "SET DEFAULT 20");
+        assert!(looked_for(&still.unwrap(), rows), "nobody has looked yet");
+        let busy = Err(Undeclared::Busy(name("person")));
+        assert_eq!(alter(&needing, "name", "DROP NOT NULL").0, busy);
     }
 
     #[test]
