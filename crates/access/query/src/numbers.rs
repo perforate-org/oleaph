@@ -9,13 +9,13 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
-use oleaph_gql::{Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids};
+use oleaph_gql::{Catalog, Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, Script, group};
@@ -129,6 +129,40 @@ pub(crate) async fn pass<S: Shards>(
     }
 }
 
+/// How many numbers a transaction gave of each sequence that came with it. No
+/// one else knows of those before it came to pass, so that it counts by itself,
+/// and nothing is left of it when it does not.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Counts(BTreeMap<Sequence, i64>);
+
+impl Counts {
+    /// What the namespace is to keep of them, once `catalog` is its own.
+    pub(crate) fn kept(&self, catalog: &Catalog) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
+        let counts = self.0.iter();
+        let counts = counts.filter(|(sequence, _)| catalog.has_sequence(&sequence.name()));
+        counts.map(|(sequence, count)| (key(*sequence), count.to_string().into_bytes()))
+    }
+}
+
+/// Where a transaction counts by itself.
+#[derive(Debug)]
+struct Counting {
+    /// What was there before it: the sequences that it did not bring.
+    base: Arc<Catalog>,
+    counts: Mutex<Counts>,
+}
+
+impl Counting {
+    /// What `change` makes of how many of `sequence` it gave, if it brought that.
+    fn with<T>(&self, sequence: Sequence, change: impl FnOnce(&mut i64) -> T) -> Option<T> {
+        if self.base.has_sequence(&sequence.name()) {
+            return None;
+        }
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(change(counts.0.entry(sequence).or_default()))
+    }
+}
+
 /// The key a namespace keeps under how many of `sequence` were taken.
 pub(crate) fn key(sequence: Sequence) -> Vec<u8> {
     group::numbers(&sequence.name())
@@ -140,6 +174,8 @@ pub(crate) struct Numbering<'a, 'shards, S> {
     shards: &'shards S,
     basis: &'a Basis<'shards, S>,
     numbers: &'a Numbers,
+    /// Those that others do not know of.
+    own: Option<Counting>,
 }
 
 impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
@@ -153,7 +189,41 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
             shards,
             basis,
             numbers,
+            own: None,
         }
+    }
+
+    /// It, which goes on from `counts` with the sequences that `base` has not.
+    pub(crate) fn counting(self, base: Arc<Catalog>, counts: Counts) -> Self {
+        let counts = Mutex::new(counts);
+        Self {
+            own: Some(Counting { base, counts }),
+            ..self
+        }
+    }
+
+    /// How far it counted by itself.
+    pub(crate) fn into_counts(self) -> Counts {
+        let counts = self.own.map(|own| own.counts.into_inner());
+        counts.map_or_else(Counts::default, |counts| {
+            counts.unwrap_or_else(PoisonError::into_inner)
+        })
+    }
+
+    /// Has the numbers of `sequence` that are still to come be greater than
+    /// `number`.
+    pub(crate) async fn pass(&self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
+        let own = self.own.as_ref();
+        let passed = own.and_then(|own| own.with(sequence, |count| *count = number.max(*count)));
+        match passed {
+            Some(()) => Ok(()),
+            None => pass(self.home(), sequence, number).await,
+        }
+    }
+
+    /// The namespace, and where it is.
+    const fn home(&self) -> (&'shards S, NamespaceId) {
+        (self.shards, self.basis.namespace())
     }
 }
 
@@ -184,8 +254,18 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
     }
 
     async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, Error> {
-        let of = (self.shards, self.basis.namespace());
-        self.numbers.take(of, sequence, count).await
+        let more = i64::try_from(count).unwrap_or(i64::MAX);
+        let own = self.own.as_ref().and_then(|own| {
+            own.with(sequence, |given| {
+                let first = given.saturating_add(1);
+                *given = given.saturating_add(more);
+                (first..=*given).collect()
+            })
+        });
+        match own {
+            Some(numbers) => Ok(numbers),
+            None => self.numbers.take(self.home(), sequence, count).await,
+        }
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
@@ -193,6 +273,47 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         getrandom::fill(&mut seed).map_err(|error| Error::Failed(error.to_string()))?;
         let since = Duration::from_nanos(self.shards.now().nanos());
         Ok(uuids.drawn(&seed, since, count))
+    }
+}
+
+/// A graph that is only looked at: nothing that would be written to it is
+/// kept, so that no number is taken for it.
+#[derive(Debug)]
+pub(crate) struct Looked<'g, G> {
+    graph: &'g G,
+}
+
+impl<'g, G> Looked<'g, G> {
+    /// `graph`, to look at.
+    pub(crate) const fn new(graph: &'g G) -> Self {
+        Self { graph }
+    }
+}
+
+impl<G: Graph + Sync> Graph for Looked<'_, G> {
+    type Error = G::Error;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, G::Error> {
+        self.graph.read(asks).await
+    }
+
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, G::Error> {
+        self.graph.records(records).await
+    }
+
+    async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, G::Error> {
+        self.graph.vertices(label).await
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, G::Error> {
+        self.graph.listing(stretches).await
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
+        self.graph.paged(pages).await
     }
 }
 

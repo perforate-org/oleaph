@@ -40,8 +40,11 @@ fn integer(value: &Value) -> Result<i64, Untold> {
     i64::try_from(number).map_err(|_| INVALID)
 }
 
-/// `value` as what an object is known by.
+/// `value` as what an object is known by, which clients also write as a text.
 fn object(value: &Value) -> Result<Oid, Untold> {
+    if let Value::Text(text) = value {
+        return text.trim().parse().map(Oid::new).map_err(|_| INVALID);
+    }
     let number = u32::try_from(integer(value)?).map_err(|_| INVALID)?;
     Ok(Oid::new(number))
 }
@@ -104,10 +107,9 @@ impl Told {
     }
 
     /// The same, where there has to be one.
-    fn named(&self, asked: Asked, value: &Value) -> Result<Value, Untold> {
+    fn named(&self, asked: Asked, value: &Value) -> Result<Oid, Untold> {
         let found = self.find(asked, value)?;
-        let found = found.ok_or_else(|| Untold::Missing(asked.missed(), value.to_string()));
-        found.map(Oid::cell)
+        found.ok_or_else(|| Untold::Missing(asked.missed(), value.to_string()))
     }
 
     /// The name of what is asked for that `value` is the number of.
@@ -132,8 +134,8 @@ impl Told {
 
     /// The sequence that numbers `column` of the table that is `of`.
     fn sequence(&self, of: &Value, column: &str) -> Result<Option<String>, Untold> {
+        let id = self.named(Asked::Relation, of)?;
         let missed = || Untold::Missing(Missed::Relation, of.to_string());
-        let id = self.find(Asked::Relation, of)?.ok_or_else(missed)?;
         let table = self.schema.relation(id).ok_or_else(missed)?;
         let mut columns = table.columns().iter();
         let Some(column) = columns.find(|known| known.name() == column) else {
@@ -209,7 +211,7 @@ impl Told {
             }
             (CatalogFunction::PrettySize, [bytes]) => Ok(size(integer(bytes)?).cell()),
             (CatalogFunction::IsPublishable, [id]) => {
-                let relation = self.schema.relation(object(id)?);
+                let relation = self.schema.relation(self.named(Asked::Relation, id)?);
                 let is_table = relation.is_some_and(|relation| {
                     relation.home() == Home::Public && matches!(relation.shape(), Shape::Table(..))
                 });
@@ -239,10 +241,10 @@ impl Lore for Told {
             reason = "the others neither look for a name nor for what has one"
         )]
         match function {
-            CatalogFunction::ClassNamed => self.named(Asked::Relation, first),
-            CatalogFunction::TypeNamed => self.named(Asked::Type, first),
-            CatalogFunction::NamespaceNamed => self.named(Asked::Schema, first),
-            CatalogFunction::FunctionNamed => self.named(Asked::Function, first),
+            CatalogFunction::ClassNamed => self.named(Asked::Relation, first).map(Oid::cell),
+            CatalogFunction::TypeNamed => self.named(Asked::Type, first).map(Oid::cell),
+            CatalogFunction::NamespaceNamed => self.named(Asked::Schema, first).map(Oid::cell),
+            CatalogFunction::FunctionNamed => self.named(Asked::Function, first).map(Oid::cell),
             CatalogFunction::FindClass => Ok(self.find(Asked::Relation, first)?.cell()),
             CatalogFunction::FindType => Ok(self.find(Asked::Type, first)?.cell()),
             CatalogFunction::ClassName => self.name(Asked::Relation, first),

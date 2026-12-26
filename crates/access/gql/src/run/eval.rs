@@ -92,7 +92,7 @@ impl<'f> Sight<'f> {
     }
 
     /// The record of `owner`, if it is known.
-    fn record(&self, owner: Owner) -> Result<Option<&'f Record>, Fault> {
+    pub(super) fn record(&self, owner: Owner) -> Result<Option<&'f Record>, Fault> {
         match owner {
             Owner::Node(vertex) => self.facts.is_there(vertex),
             Owner::Edge(edge) => self.facts.is_linked(edge),

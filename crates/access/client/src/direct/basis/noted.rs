@@ -65,6 +65,13 @@ impl Noted {
         Ok(())
     }
 
+    /// Notes that `key` is read.
+    pub(super) fn key(&mut self, key: &[u8]) -> Result<(), Error> {
+        self.count(1)?;
+        let _new = self.keys.insert(key.to_vec());
+        Ok(())
+    }
+
     /// Notes that the indexes held `entries`, and the marks beside them.
     pub(super) fn entries(&mut self, entries: &Entries) -> Result<(), Error> {
         self.keys.extend(entries.marks().cloned());

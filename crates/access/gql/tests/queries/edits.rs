@@ -669,7 +669,7 @@ fn a_value_that_has_no_place_in_an_index_is_not_kept() {
         let mut held = indexed();
         let failed = held.edit(text, &endless).unwrap_err();
         assert!(
-            matches!(failed, Failed::Fault(fault) if fault == wanted),
+            matches!(failed, Failed::Broken(Broken::Fault(fault)) if fault == wanted),
             "{text}"
         );
     }
@@ -895,7 +895,10 @@ fn an_edit_keeps_the_entries_of_the_edges_it_changes() {
     }
     let twice = "MATCH ()-[e:KNOWS]->() SET e.name = 'x'";
     let failed = since().edit(twice, &BTreeMap::new()).unwrap_err();
-    assert!(matches!(failed, Failed::Fault(Fault::Taken)), "{failed}");
+    assert!(
+        matches!(failed, Failed::Broken(Broken::Fault(Fault::Taken))),
+        "{failed}"
+    );
 }
 
 #[test]

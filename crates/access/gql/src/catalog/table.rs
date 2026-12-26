@@ -6,7 +6,10 @@
 //! [marked](super::mark::Mark) (`specs/tables`); what was there before is
 //! looked through before the table is settled.
 
+pub(crate) mod key;
+pub(crate) mod naming;
 pub(crate) mod preset;
+pub(crate) mod reference;
 pub(crate) mod rules;
 pub(crate) mod source;
 
@@ -19,9 +22,12 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
+use self::key::{Key, Rank};
 use self::preset::{Filling, Giving, Mint, Preset, Sequence};
+use self::reference::Reference;
 use self::source::Source;
-use super::index::{Carriers, Sharing};
+use super::by::By;
+use super::index::Carriers;
 use super::layout::{Fixed, Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
@@ -47,12 +53,18 @@ impl Rows {
         }
     }
 
+    /// Those that `carriers` are, whichever end tells them.
+    #[must_use]
+    pub const fn under(carriers: Carriers) -> Self {
+        match carriers {
+            Carriers::Nodes(label) => Self::Nodes(label),
+            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => Self::Edges(label),
+        }
+    }
+
     /// Whether `carriers` are these, or they as an end tells them.
     pub(super) fn are(self, carriers: Carriers) -> bool {
-        carriers.edges().map_or_else(
-            || carriers == self.carriers(),
-            |label| self == Self::Edges(label),
-        )
+        Self::under(carriers) == self
     }
 
     pub(super) const fn number(self) -> u16 {
@@ -83,6 +95,12 @@ impl Rows {
             Self::Nodes(label) => visible.has_nodes(label),
             Self::Edges(label) => visible.has_edges(label),
         }
+    }
+
+    /// Whether what they have under each property of `by` is `visible`.
+    fn show(self, visible: &Visible, by: &By) -> bool {
+        by.properties()
+            .all(|property| self.are_shown(visible, property))
     }
 
     /// Whether what they have under `property` is `visible`.
@@ -142,9 +160,6 @@ pub struct Column {
     /// The type of the values, whatever they are written as.
     kind: Source<ValueType>,
     need: Need,
-    /// Whether two rows may have the same: if not there is an index that
-    /// sees to it.
-    sharing: Sharing,
     storage: Storage,
     /// What a row has that says nothing of it.
     preset: Option<Preset>,
@@ -157,7 +172,6 @@ impl Column {
             property,
             kind,
             need: Need::Optional,
-            sharing: Sharing::Many,
             storage: Storage::Record,
             preset: None,
         }
@@ -166,11 +180,6 @@ impl Column {
     /// It, where a row needs a value as `need` says.
     pub(crate) fn needed(self, need: Need) -> Self {
         Self { need, ..self }
-    }
-
-    /// It, where two rows may have the same as `sharing` says.
-    pub(crate) fn shared(self, sharing: Sharing) -> Self {
-        Self { sharing, ..self }
     }
 
     /// It, whose values are kept as `storage` says.
@@ -221,12 +230,6 @@ impl Column {
     /// What it keeps where `value` is written.
     fn stored(&self, value: Value) -> Result<Value, NotStored> {
         self.kind.stored(value)
-    }
-
-    /// Whether two rows may have the same.
-    #[must_use]
-    pub const fn sharing(&self) -> Sharing {
-        self.sharing
     }
 
     /// What a row that says nothing of it computes for it, unless that is
@@ -294,10 +297,6 @@ impl Column {
             Need::Optional => 0,
             Need::Required => 1,
         });
-        out.push(match self.sharing {
-            Sharing::Many => 0,
-            Sharing::One => 1,
-        });
         out.push(match self.storage {
             Storage::Record => 0,
             Storage::Inline => 1,
@@ -311,7 +310,6 @@ impl Column {
             property: PropertyId::new(reader.read()?),
             kind: Source::decode(reader)?,
             need: choice(reader, [Need::Optional, Need::Required])?,
-            sharing: choice(reader, [Sharing::Many, Sharing::One])?,
             storage: choice(reader, [Storage::Record, Storage::Inline])?,
             preset: if choice(reader, [false, true])? {
                 Some(Preset::decode(reader)?)
@@ -330,6 +328,8 @@ enum Stage {
     Declared,
     /// As [`Self::Declared`], for this column alone.
     Widened(PropertyId),
+    /// As [`Self::Declared`], for the last of its references alone.
+    Referring,
     /// All rows are as it says.
     Settled,
     /// Nothing gets its label any more, so that it can go when nothing has
@@ -342,8 +342,10 @@ enum Stage {
 pub struct Table {
     /// In the order they were declared.
     columns: Vec<Column>,
-    /// The column that tells rows apart.
-    key: Option<PropertyId>,
+    /// What tells rows apart, no two called the same.
+    keys: Vec<Key>,
+    /// What says which rows of tables its rows name.
+    references: Vec<Reference>,
     openness: Openness,
     /// The labels that an edge goes from and to, one pair of these. None
     /// for vertices.
@@ -357,12 +359,13 @@ pub struct Table {
 }
 
 impl Table {
-    /// One with `columns`, `key` that tells its rows apart, open to more,
-    /// whose rows are vertices.
-    pub(crate) const fn new(columns: Vec<Column>, key: Option<PropertyId>) -> Self {
+    /// One with `columns`, `keys` that tell its rows apart, open to more, whose
+    /// rows are vertices.
+    pub(crate) const fn new(columns: Vec<Column>, keys: Vec<Key>) -> Self {
         Self {
             columns,
-            key,
+            keys,
+            references: Vec::new(),
             openness: Openness::Open,
             ends: Vec::new(),
             orphan: Orphan::Holds,
@@ -390,7 +393,11 @@ impl Table {
         let mut seen = self.clone();
         seen.columns
             .retain(|column| rows.are_shown(visible, column.property));
-        seen.key = self.key.filter(|key| rows.are_shown(visible, *key));
+        seen.keys.retain(|key| rows.show(visible, key.by()));
+        seen.references.retain(|reference| {
+            let named = Rows::Nodes(reference.to());
+            rows.show(visible, reference.by()) && named.show(visible, reference.key())
+        });
         seen.ends
             .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
         seen
@@ -410,10 +417,30 @@ impl Table {
         Layout::of(columns.map(Column::lies))
     }
 
-    /// The column that tells rows apart.
+    /// What tells rows apart, in the order it was declared.
     #[must_use]
-    pub const fn key(&self) -> Option<PropertyId> {
-        self.key
+    pub fn keys(&self) -> &[Key] {
+        &self.keys
+    }
+
+    /// The key that says which row is meant.
+    #[must_use]
+    pub fn primary(&self) -> Option<&Key> {
+        self.keys.iter().find(|key| key.rank() == Rank::Primary)
+    }
+
+    /// The key called `name`.
+    #[must_use]
+    pub fn key(&self, name: &Name) -> Option<&Key> {
+        self.keys.iter().find(|key| key.name() == name)
+    }
+
+    /// Whether each row has something in every column of `by`.
+    fn needs(&self, by: &By) -> bool {
+        by.properties().all(|property| {
+            let column = self.column(property);
+            column.is_some_and(|column| column.need == Need::Required)
+        })
     }
 
     /// The labels that an edge goes from and to, one pair of these.
@@ -428,10 +455,13 @@ impl Table {
         self.orphan
     }
 
-    /// Whether what it says holds, but for a column that is only coming, and
-    /// it is not on its way out.
+    /// Whether what it says holds, but for a column or a reference that is only
+    /// coming, and it is not on its way out.
     const fn is_standing(&self) -> bool {
-        matches!(self.stage, Stage::Settled | Stage::Widened(_))
+        matches!(
+            self.stage,
+            Stage::Settled | Stage::Widened(_) | Stage::Referring
+        )
     }
 
     /// The column for `property`.
@@ -491,6 +521,7 @@ impl Table {
             }
             Stage::Settled => out.push(2),
             Stage::Leaving => out.push(3),
+            Stage::Referring => out.push(4),
         }
         out.extend_from_slice(&self.since.encode());
         out.push(match self.openness {
@@ -501,8 +532,11 @@ impl Table {
             Orphan::Holds => 0,
             Orphan::Goes => 1,
         });
-        out.push(u8::from(self.key.is_some()));
-        out.extend(self.key.iter().flat_map(|key| key.get().to_le_bytes()));
+        put_count(out, self.keys.len())?;
+        self.keys.iter().try_for_each(|key| key.encode(out))?;
+        put_count(out, self.references.len())?;
+        let mut references = self.references.iter();
+        references.try_for_each(|reference| reference.encode(out))?;
         put_count(out, self.ends.len())?;
         for end in self.ends.iter().flat_map(|(from, to)| [from, to]) {
             out.extend_from_slice(&end.id().to_le_bytes());
@@ -520,16 +554,16 @@ impl Table {
             1 => Stage::Widened(PropertyId::new(reader.read()?)),
             2 => Stage::Settled,
             3 => Stage::Leaving,
+            4 => Stage::Referring,
             _ => return Err(DecodeError::Invalid),
         };
         let since = Mark::read(reader)?;
         let openness = choice(reader, [Openness::Open, Openness::Strict])?;
         let orphan = choice(reader, [Orphan::Holds, Orphan::Goes])?;
-        let key = if choice(reader, [false, true])? {
-            Some(PropertyId::new(reader.read()?))
-        } else {
-            None
-        };
+        let keys = (0..reader.read::<u32>()?).map(|_| Key::decode(reader));
+        let keys = keys.collect::<Result<_, _>>()?;
+        let references = (0..reader.read::<u32>()?).map(|_| Reference::decode(reader));
+        let references = references.collect::<Result<_, _>>()?;
         let ends = (0..reader.read::<u32>()?).map(|_| {
             let ends = (reader.read()?, reader.read()?);
             Ok((NodeLabel::new(ends.0), NodeLabel::new(ends.1)))
@@ -538,13 +572,49 @@ impl Table {
         let columns = (0..reader.read::<u32>()?).map(|_| Column::decode(reader));
         Ok(Self {
             columns: columns.collect::<Result<_, _>>()?,
-            key,
+            keys,
+            references,
             openness,
             ends,
             orphan,
             stage,
             since,
         })
+    }
+
+    /// It, whose rows name others by each of `references`.
+    pub(crate) fn referring(self, references: Vec<Reference>) -> Self {
+        Self { references, ..self }
+    }
+
+    /// How its rows name others, in the order that was declared.
+    #[must_use]
+    pub fn references(&self) -> &[Reference] {
+        &self.references
+    }
+
+    /// Those that rows which were there before are still to be held against, each
+    /// with its place among all.
+    pub(crate) fn unproven(&self) -> impl Iterator<Item = (usize, &Reference)> {
+        let last = self.references.len().saturating_sub(1);
+        let is_so = move |(place, reference): &(usize, &Reference)| match self.stage {
+            Stage::Declared => true,
+            Stage::Widened(property) => reference.by().has(property),
+            Stage::Referring => *place == last,
+            Stage::Settled | Stage::Leaving => false,
+        };
+        self.references.iter().enumerate().filter(is_so)
+    }
+
+    /// Whether it has something called `name` that rows are to keep to.
+    pub(super) fn has(&self, name: &Name) -> bool {
+        let mut references = self.references.iter();
+        self.key(name).is_some() || references.any(|reference| reference.name() == name)
+    }
+
+    /// Whether it has a key of the columns `by`.
+    fn is_told_by(&self, by: &By) -> bool {
+        self.keys.iter().any(|key| key.by().has_all_of(by))
     }
 }
 
@@ -564,6 +634,28 @@ pub enum Undeclared {
     /// It has none of that name.
     #[error("the table has no column called {0}")]
     NoColumn(Name),
+    /// It has a key or an index of that name.
+    #[error("the table has a constraint called {0}")]
+    KeyExists(Name),
+    /// It has no key of that name.
+    #[error("the table has no constraint called {0}")]
+    NoKey(Name),
+    /// Rows of a table name some of it by the reference of this name, which needs
+    /// what is to go.
+    #[error("the constraint {1} needs that")]
+    Referred(Rows, Name),
+    /// What rows are to name others by has no key of theirs to be held against.
+    #[error("the constraint {0} is not to a key of a table that there is")]
+    Unreferred(Name),
+    /// It has one already that says which row is meant.
+    #[error("the table {0} has a primary key")]
+    Keyed(Name),
+    /// A row may have nothing in a column of what is to say which row is meant.
+    #[error("a primary key is of columns that are NOT NULL, which the table {0} has others among")]
+    Nullable(Name),
+    /// There is no index that sees to what a key says.
+    #[error("no index has the rows of the table {0} by that key")]
+    Unkept(Name),
     /// The index sees to it that two rows of the table do not have the same.
     #[error("the table {0} needs that index")]
     Kept(Name),
@@ -589,16 +681,33 @@ pub enum Undeclared {
     Foreign(u16),
 }
 
+/// What is declared of a new column, or of several.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says all that there is")]
+pub struct More<'a> {
+    /// The keys that they are.
+    pub keys: &'a [Key],
+    /// How they name rows of tables.
+    pub references: &'a [Reference],
+}
+
 /// What is to become of a table (`specs/tables`).
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Step<'a> {
     /// There is to be this one.
     Declare(&'a Table),
-    /// It is to have this column as well, which goes by the name.
-    Widen(&'a Column, &'a Name),
+    /// It is to have this column as well, which goes by the name, and what is
+    /// declared of it.
+    Widen(&'a Column, More<'a>, &'a Name),
     /// It is to be without the column for this property, which goes by the
     /// name.
     Narrow(PropertyId, &'a Name),
+    /// It has this key as well, which an index sees to already.
+    Bind(&'a Key),
+    /// Its rows name others by this as well.
+    Refer(&'a Reference),
+    /// It is to be without the key or the reference of this name.
+    Unbind(&'a Name),
     /// Nothing is to get its label any more.
     Leave,
     /// What it began by this mark came through, or came to nothing where it
@@ -674,8 +783,13 @@ impl Tables {
     ) -> Result<Self, Undeclared> {
         match step {
             Step::Declare(table) => self.declare(rows, table, (name, mark)),
-            Step::Widen(column, called) => self.widen(rows, column, (name, called, mark)),
+            Step::Widen(column, more, called) => {
+                self.widen(rows, (column, more), (name, called, mark))
+            }
             Step::Narrow(property, called) => self.narrow(rows, property, (name, called, mark)),
+            Step::Bind(key) => self.bind(rows, key, name),
+            Step::Refer(reference) => self.refer(rows, reference, (name, mark)),
+            Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
             Step::Leave => self.leaving(rows, (name, mark)),
             Step::Settle(since) => self.settled(rows, (name, since)),
             Step::Remove(since) => self.without(rows, (name, since)),
@@ -700,16 +814,19 @@ impl Tables {
             Some(held) if *held == begun(held.since) => Ok(self.clone()),
             Some(held) if held.stage == Stage::Declared => Err(Undeclared::Busy(name.clone())),
             Some(_) => Err(Undeclared::Exists(name.clone())),
-            None => Ok(self.having(rows, begun(since))),
+            None => {
+                self.has_keys(rows, table, &table.references)?;
+                Ok(self.having(rows, begun(since)))
+            }
         }
     }
 
-    /// These with `column` in the table of `rows` as well: they alone, when
-    /// it was added so before and never settled.
+    /// These with `column` and `more` of it in the table of `rows` as well: they
+    /// alone, when it was added so before and never settled.
     fn widen(
         &self,
         rows: Rows,
-        column: &Column,
+        (column, more): (&Column, More<'_>),
         (table, name, since): (&Name, &Name, Mark),
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
@@ -717,7 +834,14 @@ impl Tables {
         let property = column.property;
         let there = held.column(property);
         let begun = |by| column.clone().begun(by);
-        if held.stage == Stage::Widened(property) && there == Some(&begun(held.since)) {
+        let More { keys, references } = more;
+        let is_kept = |key| held.keys.contains(key);
+        let is_referring = |reference| held.references.contains(reference);
+        if held.stage == Stage::Widened(property)
+            && there == Some(&begun(held.since))
+            && keys.iter().all(is_kept)
+            && references.iter().all(is_referring)
+        {
             return Ok(self.clone());
         }
         if !held.is_settled() {
@@ -726,7 +850,15 @@ impl Tables {
         if there.is_some() {
             return Err(Undeclared::ColumnExists(name.clone()));
         }
+        let names = keys.iter().map(Key::name);
+        let mut names = names.chain(references.iter().map(Reference::name));
+        if let Some(taken) = names.find(|one| held.has(one)) {
+            return Err(Undeclared::KeyExists(taken.clone()));
+        }
         let mut wider = held.clone();
+        wider.keys.extend_from_slice(keys);
+        self.has_keys(rows, &wider, references)?;
+        wider.references.extend_from_slice(references);
         wider.columns.push(begun(since));
         wider.stage = Stage::Widened(property);
         wider.since = since;
@@ -746,20 +878,76 @@ impl Tables {
         if held.column(property).is_none() {
             return Err(Undeclared::NoColumn(name.clone()));
         }
+        self.is_unneeded(rows, |key| key.by().has(property))?;
         let mut narrower = held.clone();
         narrower
             .columns
             .retain(|column| column.property != property);
-        narrower.key = held.key.filter(|key| *key != property);
+        narrower.keys.retain(|key| !key.by().has(property));
+        let stays = |reference: &Reference| !reference.by().has(property);
+        narrower.references.retain(stays);
         narrower.since = since;
         narrower.stage = match held.stage {
             Stage::Settled => Stage::Settled,
             Stage::Widened(widened) if widened == property => Stage::Settled,
-            Stage::Declared | Stage::Widened(_) | Stage::Leaving => {
+            Stage::Declared | Stage::Widened(_) | Stage::Referring | Stage::Leaving => {
                 return Err(Undeclared::Busy(table.clone()));
             }
         };
         Ok(self.having(rows, narrower))
+    }
+
+    /// These with `key` of the table of `rows`, called `name`, as well: they
+    /// alone, when it has it.
+    fn bind(&self, rows: Rows, key: &Key, name: &Name) -> Result<Self, Undeclared> {
+        let held = self.settled_one(rows, name)?;
+        if held.key(key.name()) == Some(key) {
+            return Ok(self.clone());
+        }
+        if held.has(key.name()) {
+            return Err(Undeclared::KeyExists(key.name().clone()));
+        }
+        if key.rank() == Rank::Primary {
+            if held.primary().is_some() {
+                return Err(Undeclared::Keyed(name.clone()));
+            }
+            if !held.needs(key.by()) {
+                return Err(Undeclared::Nullable(name.clone()));
+            }
+        }
+        let mut bound = held.clone();
+        bound.keys.push(key.clone());
+        Ok(self.having(rows, bound))
+    }
+
+    /// These without the key or the reference called `key` of the table of `rows`,
+    /// called `name`.
+    fn unbind(
+        &self,
+        rows: Rows,
+        key: &Name,
+        (name, since): (&Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        if let Some(without) = self.unrefer(rows, key, (name, since)) {
+            return without;
+        }
+        let held = self.settled_one(rows, name)?;
+        if held.key(key).is_none() {
+            return Err(Undeclared::NoKey(key.clone()));
+        }
+        self.is_unneeded(rows, |other| other.name() == key)?;
+        let mut fewer = held.clone();
+        fewer.keys.retain(|other| other.name() != key);
+        fewer.since = since;
+        Ok(self.having(rows, fewer))
+    }
+
+    /// The table of `rows`, called `name`, if it is at nothing.
+    fn settled_one(&self, rows: Rows, name: &Name) -> Result<&Table, Undeclared> {
+        let held = self.held.get(&rows);
+        let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
+        let settled = held.is_settled().then_some(held);
+        settled.ok_or_else(|| Undeclared::Busy(name.clone()))
     }
 
     /// These, in which the table of `rows`, called `name`, is on its way out
@@ -771,7 +959,9 @@ impl Tables {
             .clone();
         match table.stage {
             Stage::Leaving => return Ok(self.clone()),
-            Stage::Declared | Stage::Widened(_) => return Err(Undeclared::Busy(name.clone())),
+            Stage::Declared | Stage::Widened(_) | Stage::Referring => {
+                return Err(Undeclared::Busy(name.clone()));
+            }
             Stage::Settled => {}
         }
         table.stage = Stage::Leaving;
@@ -803,7 +993,9 @@ impl Tables {
     fn without(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
         match self.since(rows, (name, since))?.stage {
             Stage::Declared | Stage::Leaving => {}
-            Stage::Widened(_) | Stage::Settled => return Err(Undeclared::Busy(name.clone())),
+            Stage::Widened(_) | Stage::Referring | Stage::Settled => {
+                return Err(Undeclared::Busy(name.clone()));
+            }
         }
         let mut fewer = self.clone();
         let _table = fewer.held.remove(&rows);
@@ -837,17 +1029,24 @@ impl Tables {
     /// The numbers that they speak of: labels of vertices, and properties.
     pub(super) fn spoken(&self) -> (BTreeSet<NodeLabel>, BTreeSet<PropertyId>) {
         let anchors = self.held.values().flat_map(Table::anchors);
+        let references = self.held.values().flat_map(|table| &table.references);
         let columns = self.held.values().flat_map(|table| &table.columns);
         (
-            anchors.collect(),
-            columns.map(|column| column.property).collect(),
+            anchors
+                .chain(references.clone().map(Reference::to))
+                .collect(),
+            columns
+                .map(|column| column.property)
+                .chain(references.flat_map(|reference| reference.key().properties()))
+                .collect(),
         )
     }
 
     /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
-    /// since u64 | openness u8 | orphan u8 | key u8 (property u16)? | ends u32
-    /// (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
-    /// sharing u8 | storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
+    /// since u64 | openness u8 | orphan u8 | keys u32 (name | rank u8 | by)* |
+    /// references u32 (reference)* |
+    /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
+    /// storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.held.len())?;
         for (rows, table) in self.iter() {
@@ -871,6 +1070,123 @@ impl Tables {
         }
         Ok(tables)
     }
+
+    /// Each way in which rows name others, and the rows that do.
+    pub(crate) fn references(&self) -> impl Iterator<Item = (Rows, &Reference)> {
+        self.iter().flat_map(|(rows, table)| {
+            let references = table.references.iter();
+            references.map(move |reference| (rows, reference))
+        })
+    }
+
+    /// The reference that is called `name` in the table of `rows`.
+    pub(crate) fn reference(&self, rows: Rows, name: &Name) -> Option<&Reference> {
+        let mut references = self.get(rows)?.references.iter();
+        references.find(|reference| reference.name() == name)
+    }
+
+    /// Whether any rows name others.
+    pub(crate) fn are_referring(&self) -> bool {
+        self.references().next().is_some()
+    }
+
+    /// How the rows of another table than that of `to` name some of its rows, if
+    /// any do.
+    pub(crate) fn referring_to(&self, to: NodeLabel) -> Option<(Rows, &Reference)> {
+        let mut others = self.references();
+        others.find(|(rows, reference)| *rows != Rows::Nodes(to) && reference.to() == to)
+    }
+
+    /// Nothing, unless rows are named by what the table of `rows` has less of as
+    /// `goes` says of its keys, and no key as good is left.
+    fn is_unneeded(&self, rows: Rows, goes: impl Fn(&Key) -> bool) -> Result<(), Undeclared> {
+        let Rows::Nodes(label) = rows else {
+            return Ok(());
+        };
+        let keys = self.get(rows).into_iter().flat_map(Table::keys);
+        let stays: Vec<_> = keys.filter(|key| !goes(key)).map(Key::by).collect();
+        let lacks = |reference: &Reference| {
+            reference.to() == label && !stays.iter().any(|by| by.has_all_of(reference.key()))
+        };
+        let lost = self.references().find(|(_, reference)| lacks(reference));
+        lost.map_or(Ok(()), |(naming, reference)| {
+            Err(Undeclared::Referred(naming, reference.name().clone()))
+        })
+    }
+
+    /// Nothing, if each of the `references` of rows with the keys `own`, those of
+    /// `rows`, is to a key that there is.
+    fn has_keys(
+        &self,
+        rows: Rows,
+        table: &Table,
+        references: &[Reference],
+    ) -> Result<(), Undeclared> {
+        for reference in references {
+            let to = Rows::Nodes(reference.to());
+            let target = if to == rows {
+                Some(table)
+            } else {
+                self.get(to)
+            };
+            let is_there = target.is_some_and(|target| {
+                (to == rows || target.is_standing()) && target.is_told_by(reference.key())
+            });
+            if !is_there {
+                return Err(Undeclared::Unreferred(reference.name().clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// These with `reference` in the table of `rows`, called `name`, as well, from
+    /// `since` on: they alone, when that was begun so before and is not settled.
+    fn refer(
+        &self,
+        rows: Rows,
+        reference: &Reference,
+        (name, since): (&Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        let held = self.held.get(&rows);
+        let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
+        if held.stage == Stage::Referring && held.references.last() == Some(reference) {
+            return Ok(self.clone());
+        }
+        if !held.is_settled() {
+            return Err(Undeclared::Busy(name.clone()));
+        }
+        if held.has(reference.name()) {
+            return Err(Undeclared::KeyExists(reference.name().clone()));
+        }
+        self.has_keys(rows, held, std::slice::from_ref(reference))?;
+        let mut referring = held.clone();
+        referring.references.push(reference.clone());
+        referring.stage = Stage::Referring;
+        referring.since = since;
+        Ok(self.having(rows, referring))
+    }
+
+    /// These without the reference called `reference` of the table of `rows`,
+    /// called `name`, if there is one, also when it never came to hold.
+    fn unrefer(
+        &self,
+        rows: Rows,
+        reference: &Name,
+        (name, since): (&Name, Mark),
+    ) -> Option<Result<Self, Undeclared>> {
+        let held = self.held.get(&rows)?;
+        let _there = self.reference(rows, reference)?;
+        let last = held.references.last().map(Reference::name);
+        let is_coming = held.stage == Stage::Referring && last == Some(reference);
+        if !(held.is_settled() || is_coming) {
+            return Some(Err(Undeclared::Busy(name.clone())));
+        }
+        let mut fewer = held.clone();
+        fewer.references.retain(|other| other.name() != reference);
+        fewer.stage = Stage::Settled;
+        fewer.since = since;
+        Some(Ok(self.having(rows, fewer)))
+    }
 }
 
 /// The one of `all` whose place is the next byte.
@@ -887,18 +1203,18 @@ pub(crate) mod tests {
     use leaph_gql::Value;
     use oleaph_codec::Reader;
 
-    use super::{Column, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
+    use super::{Column, More, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
     use crate::catalog::Catalog;
+    use crate::catalog::by::By;
     use crate::catalog::index::{IndexId, Phase, Sharing};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
-    use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::parsed::{Parsed, Unfit};
     use crate::{TableChange, Text};
 
-    const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, \
+    pub(crate) const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, \
                           age SMALLINT DEFAULT 18)";
-    const KNOWS: &str = "CREATE EDGE TABLE knows (FROM person TO person, since DATE) \
+    pub(crate) const KNOWS: &str = "CREATE EDGE TABLE knows (FROM person TO person, since DATE) \
                          ON DELETE CASCADE STRICT";
 
     fn name(text: &str) -> Name {
@@ -916,16 +1232,25 @@ pub(crate) mod tests {
     }
 
     /// `catalog` once `sql` is begun, and what it is of.
-    fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared>, Rows) {
+    pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared>, Rows) {
         let (change, catalog) = defined(catalog, sql);
         match change {
             TableChange::Make(rows, table, _) => (catalog.declare(rows, &table), rows),
-            TableChange::Widen(rows, column) => (catalog.widen(rows, &column), rows),
-            TableChange::Narrow { rows, column, .. } => {
-                (catalog.narrow(rows, column.unwrap().property()), rows)
+            TableChange::Widen(rows, column, keys, references, _) => {
+                let more = More {
+                    keys: &keys,
+                    references: &references,
+                };
+                (catalog.widen(rows, &column, more), rows)
             }
-            TableChange::Drop(rows, _) => (catalog.leave(rows), rows),
-            TableChange::Missing(..) => panic!("{sql} is of nothing"),
+            TableChange::Refer(rows, reference) => (catalog.refer(rows, &reference), rows),
+            TableChange::Narrow(rows, column, ..) => {
+                (catalog.narrow(rows, column.property()), rows)
+            }
+            TableChange::Bind(rows, key) => (catalog.bind(rows, &key), rows),
+            TableChange::Unbind(rows, name, ..) => (catalog.unbind(rows, &name), rows),
+            TableChange::Drop(rows, ..) => (catalog.leave(rows), rows),
+            TableChange::Index(_) | TableChange::Astray(..) => panic!("{sql} is of nothing"),
         }
     }
 
@@ -998,7 +1323,12 @@ pub(crate) mod tests {
 
     /// `catalog` with an index that is ready, of the column `property` of
     /// `rows`.
-    fn indexed(catalog: &Catalog, called: &str, rows: Rows, property: &str) -> (Catalog, IndexId) {
+    pub(crate) fn indexed(
+        catalog: &Catalog,
+        called: &str,
+        rows: Rows,
+        property: &str,
+    ) -> (Catalog, IndexId) {
         let by = (rows.carriers(), catalog.property(&name(property)).unwrap());
         let (building, id) = catalog.index(&name(called), by, Sharing::One).unwrap();
         (building.advance(id, Phase::Ready).unwrap(), id)
@@ -1027,13 +1357,20 @@ pub(crate) mod tests {
         let (leaving, _) = begun(&both, "DROP TABLE knows");
         let (declared, _) = begun(&person, KNOWS);
         let [declared, leaving] = [declared, leaving].map(Result::unwrap);
-        for catalog in [&declared, &person, &both, &wider, &leaving] {
+        let boss = "ALTER TABLE person ADD COLUMN boss INTEGER";
+        let (bossed, _) = done(&person, boss);
+        let referring = "ALTER TABLE person ADD FOREIGN KEY (boss) REFERENCES person";
+        let referring = begun(&bossed, referring).0.unwrap();
+        for catalog in [&declared, &person, &both, &wider, &leaving, &referring] {
             let bytes = catalog.encode().unwrap();
             assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(catalog));
         }
+        let naming = [&both, &referring].map(|catalog| catalog.tables().are_referring());
+        assert_eq!(naming, [false, true]);
         let table = both.table(nodes).unwrap();
         assert_eq!(table.columns().len(), 3);
-        assert_eq!(table.key(), both.property(&name("id")));
+        let key = table.primary().unwrap();
+        assert_eq!(key.by().alone(), both.property(&name("id")));
         assert_eq!(both.tables().orphans(label(edges)), Orphan::Goes);
         for cut in [
             vec![1],
@@ -1045,54 +1382,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_table_shows_the_columns_that_are_seen() {
-        let (first, nodes) = done(&Catalog::default(), PERSON);
-        let (both, edges) = done(&first, KNOWS);
-        let see = |of: &Selected| Permit::new(of.clone(), Right::See);
-        let read = |of: &Selected, property| {
-            let property = Extent::Property(name(property));
-            Permit::new(of.clone(), Right::Read(property))
+    fn a_name_that_was_taken_meanwhile_is_not_given_again() {
+        let table = "CREATE TABLE pair (x INTEGER UNIQUE, y INTEGER)";
+        let (pair, _) = done(&Catalog::default(), table);
+        // Someone says so while neither of the two others is there.
+        let wider = "ALTER TABLE pair ADD COLUMN z INTEGER CONSTRAINT k UNIQUE";
+        let (change, named) = defined(&pair, wider);
+        let TableChange::Widen(rows, column, keys, ..) = change else {
+            panic!("{change:?} adds no column");
         };
-        let person = Selected::Nodes(name("person"));
-        let knows = Selected::Edges(name("knows"));
-        let columns = |permits: &[Permit]| {
-            let allowed: Allowed = permits.iter().cloned().collect();
-            let seen = both.seen(&both.visible(&allowed));
-            [nodes, edges].map(|rows| {
-                let columns = seen.table(rows)?.columns().iter();
-                let properties = columns.map(Column::property);
-                Some(properties.collect::<Vec<_>>())
-            })
+        let widened = |catalog: &Catalog| {
+            let references = &[];
+            let more = More {
+                keys: &keys,
+                references,
+            };
+            catalog.widen(rows, &column, more).map(|_| ())
         };
-        let numbers = |names: &[&str]| {
-            let numbers = names.iter().map(|it| both.property(&name(it)).unwrap());
-            Some(numbers.collect::<Vec<_>>())
-        };
-        assert_eq!(columns(&[read(&person, "age")]), [None, None]);
-        let some = [see(&person), read(&person, "age")];
-        assert_eq!(columns(&some), [numbers(&["age"]), None]);
-        let of_edges = [see(&knows), read(&knows, "since")];
-        assert_eq!(columns(&of_edges), [None, numbers(&["since"])]);
-        assert_eq!(columns(&[see(&knows)]), [None, numbers(&[])]);
-    }
-
-    #[test]
-    fn the_edges_of_a_table_go_between_labels_that_are_seen() {
-        let (person, _) = done(&Catalog::default(), PERSON);
-        let (pet, _) = done(&person, "CREATE TABLE pet (name TEXT)");
-        let owns = "CREATE EDGE TABLE owns (FROM person TO pet)";
-        let (all, owns) = done(&pet, owns);
-        let nodes = |label| Selected::Nodes(name(label));
-        for (seen, count) in [
-            (vec!["person", "pet"], 1),
-            (vec!["person"], 0),
-            (vec!["pet"], 0),
-        ] {
-            let of = seen.iter().map(|label| nodes(label));
-            let of = of.chain([Selected::Edges(name("owns"))]);
-            let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
-            let shown = all.seen(&all.visible(&allowed));
-            assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
+        assert_eq!(widened(&named), Ok(()));
+        let key = "ALTER TABLE pair ADD CONSTRAINT k UNIQUE (y)";
+        let (keyed, _) = done(&indexed(&named, "k", rows, "y").0, key);
+        let reference = "ALTER TABLE pair ADD CONSTRAINT k FOREIGN KEY (y) REFERENCES pair (x)";
+        let (referring, _) = done(&named, reference);
+        for taken in [keyed, referring] {
+            assert_eq!(widened(&taken), Err(Undeclared::KeyExists(name("k"))));
         }
     }
 
@@ -1204,18 +1517,21 @@ pub(crate) mod tests {
     fn the_indexes_of_a_table_go_with_it() {
         let (settled, rows) = done(&Catalog::default(), PERSON);
         let property = |column| settled.property(&name(column)).unwrap();
-        let called = |column| settled.constraint(rows, property(column)).unwrap();
-        assert_eq!(called("id"), name("person_pkey"));
-        assert_eq!(called("name"), name("person_name_key"));
+        let keys = settled.table(rows).unwrap().keys();
+        let keys: Vec<_> = keys.iter().map(|key| key.name().as_str()).collect();
+        assert_eq!(keys, ["person_pkey", "person_name_key"]);
         let (one, key) = indexed(&settled, "person_pkey", rows, "id");
         let (two, mine) = indexed(&one, "ages", rows, "age");
         let by = |column| (rows.carriers(), property(column));
-        assert!(two.is_unique(by("id")));
-        assert!(!two.is_unique(by("name")), "nothing sees to it yet");
+        let is_unique = |catalog: &Catalog, column| {
+            catalog.is_unique(rows.carriers(), &By::from(property(column)))
+        };
+        assert!(is_unique(&two, "id"));
+        assert!(!is_unique(&two, "name"), "nothing sees to it yet");
         let (building, _) = settled.index(&name("i"), by("id"), Sharing::One).unwrap();
-        assert!(!building.is_unique(by("id")));
+        assert!(!is_unique(&building, "id"));
         let (some, id) = settled.index(&name("i"), by("id"), Sharing::Many).unwrap();
-        assert!(!some.advance(id, Phase::Ready).unwrap().is_unique(by("id")));
+        assert!(!is_unique(&some.advance(id, Phase::Ready).unwrap(), "id"));
         assert_eq!(two.is_free(key), Err(Undeclared::Kept(name("person"))));
         assert_eq!(two.is_free(mine), Ok(()));
         let narrow = two.narrow(rows, property("id")).unwrap();
@@ -1224,7 +1540,7 @@ pub(crate) mod tests {
             (Phase::Leaving, Phase::Ready)
         );
         assert_eq!(narrow.leaving(rows), [key]);
-        assert_eq!(narrow.table(rows).unwrap().key(), None);
+        assert_eq!(narrow.table(rows).unwrap().primary(), None);
         // Those of another table stay.
         let (both, others) = done(&two, "CREATE TABLE city (id INTEGER)");
         let (both, theirs) = indexed(&both, "cities", others, "id");
