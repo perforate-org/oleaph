@@ -648,6 +648,30 @@ fn each_column_that_numbers_rows_counts_by_itself_until_it_goes() {
     });
 }
 
+#[test]
+fn a_column_that_changes_counts_on_as_long_as_it_numbers_the_rows() {
+    over(148, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE item (no SMALLSERIAL, name TEXT)")
+            .await;
+        let another = "INSERT INTO item (name) VALUES ('a')";
+        asked.does(another).await;
+        for change in ["DROP NOT NULL", "TYPE INTEGER"] {
+            let change = format!("ALTER TABLE item ALTER COLUMN no {change}");
+            asked.does(&change).await;
+            asked.does(another).await;
+            assert_eq!(counts_kept(cluster).await, 1, "{change}");
+        }
+        let all = asked.sql("SELECT no FROM item ORDER BY no").await;
+        assert_eq!(numbers(&all), [1, 2, 3]);
+        asked
+            .does("ALTER TABLE item ALTER COLUMN no DROP DEFAULT")
+            .await;
+        assert_eq!(counts_kept(cluster).await, 0, "it numbers them no more");
+    });
+}
+
 /// The one UUID in each of `rows`.
 fn uuids(rows: &[Vec<Value>]) -> Vec<Uuid> {
     let uuids = rows.iter().map(|row| match row.as_slice() {

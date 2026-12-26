@@ -152,11 +152,11 @@ impl<L: Site> Tabling<L> {
             }
         };
         self.or_back(done, rows, back).await?;
-        let (before, after) = (altered.before(), altered.after());
-        if after.sequence(rows) == before.sequence(rows) {
+        if altered.after().sequence(rows).is_some() {
             return Ok(());
         }
-        self.forget(rows, std::slice::from_ref(before)).await
+        self.forget(rows, std::slice::from_ref(altered.before()))
+            .await
     }
 
     /// Has no two of `rows` have the same in the columns of `key` from here
@@ -168,9 +168,7 @@ impl<L: Site> Tabling<L> {
         let lax: Vec<_> = lax
             .map(|column| Alteration::new([column.clone(), column.required()]))
             .collect();
-        if !lax.is_empty()
-            && let Err(error @ Undeclared::Keyed(_)) = catalog.bind(rows, key)
-        {
+        if let Err(error @ Undeclared::Keyed(_)) = catalog.bind(rows, key) {
             return Err(error.into());
         }
         let mut bound = Ok(());
