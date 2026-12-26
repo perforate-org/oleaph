@@ -422,10 +422,11 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         // no entry wants to know whether the catalog is the newest.
         let of_marks = pages.iter().filter(|page| page.most == 0);
         let of_marks: Vec<_> = of_marks.map(|page| Page::nothing(page.partition)).collect();
-        let mut marked = Vec::new();
-        if !of_marks.is_empty() {
-            marked = self.graph.paged(&of_marks).await?;
-        }
+        let marked = if of_marks.is_empty() {
+            Vec::new()
+        } else {
+            self.graph.paged(&of_marks).await?
+        };
         let mut marks = marked.into_iter().map(|page| page.mark);
         let told = pages.iter().map(|page| {
             let mark = if page.most == 0 { marks.next() } else { None };
