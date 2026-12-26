@@ -11,3 +11,4 @@ export { type Creating, Passkey } from "./passkey.ts";
 export { type Algorithm, type PublicKey, principalOf } from "./public.ts";
 export { Signer } from "./signer.ts";
 export { SignedSocket } from "./socket.ts";
+export { type HeldVoucher, newVoucher, voucherId } from "./voucher.ts";

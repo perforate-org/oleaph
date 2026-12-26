@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
@@ -732,9 +733,14 @@ fn replied(state: &mut ShardState, version: u64, access: Access, call: Call) -> 
 
 /// A shard whose JS app may change its graph.
 fn granted() -> ShardState {
+    granted_to("write-graph")
+}
+
+/// A shard whose JS app is granted `grants`.
+fn granted_to(grants: &str) -> ShardState {
     interpreting();
     let mut state = ShardState::default();
-    let grants = "write-graph".parse().unwrap();
+    let grants = grants.parse().unwrap();
     for (version, install) in [
         (
             1,
@@ -828,4 +834,41 @@ fn a_js_app_asks_gql_of_the_engine_it_carries() {
     let ann = told(r#"{"columns":["name"],"rows":[{"name":"ann"}]}"#);
     assert_eq!(asked(&mut state, 6, (Access::Write, insert)), ann);
     assert_eq!(asked(&mut state, 7, (Access::Read, people)), ann);
+}
+
+#[test]
+fn a_js_app_keeps_objects_and_vouches_for_them() {
+    let mut state = granted_to("write:objects/");
+    let id = Secret::from_bytes(&[7; 16]).unwrap().id();
+    let shared = vec![
+        b"objects/_/pictures".to_vec(),
+        b"objects/pictures/".to_vec(),
+    ];
+    let args = vec![id.as_bytes().to_vec()];
+    let call = Call::app(js(), "objects".into(), Vec::new(), args).with_shared(shared);
+    let Interpreted::Replied(said) = replied(&mut state, 3, Access::Write, call) else {
+        panic!("no reply")
+    };
+    let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+    let expected = serde_json::json!({
+        "none": "no-such-bucket",
+        "put": {
+            "size": "5n", "contentType": "text/plain", "etag": 34,
+            "metadata": {"by": "ann"}, "created": "1000n",
+        },
+        "head": "application/octet-stream",
+        "get": "hello",
+        "missing": [null, null],
+        "again": "exists",
+        "listed": [["a", "b"], ["b"], ["b"], ["a"]],
+        "short": "unvouchable",
+    });
+    assert_eq!(said, expected);
+    let opened = |key: &str| VoucherId::opening(&key.parse().unwrap());
+    let revoked = VoucherId::from_bytes(&[0; 32]).unwrap();
+    let recorded = [id, opened("a"), opened("b"), revoked].map(|id| {
+        let key = format!("objects/pictures/g/{id}");
+        state.kv().get(key.as_bytes()).unwrap().is_some()
+    });
+    assert_eq!(recorded, [true, true, false, false]);
 }

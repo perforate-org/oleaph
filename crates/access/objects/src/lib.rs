@@ -47,7 +47,7 @@ pub use store::memory::Memory;
 pub use store::{Failed, Found, Put, Store, When};
 pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
 pub use view::contents::Contents;
-pub use view::copying::{Copied, Copying};
+pub use view::copying::{Copied, Copying, Standing, standings};
 pub use view::multipart::Uploads;
 pub use view::vouching::{Vouched, Vouchers};
 pub use voucher::{

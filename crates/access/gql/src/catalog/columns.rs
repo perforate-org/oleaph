@@ -192,11 +192,21 @@ impl Columns {
         }
     }
 
+    /// What `column` is for.
+    fn at(&self, column: AnyProperty) -> Option<&(PropertyId, Fixed)> {
+        let place = column.id().checked_sub(FIRST_NAMED)?;
+        self.0.get(usize::from(place))
+    }
+
+    /// The property that the values in `column` are of.
+    pub(crate) fn property(&self, column: AnyProperty) -> Option<PropertyId> {
+        self.at(column).map(|(property, _)| *property)
+    }
+
     /// The property that `cell` is of, and its value; `None` in a column that
     /// is none of these.
     pub(crate) fn read(&self, cell: &Cell) -> Option<(PropertyId, Vec<u8>)> {
-        let place = cell.column.id().checked_sub(FIRST_NAMED)?;
-        let (property, fixed) = self.0.get(usize::from(place))?;
+        let (property, fixed) = self.at(cell.column)?;
         let value = fixed.read(&cell.value)?;
         Some((*property, value.to_binary_bytes().ok()?))
     }

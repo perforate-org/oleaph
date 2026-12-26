@@ -7,7 +7,7 @@ import { mock, test } from "node:test";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { type Bytes, base64, hex, utf8 } from "../src/bytes.ts";
-import { SessionKey, Signer, principalOf } from "../src/index.ts";
+import { SessionKey, Signer, newVoucher, principalOf, voucherId } from "../src/index.ts";
 import { signerOf } from "../src/internet-identity.ts";
 import { challengeOf } from "../src/passkey.ts";
 import { ofSpki, spki } from "../src/public.ts";
@@ -20,6 +20,7 @@ interface Signed {
   readonly expiry: number;
   readonly principal: string;
   readonly delegation: { readonly expiration: string; readonly challenge: string };
+  readonly voucher: { readonly secret: string; readonly id: string };
   readonly request: {
     readonly method: string;
     readonly host: string;
@@ -57,6 +58,15 @@ test("a key names its caller, and a passkey lets it speak", () => {
   assert.deepEqual(ofSpki("ml-dsa-65", spki(key.public)), key.public);
   const { expiration, challenge } = signed.delegation;
   assert.equal(hex(challengeOf(key.public, BigInt(expiration))), challenge);
+});
+
+test("a voucher's id is the hash of its secret, which is another each time", () => {
+  const { secret, id } = signed.voucher;
+  assert.equal(hex(voucherId(secret)), id);
+  const [one, other] = [newVoucher(), newVoucher()];
+  assert.deepEqual(voucherId(one.secret), one.id);
+  assert.notEqual(one.secret, other.secret);
+  assert.match(one.secret, /^[\w-]{43}$/);
 });
 
 test("a request is signed", async () => {

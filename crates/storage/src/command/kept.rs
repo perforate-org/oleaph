@@ -339,6 +339,10 @@ impl Procedures {
                 modules::keep(digest, Arc::from(body));
                 let _was = self.apps.insert(app, digest);
             }
+            Install::Version { app, digest } => {
+                modules::expect([digest]);
+                let _was = self.apps.insert(app, digest);
+            }
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
