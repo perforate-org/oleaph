@@ -2,7 +2,8 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::ops::Bound::Unbounded;
+use std::ops::Bound::{Included, Unbounded};
+use std::ops::RangeInclusive;
 
 use super::{CowMap, Lent, Mark, Pack, Parts, Weigh, Weight};
 
@@ -95,6 +96,15 @@ impl<I: Id, V: Clone> Sharing<I, V> {
     /// Its values, in the order of their ids.
     pub fn iter(&self) -> impl Iterator<Item = (I, &V)> {
         let values = self.values.range(Unbounded, Unbounded);
+        values.filter_map(|(key, value)| Some((I::of(key)?, lent(value)?)))
+    }
+
+    /// Its values whose ids lie in `ids`, in their order.
+    pub fn range(&self, ids: &RangeInclusive<I>) -> impl Iterator<Item = (I, &V)> + use<'_, I, V> {
+        let (first, last) = (ids.start().key(), ids.end().key());
+        let values = self
+            .values
+            .range(Included(first.as_ref()), Included(last.as_ref()));
         values.filter_map(|(key, value)| Some((I::of(key)?, lent(value)?)))
     }
 
@@ -240,6 +250,9 @@ mod tests {
                     }
                 }
                 prop_assert_eq!(all(&sharing), model.clone());
+                let among = sharing.range(&(40..=200)).map(|(id, value)| (id, *value));
+                let some = model.range(40..=200).map(|(id, value)| (*id, *value));
+                prop_assert_eq!(among.collect::<Model>(), some.collect::<Model>());
                 prop_assert_eq!(all(&before), was, "what was cloned stays");
                 let again: Sharing<_, _> = model.clone().into_iter().collect();
                 prop_assert_eq!(&again, &sharing);
