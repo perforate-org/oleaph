@@ -136,7 +136,7 @@ impl Fixed {
             (Self::Float32, Value::Float32(value)) => {
                 let bits = value.to_bits();
                 (if bits >> 31 == 0 {
-                    bits | 1 << 31
+                    bits.saturating_add(1 << 31)
                 } else {
                     !bits
                 })
@@ -145,7 +145,7 @@ impl Fixed {
             (Self::Float64, Value::Float64(value)) => {
                 let bits = value.to_bits();
                 if bits >> 63 == 0 {
-                    bits | 1 << 63
+                    bits.saturating_add(1 << 63)
                 } else {
                     !bits
                 }
