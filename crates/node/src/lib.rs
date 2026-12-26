@@ -507,6 +507,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = reaps.tick() => {
                 // A value left unreaped is found again on the next pass.
+                reaping.attend(&replicas.all());
                 let _proposed = reaping.next(&store).await;
                 awaited.ran(Chore::Reap, &mut out).await?;
                 continue;
@@ -628,7 +629,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Reply::Quit => break,
         }
     }
-    drop((sends, movers));
+    drop((sends, movers, reaping));
     tidying.end().await;
     store.shutdown()?;
     Ok(())

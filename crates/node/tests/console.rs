@@ -719,19 +719,13 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// Serves the default namespace to Redis clients through `oleaph redis`
-/// with the client key in `dir`, and talks RESP to it.
-fn redis_clients_read_and_write(dir: &str, peer: &str) {
+/// An `oleaph redis` that joins as `args` say, and where it serves
+/// `namespace` to Redis clients.
+fn redis(args: &[&str], namespace: &str) -> (Child, String) {
     let mut gateway = Command::new(OLEAPH)
-        .args([
-            "redis",
-            "--dir",
-            dir,
-            "--peer",
-            peer,
-            "--listen",
-            "127.0.0.1:0",
-        ])
+        .arg("redis")
+        .args(args)
+        .args(["--namespace", namespace, "--listen", "127.0.0.1:0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -741,9 +735,15 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         .unwrap();
     let addr = ready
         .trim()
-        .strip_prefix("serving default to Redis clients at ")
-        .unwrap_or_else(|| panic!("serving: {ready:?}"))
-        .to_owned();
+        .strip_prefix(&format!("serving {namespace} to Redis clients at "))
+        .unwrap_or_else(|| panic!("serving: {ready:?}"));
+    (gateway, addr.to_owned())
+}
+
+/// Serves the default namespace to Redis clients through `oleaph redis`
+/// with the client key in `dir`, and talks RESP to it.
+fn redis_clients_read_and_write(dir: &str, peer: &str) {
+    let (mut gateway, addr) = redis(&["--dir", dir, "--peer", peer], "default");
     // `a` was written as a plain key, not as a Redis key: Redis clients
     // do not see it.
     talk(
