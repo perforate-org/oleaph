@@ -955,9 +955,10 @@ pub enum Barred {
     /// succeed.
     #[error("the namespace used its share of the shard for this second")]
     Spent,
-    /// Its namespace holds as much as the shard lets it. Sending it again
-    /// fails the same way until the namespace removes some of that, which it
-    /// still may.
+    /// Its namespace holds as much as the shard lets it, which is less where
+    /// the shard is about to be full. Sending it again fails the same way until
+    /// the namespace removes some of that, which it still may, or the shard has
+    /// more room.
     #[error("the namespace holds as much as the shard lets it")]
     Full,
     /// Too little is left of what was paid for its namespace: it only
