@@ -89,13 +89,14 @@ fn a_key_comes_and_goes() {
     asked.sql_fails("DROP INDEX pair", "table page");
     asked.does("ALTER TABLE page ADD PRIMARY KEY (b, a)");
     asked.sql_fails("ALTER TABLE page ADD PRIMARY KEY (a)", "key");
+    asked.does("CREATE INDEX pairs ON page (a, b)");
     asked.does("ALTER TABLE page DROP CONSTRAINT pair");
     asked.sql_fails("ALTER TABLE page DROP CONSTRAINT pair", "pair");
     asked.does("ALTER TABLE page DROP CONSTRAINT IF EXISTS pair");
     asked.change_fails("INSERT INTO page VALUES (1, 2, 3)", "only one may");
     asked.does("ALTER TABLE page DROP CONSTRAINT page_pkey");
     asked.changes("INSERT INTO page VALUES (1, 2, 3)");
-    asked.does("CREATE INDEX pairs ON page (a, b)");
+    // It took no other index with it.
     asked.does("DROP INDEX pairs");
     asked.sql_fails("DROP INDEX pairs", "pairs");
     asked.does("DROP INDEX IF EXISTS pairs");
