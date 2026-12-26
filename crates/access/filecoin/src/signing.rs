@@ -30,13 +30,18 @@ pub enum Illegible {
 }
 
 impl Address {
+    /// The one that `bytes` are.
+    pub(crate) const fn new(bytes: [u8; ADDRESS]) -> Self {
+        Self(bytes)
+    }
+
     /// The one in the last bytes of `word`.
     pub(crate) fn of(word: &Word) -> Option<Self> {
         word.last_chunk().copied().map(Self)
     }
 
     /// It as contracts are asked with it.
-    pub(crate) fn word(self) -> Word {
+    pub(crate) const fn word(self) -> Word {
         let mut word = [0; 32];
         if let Some(low) = word.last_chunk_mut() {
             *low = self.0;
@@ -83,10 +88,10 @@ impl Signer {
     }
 
     /// Its signature of `digest`, as contracts take it.
-    fn sign(&self, digest: &Word) -> Option<Vec<u8>> {
+    fn sign(&self, digest: &Word) -> Vec<u8> {
         let (signature, recovery) = self.0.sign_prehash_recoverable(digest);
-        let version = recovery.to_byte().checked_add(27)?;
-        Some([&signature.to_bytes()[..], &[version]].concat())
+        let version = recovery.to_byte().saturating_add(27);
+        [&signature.to_bytes()[..], &[version]].concat()
     }
 }
 
@@ -126,26 +131,26 @@ const PIECE: &str = "PieceMetadata(uint256 pieceIndex,MetadataEntry[] metadata)"
 const REMOVE: &str = "SchedulePieceRemovals(uint256 clientDataSetId,uint256[] pieceIds)";
 
 impl Domain {
-    /// What `signer` hands a provider that is paid as `payee`, for it to make a
+    /// What `signer` hands a provider that is paid as `to`, for it to make a
     /// set of files that `payer` pays for, under the number `set`, of which
     /// `about` is known.
     pub(crate) fn create(
         self,
         signer: &Signer,
-        (payer, payee): (Address, Address),
+        (payer, to): (Address, Address),
         set: Word,
         about: &[Entry<'_>],
-    ) -> Option<Vec<u8>> {
+    ) -> Vec<u8> {
         let kind = keccak(&[CREATE.as_bytes(), ENTRY.as_bytes()]);
         let known = keccak(&[&about.iter().flat_map(entry).collect::<Vec<u8>>()]);
-        let signature = self.sign(signer, &[kind, set, payee.word(), known])?;
-        Some(encode(&[
+        let signature = self.sign(signer, &[kind, set, to.word(), known]);
+        encode(&[
             Value::Word(payer.word()),
             Value::Word(set),
             Value::list(about, |(key, _)| Value::text(key)),
             Value::list(about, |(_, value)| Value::text(value)),
             Value::Bytes(signature),
-        ]))
+        ])
     }
 
     /// What `signer` hands the provider, for it to add `pieces` to the set `set`.
@@ -156,33 +161,33 @@ impl Domain {
         set: Word,
         nonce: Word,
         pieces: &[PieceCid],
-    ) -> Option<Vec<u8>> {
+    ) -> Vec<u8> {
         let kinds = [ADD, CID, ENTRY, PIECE].map(str::as_bytes);
         let of =
             |piece: &PieceCid| keccak(&[&keccak(&[CID.as_bytes()]), &keccak(&[&piece.to_bytes()])]);
         let pieces: Vec<Word> = pieces.iter().map(of).collect();
         // Nothing more is known of any, which no list says.
         let (pieces, known) = (keccak(&[&pieces.concat()]), keccak(&[]));
-        let signature = self.sign(signer, &[keccak(&kinds), set, nonce, pieces, known])?;
-        Some(encode(&[
+        let signature = self.sign(signer, &[keccak(&kinds), set, nonce, pieces, known]);
+        encode(&[
             Value::Word(nonce),
             Value::List(Vec::new()),
             Value::List(Vec::new()),
             Value::Bytes(signature),
-        ]))
+        ])
     }
 
     /// What `signer` hands the provider, for it to remove the pieces numbered
     /// `pieces` from the set `set`.
-    pub(crate) fn remove(self, signer: &Signer, set: Word, pieces: &[u64]) -> Option<Vec<u8>> {
+    pub(crate) fn remove(self, signer: &Signer, set: Word, pieces: &[u64]) -> Vec<u8> {
         let numbers: Vec<u8> = pieces.iter().flat_map(|piece| word(*piece)).collect();
         let fields = [keccak(&[REMOVE.as_bytes()]), set, keccak(&[&numbers])];
-        Some(encode(&[Value::Bytes(self.sign(signer, &fields)?)]))
+        encode(&[Value::Bytes(self.sign(signer, &fields))])
     }
 
     /// The signature of the structure with `fields`, the first of which is the
     /// hash of its type.
-    fn sign(self, signer: &Signer, fields: &[Word]) -> Option<Vec<u8>> {
+    fn sign(self, signer: &Signer, fields: &[Word]) -> Vec<u8> {
         let kind =
             "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)";
         let domain = keccak(&[
@@ -293,14 +298,14 @@ mod tests {
         for text in [
             "",
             "0x",
-            &PAYER[2..],
-            &PAYER[..41],
+            PAYER.trim_start_matches("0x"),
+            PAYER.get(..41).unwrap(),
             "0x+e988a386a799f506693793c6a5af6b54dfaabfb",
         ] {
             assert_eq!(text.parse::<Address>(), Err(Illegible::Address), "{text}");
         }
         let none = "0".repeat(64);
-        for text in ["", "0x", &KEY[..65], &none] {
+        for text in ["", "0x", KEY.get(..65).unwrap(), &none] {
             assert_eq!(text.parse::<Signer>().err(), Some(Illegible::Key), "{text}");
         }
     }
@@ -334,7 +339,7 @@ mod tests {
             "5d96f112712439fc01a2a9c6fb6cd5e0e78bd57888677cb5172f08acebfc34e2",
             "1b00000000000000000000000000000000000000000000000000000000000000",
         ]);
-        assert_eq!(asked.map(|asked| hex(&asked)), Some(expected));
+        assert_eq!(hex(&asked), expected);
     }
 
     #[test]
@@ -353,7 +358,7 @@ mod tests {
             "46bf8284db92f22a974b40f00550023e47e0691ed6e04f2f0243d9c0aab20998",
             "1b00000000000000000000000000000000000000000000000000000000000000",
         ]);
-        assert_eq!(asked.map(|asked| hex(&asked)), Some(expected));
+        assert_eq!(hex(&asked), expected);
     }
 
     #[test]
@@ -366,6 +371,6 @@ mod tests {
             "1981d111edc0d7a470213e8cf235a72c2ae4dd8dc426a144b2b9fdd4a4035f09",
             "1c00000000000000000000000000000000000000000000000000000000000000",
         ]);
-        assert_eq!(asked.map(|asked| hex(&asked)), Some(expected));
+        assert_eq!(hex(&asked), expected);
     }
 }

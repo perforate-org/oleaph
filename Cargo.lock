@@ -2878,9 +2878,15 @@ dependencies = [
 name = "oleaph-filecoin"
 version = "0.0.1"
 dependencies = [
+ "getrandom 0.4.3",
+ "hyper",
  "k256",
  "oleaph-codec",
+ "oleaph-fetch",
+ "oleaph-vault",
+ "parking_lot",
  "proptest",
+ "serde_json",
  "sha2 0.11.2",
  "sha3",
  "thiserror",

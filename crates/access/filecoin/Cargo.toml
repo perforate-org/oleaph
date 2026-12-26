@@ -11,8 +11,14 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+getrandom.workspace = true
+hyper.workspace = true
 k256.workspace = true
 oleaph-codec.workspace = true
+oleaph-fetch.workspace = true
+oleaph-vault.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 sha3.workspace = true
 thiserror.workspace = true

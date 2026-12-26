@@ -57,6 +57,15 @@ pub trait Ranged: Vault {
     ///
     /// When the file cannot be reached.
     fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>>;
+
+    /// Returns once what was put stays there, and what was removed is gone. A
+    /// place where each file costs a fee may take some of them at a time, in
+    /// the order in which they were put, and forget them before.
+    ///
+    /// # Errors
+    ///
+    /// When it may not stay: it is as good as not put then, or not removed.
+    fn settle(&self) -> io::Result<()>;
 }
 
 /// What the name of a file not whole yet starts with.
@@ -156,6 +165,11 @@ impl Ranged for Directory {
         let mut bytes = Vec::new();
         let _read = file.take(len).read_to_end(&mut bytes)?;
         Ok(Some(bytes))
+    }
+
+    /// Each file stays from when it was put.
+    fn settle(&self) -> io::Result<()> {
+        Ok(())
     }
 }
 

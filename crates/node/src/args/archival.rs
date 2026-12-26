@@ -292,6 +292,11 @@ impl Ranged for Shelf {
     fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
         self.0.part(&key(folder, name), range)
     }
+
+    /// Each object stays from when it was put.
+    fn settle(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The key of `name` in `folder`.

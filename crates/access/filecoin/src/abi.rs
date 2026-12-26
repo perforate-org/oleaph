@@ -138,7 +138,7 @@ impl<'a> Answer<'a> {
         let len = usize::try_from(there.id(0)?).ok()?;
         let values = Self(there.0.get(WORD..)?);
         // Whoever answers says any length: it ends where the answer does.
-        (0..len).map(|at| each(values, at)).collect()
+        (0..len).map(|place| each(values, place)).collect()
     }
 }
 
@@ -195,8 +195,8 @@ mod tests {
         });
         let bytes = encode(&[Value::number(1_u8), pieces, Value::text("")]);
         let answer = Answer::new(&bytes);
-        let read = answer.list(1, |pieces, at| {
-            let piece = pieces.tuple(at)?;
+        let read = answer.list(1, |list, at| {
+            let piece = list.tuple(at)?;
             Some((piece.id(0)?, piece.bytes(1)?))
         });
         assert_eq!(read, Some(vec![(7, &b"one"[..]), (7, &b"another"[..])]));
