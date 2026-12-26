@@ -36,7 +36,7 @@ use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
 
-pub use self::moving::Movers;
+pub use self::moving::{EVERY as MOVES_EVERY, Movers};
 use super::endorse::prove;
 use crate::charter::Committees;
 use crate::charter::directory::taken;
@@ -96,8 +96,7 @@ pub enum Unbrought {
 /// are not paid for; to a directory, what it waits for of its namespaces, from
 /// their shards, that some ended there, that one of those became busy or full,
 /// and that one is busy, or about to be full, and another is not. What the
-/// directory moves then, `movers` start to bring there.
-/// To any other shard, nothing. It finds the others' members by `anchors` too.
+/// directory moves then, [`Movers`] bring there. To any other shard, nothing. It finds the others' members by `anchors` too.
 ///
 /// # Errors
 ///
@@ -105,7 +104,6 @@ pub enum Unbrought {
 pub async fn carry(
     (store, quic, anchors): (&Store, &Quic, &Anchors),
     committees: &Committees,
-    movers: &mut Movers,
     (shard, keeps): (ShardId, &Keeps),
 ) -> Result<usize, Unbrought> {
     let replica = committees.get(&shard).ok_or(Unbrought::NoReplica(shard))?;
@@ -126,11 +124,7 @@ pub async fn carry(
             let owe = bringing.overdue(*rules, now).await?;
             Ok(ran.saturating_add(landed).saturating_add(owe))
         }
-        Keeps::Directory(_) => {
-            let brought = bringing.placing(now).await;
-            movers.start(replica);
-            brought
-        }
+        Keeps::Directory(_) => bringing.placing(now).await,
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
 }

@@ -5,11 +5,12 @@
 //! members, that takes a round or more, which is far longer than to copy what
 //! it holds. So the member that has the directory move one, or that finds one
 //! on its way in its turn, brings it all the way itself, as a client that
-//! moves one does ([`Client::convey`]), beside the node's other chores. What
-//! it leaves undone, the rounds do.
+//! moves one does ([`Client::convey`]), beside the node's other chores. One
+//! that did not get there it brings on when it looks next, [soon](EVERY).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use oleaph_bft::Tenant;
 use oleaph_client::Client;
@@ -17,9 +18,15 @@ use oleaph_consensus::Replicated as _;
 use oleaph_meta::tenants::{Phase, Tenants};
 use oleaph_net::{BftReplica, Near, Wall};
 use oleaph_shard::ShardId;
+use oleaph_storage::Deadline;
 use tokio::task::JoinSet;
 
-use super::MOST;
+use super::{MOST, on_turn};
+use crate::charter::Committees;
+
+/// How often a member whose turn it is looks for namespaces that its
+/// directory moves: each second one is on its way, nobody writes to it.
+pub const EVERY: Duration = Duration::from_secs(1);
 
 /// What this node brings to where it goes for each directory it keeps, one
 /// namespace at a time.
@@ -43,6 +50,23 @@ impl Movers {
         }
     }
 
+    /// Starts to bring what each of `shards` moves whose replica is among
+    /// `committees` and whose members' turn is this node's: one that is no
+    /// directory moves nothing.
+    pub fn look<'shards>(
+        &mut self,
+        committees: &Committees,
+        shards: impl Iterator<Item = &'shards ShardId>,
+    ) {
+        let now = Deadline::of(SystemTime::now());
+        for replica in shards.filter_map(|shard| committees.get(shard)) {
+            let vouchers = replica.vouchers();
+            if on_turn(vouchers.committee().members(), replica.node(), now) {
+                self.start(replica);
+            }
+        }
+    }
+
     /// Starts to bring what the directory that `replica` keeps moves, unless
     /// it does already: then what was asked for since is brought after.
     pub fn start(&mut self, replica: &Arc<BftReplica>) {
@@ -61,7 +85,7 @@ async fn bring(client: Arc<Client<Near, Wall>>, replica: Arc<BftReplica>) {
     let directory = replica.shard().id();
     let mut tried = BTreeSet::new();
     while let Some(tenant) = next(&replica, &mut tried).await {
-        // One that did not get there goes on by the rounds.
+        // One that did not get there goes on when this node looks next.
         let _brought = client.convey(directory, tenant).await;
     }
 }
