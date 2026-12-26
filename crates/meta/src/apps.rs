@@ -1030,6 +1030,9 @@ mod tests {
         installing(&mut kv, Install::Searchable(Searchable::Text));
         let indexed = Apps::read(&kv, installs).unwrap();
         assert_eq!(indexed.searchable(games), Searchable::Text, "indexed");
+        installing(&mut kv, Install::Searchable(Searchable::Reranked));
+        let reranked = Apps::read(&kv, installs).unwrap();
+        assert_eq!(reranked.searchable(games), Searchable::Reranked, "read");
         installing(&mut kv, Install::Searchable(Searchable::Judged));
         let judged = Apps::read(&kv, installs).unwrap();
         assert_eq!(judged.searchable(games), Searchable::Judged, "judged");
