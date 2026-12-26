@@ -354,11 +354,13 @@ pub(super) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
 
 #[cfg(test)]
 mod tests {
-    use leaph_gql::ast::{WindowFrame, WindowFunction};
+    use std::collections::BTreeSet;
+
+    use leaph_gql::ast::{AggregateFunc, WindowFrame, WindowFunction};
     use oleaph_data::PropertyId;
 
-    use super::early;
-    use crate::plan::expr::{Expr, Order, Property};
+    use super::{early, mentions};
+    use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};
     use crate::plan::{Listed, Repeats, Slot, Step};
 
@@ -438,8 +440,14 @@ mod tests {
     /// Rows numbered in the order of what is read of the first place, the
     /// number put in `to`.
     fn numbered(to: Slot) -> Step {
+        in_order(WindowFunction::RowNumber, to)
+    }
+
+    /// What `function` makes of rows in the order of what is read of the first
+    /// place, put in `to`.
+    fn in_order(function: WindowFunction<Expr, Fold>, to: Slot) -> Step {
         let made = Made {
-            function: WindowFunction::RowNumber,
+            function,
             frame: WindowFrame::standard(),
         };
         Step::Window(Box::new(Window {
@@ -486,6 +494,28 @@ mod tests {
             Repeats::Kept,
         );
         assert_eq!(reading(vec![numbered(number), anew, filter()]), 1);
+        // What it sums is read before it, unless only some rows count.
+        let summed = |filter: Option<Expr>| {
+            let fold = Fold {
+                function: AggregateFunc::Sum,
+                value: Some(read(b)),
+                fraction: None,
+                repeats: Repeats::Kept,
+                filter,
+                order: Vec::new(),
+            };
+            in_order(WindowFunction::Aggregate(fold), number)
+        };
+        assert_eq!(reading(vec![summed(None)]), 0);
+        assert_eq!(reading(vec![summed(Some(Expr::Bound(c)))]), 1);
+    }
+
+    #[test]
+    fn a_window_mentions_what_it_reads_and_what_it_makes() {
+        let [a, _, c] = slots();
+        let mut places = BTreeSet::new();
+        mentions(&mut numbered(c), &mut places);
+        assert_eq!(places, BTreeSet::from([a, c]));
     }
 
     #[test]
