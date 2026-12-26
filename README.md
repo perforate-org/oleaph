@@ -382,9 +382,11 @@ QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノ�
 install default shop shop.wasm    # 入れる・版を差し替える
 uninstall default shop            # 外す
 writers default apps              # アプリの呼び出しだけが書ける(anyone で戻す)
-fuel default 1000000              # 1 回の呼び出しが燃やせる燃料(既定 1 億)
+fuel default 1000000              # 1 回の呼び出しが燃やせる燃料(既定 10 億、最大 100 億)
+memory default 256MiB             # 1 回の呼び出しが持てるメモリ(既定 128 MiB、最大 512 MiB)
+http default 2MiB 4MiB            # HTTP の要求と返信の本文の大きさ(この値が既定、それぞれ最大 32 MiB)
 outcalls default api.example.com:443 10.0.0.7:8080   # アプリが外へ呼べる宛先(none で閉じる)
-apps                              # 名前空間ごとのアプリと版、書ける者、燃料、宛先
+apps                              # 名前空間ごとのアプリと版、書ける者、燃料、メモリ、HTTP の大きさ、宛先
 ```
 
 BFT の名前空間のアプリは、charter の `controller <principal>` が名指す管理者が `oleaph apps` で
@@ -434,6 +436,12 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 接頭辞が複数のシャードにまたがる呼び出しは、それらのシャードをまたぐトランザクションとして動く。
 1 つのシャードに収まる呼び出しより合意の回数が多く、返事は遅くなる。またぐ呼び出しから外部への
 HTTP(outcall)と publish はまだできない。
+
+### 文章を HTTP で検索する
+
+ノードは `--http <addr> --http-search <名前空間>` で、その名前空間の検索(`GET /<名前空間>/_search?q=…`)と
+質問(`POST /<名前空間>/_ask`)に HTTP で答える。`--http-search` は名前空間ごとに 1 回ずつ書く。
+検索はどの文章も見せうるし、だれが聞いたかは確かめないので、書かなければ 403 で断る。
 
 ### グラフに GQL と SQL で問い合わせる
 
@@ -714,6 +722,11 @@ oleaph namespace --dir me --charter directory --charter shared balance shop
 できるので、その間に中身を取り出すか、また払えばよい。まだ 1 度も払われていない名前空間には
 書けない。単価は、同じ台帳が載せるシャードの間でそろえる。
 
+払われなくなった名前空間は、何も書かなければそのまま残る。`prepaid` 行の最後にもう 1 つ日数を
+書くと、残高が本当に 0 になってからその日数の後に、ノードが自分で消す(`… 43 90` なら 90 日)。
+消えるまでの日数は `balance` に出て、その間に置いている分を払えば消えない。消え始めた後は、
+払っても戻せない。
+
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
 oleaph client --dir me --charter directory --charter shared --namespace shop put apple red
@@ -957,10 +970,26 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
   写し係が乗っ取られても、それまでの写しは消されない。
 - 写し先は 2 か所以上にして、運営する会社も分けるとよい。1 か所が一部を失っても、戻すときに
   ほかの場所から補う。
-- 写し先を替えるには、新しい場所を `places` と `keep` に足し、写しができたら古い方を `keep` から
-  外す。外した場所にあるものは消えずに残る。
+- 写し係は、写しに行くたびに写しの一部を読み戻し、消えたり壊れたりしたファイルを見つけると、ほかの
+  場所から補う。480 MiB までの写しなら 30 日で全部を読む。それより大きい写しでは、30 日ごとに 480 か所
+  を抜き取り、1 % が失われていれば 99 % の見込みで見つける。
 - 写しは、ある瞬間を切り取ったものではない。写している間に変わったものは、前か後のどちらかで入る。
 - 古い写しはまだ自動では消えない。置き場の使用量は、変えた分だけ増えていく。
+
+写しを全部読み戻すときと、写し先を替えるときは、次のコマンドを使う。どちらも中身を開かないので、
+暗号化の鍵は要らない。
+
+```sh
+# 全部のファイルを読み、壊れていれば失敗で終わる。--mend を付けると、ほかの場所から補う。
+oleaph check places --mend
+# b2 にあるものを、過去の時点も含めて nas にそのまま移す。途中で止まったら、もう一度打てば続きから。
+oleaph carry places from b2 to nas
+```
+
+- 写し先を替えるには、新しい場所を `places` に足し、`oleaph carry` で写しを移してから、`keep` の
+  場所を書き替える。古い場所にあるものは消えずに残る。
+- `oleaph check` には、丸ごと消えたファイルは見えない。ほかの場所にあれば `oleaph carry` で補える。
+- `oleaph check` と `oleaph carry` は、置き場から読んだ量だけ通信料がかかることがある。
 
 戻すときは、写しの名前と、必要なら時点を選ぶ。
 

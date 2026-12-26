@@ -40,10 +40,53 @@ impl Places {
         copies
     }
 
-    /// Loses the bundles that the directory has of `copy`.
-    fn lose(&self, copy: &str) {
-        let copy = self.dir.path().join("nas/bucket").join(copy);
-        std::fs::remove_dir_all(copy.join("bundle")).unwrap();
+    /// Where the directory `place` has the bundles of `copy`.
+    fn bundles(&self, place: &str, copy: &str) -> std::path::PathBuf {
+        let copy = self.dir.path().join(place).join("bucket").join(copy);
+        copy.join("bundle")
+    }
+
+    /// Loses the bundles that the directory `place` has of `copy`.
+    fn lose(&self, place: &str, copy: &str) {
+        std::fs::remove_dir_all(self.bundles(place, copy)).unwrap();
+    }
+
+    /// Runs `oleaph <command>` with the file of the places, and `args`.
+    fn run(&self, command: &str, args: &[&str]) -> (bool, String) {
+        let [places, _] = &self.told;
+        once(command, &[&[places.as_str()], args].concat())
+    }
+
+    /// Carries `copy` from the directory `nas` to another, `new`, with all its
+    /// moments, and has what `nas` then damages told, and put again.
+    fn tend(&self, copy: &str) {
+        let line = format!("new {}\n", self.dir.path().join("new").display());
+        let [list, _] = &self.told;
+        let known = std::fs::read_to_string(list).unwrap();
+        std::fs::write(list, known + &line).unwrap();
+        let (carried, shown) = self.run("carry", &["from", "nas", "to", "new"]);
+        assert!(carried && shown.starts_with(copy), "{shown}");
+        assert!(shown.ends_with(" bytes, 0 there already"), "{shown}");
+
+        let check = |args: &[&str]| self.run("check", args);
+        let (sound, all) = check(&[]);
+        assert!(sound && all.lines().count() == 3, "{all}");
+        self.damage(copy);
+        let (still_sound, told) = check(&["at", "nas"]);
+        assert!(!still_sound, "{told}");
+        assert!(told.contains("oleaph: not all is whole\nnas: "), "{told}");
+        assert!(told.contains(": it was not put again"), "{told}");
+        let (mended, again) = check(&["at", "nas", "--mend"]);
+        assert!(mended, "{again}");
+        assert!(again.contains(": it was put again"), "{again}");
+        assert!(check(&["at", "nas"]).0, "it stays so");
+    }
+
+    /// Cuts the bundles short that the directory `nas` has of `copy`.
+    fn damage(&self, copy: &str) {
+        for bundle in std::fs::read_dir(self.bundles("nas", copy)).unwrap() {
+            std::fs::write(bundle.unwrap().path(), "short").unwrap();
+        }
     }
 }
 
@@ -160,8 +203,11 @@ fn a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone() {
     }
     assert!(first.console.quit().is_empty(), "nothing more");
 
-    // One of the places lost its bundles, too.
-    places.lose(copy);
+    places.tend(copy);
+
+    // Two of the places lost their bundles, too.
+    places.lose("nas", copy);
+    places.lose("new", copy);
     let second = Cluster::found(new.path());
     let from = [copy, "from"];
     let again = second.told("bring", &places.told(&from, &["--at", then, "to", "again"]));

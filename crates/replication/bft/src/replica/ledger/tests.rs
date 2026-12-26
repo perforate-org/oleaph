@@ -301,7 +301,7 @@ impl crate::replica::Rules for Claims {
     fn read(
         &self,
         kv: &oleaph_storage::FieldedState,
-        sender: Principal,
+        (sender, _now): (Principal, oleaph_storage::Deadline),
         command: &[u8],
     ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
         if kv.get(command).faulty()?.is_some() {

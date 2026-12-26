@@ -4,13 +4,13 @@
 use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Incoming,
-    Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId, Outcalled, Outcome,
-    Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
+    Abort, Ahead, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel,
+    Incoming, Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId, Outcalled,
+    Outcome, Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
 };
 
-use super::super::fixture::{installed, shop};
-use super::HEIGHT_FUEL;
+use super::super::fixture::{called, installed, shop};
+use super::{Burned, HEIGHT_FUEL, REPLY_FUEL};
 use crate::fixture::{caller, client, tick, vouchers};
 use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
@@ -205,6 +205,41 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
             [Settled::Applied(_), Settled::Disallowed(_)]
         ),
         "{ended:?}"
+    );
+}
+
+#[test]
+fn a_controller_lets_no_request_be_larger_than_an_order_holds() {
+    let mut ledger = installed();
+    let bodies = |request| Command::Install(Install::Bodies(Bodies::new(request, 32).unwrap()));
+    let ended = settled(&mut ledger, 1, vec![bodies(3), bodies(4)]);
+    assert!(
+        matches!(
+            ended.as_slice(),
+            [Settled::Applied(_), Settled::Disallowed(_)]
+        ),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn what_calls_reply_counts_as_burned_at_their_height() {
+    let mut ledger = installed();
+    let _ended = settled(&mut ledger, 1, vec![called("recite", "3")]);
+    assert_eq!(ledger.burned(), 3 * REPLY_FUEL);
+}
+
+#[test]
+fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
+    let mut burned = Burned::new();
+    burned.reply(1023);
+    assert_eq!(burned.get(), 0, "a small one is free");
+    burned.reply(2047);
+    assert_eq!(burned.get(), REPLY_FUEL);
+    burned.reply(10 << 20);
+    assert!(
+        burned.holds_back(&Command::Call(burning(0))),
+        "ten MiB fill it"
     );
 }
 

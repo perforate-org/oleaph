@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Awaited, Certified, Errand, Grounds, Ingress, Ledger, Nonce, Order, Quota, Residence, Rules,
-    Setting, Settled, Shared, SignedIngress, Strain, Tenant, Terms, Time, Vouchers,
+    Awaited, Certified, Credits, Deposit, Errand, Grounds, Ingress, Ledger, Nonce, Order, Overdue,
+    Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared, SignedIngress, Strain, Tenant,
+    Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
@@ -697,4 +698,75 @@ fn a_shard_is_relieved_by_what_both_say_of_about_the_same_minute() {
     east.clock = seconds(180);
     west.clock = seconds(180);
     unrelieved(&relieve(&mut directory, &east, &west));
+}
+
+/// Has `side` see to it in `second` that `SHOP` owes.
+fn overdue(side: &mut Side, second: u64) -> Settled {
+    side.clock = seconds(second);
+    side.settle(&owner(), Overdue::new(SHOP).to_bytes(), None)
+}
+
+/// Has the directory erase `SHOP` as it ended on `side`, on its proof.
+fn lapse(directory: &mut Side, side: &Side) -> Settled {
+    ask(
+        directory,
+        &Ask::Lapse(SHOP),
+        Some(side.proof(&SHOP.record())),
+    )
+}
+
+#[test]
+fn a_namespace_that_nobody_pays_for_is_erased_where_it_is() {
+    let (mut directory, _, _) = three();
+    // A credit a second for each byte, and a day to pay what is owed.
+    let till = Till::new(
+        Principal::of(&steward().verifying_key()),
+        Prices::new(1, 1 << 30, 0),
+    );
+    let paid = Shared::new(DIRECTORY).paid_at(till.erasing_after(1));
+    let [mut east, mut west] = [(EAST, WEST), (WEST, EAST)]
+        .map(|(here, other)| Side::new(here, &[DIRECTORY, other], Arc::new(paid)));
+    run(&directory, &mut east, 0);
+    let deposit = Deposit::new(SHOP, Credits::new(99)).to_bytes();
+    done(&east.settle(&steward(), deposit, None));
+    let one = WriteBatch::new().put(SHOP.key(b"a"), "1");
+    done(&write(&mut east, one));
+
+    assert_eq!(refusal(&overdue(&mut east, 0)), "t1 is not due");
+    let (told, day) = (99, minutes(24 * 60));
+    done(&overdue(&mut east, told));
+    assert_eq!(
+        refusal(&overdue(&mut east, told + day - 1)),
+        "t1 is not due"
+    );
+    let unshown = "no proof shows that t1 ended";
+    assert_eq!(refusal(&lapse(&mut directory, &east)), unshown, "it owes");
+    let unproved = ask(&mut directory, &Ask::Lapse(SHOP), None);
+    assert_eq!(refusal(&unproved), unshown);
+    done(&overdue(&mut east, told + day));
+    let ended = |side: &Side| Roll::ENDED.of(side.ledger.kv()).unwrap();
+    assert_eq!(ended(&east), [SHOP].into());
+
+    // A steward moves it meanwhile: it ended there, too.
+    done(&shift(&mut directory, WEST));
+    let moving = refusal(&lapse(&mut directory, &east));
+    assert_eq!(moving, "t1 is still moving");
+    run(&directory, &mut west, 0);
+    run(&directory, &mut east, 1);
+    done(&land(&east, &mut west));
+    assert_eq!(ended(&west), [SHOP].into());
+    done(&learn(&mut directory, &west));
+    assert_eq!(refusal(&lapse(&mut directory, &east)), unshown, "it left");
+    run(&directory, &mut east, 2);
+    assert_eq!(ended(&east), [].into());
+    done(&learn(&mut directory, &east));
+
+    done(&lapse(&mut directory, &west));
+    assert_eq!(listed(&directory).phase(), Phase::Erasing(1));
+    let again = refusal(&lapse(&mut directory, &west));
+    assert_eq!(again, "t1 is being erased already");
+    run(&directory, &mut west, 1);
+    assert_eq!((held(&west), ended(&west)), (vec![], [].into()));
+    done(&learn(&mut directory, &west));
+    assert_eq!(Tenants::listed(directory.ledger.kv(), SHOP).unwrap(), None);
 }

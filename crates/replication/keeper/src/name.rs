@@ -114,6 +114,65 @@ impl FromStr for PageName {
     }
 }
 
+/// What a file of a copy is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Chunks.
+    Bundle,
+    /// What the bucket held, and where its chunks lie.
+    Page,
+    /// Someone is about to remove files.
+    Mark,
+}
+
+impl Kind {
+    /// The folder of such files of the copy in `folder`.
+    pub(crate) fn within(self, folder: &str) -> String {
+        let kind = match self {
+            Self::Bundle => "bundle",
+            Self::Page => "page",
+            Self::Mark => "mark",
+        };
+        format!("{folder}/{kind}")
+    }
+}
+
+/// A file of a copy that says something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Sheet {
+    /// Chunks.
+    Bundle(FileName),
+    /// What the bucket held.
+    Page(PageName),
+}
+
+impl Sheet {
+    /// What kind of file it is.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Self::Bundle(_) => Kind::Bundle,
+            Self::Page(_) => Kind::Page,
+        }
+    }
+
+    /// The name of its file, but for a page's moment.
+    pub(crate) const fn file(&self) -> FileName {
+        match self {
+            Self::Bundle(name) => *name,
+            Self::Page(name) => name.file(),
+        }
+    }
+}
+
+impl fmt::Display for Sheet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bundle(name) => name.fmt(f),
+            Self::Page(name) => name.fmt(f),
+        }
+    }
+}
+
 /// `bytes` in lowercase hexadecimal.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use fmt::Write as _;

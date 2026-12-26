@@ -10,6 +10,9 @@ pub(crate) mod keys;
 #[cfg(any(test, feature = "memory"))]
 pub(crate) mod memory;
 
+/// The most keys that a scan asks a [`Store`] for at once, when more may follow.
+pub(crate) const PAGE: usize = 1000;
+
 /// Why the store under a catalog failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the store failed: {0}")]
