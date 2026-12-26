@@ -93,7 +93,7 @@ ael.Component("storage") {
 
 ael.Component("keeper") {
     title = "Copies of buckets elsewhere"
-    statement = "Has places outside the cluster hold what buckets hold, sealed, each file put once under a name of its own, and brings buckets back from the places alone."
+    statement = "Has places outside the cluster hold what buckets hold, sealed, each file put once under a name of its own, reads them back a little at a time to put again what a place lost, and brings buckets back from the places alone. Copies move between places, and are checked, without the key that opens them."
 }
 
 ael.Component("shard") {

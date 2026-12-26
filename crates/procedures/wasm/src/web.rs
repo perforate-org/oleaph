@@ -23,7 +23,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
-use oleaph_storage::{Call, Calling, Digest, Header, Incoming, Response};
+use oleaph_storage::{Bodies, Call, Calling, Digest, Header, Incoming, Response};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
@@ -45,9 +45,6 @@ use wasmtime_wasi_http::{
 use crate::host::{Host, Hosting, Procedures};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused};
-
-/// The most bytes a handler's response body may hold.
-pub(crate) const MOST_BODY: usize = 1 << 20;
 
 /// The most bytes a handler may ask `wasi:random` for at once.
 const MOST_RANDOM: u64 = 1 << 16;
@@ -304,13 +301,14 @@ pub(crate) fn request(incoming: Incoming) -> Option<http::Request<WasiBody>> {
 /// What a handler sets as its response.
 type Set = Arc<Mutex<Option<Result<hyper::Response<HyperOutgoingBody>, ErrorCode>>>>;
 
-/// Runs `handler` in `store` with `request`, doing each errand the host
+/// Runs `handler` in `store` with `request`, whose response may be as
+/// large as `bodies` lets it, doing each errand the host
 /// leaves in `mailbox` on `session`, and reads the response it sets as it
 /// writes it: the response, or what the call came to instead.
 pub(crate) fn serve(
     store: &mut Store<Visitor>,
     handler: &ProxyPre<Visitor>,
-    request: http::Request<WasiBody>,
+    (request, bodies): (http::Request<WasiBody>, Bodies),
     (mailbox, call, session): (&Mailbox, &Call, &mut Calling<'_, '_>),
 ) -> Result<Response, Ran> {
     let set = Set::default();
@@ -325,7 +323,7 @@ pub(crate) fn serve(
             .await
     };
     let mut handling = pin!(handling);
-    let mut reading = pin!(read(&set));
+    let mut reading = pin!(read(&set, bodies));
     let mut ended = false;
     let mut read_out = None;
     let woken = Arc::new(Woken::default());
@@ -403,9 +401,9 @@ impl Wake for Woken {
     }
 }
 
-/// The response a handler sets in `set`, its body read as it is written:
-/// what the call replies.
-async fn read(set: &Set) -> Result<Response, Ran> {
+/// The response a handler sets in `set`, its body read as it is written,
+/// as far as `bodies` lets it be: what the call replies.
+async fn read(set: &Set, bodies: Bodies) -> Result<Response, Ran> {
     let response = std::future::poll_fn(|_| {
         let taken = set.lock().unwrap_or_else(PoisonError::into_inner).take();
         taken.map_or(Poll::Pending, Poll::Ready)
@@ -424,7 +422,7 @@ async fn read(set: &Set) -> Result<Response, Ran> {
         };
         // Trailers end the body; they are not passed on.
         let Ok(data) = data else { break };
-        if read.len().saturating_add(data.len()) > MOST_BODY {
+        if read.len().saturating_add(data.len()) > bodies.response() {
             return Err(Ran::Refused(Refused::TooLarge));
         }
         read.extend_from_slice(&data);
