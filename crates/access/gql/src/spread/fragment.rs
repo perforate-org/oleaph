@@ -877,6 +877,7 @@ impl Carried {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::convert::Infallible;
     use std::marker::PhantomData;
 
@@ -885,7 +886,7 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::{Carried, Placed, Standing, Unmoved, Way, advance};
+    use super::{Carried, Going, Placed, Standing, Trail, Unmoved, Way, advance};
     use crate::Graph as _;
     use crate::catalog::mark::Mark;
     use crate::plan::expr::Expr;
@@ -959,6 +960,23 @@ mod tests {
         let mut bytes = carried(Vec::new()).encode().unwrap();
         bytes[0] = 2;
         assert_eq!(Carried::decode(&bytes), Err(DecodeError::Tag(2)));
+    }
+
+    #[test]
+    fn where_rows_came_to_is_told_with_the_mark_met_on_the_way() {
+        let mark = Mark::decode(Some(&3_u64.to_le_bytes())).unwrap();
+        let going = Going {
+            unmarked: None,
+            indexes: Some(mark),
+            seen: None,
+            trail: Trail {
+                steps: Vec::new(),
+                returned: BTreeSet::new(),
+                details: None,
+                way: Way::new(Vec::new(), Unmoved::Torn),
+            },
+        };
+        assert_eq!(going.finish().indexes(), Some(mark));
     }
 
     #[test]
