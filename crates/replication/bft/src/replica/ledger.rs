@@ -1049,7 +1049,6 @@ impl Ledger {
     }
 
     /// The state it holds, its keys and its graph.
-    #[cfg(test)]
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
     }

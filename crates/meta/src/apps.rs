@@ -10,6 +10,7 @@
 //! part/<digest [u8; 32]>  a part of a body, 1 MiB at most
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
+//! readfuel/<id u32 BE>    the fuel a call that only reads may burn, as text
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
@@ -24,6 +25,7 @@
 //!
 //! A namespace without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
+//! without a `readfuel` record each that only reads [`ReadFuel::DEFAULT`], one
 //! without an `outcalls` record lets its apps call nowhere, and one
 //! without a `searchable` record is not indexed for search, and an app
 //! without a `grants` record reaches nothing outside its space, one
@@ -42,7 +44,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Curb, Destinations, Digest, Fuel, Grants, Heap, Install, KvStateOn,
-    Limits, Medium, Searchable, Sizes, Spent, Unadmitted, Writers,
+    Limits, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted, Writers,
 };
 
 use self::spending::{
@@ -74,6 +76,10 @@ const WRITERS_END: &[u8] = b"writers0";
 const FUELS: &[u8] = b"fuel/";
 /// The first key after every namespace's fuel's.
 const FUELS_END: &[u8] = b"fuel0";
+/// The prefix of the key of every namespace's fuel of reads.
+const READ_FUELS: &[u8] = b"readfuel/";
+/// The first key after those of every namespace's fuel of reads.
+const READ_FUELS_END: &[u8] = b"readfuel0";
 /// The prefix of every namespace's heap's key.
 const HEAPS: &[u8] = b"heap/";
 /// The first key after every namespace's heap's.
@@ -115,6 +121,7 @@ pub(crate) struct Apps {
     installed: BTreeMap<NamespaceId, BTreeMap<AppName, Digest>>,
     guarded: BTreeSet<NamespaceId>,
     fuels: BTreeMap<NamespaceId, Fuel>,
+    read_fuels: BTreeMap<NamespaceId, ReadFuel>,
     heaps: BTreeMap<NamespaceId, Heap>,
     bodies: BTreeMap<NamespaceId, Bodies>,
     destinations: BTreeMap<NamespaceId, Destinations>,
@@ -153,9 +160,10 @@ impl Apps {
     #[must_use]
     pub(crate) fn allowance(&self, namespace: NamespaceId) -> Allowance {
         let fuel = self.fuels.get(&namespace).copied().unwrap_or_default();
+        let read_fuel = self.read_fuels.get(&namespace).copied();
         let heap = self.heaps.get(&namespace).copied().unwrap_or_default();
         let bodies = self.bodies.get(&namespace).copied().unwrap_or_default();
-        Allowance::new(fuel, heap, bodies)
+        Allowance::new(fuel, read_fuel.unwrap_or_default(), heap, bodies)
     }
 
     /// Where the apps of `namespace` may call out to: nowhere unless the
@@ -265,18 +273,9 @@ impl Apps {
                 Fuel::new(u64::from_le_bytes(fuel)),
             );
         }
-        for entry in kv.range(Bound::Included(HEAPS), Bound::Excluded(HEAPS_END)) {
-            let (key, value) = entry.map_err(Unread::Medium)?;
-            let _earlier = apps
-                .heaps
-                .insert(installs(id_of(&key, HEAPS)?)?, spelled(&value)?);
-        }
-        for entry in kv.range(Bound::Included(BODIES), Bound::Excluded(BODIES_END)) {
-            let (key, value) = entry.map_err(Unread::Medium)?;
-            let _earlier = apps
-                .bodies
-                .insert(installs(id_of(&key, BODIES)?)?, spelled(&value)?);
-        }
+        apps.read_fuels = spelled_of(kv, (READ_FUELS, READ_FUELS_END), &installs)?;
+        apps.heaps = spelled_of(kv, (HEAPS, HEAPS_END), &installs)?;
+        apps.bodies = spelled_of(kv, (BODIES, BODIES_END), &installs)?;
         for entry in kv.range(Bound::Included(OUTCALLS), Bound::Excluded(OUTCALLS_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
             let _earlier = apps
@@ -337,20 +336,21 @@ impl Apps {
         Ok(apps)
     }
 
-    /// Writes `count u32 | (namespace u32 | count u32 | (name |
-    /// digest [20])*)* | count u32 | namespace u32* | count u32 |
-    /// (namespace u32 | fuel u64)* | count u32 | (namespace u32 |
-    /// destinations)* | count u32 | (namespace u32 | record u8)* | count
-    /// u32 | (namespace u32 | count u32 | (name | grants)*)* | count u32 |
-    /// (namespace u32 | count u32 | (name | fuel u64 | stored u64)*)* |
-    /// count u32 | (namespace u32 | count u32 | (name | limits | day u64 |
-    /// fuel u64)*)*`: the apps of each namespace that has any, then the
-    /// namespaces only apps write, then the fuel and the destinations of
-    /// each namespace that records them, then the namespaces indexed for
-    /// search, then the grants of each app granted any, what each app that
-    /// spent anything spent, and the limits and the window of each app
-    /// with limits, all in order, the destinations, the grants and the
-    /// limits as text, length prefixed.
+    /// Writes `count u32 | (namespace u32 | count u32 | (name | digest
+    /// [20])*)* | count u32 | namespace u32* | count u32 | (namespace u32 |
+    /// fuel u64)* | (count u32 | (namespace u32 | record)*){3} | count u32 |
+    /// (namespace u32 | destinations)* | count u32 | (namespace u32 | record
+    /// u8)* | count u32 | (namespace u32 | count u32 | (name | grants)*)* |
+    /// count u32 | (namespace u32 | count u32 | (name | fuel u64 | stored
+    /// u64)*)* | count u32 | (namespace u32 | count u32 | (name | limits |
+    /// day u64 | fuel u64)*)*`: the apps of each namespace that has any, then
+    /// the namespaces only apps write, then the fuel, the fuel of reads, the
+    /// memory, the bodies and the destinations of each namespace that records
+    /// them, then the namespaces indexed for search, then the grants of each
+    /// app granted any, what each app that spent anything spent, and the
+    /// limits and the window of each app with limits, all in order, the
+    /// records of reads, memory and bodies, the destinations, the grants and
+    /// the limits as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
         for (id, apps) in &self.installed {
@@ -369,6 +369,11 @@ impl Apps {
         for (id, fuel) in &self.fuels {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.extend_from_slice(&fuel.get().to_le_bytes());
+        }
+        put_count(out, self.read_fuels.len())?;
+        for (id, fuel) in &self.read_fuels {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            put_bytes(out, fuel.to_string().as_bytes())?;
         }
         put_count(out, self.heaps.len())?;
         for (id, heap) in &self.heaps {
@@ -441,6 +446,7 @@ impl Apps {
             installed,
             guarded,
             fuels: by_namespace(reader, &installs, |reader| Ok(Fuel::new(reader.read()?)))?,
+            read_fuels: by_namespace(reader, &installs, |reader| spelled(reader.bytes()?))?,
             heaps: by_namespace(reader, &installs, |reader| spelled(reader.bytes()?))?,
             bodies: by_namespace(reader, &installs, |reader| spelled(reader.bytes()?))?,
             destinations: by_namespace(reader, &installs, |reader| {
@@ -643,6 +649,13 @@ pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install
                 txn.put(fuel_key(namespace), fuel.get().to_le_bytes());
             }
         }
+        Install::ReadFuel(fuel) => {
+            if *fuel == ReadFuel::DEFAULT {
+                txn.delete(read_fuel_key(namespace));
+            } else {
+                txn.put(read_fuel_key(namespace), fuel.to_string().into_bytes());
+            }
+        }
         Install::Heap(heap) => {
             if *heap == Heap::DEFAULT {
                 txn.delete(heap_key(namespace));
@@ -781,6 +794,12 @@ fn fuel_key(namespace: NamespaceId) -> Vec<u8> {
     [FUELS, &namespace.get().to_be_bytes()].concat()
 }
 
+/// The key of the fuel of a call that only reads in the namespace
+/// `namespace`.
+fn read_fuel_key(namespace: NamespaceId) -> Vec<u8> {
+    [READ_FUELS, &namespace.get().to_be_bytes()].concat()
+}
+
 /// The key of the heap of the namespace `namespace`.
 fn heap_key(namespace: NamespaceId) -> Vec<u8> {
     [HEAPS, &namespace.get().to_be_bytes()].concat()
@@ -789,6 +808,21 @@ fn heap_key(namespace: NamespaceId) -> Vec<u8> {
 /// The key of the bounds on bodies of the namespace `namespace`.
 fn bodies_key(namespace: NamespaceId) -> Vec<u8> {
     [BODIES, &namespace.get().to_be_bytes()].concat()
+}
+
+/// What each namespace that `installs` lets apps be installed in has written
+/// under `prefix`, before `end`, as text.
+fn spelled_of<M: Medium, T: FromStr>(
+    kv: &KvStateOn<M>,
+    (prefix, end): (&[u8], &[u8]),
+    installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
+) -> Result<BTreeMap<NamespaceId, T>, Unread<M::Error>> {
+    let mut spelled_out = BTreeMap::new();
+    for entry in kv.range(Bound::Included(prefix), Bound::Excluded(end)) {
+        let (key, value) = entry.map_err(Unread::Medium)?;
+        let _earlier = spelled_out.insert(installs(id_of(&key, prefix)?)?, spelled(&value)?);
+    }
+    Ok(spelled_out)
 }
 
 /// What a record spells as text.
@@ -859,14 +893,15 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{
         Allowance, Bodies, Command, Curb, Destinations, Digest, Fuel, Grants, Heap, Install,
-        KeyValue, KvState, Limits, Searchable, Sizes, Spent, Version, WriteBatch, Writers,
+        KeyValue, KvState, Limits, ReadFuel, Searchable, Sizes, Spent, Version, WriteBatch,
+        Writers,
     };
 
     use super::{
         APPS, Apps, JUDGED, MODULES, ONLY_APPS, PARTS, SPENT, TEXT, WRITERS, app_key, app_of,
         bodies_key, fuel_key, grants_key, heap_key, id_of, keep_part, limits_key, module,
-        module_key, outcalls_key, part_key, record, searchable_key, sizes, spend, version,
-        writers_key,
+        module_key, outcalls_key, part_key, read_fuel_key, record, searchable_key, sizes, spend,
+        version, writers_key,
     };
     use crate::apps::spending::{WINDOWS, WINDOWS_END};
     use crate::apps::{Day, Spending};
@@ -1050,6 +1085,16 @@ mod tests {
         );
         installing(&mut kv, Install::Fuel(Fuel::DEFAULT));
         assert_eq!(kv.get(&fuel_key(games)).unwrap(), None, "no record");
+        let less = ReadFuel::new(Fuel::new(9)).unwrap();
+        installing(&mut kv, Install::ReadFuel(less));
+        let skimmed = Apps::read(&kv, installs).unwrap();
+        assert_eq!(
+            skimmed.allowance(games),
+            Allowance::DEFAULT.reading(less),
+            "less fuel for reads"
+        );
+        installing(&mut kv, Install::ReadFuel(ReadFuel::DEFAULT));
+        assert_eq!(kv.get(&read_fuel_key(games)).unwrap(), None, "no record");
         let fed = Apps::read(&kv, installs).unwrap();
         assert_eq!(
             fed.allowance(games),
@@ -1281,7 +1326,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
                 .collect();
             let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 36][..], &ids, &namespaces].concat()
+            [&[0; 40][..], &ids, &namespaces].concat()
         };
         let read = |ids: &[u32], names: &[&str]| {
             Apps::decode(&mut Reader::new(&limited(ids, names)), installs)
@@ -1323,7 +1368,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
                 .collect();
             let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 32][..], &ids, &namespaces, &[0; 4]].concat()
+            [&[0; 36][..], &ids, &namespaces, &[0; 4]].concat()
         };
         let read = |ids: &[u32], names: &[&str]| {
             Apps::decode(&mut Reader::new(&spent(ids, names)), installs)
@@ -1386,6 +1431,7 @@ mod tests {
                 .put(part_key(b"body"), b"body".to_vec())
                 .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS])
                 .put(fuel_key(NamespaceId::new(3)), 7_u64.to_le_bytes().to_vec())
+                .put(read_fuel_key(NamespaceId::new(3)), b"10000000000".to_vec())
                 .put(heap_key(NamespaceId::new(3)), b"512MiB".to_vec())
                 .put(bodies_key(NamespaceId::new(3)), b"32MiB 32MiB".to_vec())
                 .put(
@@ -1422,7 +1468,7 @@ mod tests {
         assert_eq!(apps.allowance(NamespaceId::new(2)), Allowance::DEFAULT);
         assert_eq!(
             apps.allowance(NamespaceId::new(3)),
-            Allowance::new(Fuel::new(7), Heap::MOST, Bodies::MOST)
+            Allowance::new(Fuel::new(7), ReadFuel::MOST, Heap::MOST, Bodies::MOST)
         );
         assert_eq!(apps.destinations(NamespaceId::new(2)), Destinations::NONE);
         assert_eq!(
@@ -1488,7 +1534,7 @@ mod tests {
         let fuels = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 8][..], &count, &listed, &[0; 28]].concat()
+            [&[0; 8][..], &count, &listed, &[0; 32]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -1508,7 +1554,7 @@ mod tests {
         let places = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 20][..], &count, &listed, &[0; 16]].concat()
+            [&[0; 24][..], &count, &listed, &[0; 16]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -1530,7 +1576,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 24][..], &count, &listed, &[0; 12]].concat()
+            [&[0; 28][..], &count, &listed, &[0; 12]].concat()
         };
         let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
         assert!(read(&[2, 3]).is_ok(), "searchable in order");
@@ -1543,7 +1589,7 @@ mod tests {
     }
 
     #[test]
-    fn heaps_and_bodies_decode_only_in_order_and_within_bounds() {
+    fn read_fuels_heaps_and_bodies_decode_only_in_order_and_within_bounds() {
         // How many counts of none come before, and after.
         let listing = |(before, after): (usize, usize), ids: &[u32], text: &str| {
             let mut listed = [
@@ -1558,8 +1604,17 @@ mod tests {
             listed.extend_from_slice(&vec![0; after * 4]);
             Apps::decode(&mut Reader::new(&listed), installs)
         };
-        let heaps = |ids: &[u32], text: &str| listing((3, 6), ids, text);
-        let bodies = |ids: &[u32], text: &str| listing((4, 5), ids, text);
+        let heaps = |ids: &[u32], text: &str| listing((4, 6), ids, text);
+        let bodies = |ids: &[u32], text: &str| listing((5, 5), ids, text);
+        let read_fuels = |ids: &[u32], text: &str| listing((3, 7), ids, text);
+        assert!(read_fuels(&[2, 3], "7").is_ok(), "read fuels in order");
+        for (ids, text, why) in [
+            (&[3, 3][..], "7", "a read fuel twice"),
+            (&[3, 2], "7", "read fuels out of order"),
+            (&[2], "some", "not a read fuel"),
+        ] {
+            assert_eq!(read_fuels(ids, text), Err(DecodeError::Invalid), "{why}");
+        }
         assert!(heaps(&[2, 3], "64MiB").is_ok(), "heaps in order");
         for (ids, text, why) in [
             (&[3, 3][..], "64MiB", "a heap twice"),
@@ -1594,7 +1649,7 @@ mod tests {
                 .collect();
             let count = u32::try_from(names.len()).unwrap().to_le_bytes();
             let namespace = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
-            [&[0; 28][..], &namespace, &count, &listed, &[0; 8]].concat()
+            [&[0; 32][..], &namespace, &count, &listed, &[0; 8]].concat()
         };
         let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
         let apps = read(&["cart", "shop"]).unwrap();
@@ -1612,7 +1667,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 28][..], &count, &listed, &[0; 8]].concat()
+            [&[0; 32][..], &count, &listed, &[0; 8]].concat()
         };
         let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
         assert!(spread(&[2, 3]).is_ok(), "namespaces in order");

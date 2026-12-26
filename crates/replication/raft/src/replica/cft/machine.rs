@@ -291,6 +291,12 @@ impl ShardMachine {
         read(&self.0.read().state)
     }
 
+    /// Whether a command could apply now: nothing reads the state.
+    #[cfg(test)]
+    pub(crate) fn is_free(&self) -> bool {
+        self.0.try_write().is_some()
+    }
+
     /// Runs `follow` against the state as this replica has applied it,
     /// with the keys it changed since `follow` last ran (see [`Followed`]).
     /// The state does not change while `follow` runs.

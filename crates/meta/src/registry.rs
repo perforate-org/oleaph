@@ -876,13 +876,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(60);
+            let at = listed.len().saturating_sub(64);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 56]);
+            listed.extend_from_slice(&[0; 60]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -955,14 +955,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(56);
+            let at = listed.len().saturating_sub(60);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 52]);
+            listed.extend_from_slice(&[0; 56]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1047,14 +1047,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(52);
+            let at = listed.len().saturating_sub(56);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 48]);
+            listed.extend_from_slice(&[0; 52]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1184,7 +1184,7 @@ mod tests {
         // app calls out, none is searchable, no app is granted keys outside its
         // space or spent anything, no node serves Redis clients, and none
         // runs a judge.
-        out.extend_from_slice(&[0; 60]);
+        out.extend_from_slice(&[0; 64]);
         out
     }
 

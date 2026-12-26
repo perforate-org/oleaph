@@ -17,6 +17,7 @@ bft = ["dep:oleaph-bft", "oleaph-client/bft"]
 
 [dependencies]
 oleaph-bft = { workspace = true, optional = true }
+oleaph-aside.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-meta.workspace = true

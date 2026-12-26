@@ -33,8 +33,9 @@
 //! uninstall <name> <app>   remove the app from the namespace
 //! writers <name> apps|anyone
 //!                          have only the namespace's apps write its keys, or anyone (the default)
-//! fuel <name> <n>          let each call of a script or an app in the namespace run at most <n> instructions
+//! fuel <name> <n>          let each call of a script or an app in the namespace that may write run at most <n> instructions
 //!                          (a billion by default, ten at most); a call that runs out fails and writes nothing
+//! read-fuel <name> <n>     let each that only reads run at most <n> instructions (five billion by default, ten at most)
 //! memory <name> <n>MiB     let each call of an app in the namespace hold at most <n> MiB of memory, 1 to 512
 //!                          (128 by default); a call that asks for more is refused it, and most then fail
 //! http <name> <n>MiB <m>MiB
@@ -344,7 +345,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -1330,9 +1331,10 @@ async fn apps(store: &Store, ask: &Quic) -> String {
                     .collect();
                 let may = registry.allowance(id);
                 std::iter::once(format!(
-                    "{name} {} writes {} fuel {} memory {} http calls {} searches {}",
+                    "{name} {} writes {} fuel {} read-fuel {} memory {} http calls {} searches {}",
                     registry.writers(id),
                     may.fuel(),
+                    may.read_fuel(),
                     may.heap(),
                     may.bodies(),
                     registry.destinations(id),
@@ -1665,6 +1667,13 @@ mod tests {
             ))
         );
         assert_eq!(Command::parse("fuel games lots"), None);
+        assert_eq!(
+            Command::parse("read-fuel games 1000"),
+            Some(Command::Install(
+                name(),
+                Installation::ReadFuel("1000".parse().unwrap())
+            ))
+        );
         assert_eq!(
             Command::parse("outcalls games api.example.com:443 [::1]:8080"),
             Some(Command::Install(
