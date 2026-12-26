@@ -53,7 +53,7 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Vouched, dag::Weight,
+    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -651,6 +651,19 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn rehouse(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
         Lodging::new(self).rehouse(name, to).await
+    }
+
+    /// Brings `tenant`, which `directory` is moving, to where it goes, with
+    /// all it holds, whoever asked for the move. The shard there holds it once
+    /// this returns; one that moves nowhere stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn convey(&self, directory: ShardId, tenant: Tenant) -> Result<(), Unopened> {
+        let lodging = Lodging::new(self);
+        lodging.convey(directory, tenant, None).await
     }
 
     /// Tells the shard of the namespace named `name`, whose namespaces pay

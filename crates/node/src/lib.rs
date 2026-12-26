@@ -27,6 +27,7 @@ use std::io;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
@@ -335,7 +336,7 @@ pub(crate) const fn weigh_app(_body: &[u8]) -> Result<(), NodeError> {
 
 /// How long a replica that lacks the body of an app waits before it looks
 /// in the meta shard's records again.
-const MODULE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+const MODULE_WAIT: Duration = Duration::from_millis(20);
 
 /// Fetches the bodies of the apps this process lacks from its replica of
 /// the meta shard, which keeps every body once recorded.
@@ -436,23 +437,27 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         say(&mut out, &line).await?;
     }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut beats = tokio::time::interval(report::EVERY);
+    let mut beats = rounds(report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
-    let mut sweeps = tokio::time::interval(sweep::EVERY);
-    let mut checks = tokio::time::interval(split::EVERY);
-    let mut records = tokio::time::interval(report::EVERY);
-    let mut follows = tokio::time::interval(follow::EVERY);
-    let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
-    let mut replaces = tokio::time::interval(committees::endorse::EVERY);
-    let mut errands = tokio::time::interval(errand::EVERY);
-    let mut reaps = tokio::time::interval(reap::EVERY);
+    let mut sweeps = rounds(sweep::EVERY);
+    let mut checks = rounds(split::EVERY);
+    let mut records = rounds(report::EVERY);
+    let mut follows = rounds(follow::EVERY);
+    let mut keeps = rounds(namespace::KEPT_EVERY);
+    let mut replaces = rounds(committees::endorse::EVERY);
+    let mut errands = rounds(errand::EVERY);
+    let mover = within(&settings, me.clone(), (&store, &server), &anchors)?;
+    let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
+    let mut movers = errand::Movers::new(mover);
+    let mut looks = rounds(errand::MOVES_EVERY);
+    let mut reaps = rounds(reap::EVERY);
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
         within(&settings, me.clone(), (&store, &server), &anchors)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
-    let mut archives = tokio::time::interval(archive::LOOKS);
+    let mut archives = rounds(archive::LOOKS);
     let mut archiving = settings
         .archive()
         .map(|kept| {
@@ -473,7 +478,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     server.search_with(&indexes);
     server.judge_with(judge(&settings).await?);
     server.route_with(router);
-    let mut indexings = tokio::time::interval(index::EVERY);
+    let mut indexings = rounds(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     // The console reads no line while it waits for a chore's round.
@@ -569,8 +574,12 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = errands.tick(), if !shared.is_empty() => {
-                carry_all(&store, &replicas, &quic, &shared).await;
+                carry_all((&store, &quic, &anchors), &replicas, &shared).await;
                 awaited.ran(Chore::Errand, &mut out).await?;
+                continue;
+            }
+            _ = looks.tick(), if !shared.is_empty() => {
+                movers.look(&replicas.all(), shared.keys());
                 continue;
             }
             _ = indexings.tick() => {
@@ -620,10 +629,18 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Reply::Quit => break,
         }
     }
-    drop(sends);
+    drop((sends, movers));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
+}
+
+/// The rounds of a chore, `every` so often. Those missed while another chore
+/// took long do not come all at once after it.
+fn rounds(every: Duration) -> tokio::time::Interval {
+    let mut rounds = tokio::time::interval(every);
+    rounds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    rounds
 }
 
 /// Writes `text` as a line of the console's.
@@ -985,15 +1002,14 @@ fn divisible<'shards>(
 /// Has each of `shared`, the shards many namespaces share and their
 /// directories, take what the others prove for it.
 async fn carry_all(
-    store: &Store,
+    net: (&Store, &Quic, &Anchors),
     replicas: &Replicas,
-    quic: &Quic,
     shared: &BTreeMap<ShardId, Keeps>,
 ) {
     let committees = replicas.all();
     for (shard, keeps) in shared {
         // An errand not brought is brought on a later round.
-        drop(errand::carry((store, quic), &committees, (*shard, keeps)).await);
+        drop(errand::carry(net, &committees, (*shard, keeps)).await);
     }
 }
 

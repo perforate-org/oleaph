@@ -19,7 +19,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
-use oleaph_meta::tenants::{Ask, Tenants};
+use oleaph_meta::tenants::{Ask, Phase, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Barred, Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch,
@@ -730,6 +730,28 @@ fn whoever_moves_a_namespace_waits_until_the_directory_knows_from_anyone() {
     land(&town, SHOP, [EAST, WEST]);
     learn(&town, SHOP);
     assert_eq!(learnt(), Ok(()), "another told it");
+}
+
+#[test]
+fn anyone_brings_what_another_moves() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    let bob = client(&town, 2);
+    let convey = || ready(bob.convey(DIRECTORY, SHOP));
+    assert_eq!(convey(), Ok(()), "it moves nowhere");
+    put(&ann, shop, "a", "pear").unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    assert_eq!(convey(), Ok(()));
+    let ledgers = town.ledgers.lock();
+    let listed = Tenants::listed(ledgers[&DIRECTORY].kv(), SHOP).unwrap();
+    drop(ledgers);
+    let listed = listed.unwrap();
+    assert_eq!((listed.shard(), listed.phase()), (WEST, Phase::Open));
+    put(&ann, shop, "b", "plum").unwrap();
+    assert_eq!(get(&ann, shop, b"a"), Some(b"pear".to_vec()), "all of it");
 }
 
 #[test]
