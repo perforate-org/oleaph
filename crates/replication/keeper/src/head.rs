@@ -16,7 +16,7 @@ use crate::state::State;
 const QUIET: u64 = 86_400_000;
 
 /// How many pages follow one that says it all, at most.
-const FOLLOWING: u32 = 1000;
+const FOLLOWING: usize = 1000;
 
 /// What a copy holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +47,8 @@ pub(crate) struct Head {
     /// it.
     whole: u64,
     since: u64,
-    /// How many follow it.
-    following: u32,
+    /// The pages it follows, from the one that says it all on.
+    chain: Vec<PageName>,
 }
 
 impl Head {
@@ -57,19 +57,22 @@ impl Head {
     pub(crate) fn after(before: Option<Self>, name: PageName, page: Page) -> Self {
         let len = name.file().len();
         let before = before.filter(|_| page.parent.is_some());
-        let (whole, since, following) = before.as_ref().map_or((len, 0, 0), |before| {
-            (
-                before.whole,
-                before.since.saturating_add(len),
-                before.following.saturating_add(1),
-            )
-        });
+        let Some(mut before) = before else {
+            return Self {
+                name,
+                state: State::after(None, page),
+                whole: len,
+                since: 0,
+                chain: Vec::new(),
+            };
+        };
+        before.chain.push(before.name);
         Self {
             name,
-            state: State::after(before.map(|before| before.state), page),
-            whole,
-            since,
-            following,
+            state: State::after(Some(before.state), page),
+            whole: before.whole,
+            since: before.since.saturating_add(len),
+            chain: before.chain,
         }
     }
 
@@ -144,16 +147,19 @@ impl Head {
     /// Whether the next page is to say it all: those that follow take more
     /// than it would, or are many to read one after the other.
     const fn is_long(&self) -> bool {
-        self.since > self.whole || self.following >= FOLLOWING
+        self.since > self.whole || self.chain.len() >= FOLLOWING
     }
 
     /// The latest at `shelf` that is of `until` or before, if there is one.
-    /// `known` is one read there before.
+    /// `known` is one read there before, which counts while all it goes back to
+    /// is there.
     pub(crate) fn find(
         shelf: &Shelf,
         known: Option<&Arc<Self>>,
         until: Option<Moment>,
     ) -> io::Result<Option<Arc<Self>>> {
+        let is_there = |name: &PageName| shelf.pages.contains(name);
+        let known = known.filter(|known| known.chain.iter().all(is_there));
         let of_then = |name: &&PageName| until.is_none_or(|until| name.through() <= until);
         for name in shelf.pages.iter().rev().filter(of_then) {
             if let Some(known) = known.filter(|known| known.name == *name) {
@@ -322,7 +328,7 @@ mod tests {
         let page = next(&head, 6);
         assert_eq!((page.parent, page.objects.len()), (None, 1));
         let mut head = put(Some(head), page, 100);
-        assert_eq!((head.since, head.following), (0, 0));
+        assert_eq!((head.since, head.chain.len()), (0, 0));
 
         for count in 0..FOLLOWING {
             let short = next(&head, u8::from(count % 2 == 0));

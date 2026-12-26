@@ -125,6 +125,10 @@ pub enum NodeError {
     /// how each of them fared.
     #[error("not all is copied\n{0}")]
     Uncopied(String),
+    /// Some files of the copies at a place are not as they were put, or could
+    /// not be read: what each place has.
+    #[error("not all is whole\n{0}")]
+    Damaged(String),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),

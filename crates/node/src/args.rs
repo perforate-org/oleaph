@@ -17,6 +17,8 @@
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph kept <places> --seal <file> [--at <moment>]
 //! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph carry <places> from <place> to <place>
+//! oleaph check <places> [at <place>]... [--mend]
 //! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
@@ -63,6 +65,17 @@
 //! `oleaph bring` puts the objects of one, as of `--at` or as last copied,
 //! into a bucket: neither needs the cluster they came from. See
 //! [`oleaph_keeper`].
+//!
+//! The keeper reads a little of each copy back with every round, and puts
+//! again what the place lost: all of a small one is read in a month. `oleaph
+//! check` reads all that lies at the places, or at those it names, and with
+//! `--mend` puts what is damaged there again, as another of them has it. What
+//! is gone altogether it does not miss: `oleaph carry` puts at a place what
+//! another has and it has not, with every moment the copies go back to. So
+//! does a bucket move to another provider: `carry`, then `oleaph keep` with
+//! the new place, then a round of the keeper, then `carry` once more for what
+//! the old place got meanwhile, if its moments matter. Neither opens what it
+//! reads, so neither needs `--seal`.
 //!
 //! `oleaph daemon` runs a resident program, an unmodified Discord bot,
 //! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
@@ -240,6 +253,7 @@ use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
+use crate::args::tending::{Carrying, Checking};
 
 pub mod archival;
 mod http;
@@ -249,6 +263,7 @@ pub mod moment;
 mod offer;
 pub mod platform;
 pub mod seating;
+pub mod tending;
 
 pub use http::Http;
 use offer::Offer;
@@ -307,6 +322,10 @@ pub enum Invocation {
     Kept(Showing),
     /// Bring a bucket back from its copies.
     Bring(Bringing),
+    /// Have a place hold the copies that another holds.
+    Carry(Carrying),
+    /// Read the copies at some places back, all of them.
+    Check(Checking),
     /// Run a resident program whose state a namespace of a cluster keeps.
     Daemon(Resident),
 }
@@ -928,6 +947,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("keeper") => Rounds::parse(args).map(Invocation::Keeper),
         Some("kept") => Showing::parse(args).map(Invocation::Kept),
         Some("bring") => Bringing::parse(args).map(Invocation::Bring),
+        Some("carry") => Carrying::parse(args).map(Invocation::Carry),
+        Some("check") => Checking::parse(args).map(Invocation::Check),
         Some("daemon") => daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
