@@ -53,6 +53,9 @@ const OWN: usize = 1;
 /// the chains.
 const APART: usize = 64;
 
+/// How long the place of a chain that is left out is, with its number.
+const PLACE: usize = 12;
+
 /// How many bytes of a chain are looked for first: enough to hold some of
 /// its first key, which hardly any other holds.
 const HEAD: usize = 32;
@@ -149,6 +152,15 @@ impl Callers {
             }
         }
         short.finish().unwrap_or(bytes)
+    }
+
+    /// How many bytes shorter an order that expires at `expiry` travels for
+    /// the number in place of the chain of whoever signed `request`.
+    pub(super) fn spares(&self, request: &Call, expiry: Time) -> usize {
+        let user = request.proof().map(SignedRequest::keys);
+        let user = user.unwrap_or_default();
+        let lasting = self.users.lasting(&user, expiry);
+        lasting.map_or(0, |_| user.len().saturating_sub(PLACE))
     }
 
     /// The chain whose number is `number` on the shelf of `side`, if it is

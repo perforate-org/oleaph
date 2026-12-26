@@ -63,6 +63,7 @@ mod frame;
 mod given;
 mod publish;
 mod roster;
+mod socket;
 mod steer;
 mod tls;
 mod wall;
@@ -76,6 +77,7 @@ pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
 pub use given::{Holding, Judges, Routing, Running, Searching, Unsearched};
 pub use publish::{Hearing, Plane, Publisher};
+pub use socket::Cramped;
 pub use steer::{Leading, Steer, Steered, leading};
 pub use wall::Wall;
 
