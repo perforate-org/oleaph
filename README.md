@@ -604,9 +604,10 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   `n.doc.title` のように読む。`UNIQUE` と `PRIMARY KEY` にはできず、行を返す関数
   (`jsonb_array_elements` など)と `jsonpath` はまだない。
 - 数(`round`、`trunc`、`greatest` など)、文字列(`concat`、`substring`、`split_part`、
-  `regexp_replace`、`lpad` など)、日時(`date_trunc`、`extract` など)のよく使う関数があり、
-  PostgreSQL と同じ答えを返す。`::text` や `||` で文字列にした値の書き方も同じになる。
-  `to_char`、`format`、`md5`、`random` などはまだない。
+  `regexp_replace`、`format` など)、日時(`date_trunc`、`extract`、`age`、`to_char`、`to_date`
+  など)、配列(`array_append`、`array_position` など)のよく使う関数があり、PostgreSQL と同じ
+  答えを返す。`::text` や `||` で文字列にした値の書き方も同じになる。`to_char` の数の書式の
+  `EEEE`・`RN`・`V` と、`random` などはまだない。
 - `psql` の `\d` や ORM が表の形を読むシステム表(`pg_catalog` と `information_schema`)にも答える。
 - まだ支えていないもの: 認証と TLS、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 
