@@ -275,7 +275,7 @@ fn nodes_that_offer_room_are_seated_once_there_are_enough() {
         let _added = ask_for(&mut first, &add, 1, "ok");
     }
     let mut shown = Vec::new();
-    let is_seated = first.rounds_within("beat", 100, |first| {
+    let is_seated = first.rounds_within("beat", 40, |first| {
         shown = vec![first.ask("rooms", 1)];
         // Another answer says where the list of the keepers ends.
         shown.push(first.ask("dismiss 9", 1));
