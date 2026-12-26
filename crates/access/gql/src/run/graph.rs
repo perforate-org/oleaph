@@ -60,6 +60,16 @@ impl RecordOf {
         (self.beside.to_bits(), self.edge)
     }
 
+    /// The vertex it is beside.
+    pub(crate) const fn beside(&self) -> GlobalVertexId {
+        self.beside
+    }
+
+    /// The number of the edge it is of, if it is an edge's.
+    pub(crate) const fn edge_number(&self) -> Option<u64> {
+        self.edge
+    }
+
     /// The partition it is beside.
     #[must_use]
     pub const fn vgp(&self) -> Vgp {

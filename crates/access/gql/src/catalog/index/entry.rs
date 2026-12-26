@@ -359,7 +359,7 @@ impl Stretch {
     }
 
     /// What is in both, which may be nothing.
-    fn and(self, other: Self) -> Self {
+    pub(crate) fn and(self, other: Self) -> Self {
         Self {
             start: self.start.max(other.start),
             end: self.end.min(other.end),

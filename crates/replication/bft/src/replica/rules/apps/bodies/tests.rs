@@ -148,7 +148,7 @@ fn parts_and_bodies_are_bounded() {
     let mut bodies = Bodies::new();
     refused(&mut bodies, part(b""), "1 to");
     refused(&mut bodies, part(&vec![0; PART + 1]), "1 to");
-    let parts: Vec<Vec<u8>> = (0..64).map(|n| vec![n; PART]).collect();
+    let parts: Vec<Vec<u8>> = (0..128).map(|n| vec![n; PART]).collect();
     for bytes in &parts {
         assert_eq!(bodies.read(part(bytes), NOW), Ok(Command::Tick));
     }
@@ -158,12 +158,12 @@ fn parts_and_bodies_are_bounded() {
         Ok(Command::Tick),
         "one it has takes no more"
     );
-    // 32 MiB of body, and no more.
-    let most: Vec<&[u8]> = vec![&parts[0]; 32];
-    let over: Vec<&[u8]> = vec![&parts[0]; 33];
+    // 64 MiB of body, and no more.
+    let most: Vec<&[u8]> = vec![&parts[0]; 64];
+    let over: Vec<&[u8]> = vec![&parts[0]; 65];
     refused(&mut bodies, assembly(&over), "body");
     assert!(bodies.read(assembly(&most), NOW).is_ok());
-    refused(&mut bodies, whole(&vec![0; 32 * PART + 1]), "body");
+    refused(&mut bodies, whole(&vec![0; 64 * PART + 1]), "body");
 }
 
 #[test]
