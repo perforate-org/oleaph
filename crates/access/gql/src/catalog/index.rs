@@ -29,6 +29,7 @@ use self::readable::Readable;
 use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
+use super::visible::Visible;
 use crate::catalog::bond::Numbered;
 
 /// The number of an index: none has it again, for the entries of one that
@@ -285,6 +286,18 @@ impl Index {
         entry::stretches(id, self.layout())
     }
 
+    /// Whether its entries tell of nothing but what is `visible`. Those of
+    /// edges would tell of the ones whose ends are hidden.
+    fn is_seen(&self, visible: &Visible) -> bool {
+        match self.carriers() {
+            Carriers::Nodes(label) => {
+                let mut by = self.by.properties();
+                by.all(|property| visible.node_shows(&[label], property))
+            }
+            Carriers::Edges(_) | Carriers::EdgesAt(..) => false,
+        }
+    }
+
     /// How its entries lie.
     const fn layout(&self) -> Layout {
         match self.of {
@@ -383,6 +396,13 @@ impl Indexes {
             mark: self.mark.next(),
             ..self.clone()
         }
+    }
+
+    /// Those that tell of nothing but what is `visible`, by the same mark.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let mut seen = self.clone();
+        seen.held.retain(|_, index| index.is_seen(visible));
+        seen
     }
 
     /// Each index, by its number.
