@@ -648,9 +648,12 @@ async fn members_of_a_committee_cut_the_whole_into_a_piece_each() {
     assert_eq!(came(world.mend(1).await), [1, 0, 0, 1]);
     assert_eq!(world.keep(NOTES, names[0]), [1, 2, 3]);
     world.down(&[]);
-    // The last is handed the whole, and each cuts its piece once asked.
-    assert_eq!(came(world.mend(1).await), [0, 0, 1, 0]);
-    for id in 2..=4 {
+    // The others cut theirs once asked. The last makes its own: were it handed
+    // the whole, that might come after its piece, and stay.
+    assert_eq!(came(world.mend(1).await), [0, 0, 0, 1]);
+    assert_eq!(world.keep(NOTES, names[0]), [1, 2, 3]);
+    assert_eq!(came(world.mend(4).await), [1, 0, 0, 0]);
+    for id in 1..=3 {
         assert_eq!(came(world.mend(id).await), [0, 0, 1, 0], "node {id}");
     }
     assert_eq!(kept(), in_order("2+2", &[1, 2, 3, 4]));

@@ -487,17 +487,31 @@ fn a_committee_keeps_as_many_pieces_as_outlast_its_liars_and_a_loss() {
 }
 
 #[test]
-fn a_member_is_handed_the_whole_to_cut_its_piece_from() {
+fn a_member_that_lacks_its_piece_is_left_to_make_it() {
     let wanted = chunk(1);
     let name = wanted.name();
     let world = World::committee(4, &wanted);
     world.set(2, |node| node.has.clear());
     world.set(3, |node| node.has.clear());
-    let unheld = Error::Unheld { held: 2, needed: 4 };
-    assert_eq!(world.affirm(name, None), Err(unheld));
-    assert_eq!(world.affirm(name, Some(&wanted)), Ok(()));
-    let having = [(1, "2+2.0"), (2, "whole"), (3, "whole"), (4, "2+2.3")];
+    let unheld = Err(Error::Unheld { held: 2, needed: 4 });
+    assert_eq!(world.affirm(name, Some(&wanted)), unheld);
+    let having = [(1, "2+2.0"), (4, "2+2.3")];
     let having = having.map(|(id, part)| (id, part.to_owned()));
+    assert_eq!(world.having(name), having);
+    for id in 2..=3 {
+        world.give(id, piece(&wanted, &format!("2+2.{}", id - 1)));
+    }
+    assert_eq!(world.affirm(name, None), Ok(()));
+}
+
+#[test]
+fn a_member_of_a_committee_too_small_for_pieces_is_handed_the_whole() {
+    let wanted = chunk(1);
+    let name = wanted.name();
+    let world = World::committee(3, &wanted);
+    world.set(2, |node| node.has.clear());
+    assert_eq!(world.affirm(name, Some(&wanted)), Ok(()));
+    let having = [1, 2, 3].map(|id| (id, "whole".to_owned()));
     assert_eq!(world.having(name), having);
 }
 

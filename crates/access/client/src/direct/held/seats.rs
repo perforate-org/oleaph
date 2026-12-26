@@ -176,6 +176,15 @@ impl Seats {
         None
     }
 
+    /// Whether each keeps a piece that it cut itself, as a member of a
+    /// committee trusts no other's.
+    pub(super) fn cut_their_own(&self) -> bool {
+        matches!(
+            (self.among, self.kind()),
+            (Among::Committee(_), Part::Piece(..))
+        )
+    }
+
     /// What each is handed of `chunk`, to keep its part of it. Of a
     /// committee, that is the whole: a member trusts only a piece that it
     /// cut itself.

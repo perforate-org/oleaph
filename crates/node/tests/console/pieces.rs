@@ -141,7 +141,13 @@ fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     let mut others: Vec<Console> = (2..=4).map(other).collect();
     for (id, at) in (1..).zip(&addrs).skip(1) {
         let add = format!("add {id} {at} {}", key_of(&node(id)));
-        let _added = ask_for(&mut first, &add, 1, "ok");
+        let mut added = String::new();
+        // The first of them may come before the registry has a leader.
+        let is_added = first.rounds_until("beat", |first| {
+            added = first.ask(&add, 1);
+            added.starts_with("ok")
+        });
+        assert!(is_added, "n{id}: {added}");
     }
     let long = "typst ".repeat(4000);
     let mut put = String::new();

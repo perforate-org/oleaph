@@ -182,14 +182,16 @@ impl<S: Shards> Direct<'_, S> {
     /// Has every node that is to keep the chunk named `name` of `namespace`,
     /// of an object at `key`, say that it read its part whole and keeps it
     /// as one held now. Those that lack theirs are handed it out of the
-    /// chunk that `whole` gives, which is waited for only then.
+    /// chunk that `whole` gives, which is waited for only then. A member of
+    /// a committee that is to keep a piece is not, as it would be handed the
+    /// whole, maybe once it has its piece by itself.
     ///
     /// # Errors
     ///
     /// [`Error::Unmapped`] when the client does not know who is to keep it,
     /// [`Error::Unanswered`] when one of them did not say, and
-    /// [`Error::Unheld`] when one lacks its part and `whole` gave no chunk,
-    /// or it did not take it.
+    /// [`Error::Unheld`] when one lacks its part and is not handed it, or
+    /// did not take it.
     pub async fn affirm(
         self,
         namespace: NamespaceId,
@@ -204,7 +206,12 @@ impl<S: Shards> Direct<'_, S> {
         if lacking.is_empty() {
             return Ok(());
         }
-        let Some(chunk) = whole.await else {
+        let given = if seats.cut_their_own() {
+            None
+        } else {
+            whole.await
+        };
+        let Some(chunk) = given else {
             return Err(lacking.unheld(&seats));
         };
         lacking.hand(self.shards, &chunk).await

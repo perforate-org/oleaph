@@ -258,7 +258,7 @@ impl<'a, S: Shards> Mending<'a, S> {
     /// node that is to keep a part of it for the objects at `keys` has it,
     /// unless it is held in the meantime. Those that lack theirs are handed
     /// it when this node has all of the chunk, and pull it themselves
-    /// otherwise.
+    /// otherwise, as the members of a committee always do.
     async fn leave(
         &self,
         namespace: NamespaceId,
