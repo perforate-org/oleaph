@@ -3,9 +3,11 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use oleaph_client::Shards;
 use oleaph_crypto::Principal;
 use oleaph_gql::{Allowed, Catalog, View};
 use oleaph_grants::Grants;
+use oleaph_storage::Deadline;
 
 /// Who reads.
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +27,25 @@ impl Reader<'_> {
             Self::Caller(caller) => grants.of(caller),
         };
         Sight::new(allowed, catalog)
+    }
+}
+
+/// As of when they read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum When {
+    /// A moment since they asked, whichever it is.
+    Now,
+    /// This one, which others of their queries are of too.
+    Then(Deadline),
+}
+
+impl When {
+    /// The moment to read as of, on `shards`.
+    pub(super) fn moment<S: Shards>(self, shards: &S) -> Deadline {
+        match self {
+            Self::Now => shards.now(),
+            Self::Then(moment) => moment,
+        }
     }
 }
 

@@ -11,7 +11,9 @@
 //! - `connection` does what a client asks: a statement that comes by
 //!   itself in the round trips that it takes and no more, and several as
 //!   one transaction, which its `block` keeps.
-//! - [`serve`] takes clients over TCP.
+//! - [`serve`] takes clients over TCP, or over TLS on it (`line`, [`Tls`]),
+//!   once a [`Guard`] let them in: [`Guests`] says whom, and a [`Pass`] who
+//!   someone is.
 //!
 //! A transaction is serializable. One that others came before is refused
 //! with `40001`, as `PostgreSQL` does, and is to be tried again; a
@@ -20,11 +22,20 @@
 mod cancel;
 mod connection;
 mod frame;
+mod guard;
+mod guests;
 mod kind;
+mod line;
+mod pass;
 mod refusal;
 mod reply;
 mod serve;
 mod startup;
+mod tls;
 mod value;
 
+pub use guard::Guard;
+pub use guests::{Guests, Known};
+pub use pass::{MOST_AHEAD, Pass};
 pub use serve::{Databases, serve};
+pub use tls::{Tls, Unusable};

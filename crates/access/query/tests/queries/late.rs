@@ -2,10 +2,15 @@
 //! that have no answer.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use oleaph_client::Snapshot;
-use oleaph_query::{Named, Queries, Text, Unanswered, Unfit, Value};
+use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
+use oleaph_meta::Assurance;
+use oleaph_query::{Named, Queries, Reads, Text, Unanswered, Unfit, Ungranted, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_sim::Cluster;
+use oleaph_storage::{Deadline, TxnId, Unsettled};
 use openraft_rt_sim::SimRuntime;
 
 use crate::graph::{HERE, Node, add, cluster, learn, name};
@@ -65,6 +70,80 @@ fn a_moment_is_shown_by_names_learned_since_someone_looked() {
         let insert = other.gql(HERE, "INSERT (:Late)", &given).await;
         assert!(insert.is_ok(), "{insert:?}");
         assert_eq!(late().await, [[Value::Int64(1)]]);
+    });
+}
+
+/// A cluster as it is reached by one who takes so long to ask about the first
+/// moment that the shards forgot it.
+struct Slow<'cluster> {
+    cluster: &'cluster Cluster,
+    /// How many moments it asked about.
+    moments: AtomicUsize,
+}
+
+impl Shards for Slow<'_> {
+    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        self.cluster.locate(namespace, key)
+    }
+
+    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
+        self.cluster.assurance(namespace)
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        self.cluster.refresh().await
+    }
+
+    async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        if self.moments.load(Ordering::Relaxed) < 2 {
+            return Some(Reply::Unsettled(Unsettled::Forgotten));
+        }
+        self.cluster.call(shard, call).await
+    }
+
+    fn now(&self) -> Deadline {
+        let _before = self.moments.fetch_add(1, Ordering::Relaxed);
+        self.cluster.now()
+    }
+
+    fn next_txn(&self) -> TxnId {
+        self.cluster.next_txn()
+    }
+}
+
+#[test]
+fn a_query_of_now_is_asked_again_once_its_moment_is_forgotten() {
+    SimRuntime::with_seed(18).block_on(async {
+        let cluster = cluster(18).await;
+        let none = BTreeMap::new();
+        let people = "INSERT (:Person)";
+        let _made = Queries::new(&cluster).gql(HERE, people, &none).await;
+        let slow = Slow {
+            cluster: &cluster,
+            moments: AtomicUsize::new(0),
+        };
+        let count = Text::gql("MATCH (n) RETURN count(*) AS n");
+        let told = Queries::new(&slow).read(HERE, count.clone(), &none).await;
+        assert_eq!(told.unwrap().rows(), [[Value::Int64(1)]]);
+        assert_eq!(slow.moments.swap(0, Ordering::Relaxed), 2, "asked again");
+        let public = Reads::new(Queries::new(&slow), None);
+        let shown = public.read(HERE, count, &none).await;
+        assert_eq!(shown.unwrap().rows(), [[Value::Int64(1)]]);
+        assert_eq!(slow.moments.swap(0, Ordering::Relaxed), 2, "asked again");
+
+        // One that is given is not traded for another.
+        let then = (HERE, cluster.now());
+        let nodes = Text::gql("MATCH (n) RETURN n");
+        let lost = public.read_at(then, nodes, &none).await;
+        assert!(
+            matches!(
+                lost,
+                Err(Unanswered::Ungranted(Ungranted::Client(Error::Unsettled(
+                    _
+                ))))
+            ),
+            "{lost:?}"
+        );
     });
 }
 
