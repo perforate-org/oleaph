@@ -101,6 +101,11 @@ impl Interpret for Lines {
                 reply.extend(format!("{:p}", body.bytes()).into_bytes());
                 continue;
             }
+            // What it is given to run with.
+            if line == b"given" {
+                reply.extend(format!("{} {:?}", body.fuel(), body.awaited()).into_bytes());
+                continue;
+            }
             if line == b"later" && call.args().len() > 1 {
                 continue;
             }
@@ -898,4 +903,36 @@ fn a_call_away_that_fails_changes_no_graph() {
     };
     assert_eq!(changes("node"), (true, 1));
     assert_eq!(changes("node\nnonsense"), (false, 0));
+}
+
+/// A call that only reads burns more than one that writes where its caller
+/// alone waits for it.
+#[test]
+fn what_a_call_is_given_goes_by_its_access_and_by_who_waits_for_it() {
+    interpreting();
+    let given = |access: Access, awaited: fn(Kept, Access) -> Kept| {
+        let shop = "shop".parse().unwrap();
+        let call = Call::app(shop, Vec::new(), Vec::new(), Vec::new()).with_access(access);
+        let body = Some(Arc::from(b"given".as_slice()));
+        let kept = Kept::installed(body, Allowance::DEFAULT, digest(7));
+        let kept = awaited(kept, access);
+        let running = kept.running().unwrap();
+        assert_eq!(
+            (running.digest(), running.bytes()),
+            (digest(7), b"given".as_slice())
+        );
+        let near = &mut |_: &GraphRead| Err(Abort::Ungraphed);
+        let ran = run_apart(&call, Deadline::ZERO, (&mut Scout::default(), near), &kept);
+        let (reply, ..) = ran.unwrap().unwrap().0.into_parts();
+        let Interpreted::Replied(reply) = reply else {
+            panic!("{reply:?}")
+        };
+        String::from_utf8(reply).unwrap()
+    };
+    let by_shard = |kept, _| kept;
+    let by_caller = |kept: Kept, _| kept.aside();
+    assert_eq!(given(Access::Read, by_shard), "1000000000 ByShard");
+    assert_eq!(given(Access::Read, by_caller), "1000000000 ByCaller");
+    assert_eq!(given(Access::Read, Kept::answering), "5000000000 ByCaller");
+    assert_eq!(given(Access::Write, Kept::answering), "1000000000 ByCaller");
 }

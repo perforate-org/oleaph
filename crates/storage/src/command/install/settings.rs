@@ -43,6 +43,7 @@ impl Settings {
         match install {
             Install::Writers(writers) => self.writers = writers,
             Install::Fuel(fuel) => self.allowance = self.allowance.burning(fuel),
+            Install::ReadFuel(fuel) => self.allowance = self.allowance.reading(fuel),
             Install::Heap(heap) => self.allowance = self.allowance.holding(heap),
             Install::Bodies(bodies) => self.allowance = self.allowance.exchanging(bodies),
             Install::Destinations(destinations) => self.destinations = destinations,

@@ -2,7 +2,7 @@
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Forged, Language, face};
+use oleaph_storage::{Call, Deadline, Face, FieldedState, Forged, Kept, Language, face};
 use oleaph_web::Unproven;
 
 use super::Disallowed;
@@ -103,10 +103,7 @@ impl<'ledger> Credence<'ledger> {
 /// How the app `call` runs in `kv` meets the web.
 fn met(kv: &FieldedState, call: &Call) -> Face {
     let kept = kv.resolve(call).ok();
-    let installed = kept
-        .as_ref()
-        .and_then(|kept| Some(Body::new(kept.digest()?, kept.body()?, kept.allowance())));
-    match installed {
+    match kept.as_ref().and_then(Kept::running) {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes
         // to why it cannot, whoever made it.

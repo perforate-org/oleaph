@@ -54,7 +54,7 @@ pub use joined::{Unjoined, settle};
 pub use manifest::{Cutting, Manifest, Missing};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
-pub use reading::Reading;
+pub use reading::{Reading, Source};
 pub use shard::{Halves, Handover, Shard, Split};
 pub use sketch::{Look, Sketch};
 pub use state::{

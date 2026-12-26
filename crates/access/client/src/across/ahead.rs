@@ -34,7 +34,7 @@ pub(crate) async fn run<S: Shards>(
     if coordinator.shards.assurance(namespace) == Some(Assurance::Cft) {
         let mut txn = coordinator.begin_for(namespace, call).await;
         // Each shard finds whether the app may do what it did in the graph.
-        let kept = kept()?.reaching(Some(Access::Write));
+        let kept = kept()?.aside().reaching(Some(Access::Write));
         let ran = txn
             .run_on(Scout::new(settling), (namespace, call), &kept)
             .await?;
