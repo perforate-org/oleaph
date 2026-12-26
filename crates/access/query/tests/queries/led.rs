@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards};
 use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
-use oleaph_query::{Answer, Broken, Queries, Statement, Unanswered, Value};
+use oleaph_query::{Answer, Broken, Queries, Statement, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::Cluster;
@@ -233,6 +233,34 @@ fn a_change_takes_one_call() {
 }
 
 #[test]
+fn an_edge_like_one_that_is_there_takes_one_call_more() {
+    SimRuntime::with_seed(80).block_on(async {
+        let cluster = cluster(80).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        for text in [
+            "CREATE TABLE person (no INTEGER PRIMARY KEY)",
+            "CREATE EDGE TABLE rated (FROM person TO person, stars SMALLINT STORAGE INLINE)",
+        ] {
+            let _done = queries.ask(HERE, Text::sql(text), &none).await.unwrap();
+        }
+        let rated = "INSERT (a:person {no: 1})-[:rated {stars: 1}]->(a)";
+        let _first = queries.gql(HERE, rated, &none).await.unwrap();
+        for (stars, calls) in [(2, 1), (2, 2), (3, 1)] {
+            let text = format!("MATCH (a:person) INSERT (a)-[:rated {{stars: {stars}}}]->(a)");
+            let before = led.calls.load(Ordering::Relaxed);
+            let _done = queries.gql(HERE, &text, &none).await.unwrap();
+            let made = led.calls.load(Ordering::Relaxed) - before;
+            assert_eq!(made, calls, "{stars}");
+        }
+        let all = "MATCH ()-[r:rated]->() RETURN sum(r.stars) AS n";
+        let all = queries.gql(HERE, all, &none).await.unwrap();
+        assert_eq!(all.rows(), [vec![Value::Int16(8)]]);
+    });
+}
+
+#[test]
 fn who_knows_the_indexes_does_not_read_of_them_again() {
     SimRuntime::with_seed(78).block_on(async {
         let cluster = cluster(78).await;
@@ -243,6 +271,31 @@ fn who_knows_the_indexes_does_not_read_of_them_again() {
         // One call finds out that nobody is, with the mark of the indexes.
         let nobody = "MATCH (a:Person {age: 5}) RETURN a.name";
         assert_eq!(led.calls_of(nobody).await, 1);
+    });
+}
+
+#[test]
+fn a_query_that_fails_for_good_is_asked_once() {
+    SimRuntime::with_seed(81).block_on(async {
+        let cluster = cluster(81).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        let made = "INSERT (:Person {name: 'Ann', age: 0})";
+        let _made = queries.gql(HERE, made, &none).await.unwrap();
+        let read = async |text: &str| {
+            let before = led.calls.load(Ordering::Relaxed);
+            let answered = queries.read(HERE, Text::gql(text), &none).await;
+            let calls = led.calls.load(Ordering::Relaxed) - before;
+            (answered.is_ok(), calls)
+        };
+        let _known = read("MATCH (p:Person) RETURN p.age").await;
+        let (is_fine, calls) = read("MATCH (p:Person) RETURN 1 / (p.age + 1)").await;
+        assert!(is_fine);
+        // What a shard fails at is looked at once more here, where it says why.
+        // The names, which are not what is wrong with it, are not read again.
+        let failed = read("MATCH (p:Person) RETURN 1 / p.age").await;
+        assert_eq!(failed, (false, calls + 1));
     });
 }
 

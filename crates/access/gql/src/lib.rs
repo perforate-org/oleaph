@@ -27,17 +27,23 @@ mod row;
 mod run;
 mod spread;
 
+pub use catalog::bond::Bond;
 pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
     Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
 };
+pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+pub use catalog::table::preset::{Sequence, Uuids};
 pub use catalog::table::rules::{Breach, Why};
-pub use catalog::table::{Column, Need, Openness, Orphan, Rows, Table, Tables, Undeclared};
+pub use catalog::table::{
+    Column, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
+};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
+pub use leaph_gql::value::uuid::Uuid;
 pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, TableChange};
@@ -57,10 +63,10 @@ pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::{Found, Query};
 pub use run::Broken;
-pub use run::change::adapt::{Part, adapt, ends_from};
+pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
 pub use run::change::fill::{fill, fill_edges, numbered_edges};
 pub use run::change::outline::Outline;
-pub use run::change::settled::{Held, Indexed, Newcomers, Numbers, Settled, Unkept};
+pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};

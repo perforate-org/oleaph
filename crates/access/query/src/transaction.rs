@@ -90,12 +90,13 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let asked = [(parsed, &*parameters)];
         let namespace = self.basis.namespace();
         let (edits, mut catalog) = Box::pin(self.queries.edits(namespace, &asked)).await?;
+        let graph = self.queries.numbering(&self.basis);
         let mut draft = match so_far.0 {
             // The entries that it keeps and the tables it is held against are
             // those of its first query.
             Some(before) if before.catalog.mark() != catalog.mark() => return Err(anew()),
-            Some(before) => Draft::resumed(&self.basis, before.written),
-            None => Draft::of(&self.basis, &catalog),
+            Some(before) => Draft::resumed(&graph, before.written),
+            None => Draft::of(&graph, &catalog),
         };
         let mut answer = None;
         for edit in &edits {

@@ -12,9 +12,11 @@ from decimal import Decimal
 from enum import IntEnum
 from struct import Struct
 from typing import Any, NamedTuple, cast
+from uuid import UUID
 
 from . import temporal
 from ._frame import BYTE, UNSIGNED, Reader, sized
+from ._json import Json, decode_document, encode_document
 from .errors import DecodeError
 from .temporal import PythonTemporal, Temporal
 
@@ -26,11 +28,14 @@ type QueryValue = (
     | str
     | bytes
     | Decimal
+    | UUID
     | Temporal
     | list[QueryValue]
     | dict[str, QueryValue]
 )
-"""A value in the result of a query: a list, or a record as a ``dict``, holds more."""
+"""A value in the result of a query: a list, or a record as a ``dict``, holds more.
+A JSON document is what ``json.loads`` makes of it.
+"""
 
 type QueryParameter = (
     None
@@ -40,6 +45,8 @@ type QueryParameter = (
     | str
     | bytes
     | Decimal
+    | UUID
+    | Json
     | Temporal
     | PythonTemporal
     | Sequence[QueryParameter]
@@ -86,6 +93,8 @@ class _Tag(IntEnum):
     DATETIME = 35
     LOCAL_DATETIME = 36
     ZONED_DATETIME = 37
+    UUID = 38
+    JSON = 39
 
 
 _FLOAT = Struct("<d")
@@ -194,6 +203,8 @@ def encode_value(value: QueryParameter) -> bytes:
             return BYTE.pack(_Tag.BYTES) + sized(bytes(value))
         case Decimal():
             return _encode_decimal(value)
+        case UUID() | Json():
+            return _encode_whole(value)
         case datetime.date() | datetime.time() | datetime.timedelta():
             return _encode_temporal(temporal.of(value))
         case Mapping():
@@ -203,6 +214,12 @@ def encode_value(value: QueryParameter) -> bytes:
             return _counted(_Tag.LIST, len(value)) + each
         case _:
             return _encode_temporal(value)
+
+
+def _encode_whole(value: UUID | Json) -> bytes:
+    if isinstance(value, UUID):
+        return BYTE.pack(_Tag.UUID) + value.bytes
+    return BYTE.pack(_Tag.JSON) + sized(encode_document(value))
 
 
 def encode_record(fields: Mapping[str, QueryParameter]) -> bytes:
@@ -331,6 +348,8 @@ _DECODE: dict[int, Callable[[Reader], QueryValue]] = {
     _Tag.DECIMAL: _decode_decimal,
     _Tag.TEXT: Reader.text,
     _Tag.BYTES: Reader.bytes,
+    _Tag.UUID: lambda read: UUID(bytes=read.raw(16)),
+    _Tag.JSON: lambda read: cast("QueryValue", decode_document(read)),
     _Tag.LIST: lambda read: read.many(decode_value),
     _Tag.RECORD: _decode_record,
     **{tag: _decode_wide(size, signed=signed) for tag, (size, signed) in _WIDE.items()},

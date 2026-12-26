@@ -265,6 +265,10 @@ impl<'f> Sight<'f> {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
                 Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
             }
+            (Value::Json(whole), _) => {
+                let field = whole.root().field(&property.name);
+                Ok(field.map_or(Value::Null, |field| Value::Json(field.to_json())))
+            }
             (_, Some(owner)) => self.kept(owner, property),
             _ => Err(Fault::NoProperties),
         }

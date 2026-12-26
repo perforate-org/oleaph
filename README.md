@@ -557,8 +557,33 @@ DROP TABLE knows;
 - 辺の端になっている頂点は、辺が残っていると消せない。`ON DELETE CASCADE` なら辺も一緒に消える。
 - `DROP TABLE` は、表が空のときだけ通る。`DROP COLUMN` は宣言だけを外し、書いた値は
   プロパティとして残る。
-- まだ支えていないもの: `SERIAL` と `gen_random_uuid()` の既定値、`STORAGE INLINE`、
-  2 列以上のキー、`CHECK`、`REFERENCES`。
+- `SERIAL` と `GENERATED … AS IDENTITY` の列は、値のない行に番号を付ける。番号は重ならないが、
+  書く側がまとめて取るので、飛ぶことと、書いた順にならないことがある。`GENERATED ALWAYS` の列は
+  番号を書けず、変えられない。前からある行に番号があれば、その最大の次から数える。
+- 一意な値がもうある行を足すときのことは `ON CONFLICT` で決める。`DO NOTHING` はその行を捨て、
+  `DO UPDATE SET` は前からある行を変える。同時に書いても、行が重なったり誤りになったりしない。
+- `UUID` は 16 バイトで持つ。`DEFAULT gen_random_uuid()`(`uuidv4()` も同じ)と `uuidv7()` は、
+  値のない行ごとに新しい UUID を作る。`uuidv7()` は作った順に並ぶので新しい行が索引の端に集まり、
+  書き込みが多い表の主キーには `gen_random_uuid()` の方がシャードに散る。前からある行にも
+  1 行ずつ作る。GQL では値を `CAST('…' AS UUID)` と書く。
+- 辺の表の列は、`met_at TIMESTAMP STORAGE INLINE` のように書くと、辺そのものに置く。両端のどちらから
+  辿っても、値をほかの場所から読まずに済み、置く場所も減る。置けるのは幅の決まった型(数、真偽、
+  日付と時刻)で、1 つの表で合わせて 8 バイトまで。両端と値が同じ辺が何本あってもよいが、2 本目からは
+  値を別に置く。`TIMESTAMP` は 1677〜2262 年の値を 8 バイトで置き、その外の値も別に置く。
+- まだ支えていないもの: 頂点の表の `STORAGE INLINE`、2 列以上のキー、`CHECK`、`REFERENCES`。
+
+```sql
+INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
+INSERT INTO person (id, name) VALUES (1, 'Anna')
+  ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
+```
+
+GQL でも同じように書ける。値は `excluded` でなく、足すときに使った式で書く。
+
+```gql
+FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
+  ON CONFLICT (id) DO UPDATE SET n.name = p.name
+```
 
 どの表にも、データベースが付けた id がある。SQL では `_id`、GQL では `ELEMENT_ID` で読む。
 
@@ -593,10 +618,14 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
 - 一意の重なり(`23505`)は、取引の中では `COMMIT` のときに分かる。
 - `CREATE TABLE` などの宣言は、取引の中ではできない。
 - `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
-- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、日付と時刻、
-  `interval` と、それらの配列。
+- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
+  `jsonb`、日付と時刻、`interval` と、それらの配列。
+- `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの
+  演算子と、`jsonb_set` や `jsonb_agg` などの関数がある。GQL では型を `JSON` と書き、中の値を
+  `n.doc.title` のように読む。`UNIQUE` と `PRIMARY KEY` にはできず、行を返す関数
+  (`jsonb_array_elements` など)と `jsonpath` はまだない。
 - まだ支えていないもの: 認証と TLS、`pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
-  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`、`json` と `uuid` の型。
+  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 

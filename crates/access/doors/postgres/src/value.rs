@@ -40,10 +40,14 @@ pub(crate) fn read(
         let said = format!("invalid input for the type {}", kind.oid());
         Refusal::new(State::Unreadable, said)
     })?;
+    // A list or a record, which is told of as JSON.
+    if wanted == Some(Kind::One(Scalar::Json)) && matches!(value, Value::Json(_)) {
+        return Ok(json::read(&json::written(&value)));
+    }
     // Many clients write a text for whatever the type is.
     Ok(match wanted.filter(|wanted| *wanted != kind) {
         Some(Kind::One(wanted)) => store(value.clone(), &wanted.declared()).unwrap_or(value),
-        Some(Kind::Many(_)) | None => value,
+        _ => value,
     })
 }
 
@@ -91,14 +95,15 @@ fn decimal(kind: Kind, (value, scale): (&Value, u8)) -> Option<String> {
 
 /// `value` as JSON.
 fn to_json(value: &Value) -> String {
+    if let Value::Json(whole) = value {
+        return whole.to_string();
+    }
     json::written(value).to_string()
 }
 
-/// The value that `spelt` is as JSON.
+/// The document that `spelt` is.
 fn from_json(spelt: &str) -> Option<Value> {
-    serde_json::from_str(spelt)
-        .ok()
-        .map(|json| json::read(&json))
+    spelt.parse().ok().map(Value::Json)
 }
 
 #[cfg(test)]

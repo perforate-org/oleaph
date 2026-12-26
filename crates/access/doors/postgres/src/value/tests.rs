@@ -1,3 +1,5 @@
+use leaph_gql::value::json::Json;
+use leaph_gql::value::uuid::Uuid;
 use proptest::prelude::*;
 
 use super::{Filled, Format, Kind, Value, read, store, write};
@@ -70,6 +72,12 @@ fn values_are_laid_out_as_postgresql_does() {
             Value::ZonedTime(0, 19_800),
             "00:00:00+05:30",
             [&[0; 8][..], &(-19_800_i32).to_be_bytes()].concat(),
+        ),
+        (
+            Scalar::Jsonb,
+            Value::Json("[1,{}]".parse().unwrap()),
+            "[1, {}]",
+            b"\x01[1, {}]".to_vec(),
         ),
     ] {
         let kind = Kind::One(kind);
@@ -166,14 +174,31 @@ fn a_value_is_brought_to_the_type_it_is_used_as() {
 }
 
 #[test]
+fn json_is_a_document_but_where_a_list_or_a_record_is_wanted() {
+    let spelt = br#"["a", {"b": 1.0}]"#;
+    let read = |kind, wanted: Option<Scalar>| {
+        read(Kind::One(kind), Format::Text, spelt, wanted.map(Kind::One)).unwrap()
+    };
+    let whole = Value::Json("[\"a\",{\"b\":1}]".parse().unwrap());
+    for wanted in [None, Some(Scalar::Jsonb), Some(Scalar::Int4)] {
+        assert_eq!(read(Scalar::Json, wanted), whole);
+        assert_eq!(read(Scalar::Jsonb, wanted), whole);
+        let is_text = wanted != Some(Scalar::Jsonb);
+        assert_eq!(read(Scalar::Text, wanted) != whole, is_text);
+    }
+    let parts = Value::List(vec![
+        Value::Text("a".to_owned()),
+        Value::Record(vec![("b".to_owned(), Value::Int64(1))]),
+    ]);
+    assert_eq!(read(Scalar::Json, Some(Scalar::Json)), parts);
+    assert!(meant(Scalar::Jsonb, "{").is_none(), "it is none");
+}
+
+#[test]
 fn what_has_no_type_of_its_own_is_json() {
     let list = Value::List(vec![Value::Int64(1), Value::Text("a".to_owned())]);
-    let json = Kind::One(Scalar::Json);
-    for kind in [json, Kind::TEXT] {
+    for kind in [Kind::One(Scalar::Json), Kind::TEXT] {
         assert_eq!(shown(kind, &list), r#"[1,"a"]"#);
-    }
-    for format in [Format::Text, Format::Binary] {
-        assert_eq!(there_and_back(json, format, &list), list);
     }
 }
 
@@ -201,8 +226,9 @@ fn a_column_of_text_holds_any_value() {
 }
 
 /// The numbers of the types that are no arrays.
-const ONES: [u32; 18] = [
+const ONES: [u32; 19] = [
     16, 17, 20, 21, 23, 25, 114, 700, 701, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
+    3802,
 ];
 
 /// A type, and a value of it.
@@ -243,13 +269,13 @@ fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
                 Scalar::Interval,
                 Value::Duration(months, micros.saturating_mul(1000))
             )),
-        any::<u128>().prop_map(|number| {
-            let mut spelt = format!("{number:032x}");
-            for at in [20, 16, 12, 8] {
-                spelt.insert(at, '-');
-            }
-            (Scalar::Uuid, Value::Text(spelt))
+        any::<(i64, String, f64)>().prop_map(|(number, text, float)| {
+            let all = [Value::Int64(number), Value::Text(text), Value::Null];
+            let float = Json::number(&float.to_string()).unwrap_or_else(Json::null);
+            let whole = Json::of(&Value::List([&all[..], &[Value::Json(float)]].concat()));
+            (Scalar::Jsonb, Value::Json(whole.unwrap()))
         }),
+        any::<[u8; 16]>().prop_map(|bytes| (Scalar::Uuid, Value::Uuid(Uuid::from_bytes(bytes)))),
     ]
 }
 
@@ -327,4 +353,18 @@ fn a_zone_at_no_offset_is_east_of_greenwich() {
     let at = |offset| shown(Kind::One(Scalar::TimeTz), &Value::ZonedTime(0, offset));
     assert_eq!(at(0), "00:00:00+00");
     assert_eq!(at(-19_800), "00:00:00-05:30");
+}
+
+#[test]
+fn a_value_becomes_what_it_is_used_as() {
+    let used = |kind, spelt: &str, wanted| {
+        let (kind, wanted) = (Kind::One(kind), Some(Kind::One(wanted)));
+        read(kind, Format::Text, spelt.as_bytes(), wanted).unwrap()
+    };
+    let day = Value::Date(10_958);
+    assert_eq!(used(Scalar::Text, "2000-01-02", Scalar::Date), day);
+    let two = Value::List(vec![Value::Int64(1), Value::Int64(2)]);
+    assert_eq!(used(Scalar::Jsonb, "[1, 2]", Scalar::Json), two);
+    // What may be anything stays what it is.
+    assert_eq!(used(Scalar::Date, "2000-01-02", Scalar::Json), day);
 }

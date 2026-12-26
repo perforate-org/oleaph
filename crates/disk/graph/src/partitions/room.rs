@@ -78,7 +78,7 @@ impl Endings {
     }
 
     fn note(&mut self, intent: &EdgeIntent, standing: Standing) {
-        let Act::Link(value) = intent.act() else {
+        let Act::Link(value, _) = intent.act() else {
             return;
         };
         let ends = intent.ends();

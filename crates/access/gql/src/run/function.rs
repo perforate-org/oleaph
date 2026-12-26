@@ -5,6 +5,7 @@ use leaph_gql::ast::{
     CmpOp, Keyword, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue, ValueType,
 };
 use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::json::eval_json_function;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -29,6 +30,7 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
         _ => known(&arguments)?,
     }
     match function {
+        Function::Json(function) => return Ok(eval_json_function(function, arguments)?),
         Function::AllDifferent => return all_different(&arguments),
         Function::Same => return same(&arguments),
         Function::In => return is_in(arguments),

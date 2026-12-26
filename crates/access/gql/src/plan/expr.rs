@@ -8,6 +8,7 @@ use leaph_gql::ast::{
     AggregateFunc, BinaryOp, CmpOp, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue,
     UnaryOp, ValueType,
 };
+use leaph_gql::json::JsonFunction;
 use oleaph_data::PropertyId;
 
 use super::Slot;
@@ -101,6 +102,8 @@ pub(crate) enum Function {
     List,
     /// `||`.
     Concat,
+    /// One of JSON documents.
+    Json(JsonFunction),
     /// `UPPER`.
     Upper,
     /// `LOWER`.

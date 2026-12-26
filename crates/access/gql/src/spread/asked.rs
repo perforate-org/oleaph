@@ -60,7 +60,7 @@ impl Asked {
             put_bytes(out, name.as_bytes())?;
             put_value(out, value)?;
         }
-        put_bytes(out, &self.names.encode()?)
+        put_bytes(out, &self.names.encode_seen()?)
     }
 
     /// Reads what [`Self::encode`] wrote.

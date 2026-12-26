@@ -188,13 +188,13 @@ const ANSWERS: &[(&str, &[i64], [usize; 2])] = &[
         "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id \
          RETURN DISTINCT b.n, e.at ORDER BY e.at LIMIT 2",
         &[1, 2],
-        [0, 2],
+        [0, 3],
     ),
     // All before it, in both orders.
     (
         "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id RETURN b.n ORDER BY b.n LIMIT 1",
         &[1],
-        [0, 2],
+        [0, 3],
     ),
 ];
 

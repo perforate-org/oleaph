@@ -229,7 +229,7 @@ impl<G: Parted> Trip<'_, G> {
             }
             let mut sorted = Sorted::default();
             let nowhere = Nowhere(PhantomData);
-            let here = advance(&nowhere, self.steps, ahead);
+            let here = advance(run.apart(&nowhere), self.steps, ahead);
             sorted.add(here.await.map_err(Broken::Unread)?);
             let mut wanting = std::mem::take(&mut sorted.wanting);
             sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
@@ -323,6 +323,7 @@ mod tests {
 
     use super::{Placed, paid};
     use crate::catalog::index::entry::Stretch;
+    use crate::catalog::layout::Layouts;
     use crate::catalog::mark::Mark;
     use crate::plan::Slot;
     use crate::row::Row;
@@ -383,7 +384,7 @@ mod tests {
             row: row(held),
         });
         let graph = Alone(here);
-        let mut run = Run::new(&graph);
+        let mut run = Run::new(&graph, Layouts::default());
         let paid = paid(&mut run, rows.to_vec()).now_or_never().unwrap();
         assert_eq!(paid.unwrap(), [row(1), row(3)]);
     }

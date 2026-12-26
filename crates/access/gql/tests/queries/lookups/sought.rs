@@ -169,7 +169,7 @@ const EDGES: &[(&str, &str, usize)] = &[
     (
         "MATCH (a)-[:KNOWS]-(b) WHERE ELEMENT_ID(a) = $bob AND b.name = 'Ada' RETURN b.name",
         "Ada",
-        4,
+        6,
     ),
     (
         "MATCH (a)-[]->(b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome RETURN b.name",
@@ -180,7 +180,7 @@ const EDGES: &[(&str, &str, usize)] = &[
         "MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c), (a)-[:KNOWS]->(c) \
          WHERE ELEMENT_ID(a) = $bob - $bob + $bob RETURN c.name",
         "",
-        4,
+        6,
     ),
 ];
 

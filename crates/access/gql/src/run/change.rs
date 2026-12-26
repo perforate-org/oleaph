@@ -13,7 +13,7 @@ pub(crate) mod settled;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use futures_util::future::try_join;
+use futures_util::future::{try_join, try_join_all};
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
@@ -25,11 +25,12 @@ use super::facts::{Facts, Read};
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
-use super::{Broken, group};
+use super::{Broken, group, is_within_bounds};
 use crate::catalog::index::entry::Seen;
-use crate::catalog::numbers::with_properties;
+use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
-use crate::plan::change::{Change, Leaving, Merge, Rewrite};
+use crate::catalog::table::preset::Mint;
+use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
@@ -68,6 +69,7 @@ pub(super) async fn change<G: Graph>(
     rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     match change {
+        Change::Mint(all) => mint(known, all, rows).await,
         Change::Node {
             slot,
             labels,
@@ -92,6 +94,67 @@ pub(super) async fn change<G: Graph>(
     }
 }
 
+/// `rows`, each with something of its own in each place of `all`, as beside
+/// it.
+async fn mint<G: Graph>(
+    known: &Known<'_, G>,
+    all: &[(Slot, Mint)],
+    mut rows: Vec<Row>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let mut places: BTreeMap<Mint, Vec<Slot>> = BTreeMap::new();
+    for (slot, mint) in all {
+        places.entry(*mint).or_default().push(*slot);
+    }
+    let (graph, _) = known.parts();
+    let made = places.iter().map(|(mint, slots)| {
+        let count = rows.len().saturating_mul(slots.len());
+        let is_bounded = is_within_bounds(count);
+        async move {
+            if !is_bounded {
+                return Err(Broken::TooMany);
+            }
+            minted(graph, *mint, count).await
+        }
+    });
+    let made = try_join_all(made).await?;
+    for (slots, values) in places.values().zip(made) {
+        let mut values = values.into_iter();
+        for row in &mut rows {
+            for (slot, value) in slots.iter().zip(values.by_ref().take(slots.len())) {
+                row.put(*slot, value);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// `count` new ones of `mint`, as `graph` makes them.
+async fn minted<G: Graph>(
+    graph: &G,
+    mint: Mint,
+    count: usize,
+) -> Result<Vec<Value>, Broken<G::Error>> {
+    let made: Vec<_> = match mint {
+        Mint::Number(sequence) => {
+            let numbers = graph.numbers(sequence, count).await;
+            let numbers = numbers.map_err(Broken::Unread)?;
+            numbers.into_iter().map(Value::Int64).collect()
+        }
+        Mint::Uuid(uuids) => {
+            let uuids = graph.uuids(uuids, count).map_err(Broken::Unread)?;
+            uuids.into_iter().map(Value::Uuid).collect()
+        }
+    };
+    if made.len() == count {
+        Ok(made)
+    } else {
+        Err(Broken::Lost)
+    }
+}
+
 /// What `matched`, the rows of matches of `merge`, and `unmatched`, those
 /// without one, come to after it.
 pub(super) async fn merge<G: Graph>(
@@ -100,8 +163,17 @@ pub(super) async fn merge<G: Graph>(
     matched: Vec<Row>,
     unmatched: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
+    let (ends, with) = match &merge.apart {
+        Apart::Whole { ends, with } => (ends, with),
+        Apart::Keys(keys, met) => {
+            return upsert(known, merge, (keys, met), (matched, unmatched)).await;
+        }
+    };
     let keys = known
-        .settle(|sight| unmatched.iter().map(|row| key(sight, merge, row)).collect())
+        .settle(|sight| {
+            let keys = unmatched.iter().map(|row| key(sight, (ends, with), row));
+            keys.collect()
+        })
         .await?;
     let places = group::places(keys);
     let mut firsts = Vec::new();
@@ -126,10 +198,57 @@ pub(super) async fn merge<G: Graph>(
     Ok(matched.into_iter().chain(created).collect())
 }
 
-/// What tells what `merge` makes for `row` from what it makes for others.
-fn key(sight: &Sight<'_>, merge: &Merge, row: &Row) -> Result<Vec<Value>, Fault> {
-    let ends = merge.ends.iter().map(|end| Ok(row.get(*end).clone()));
-    let with = merge.with.iter().map(|value| {
+/// The same where what is made has these `keys`, and `met` says what becomes of
+/// the rows that share one.
+async fn upsert<G: Graph>(
+    known: &mut Known<'_, G>,
+    merge: &Merge,
+    (keys, met): (&[Expr], &Met),
+    (matched, unmatched): (Vec<Row>, Vec<Row>),
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let held = known
+        .settle(|sight| {
+            let held = |row| keys.iter().map(|key| sight.eval(key, row)).collect();
+            unmatched.iter().map(held).collect::<Result<Vec<_>, _>>()
+        })
+        .await?;
+    let unlike = group::unlike(held);
+    let mut met_again = unlike.len() < unmatched.len();
+    let mut created: Vec<_> = unlike
+        .into_iter()
+        .filter_map(|place| unmatched.get(place).cloned())
+        .collect();
+    let matched = match met {
+        Met::Dropped => {
+            met_again = false;
+            Vec::new()
+        }
+        Met::Written(slot, conditions) => {
+            let matched = known.filter(conditions, matched).await?;
+            let nodes = matched.iter().map(|row| vec![row.get(*slot).clone()]);
+            met_again |= group::unlike(nodes.collect()).len() < matched.len();
+            matched
+        }
+    };
+    if met_again {
+        return Err(Fault::Twice.into());
+    }
+    for (_, new) in &merge.new {
+        created = change(known, new, created).await?;
+    }
+    rewrite(known, &[(&merge.on_match, &matched)]).await?;
+    Ok(matched.into_iter().chain(created).collect())
+}
+
+/// What tells what is made for `row`, between `ends` and `with` these
+/// properties, from what is for others.
+fn key(
+    sight: &Sight<'_>,
+    (ends, with): (&[Slot], &[Expr]),
+    row: &Row,
+) -> Result<Vec<Value>, Fault> {
+    let ends = ends.iter().map(|end| Ok(row.get(*end).clone()));
+    let with = with.iter().map(|value| {
         let value = sight.eval(value, row)?;
         if value == Value::Null {
             Err(Fault::NoMatch)
@@ -495,7 +614,7 @@ fn holds_graph(value: &Value) -> bool {
 
 /// `record`, if an edge of `label` can keep it.
 pub(super) fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
-    if record.is_empty() || with_properties(label).is_some() {
+    if record.is_empty() || Form::of(label).is_some() {
         Ok(record)
     } else {
         Err(Fault::EdgeProperties)

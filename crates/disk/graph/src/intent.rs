@@ -6,6 +6,8 @@
 //!        | from u64 | label u16 | to u64
 //! act = 1 link | 2 unlink the least | 3 link carrying value
 //!     | 4 unlink one carrying value
+//!     | 5 link unless there is one alike
+//!     | 6 link carrying value unless there is one alike
 //! ```
 //!
 //! `value` is as [`EdgeValue`]'s module writes it.
@@ -25,6 +27,8 @@ const LINK: u8 = 1;
 const UNLINK: u8 = 2;
 const LINK_CARRYING: u8 = 3;
 const UNLINK_CARRYING: u8 = 4;
+const LINK_ALONE: u8 = 5;
+const LINK_ALONE_CARRYING: u8 = 6;
 
 const BOTH: u8 = 1;
 const LEAVING: u8 = 2;
@@ -36,7 +40,9 @@ const ENTERING: u8 = 3;
 /// changes no page of its graph before. Any number of them may stand at
 /// one vertex: to add an edge takes no more than that its vertex stays,
 /// so edges at a vertex everyone follows do not wait for each other. Only
-/// to remove an edge takes the edge itself ([`EdgeIntents::contends`](crate::EdgeIntents::contends)).
+/// to remove an edge, or to add one that is to have no like
+/// ([`Self::alone`]), takes the edge itself
+/// ([`EdgeIntents::contends`](crate::EdgeIntents::contends)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeIntent {
     act: Act,
@@ -47,11 +53,21 @@ pub struct EdgeIntent {
 /// What is done to the edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// One is added, alongside any with the same ends and label, carrying
-    /// the value, if any.
-    Link(Option<EdgeValue>),
+    /// One is added, carrying the value, if any, beside those with the same
+    /// ends and label.
+    Link(Option<EdgeValue>, Alike),
     /// One is removed.
     Unlink(Pick),
+}
+
+/// What an edge that is added makes of one there is with the same ends and
+/// label, carrying the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Alike {
+    /// It is added beside it.
+    Joined,
+    /// It is not added.
+    Refused,
 }
 
 /// Which of the edges with the same ends and label is removed.
@@ -66,23 +82,28 @@ pub(crate) enum Pick {
     Least,
 }
 
-/// No edge is left that a [`Pick`] says.
-#[derive(Debug)]
-pub(crate) struct NoneLeft;
+/// Why an edge cannot be changed as is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unfit {
+    /// There is none to remove.
+    Absent,
+    /// There is one like the one to add.
+    Present,
+}
 
 /// What the edges with the same ends and label carry, each with how many
-/// carry it: to remove many of them, they are read once.
+/// carry it: to change many of them, they are read once.
 #[derive(Debug, Default)]
 pub(crate) struct Carried(BTreeMap<Option<EdgeValue>, usize>);
 
 impl Carried {
     /// Takes out what the edge that `pick` says carries.
-    pub(crate) fn take(&mut self, pick: Pick) -> Result<Option<EdgeValue>, NoneLeft> {
+    pub(crate) fn take(&mut self, pick: Pick) -> Result<Option<EdgeValue>, Unfit> {
         let mut entry = match pick {
-            Pick::Least => self.0.first_entry().ok_or(NoneLeft)?,
+            Pick::Least => self.0.first_entry().ok_or(Unfit::Absent)?,
             Pick::Carrying(value) => match self.0.entry(Some(value)) {
                 Entry::Occupied(entry) => entry,
-                Entry::Vacant(_) => return Err(NoneLeft),
+                Entry::Vacant(_) => return Err(Unfit::Absent),
             },
         };
         let took = *entry.key();
@@ -91,6 +112,25 @@ impl Carried {
             let _none_left = entry.remove();
         }
         Ok(took)
+    }
+
+    /// Puts in one more that carries `value`, if that is what is to be made
+    /// of those `alike`.
+    fn put(&mut self, value: Option<EdgeValue>, alike: Alike) -> Result<(), Unfit> {
+        let count = self.0.entry(value).or_default();
+        if alike == Alike::Refused && *count > 0 {
+            return Err(Unfit::Present);
+        }
+        *count = count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Does each of `acts` to the edges, one after another.
+    pub(crate) fn undergo(mut self, mut acts: impl Iterator<Item = Act>) -> Result<(), Unfit> {
+        acts.try_for_each(|act| match act {
+            Act::Link(value, alike) => self.put(value, alike),
+            Act::Unlink(pick) => self.take(pick).map(drop),
+        })
     }
 }
 
@@ -121,7 +161,7 @@ impl EdgeIntent {
     #[must_use]
     pub const fn link(ends: Ends) -> Self {
         Self {
-            act: Act::Link(None),
+            act: Act::Link(None, Alike::Joined),
             ends,
             share: Share::Both,
         }
@@ -131,9 +171,24 @@ impl EdgeIntent {
     #[must_use]
     pub const fn link_with_value(ends: Ends, value: EdgeValue) -> Self {
         Self {
-            act: Act::Link(Some(value)),
+            act: Act::Link(Some(value), Alike::Joined),
             ends,
             share: Share::Both,
+        }
+    }
+
+    /// It, but adding no edge where there is one with the same ends and
+    /// label that carries the same: that is refused as
+    /// [`Refusal::Present`](crate::Refusal::Present). A removal stays as it
+    /// is.
+    #[must_use]
+    pub const fn alone(self) -> Self {
+        match self.act {
+            Act::Link(value, _) => Self {
+                act: Act::Link(value, Alike::Refused),
+                ..self
+            },
+            Act::Unlink(_) => self,
         }
     }
 
@@ -226,16 +281,29 @@ impl EdgeIntent {
     pub(crate) const fn pick(&self) -> Option<Pick> {
         match self.act {
             Act::Unlink(pick) => Some(pick),
-            Act::Link(_) => None,
+            Act::Link(..) => None,
         }
     }
 
+    /// Whether what it does goes by the edges there are with its ends and
+    /// label: one is to be there, or not to be.
+    pub(crate) const fn goes_by_edges(&self) -> bool {
+        matches!(self.act, Act::Unlink(_) | Act::Link(_, Alike::Refused))
+    }
+
     /// Whether `other` is in its way until it is decided, or it in
-    /// `other`'s: both are of one edge, and one removes it. Two removals
+    /// `other`'s: both are of one edge, and one removes it, or both add one
+    /// carrying the same, of which one is to have no like. Two removals
     /// might take the same last edge; and one that finds no edge cannot
     /// say so while an edge may be on its way.
     pub(crate) fn contends(&self, other: &Self) -> bool {
-        self.ends == other.ends && (self.pick().is_some() || other.pick().is_some())
+        let clash = match (self.act, other.act) {
+            (Act::Link(mine, _), Act::Link(theirs, _)) => {
+                mine == theirs && (self.goes_by_edges() || other.goes_by_edges())
+            }
+            (Act::Unlink(_), _) | (_, Act::Unlink(_)) => true,
+        };
+        clash && self.ends == other.ends
     }
 
     /// Whether `read` may find something else once it is carried out.
@@ -281,9 +349,13 @@ impl EdgeIntent {
     /// Appends the intent as the module docs write it.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self.act {
-            Act::Link(None) => out.push(LINK),
-            Act::Link(Some(value)) => {
-                out.push(LINK_CARRYING);
+            Act::Link(None, Alike::Joined) => out.push(LINK),
+            Act::Link(None, Alike::Refused) => out.push(LINK_ALONE),
+            Act::Link(Some(value), alike) => {
+                out.push(match alike {
+                    Alike::Joined => LINK_CARRYING,
+                    Alike::Refused => LINK_ALONE_CARRYING,
+                });
                 value.encode(out);
             }
             Act::Unlink(Pick::Least) => out.push(UNLINK),
@@ -309,8 +381,10 @@ impl EdgeIntent {
     /// set, and [`DecodeError::Truncated`] when the input ends inside it.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let act = match reader.read::<u8>()? {
-            LINK => Act::Link(None),
-            LINK_CARRYING => Act::Link(Some(EdgeValue::decode(reader)?)),
+            LINK => Act::Link(None, Alike::Joined),
+            LINK_CARRYING => Act::Link(Some(EdgeValue::decode(reader)?), Alike::Joined),
+            LINK_ALONE => Act::Link(None, Alike::Refused),
+            LINK_ALONE_CARRYING => Act::Link(Some(EdgeValue::decode(reader)?), Alike::Refused),
             UNLINK => Act::Unlink(Pick::Least),
             UNLINK_CARRYING => Act::Unlink(Pick::Carrying(EdgeValue::decode(reader)?)),
             other => return Err(DecodeError::Tag(other)),
@@ -343,16 +417,34 @@ mod tests {
         let acts = prop_oneof![
             Just(Act::Unlink(Pick::Least)),
             carried().prop_map(|value| Act::Unlink(Pick::Carrying(value))),
-            proptest::option::of(carried()).prop_map(Act::Link),
+            (proptest::option::of(carried()), any::<bool>()).prop_map(|(value, joined)| {
+                Act::Link(
+                    value,
+                    if joined {
+                        Alike::Joined
+                    } else {
+                        Alike::Refused
+                    },
+                )
+            }),
         ];
         (any::<(u16, u16)>(), acts, 0..3_u8).prop_map(|((from, to), act, share)| {
             let ends = ends(from, to);
             let whole = match act {
                 Act::Unlink(Pick::Least) => EdgeIntent::unlink(ends),
                 Act::Unlink(Pick::Carrying(value)) => EdgeIntent::unlink_with_value(ends, value),
-                Act::Link(None) => EdgeIntent::link(ends),
-                Act::Link(Some(value)) => EdgeIntent::link_with_value(ends, value),
+                Act::Link(value, alike) => {
+                    let link = value.map_or_else(
+                        || EdgeIntent::link(ends),
+                        |value| EdgeIntent::link_with_value(ends, value),
+                    );
+                    match alike {
+                        Alike::Joined => link,
+                        Alike::Refused => link.alone(),
+                    }
+                }
             };
+            assert_eq!(whole.act(), act, "what was asked for");
             let [leaving, entering] = whole.halves();
             match share {
                 0 => whole,
@@ -423,6 +515,29 @@ mod tests {
         assert!(unlink.contends(&unlink), "perhaps the last");
         let elsewhere = EdgeIntent::unlink(ends(2, 1));
         assert!(!unlink.contends(&elsewhere), "another edge");
+    }
+
+    #[test]
+    fn an_edge_that_is_to_have_no_like_contends_with_those_alike() {
+        let with =
+            |ends, value: u64| EdgeIntent::link_with_value(ends, EdgeValue::of(&value).unwrap());
+        let (one, alone) = (with(ends(1, 2), 7), with(ends(1, 2), 7).alone());
+        assert!(!one.contends(&one), "side by side");
+        assert!(alone.contends(&one) && one.contends(&alone) && alone.contends(&alone));
+        let others = [
+            with(ends(1, 2), 8).alone(),
+            with(ends(2, 1), 7).alone(),
+            EdgeIntent::link(ends(1, 2)).alone(),
+        ];
+        for other in others {
+            assert!(
+                !alone.contends(&other) && !other.contends(&alone),
+                "{other:?}"
+            );
+        }
+        assert!(alone.contends(&EdgeIntent::unlink(ends(1, 2))), "a removal");
+        let unlink = EdgeIntent::unlink(ends(1, 2));
+        assert_eq!(unlink.alone(), unlink, "adds none");
     }
 
     #[test]

@@ -31,13 +31,14 @@ use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Order, Reader, put_count};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
-use crate::catalog::index::entry::Stretch;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark;
 use crate::catalog::visible::Visible;
 use crate::parsed::Unfit;
+use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
 use crate::plan::{Landing, Slot, Step};
 use crate::row::Row;
@@ -287,7 +288,10 @@ impl Way {
     /// since that was last asked.
     async fn go<E, G>(
         &mut self,
-        (graph, doubted): (&G, impl Fn() -> BTreeSet<GlobalVertexId> + Send + Sync),
+        (mut run, doubted): (
+            Run<'_, G>,
+            impl Fn() -> BTreeSet<GlobalVertexId> + Send + Sync,
+        ),
         steps: &[Step],
         mut most: usize,
     ) -> Result<Stage, E>
@@ -295,7 +299,6 @@ impl Way {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let mut run = Run::new(graph);
         while is_within_bounds(self.held()) {
             let Some(rest) = most.checked_sub(1) else {
                 return Ok(Stage::Paused);
@@ -450,9 +453,9 @@ impl Way {
     }
 }
 
-/// Where `rows` come to in `steps`, as far as `graph` leads.
+/// Where `rows` come to in `steps`, as far as the graph of `run` leads.
 pub(crate) async fn advance<E, G>(
-    graph: &G,
+    run: Run<'_, G>,
     steps: &[Step],
     rows: Vec<Placed>,
 ) -> Result<Carried, E>
@@ -462,7 +465,7 @@ where
 {
     let rows = rows.into_iter().map(|placed| placed.among(steps)).collect();
     let mut way = Way::new(rows, Unmoved::Sent);
-    let whole = (graph, BTreeSet::new);
+    let whole = (run, BTreeSet::new);
     let _over = way.go(whole, steps, usize::MAX).await?;
     Ok(way.finish(steps))
 }
@@ -629,6 +632,8 @@ pub struct Going {
 /// Rows on their way through steps, and what is told of them.
 #[derive(Debug)]
 struct Trail {
+    /// How the edges that it meets have their properties with them.
+    layouts: Layouts,
     steps: Vec<Step>,
     /// The places after them whose elements may be in the answer.
     returned: BTreeSet<Slot>,
@@ -649,7 +654,8 @@ impl Trail {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let stage = self.way.go((graph, doubted), &self.steps, most).await?;
+        let run = Run::new(graph, self.layouts.clone());
+        let stage = self.way.go((run, doubted), &self.steps, most).await?;
         if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
@@ -673,7 +679,9 @@ impl Going {
             list,
             rows,
         } = fragment;
-        let mut plan = asked.lowered()?.plan;
+        let Lowered {
+            mut plan, layouts, ..
+        } = asked.lowered()?;
         let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
         let returned = list.returned(&mut plan.steps, columns);
         let rows = rows.into_iter().map(|(_, placed)| placed).collect();
@@ -682,6 +690,7 @@ impl Going {
             indexes: None,
             seen: seen.map(|visible| (visible, asked.mark())),
             trail: Trail {
+                layouts,
                 steps: list.of(plan.steps),
                 returned,
                 details: None,
@@ -737,13 +746,7 @@ where
     E: Error + Send,
     G: Graph<Error = Apart<E>>,
 {
-    let nothing = Page {
-        partition,
-        stretch: Stretch::default(),
-        order: Order::Ascending,
-        most: 0,
-    };
-    match graph.paged(&[nothing]).await {
+    match graph.paged(&[Page::nothing(partition)]).await {
         Ok(found) => Ok(found.first().map(|page| page.mark)),
         Err(Apart::Elsewhere(_) | Apart::Everywhere) => Ok(None),
         Err(Apart::Unread(error)) => Err(error),
@@ -888,10 +891,12 @@ mod tests {
 
     use super::{Carried, Going, Placed, Standing, Trail, Unmoved, Way, advance};
     use crate::Graph as _;
+    use crate::catalog::layout::Layouts;
     use crate::catalog::mark::Mark;
     use crate::plan::expr::Expr;
     use crate::plan::{Repeats, Slot, Step};
     use crate::row::Row;
+    use crate::run::Run;
     use crate::spread::{Apart, Nowhere};
 
     fn placed(held: i64) -> Placed {
@@ -938,7 +943,8 @@ mod tests {
     fn a_row_that_owes_waits_before_it_is_done() {
         let nowhere = Nowhere::<Infallible>(PhantomData);
         let rows = vec![placed(1), owing(1)];
-        let Ok(carried) = advance(&nowhere, &[], rows).now_or_never().unwrap();
+        let run = Run::new(&nowhere, Layouts::default());
+        let Ok(carried) = advance(run, &[], rows).now_or_never().unwrap();
         let vgp = owing(1).owes.unwrap().vgp();
         let waits = [
             (Standing::Done, placed(1)),
@@ -970,6 +976,7 @@ mod tests {
             indexes: Some(mark),
             seen: None,
             trail: Trail {
+                layouts: Layouts::default(),
                 steps: Vec::new(),
                 returned: BTreeSet::new(),
                 details: None,
@@ -1001,7 +1008,8 @@ mod tests {
         };
         let row = |held| Placed::new(1, placed(held).row);
         let rows = vec![row(1), row(2), row(1)];
-        let Ok(carried) = advance(&nowhere, &[alike], rows).now_or_never().unwrap();
+        let run = Run::new(&nowhere, Layouts::default());
+        let Ok(carried) = advance(run, &[alike], rows).now_or_never().unwrap();
         let done = [1, 2].map(|held| (Standing::Done, row(held)));
         assert_eq!(carried.rows, done);
     }
@@ -1031,7 +1039,8 @@ mod tests {
         let standing = |rows: usize| {
             let nowhere = Nowhere::<Infallible>(PhantomData);
             let rows = vec![placed(1); rows];
-            let Ok(carried) = advance(&nowhere, &[], rows).now_or_never().unwrap();
+            let run = Run::new(&nowhere, Layouts::default());
+            let Ok(carried) = advance(run, &[], rows).now_or_never().unwrap();
             carried.rows.first().map(|(standing, _)| *standing)
         };
         assert_eq!(standing(1 << 20), Some(Standing::Done));

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
+    Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf, Settled, Stretch,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{NamespaceId, Shard};
@@ -103,9 +103,16 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             return Ok(BTreeMap::new());
         }
         let numbers = self.number(changes, tries).await?;
-        let across = self.across(changes, &numbers).await?;
-        settled(across.settle().await)?;
-        Ok(numbers)
+        let read = self.read_so_far()?;
+        for carrying in [Carrying::Properties, Carrying::Number] {
+            let across = self.across((changes, carrying), &numbers, &read).await?;
+            match settled(across.settle().await) {
+                // The query comes to the same whatever its edges carry.
+                Err(Unmade::Alike) => {}
+                made => return made.map(|()| numbers),
+            }
+        }
+        Err(Unmade::Outrun(Error::Contended))
     }
 
     /// Makes `changes` as [`Basis::commit`] does, in the one transaction that
@@ -125,33 +132,39 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let numbers = self
             .place(changes, (errand.home(), errand.settling()))
             .await?;
-        let across = self.across(changes, &numbers).await?;
+        let read = self.read_so_far()?;
+        let changes = (changes, errand.carrying());
+        let across = self.across(changes, &numbers, &read).await?;
         settled(across.settle_as(errand.lock()).await.map_err(unsent)?)?;
         Ok(numbers)
     }
 
+    /// All that was read, which is told once.
+    fn read_so_far(&self) -> Result<Read, Error> {
+        std::mem::take(&mut *self.noted.lock()).into_read()
+    }
+
     /// A transaction that makes `changes`, the vertices they add numbered as
-    /// in `numbers`, and keeps the indexes with them, if all that was read
-    /// stands.
+    /// in `numbers` and the edges carrying what `carrying` says, and keeps the
+    /// indexes with them, if all that was `read` stands.
     async fn across(
         &self,
-        changes: &Changes,
+        (changes, carrying): (&Changes, Carrying),
         numbers: &Numbers,
+        Read { keys, spans, seen }: &Read,
     ) -> Result<Across<'shards, S>, Unmade> {
-        let noted = std::mem::take(&mut *self.noted.lock());
-        let Read { keys, spans, seen } = noted.into_read()?;
         let seed = self.shards.next_txn().get().to_le_bytes();
-        let settled = Settled::new(changes, numbers, &seed);
+        let settled = Settled::new(changes, (numbers, carrying), &seed);
         let drawn = settled
             .intents()
             .ok_or_else(|| Error::Failed("a change to a vertex that goes".to_owned()))?;
-        let drawn = drawn.having_seen(seen);
+        let drawn = drawn.having_seen(seen.clone());
         let writes = settled.records().into_iter();
         let mut writes: Vec<Write> = writes
             .map(|(record, bytes)| (record.key(), bytes))
             .collect();
         let indexed = settled.indexed();
-        let mut keys = Vec::from_iter(keys);
+        let mut keys: Vec<_> = keys.iter().cloned().collect();
         let doubted = indexed.doubted();
         keys.extend_from_slice(&doubted);
         let mut touched = drawn
@@ -173,7 +186,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     async fn begun(
         &self,
         starts: Vec<(Shard, Version)>,
-        (keys, spans, writes): (Vec<Vec<u8>>, Vec<Span>, Vec<Write>),
+        (keys, spans, writes): (Vec<Vec<u8>>, &[Span], Vec<Write>),
         drawn: &EdgeIntents,
     ) -> Result<Across<'shards, S>, Error> {
         let mut across = Coordinator::new(self.shards).begin(self.namespace);
@@ -184,7 +197,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             across.note_read(self.namespace, &key).await?;
         }
         for span in spans {
-            across.note_span(self.namespace, &span).await?;
+            across.note_span(self.namespace, span).await?;
         }
         for (key, bytes) in writes {
             match bytes {
@@ -252,7 +265,9 @@ fn settled(ending: Ending) -> Result<(), Unmade> {
 
 /// What a query is to make of `abort`.
 fn refused(abort: Abort) -> Unmade {
-    if matches!(abort, Abort::Graph(refusal) if is_overtaken(refusal)) {
+    if abort == Abort::Graph(Refusal::Present) {
+        Unmade::Alike
+    } else if matches!(abort, Abort::Graph(refusal) if is_overtaken(refusal)) {
         Unmade::Outrun(Error::Contended)
     } else {
         outrun(abort).map_or_else(Unmade::Failed, Unmade::Outrun)
@@ -329,6 +344,7 @@ mod tests {
             assert_eq!(refused(Abort::Graph(gone)), again, "{gone:?}");
         }
         assert_eq!(refused(Abort::Redrawn), Unmade::Outrun(Error::Contended));
+        assert_eq!(refused(Abort::Graph(Refusal::Present)), Unmade::Alike);
         // No moment has room for more in a partition that is full.
         let full = Abort::Graph(failed(Failure::Full));
         assert_eq!(refused(full.clone()), Unmade::Failed(Error::Refused(full)));

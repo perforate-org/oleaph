@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
 use leaph_gql::ast::Keyword;
+use leaph_gql::value::json::Json;
+use leaph_gql::value::uuid::Uuid;
 
 use super::{Kind, Scalar, Type, Value, ValueType};
 
@@ -18,13 +20,18 @@ fn each_type_has_numbers_of_its_own() {
         assert_eq!(Kind::One(scalar).size(), size);
         let is_long = matches!(
             scalar,
-            Scalar::Bytes | Scalar::Text | Scalar::Json | Scalar::Varchar | Scalar::Numeric
+            Scalar::Bytes
+                | Scalar::Text
+                | Scalar::Json
+                | Scalar::Jsonb
+                | Scalar::Varchar
+                | Scalar::Numeric
         );
         assert_eq!(size == -1, is_long, "{scalar:?}");
         assert!(size == -1 || (1..=16).contains(&size), "{scalar:?}");
         assert_eq!(Kind::Many(scalar).size(), -1);
         // What is stored as it is told of as it.
-        let is_text = matches!(scalar, Scalar::Varchar | Scalar::Uuid);
+        let is_text = scalar == Scalar::Varchar;
         let told = if is_text { Scalar::Text } else { scalar };
         assert_eq!(Scalar::of_type(&scalar.declared()), told);
     }
@@ -87,6 +94,8 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::Uint64(1), Scalar::Numeric),
         (Value::Float32(1.0), Scalar::Float4),
         (Value::Text(String::new()), Scalar::Text),
+        (Value::Uuid(Uuid::from_bytes([1; 16])), Scalar::Uuid),
+        (Value::Json(Json::null()), Scalar::Jsonb),
         (Value::Date(1), Scalar::Date),
         (Value::Time(1), Scalar::Time),
         (Value::LocalTime(1), Scalar::Time),

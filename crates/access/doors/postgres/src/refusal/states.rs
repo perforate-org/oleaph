@@ -65,6 +65,7 @@ impl From<&Unfit> for State {
             Unfit::Unplanned(why) => Self::from(why),
             Unfit::Refused(Refused::Parameter(_)) => Self::Protocol,
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
+            Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             // Those that go by themselves came where they may not.
             Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) => Self::Within,
@@ -106,7 +107,9 @@ impl From<&SqlError> for State {
             SqlError::UndirectedEdgeTable(_) | SqlError::NotLabel(_) => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
             SqlError::UngroupedColumn(_) => Self::Ungrouped,
-            SqlError::Position(_) => Self::BadPosition,
+            SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
+                Self::BadPosition
+            }
             SqlError::Type { .. } => Self::NoSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
@@ -151,6 +154,7 @@ impl From<&Fault> for State {
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,
             Fault::Clash => Self::DuplicateColumn,
+            Fault::Twice => Self::Twice,
             Fault::NoMatch => Self::NullValue,
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
             Fault::Malformed(_) => Self::Internal,
@@ -165,6 +169,7 @@ impl From<Why> for State {
             Why::Null(_) => Self::NullValue,
             Why::Value(_, why) => Self::from(why),
             Why::Undeclared(_) => Self::UndefinedColumn,
+            Why::Fixed(_) => Self::Generated,
             Why::Ends | Why::Leaving => Self::ForeignKey,
             _ => Self::Internal,
         }
@@ -257,6 +262,7 @@ mod tests {
             (Unfit::Unplanned(planned()), State::Unsupported),
             (Refused::Parameter(some()).into(), State::Protocol),
             (Refused::Unbound(some()).into(), State::UndefinedColumn),
+            (Refused::Given(some()).into(), State::Generated),
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
@@ -341,6 +347,7 @@ mod tests {
             (Fault::NoRow, State::ForeignKey),
             (Fault::Taken, State::Unique),
             (Fault::Clash, State::DuplicateColumn),
+            (Fault::Twice, State::Twice),
             (Fault::NoMatch, State::NullValue),
             (Fault::NoId, State::Unsupported),
             (Fault::EdgeLabels, State::Unsupported),
@@ -363,6 +370,7 @@ mod tests {
         for (why, state) in [
             (Why::Null(property), State::NullValue),
             (Why::Undeclared(property), State::UndefinedColumn),
+            (Why::Fixed(property), State::Generated),
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
             (Why::Value(property, NotStored::Null), State::NullValue),

@@ -18,9 +18,8 @@ const GIVEN: RangeInclusive<u16> = FIRST_NAMED..=u16::MAX - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     NodeLabel,
-    /// Each of these is given two numbers, an even one and the next: the
-    /// graph keeps edges that have properties apart from those that have
-    /// none, for all that go by one number carry as much.
+    /// Each of these is given four numbers in a row, one for each [`Form`] and
+    /// one to spare: all edges that go by one number carry as much.
     EdgeLabel,
     Property,
 }
@@ -29,7 +28,7 @@ impl Kind {
     /// How many numbers a name is given.
     const fn width(self) -> u16 {
         match self {
-            Self::EdgeLabel => 2,
+            Self::EdgeLabel => 4,
             Self::NodeLabel | Self::Property => 1,
         }
     }
@@ -57,18 +56,55 @@ pub(crate) const fn is_given(number: u16) -> bool {
     *GIVEN.start() <= number && number <= *GIVEN.end()
 }
 
-/// The number of the edges that have properties among those that go by
-/// `label`; `None` for a label that a program numbered, whose edges carry
-/// what the program says.
-pub(crate) fn with_properties(label: EdgeLabel) -> Option<EdgeLabel> {
-    is_given(label.id()).then(|| EdgeLabel::new(label.id() | 1))
+/// What the edges of a label that a catalog numbered carry. The graph has
+/// those of each form under a number of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Form {
+    /// Nothing, for they have no properties.
+    Bare,
+    /// A number, by which their properties are kept.
+    Numbered,
+    /// Their properties, as one number
+    /// ([`Layout`](super::layout::Layout)).
+    Packed,
 }
 
-/// The number that the edges of `label` go by in a query, whether they have
-/// properties or not.
+impl Form {
+    /// Each of them.
+    pub(crate) const ALL: [Self; 3] = [Self::Bare, Self::Numbered, Self::Packed];
+
+    /// That of the edges that the graph has under `label`; `None` for a label
+    /// that a program numbered, whose edges carry what the program says.
+    pub(crate) const fn of(label: EdgeLabel) -> Option<Self> {
+        if !is_given(label.id()) {
+            return None;
+        }
+        match label.id() & 3 {
+            0 => Some(Self::Bare),
+            1 => Some(Self::Numbered),
+            2 => Some(Self::Packed),
+            _ => None,
+        }
+    }
+
+    /// The number that the edges of this form go by among those of `label`,
+    /// as queries know it; `None` for a label that a program numbered.
+    pub(crate) fn label(self, label: EdgeLabel) -> Option<EdgeLabel> {
+        let past = match self {
+            Self::Bare => 0,
+            Self::Numbered => 1,
+            Self::Packed => 2,
+        };
+        let named = is_given(label.id()).then(|| as_named(label))?;
+        Some(EdgeLabel::new(named.id().checked_add(past)?))
+    }
+}
+
+/// The number that the edges of `label` go by in a query, whatever they
+/// carry.
 pub(crate) const fn as_named(label: EdgeLabel) -> EdgeLabel {
     if is_given(label.id()) {
-        EdgeLabel::new(label.id() & !1)
+        EdgeLabel::new(label.id() & !3)
     } else {
         label
     }
@@ -82,6 +118,8 @@ pub(super) struct Numbers {
     by_name: BTreeMap<Name, u16>,
     /// By number, each name as it was written first.
     by_number: BTreeMap<u16, Name>,
+    /// The last number that was given to a name, which may have it no more.
+    last: Option<u16>,
 }
 
 impl Numbers {
@@ -91,6 +129,7 @@ impl Numbers {
             kind,
             by_name: BTreeMap::new(),
             by_number: BTreeMap::new(),
+            last: None,
         }
     }
 
@@ -112,7 +151,10 @@ impl Numbers {
 
     /// Those of `names` alone.
     pub(super) fn only(&self, names: &BTreeSet<Name>) -> Self {
-        let mut only = Self::new(self.kind);
+        let mut only = Self {
+            last: self.last,
+            ..Self::new(self.kind)
+        };
         for (number, name) in self.iter().filter(|(_, name)| names.contains(name)) {
             let (_free, _unnamed) = (
                 only.by_name.insert(self.key(name), number),
@@ -128,15 +170,23 @@ impl Numbers {
         if self.number(name).is_some() {
             return Ok(false);
         }
-        let next = match self.by_number.range(GIVEN).next_back() {
-            Some((last, _)) => last.checked_add(self.kind.width()),
-            None => Some(*GIVEN.start()),
-        };
+        let next = self.last.map_or(Some(*GIVEN.start()), |last| {
+            last.checked_add(self.kind.width())
+        });
         let next = next
             .filter(|next| self.kind.has(*next))
             .ok_or(Unnamed::Full)?;
         self.insert(next, name)?;
+        self.last = Some(next);
         Ok(true)
+    }
+
+    /// Takes the name off `number`, which nothing goes by from now on: none is
+    /// given it again.
+    pub(super) fn retire(&mut self, number: u16) {
+        if let Some(name) = self.by_number.remove(&number) {
+            let _number = self.by_name.remove(&self.key(&name));
+        }
     }
 
     /// Names `number`, one a program chose, `name`, and whether it was not
@@ -173,9 +223,10 @@ impl Numbers {
         self.kind.key(name)
     }
 
-    /// Appends `count u32 | (number u16 | name) * count`, the numbers
-    /// ascending.
+    /// Appends `last u16 | count u32 | (number u16 | name) * count`, the
+    /// numbers ascending; the last is 0 when none was given.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        out.extend_from_slice(&self.last.unwrap_or_default().to_le_bytes());
         put_count(out, self.by_number.len())?;
         for (number, name) in self.iter() {
             out.extend_from_slice(&number.to_le_bytes());
@@ -186,7 +237,17 @@ impl Numbers {
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(kind: Kind, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut numbers = Self::new(kind);
+        let last = reader.read::<u16>()?;
+        let mut numbers = Self {
+            last: (last != 0).then_some(last),
+            ..Self::new(kind)
+        };
+        if numbers
+            .last
+            .is_some_and(|number| !is_given(number) || !kind.has(number))
+        {
+            return Err(DecodeError::Invalid);
+        }
         for _ in 0..reader.read::<u32>()? {
             let number = reader.read::<u16>()?;
             let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
@@ -195,8 +256,9 @@ impl Numbers {
             let ascends = numbers
                 .by_number
                 .last_key_value()
-                .is_none_or(|(last, _)| *last <= number);
-            if !ascends || !kind.has(number) {
+                .is_none_or(|(before, _)| *before <= number);
+            let was_given = !is_given(number) || number <= last;
+            if !ascends || !kind.has(number) || !was_given {
                 return Err(DecodeError::Invalid);
             }
             numbers
@@ -210,8 +272,9 @@ impl Numbers {
 #[cfg(test)]
 mod tests {
     use lara_graph::EdgeLabel;
+    use oleaph_codec::{DecodeError, Reader};
 
-    use super::{GIVEN, Kind, Name, Numbers, Unnamed, as_named, with_properties};
+    use super::{Form, GIVEN, Kind, Name, Numbers, Unnamed, as_named};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -220,7 +283,7 @@ mod tests {
     #[test]
     fn numbers_run_out_and_the_last_is_never_given() {
         let mut numbers = Numbers::new(Kind::Property);
-        numbers.insert(*GIVEN.end() - 1, &name("almost")).unwrap();
+        numbers.last = Some(*GIVEN.end() - 1);
         assert_eq!(numbers.learn(&name("last")), Ok(true));
         assert_eq!(numbers.number(&name("last")), Some(u16::MAX - 1));
         assert_eq!(numbers.learn(&name("more")), Err(Unnamed::Full));
@@ -228,30 +291,69 @@ mod tests {
     }
 
     #[test]
-    fn labels_of_edges_are_given_two_numbers_each() {
+    fn labels_of_edges_are_given_four_numbers_each() {
         let mut numbers = Numbers::new(Kind::EdgeLabel);
         assert_eq!(numbers.learn(&name("one")), Ok(true));
         assert_eq!(numbers.learn(&name("two")), Ok(true));
         assert_eq!(numbers.number(&name("one")), Some(0x8000));
-        assert_eq!(numbers.number(&name("two")), Some(0x8002));
-        numbers.insert(0xFFFA, &name("almost")).unwrap();
+        assert_eq!(numbers.number(&name("two")), Some(0x8004));
+        numbers.last = Some(0xFFF4);
         assert_eq!(numbers.learn(&name("last")), Ok(true));
-        assert_eq!(numbers.number(&name("last")), Some(0xFFFC));
+        assert_eq!(numbers.number(&name("last")), Some(0xFFF8));
         assert_eq!(numbers.learn(&name("more")), Err(Unnamed::Full));
     }
 
     #[test]
-    fn the_edges_of_a_label_go_by_one_number_with_properties_and_without() {
-        for (label, with) in [
-            (0, None),
-            (0x7FFF, None),
-            (0x8000, Some(0x8001)),
-            (0xFFFC, Some(0xFFFD)),
-        ] {
-            let (label, with) = (EdgeLabel::new(label), with.map(EdgeLabel::new));
-            assert_eq!(with_properties(label), with);
+    fn the_edges_of_a_label_go_by_one_number_whatever_they_carry() {
+        for label in [0x8000, 0xFFF8] {
+            let label = EdgeLabel::new(label);
+            for (form, past) in Form::ALL.into_iter().zip(0..) {
+                let own = EdgeLabel::new(label.id() + past);
+                assert_eq!(form.label(label), Some(own));
+                assert_eq!(form.label(own), Some(own), "whichever is asked");
+                assert_eq!(Form::of(own), Some(form));
+                assert_eq!(as_named(own), label);
+            }
+            assert_eq!(Form::of(EdgeLabel::new(label.id() + 3)), None, "to spare");
+        }
+        for label in [0, 2, 0x7FFF].map(EdgeLabel::new) {
+            assert_eq!(Form::of(label), None);
+            assert_eq!(Form::Numbered.label(label), None);
             assert_eq!(as_named(label), label);
-            assert_eq!(with.map(as_named), with.map(|_| label));
+        }
+    }
+
+    #[test]
+    fn a_number_that_was_given_is_never_given_again() {
+        let mut numbers = Numbers::new(Kind::EdgeLabel);
+        assert_eq!(numbers.learn(&name("one")), Ok(true));
+        numbers.retire(0x8000);
+        assert_eq!(numbers.number(&name("one")), None);
+        assert_eq!(numbers.name(0x8000), None);
+        let mut bytes = Vec::new();
+        numbers.encode(&mut bytes).unwrap();
+        let mut read = Numbers::decode(Kind::EdgeLabel, &mut Reader::new(&bytes)).unwrap();
+        assert_eq!(read, numbers);
+        assert_eq!(read.only(&[].into()), numbers, "also by a part of them");
+        assert_eq!(read.learn(&name("one")), Ok(true));
+        assert_eq!(read.number(&name("one")), Some(0x8004));
+    }
+
+    #[test]
+    fn a_number_that_was_not_given_yet_is_nobodys() {
+        let mut numbers = Numbers::new(Kind::EdgeLabel);
+        assert_eq!(numbers.learn(&name("one")), Ok(true));
+        let mut bytes = Vec::new();
+        numbers.encode(&mut bytes).unwrap();
+        let read = |last: u16| {
+            let mut bytes = bytes.clone();
+            bytes[..2].copy_from_slice(&last.to_le_bytes());
+            Numbers::decode(Kind::EdgeLabel, &mut Reader::new(&bytes))
+        };
+        assert_eq!(read(0x8000), Ok(numbers));
+        assert!(read(0x8004).is_ok(), "one is given no more");
+        for last in [0, 4, 0x8001, 0xFFFC] {
+            assert_eq!(read(last), Err(DecodeError::Invalid), "{last}");
         }
     }
 }
