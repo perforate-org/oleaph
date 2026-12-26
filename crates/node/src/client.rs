@@ -144,6 +144,10 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
             let _id: NamespaceId = client.open(name).await?;
             Ok(format!("ok: {name} is open"))
         }
+        Lodges::OpenFor(owner) => {
+            client.open_for(name, owner).await?;
+            Ok(format!("ok: {name} is open for {owner}"))
+        }
         Lodges::Move(to) => {
             client.rehouse(name, to).await?;
             Ok(format!("ok: {name} is on {to}"))
@@ -196,7 +200,7 @@ fn balance(till: Option<Till>, tenancy: &Tenancy, second: u64) -> String {
     let writes = writes((left, kept), tenancy.lasts(prices, second));
     let outlook = outlook(writes, (tenancy.standing(), till), second);
     format!(
-        "{left} credits left of {paid} paid, {kept} of them kept to hold its {bytes} bytes: {outlook}"
+        "{left} credits left of {paid} paid, {kept} of them kept to hold it and its {bytes} bytes: {outlook}"
     )
 }
 

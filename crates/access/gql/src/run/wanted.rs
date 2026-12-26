@@ -253,7 +253,7 @@ mod tests {
         };
         let row = |value| Row::of([(held, Value::Int64(value))]);
         let counted = |rows: Vec<Row>| Wanted::by(std::slice::from_ref(&fold)).of(rows);
-        let many = |value, number| row(value).with(times, Value::Uint64(number));
+        let many = |value, number| row(value).with([(times, Value::Uint64(number))]);
         let once = counted(vec![row(3), row(1), row(3)]);
         assert_eq!(once, [many(3, 2), many(1, 1)]);
         let twice = counted(once.into_iter().chain([row(1), many(3, 5)]).collect());
