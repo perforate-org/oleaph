@@ -942,12 +942,13 @@ async fn postgres(
     (me, anchors): (Peer, &Anchors),
     server: &Server,
 ) -> Result<Option<client::Sql>, NodeError> {
-    let Some(addr) = settings.postgres() else {
+    let Some(postgres) = settings.postgres() else {
         return Ok(None);
     };
-    let listener = TcpListener::bind(addr).await?;
+    let listener = TcpListener::bind(postgres.addr()).await?;
     let client = inside(settings, me, server, anchors)?;
-    Ok(Some(client::Sql::start(listener, client)?))
+    let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
+    Ok(Some(client::Sql::start(listener, client, guarded)?))
 }
 
 /// Starts answering S3 requests from inside the node, signed by the keys

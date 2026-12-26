@@ -18,6 +18,8 @@ if runs mutants; then
     "an answer by the grants that were known|s/if \(held == a.by\)/if (held == a.by or a.by != Set())/"
     "the grants as they are, not as of the moment|s/allowed.get\(a.moment\)/allowed.get(now)/"
     "the graph as it is, not as of the moment|s/found: written.get\(at\)/found: written.get(now)/"
+    "a moment that is told by the grants of then|s/if \(held != current\)/if (false)/"
+    "a moment that is told by the grants of now|s/val held = allowed.get\(a.moment\)/val held = if (isGiven) allowed.get(a.since) else allowed.get(a.moment)/"
     "a query asked again that keeps what it found|s/by: held, found: Never/by: held/"
   )
   check_mutants "$spec" two
@@ -27,7 +29,7 @@ if runs simulate; then
   simulate "$spec" two
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in toldNothing askedOnce toldThePast; do
+  for witness in toldNothing askedOnce toldTheNewest toldThePast; do
     step "simulation of two reaches: not $witness"
     if quint run "${backend[@]}" --main two --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

@@ -11,12 +11,15 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
 leaph-gql.workspace = true
 leaph-gql-eval.workspace = true
 leaph-gql-planner.workspace = true
 getrandom.workspace = true
 leaph-sql.workspace = true
 oleaph-client.workspace = true
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-gql = { workspace = true, features = ["json"] }
 oleaph-query = { workspace = true, features = ["json"] }
@@ -24,7 +27,9 @@ oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-system.workspace = true
 parking_lot.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "macros"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "macros", "time"] }
+tokio-rustls.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
@@ -33,6 +38,7 @@ oleaph-raft.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true
 proptest.workspace = true
+rcgen.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 [lints]

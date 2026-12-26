@@ -127,7 +127,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
 | `crates/access/system` | PostgreSQL のシステム表に答える(`oleaph-system`)。`pg_catalog` と `information_schema` の行を、カタログと接続の設定から、聞かれたときに作る。psql・ORM・移行の道具は、これで表の形を知る。シャードには何も聞かない |
 | `crates/host/fetch` | ほかのサーバーに HTTP(S) で聞く部品(`oleaph-fetch`)。S3 互換の置き場、Filecoin の事業者、アプリの outcall が使う |
-| `crates/access/doors/postgres` | PostgreSQL 互換の入口(`oleaph-postgres`): プロトコル 3 の読み書き、値と型の変換(テキストと 2 進)、取引。SQL は `oleaph-query` に渡す。1 文だけのときは取引を開かずに送る |
+| `crates/access/doors/postgres` | PostgreSQL 互換の入口(`oleaph-postgres`): プロトコル 3 の読み書き、値と型の変換(テキストと 2 進)、取引。TLS と、署名した期限つきの通行証(`Pass`)で、だれが何をしてよいかを確かめる。SQL は `oleaph-query` に渡す。1 文だけのときは取引を開かずに送る |
 | `crates/access/doors/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
 | `crates/replication/bft` | BFT 合意の試作: 2 段階確定の HotStuff(ビューごとにリーダー交代、タイムアウト証明)を、時計も I/O も持たない決定論的な状態機械 `Core` として実装。投票は、そのステップの記録(ブロック・安全性の状態・確定位置)を `Journal` が WAL に書いてからでないと送れず、再起動時は `Core::recover` で同じビューに二度投票しない。確定したブロックのコマンドは `Ledger` が `ShardState` に適用する。`Replica` がこれらをまとめて `Replicated` を実装する(送受信とタイマーは `Host` トレイトの裏)。コマンドは受けたレプリカから次に提案するリーダーへ転送し、決めることがないあいだリーダーは提案しない(空ブロックで回り続けない)。1000 ブロックごとに状態を 1 MiB のチャンクに分けたマニフェストのルートで名づけ、各レプリカが合意鍵で署名したものがクォーラム集まるとチェックポイントの証明になる(自分の状態だけ違うレプリカは止まる)。各レプリカはチェックポイントの状態を `<journal>/states/` に書き、証明されたらそれより前のジャーナルとブロックを捨て、再起動時はその状態から再生する。ブロックを捨てられて追いつけないレプリカは、証明済みチェックポイントの状態をほかのメンバーからマニフェスト、1 MiB のチャンクの順に取り寄せ(どれもハッシュで検査)、その続きから決める。悪意あるノード(沈黙・二重提案・二重投票・なりすまし)と、同期前の書き込みを失うクラッシュを含むシミュレーションで検査 |
 | `crates/replication/keeper` | バケットをクラスタの外の置き場に写す写し係 `Keeper` と、置き場だけから戻す `Copies`(`oleaph-keeper`)。中身は 256 MiB までの束(CARv1)にまとめ、暗号化して送る。どのファイルも一度だけ、自分だけの名前で置くので、置き場にロックや条件付きの書き込みは要らない。手順の仕様は `specs/keeping` |
@@ -529,14 +529,15 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   見せるが、`MATCH` のないものには効かない。
 - 頂点は、見えるラベルを 1 つでも持てば見え、見えるラベルだけを示す。辺は、そのラベルと両端の頂点が
   どれも見えるときに見える。
-- 相手は `PUBLIC`(だれでも)か、HTTP の要求に署名した principal。許したことは足し算で、取り消せるのは
+- 相手は `PUBLIC`(だれでも)か、HTTP の要求に署名した principal。PostgreSQL の入口では、通行証に
+  署名した principal。許したことは足し算で、取り消せるのは
   与えたとおりの許しだけ。与えていないものを取り消そうとすると、エラーになる。
 - 最初の `GRANT` から、その名前空間では許したものだけが見える。全部を取り消しても、全部が見える状態には
   戻らず、だれにも何も見えなくなる。
 - 取り消しに返事が返った後に始まった問い合わせは、必ず取り消した後の許しで答える(`specs/grants`)。
 - App は、呼んだ人に見えるものだけを読む問いを選べる(Rust は `query.for_caller().gql(…)`、JavaScript は
   `db.forCaller.gql(…)`)。ふつうの `gql` は、名前空間が App に許したグラフの全部を読む。
-- 書き込める人のクライアント(PostgreSQL の入口も)には効かない。`_search` と `_ask` は、だれにも
+- 書き込める人(ドライバのクライアントと、PostgreSQL の入口の `--postgres-writer`)には効かない。`_search` と `_ask` は、だれにも
   グラフの中身を見せない。応答の時間から、隠したものがあると推し量られることもある。
 
 書けるクライアント(ドライバと `oleaph-query`)からは、索引を作り、消せる。
@@ -657,11 +658,34 @@ FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
 ノードは `--postgres <addr>` で、`psql` や各言語の PostgreSQL のドライバに SQL で答える。
 データベースの名前が名前空間の名前になり、書かなければ `default` に繋がる。
 
+だれを入れるかは、必ず決める。
+
 ```sh
-psql 'host=127.0.0.1 port=5432 user=me dbname=default'
+# 自分の principal。鍵がなければ作る
+oleaph key ~/me --caller
+# その人はすべてを読み書きし、ほかの人は notes だけを読む
+oleaph run … --postgres 0.0.0.0:5432 \
+  --postgres-writer <principal> --postgres-open notes \
+  --postgres-cert cert.pem --postgres-key key.pem
+
+export PGPASSWORD="$(oleaph pass ~/me notes --for 1h)"
+psql 'host=db.example user=<principal> dbname=notes sslmode=verify-full sslrootcert=system'
+psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=system'
 ```
 
-- だれが繋いだかは確かめず、通信も暗号化しない。読み書きしてよい人だけが届くネットワークで使う。
+- パスワードの代わりに**通行証**を渡す。通行証は、principal の鍵が、1 つのデータベースと期限(既定は
+  1 時間、長くて 7 日)に署名した文字。ノードは何も覚えずに確かめるので、パスワードの表はない。
+  期限が切れても、繋いだままの接続は続く。鍵は耐量子のものだけを受け取る。
+- 接続のユーザー名は、その principal。`public` で繋ぐと何も示さず、`PUBLIC` に許されたものだけを読む。
+- `--postgres-writer` の人はすべての名前空間を読み書きし、`GRANT` で隠したものも見える。ほかの人は
+  `--postgres-open` の名前空間を読むだけで、見えるのは `GRANT` で許されたもの(まだだれも `GRANT`
+  していなければ全部)。隠した表と列は、`pg_catalog` にも出ない。
+- 通行証は、暗号化した接続か、同じ機械からの接続でだけ受け取る。`sslmode=require` は相手を確かめずに
+  通行証を渡すので、`verify-full` を使う。鍵の交換は、クライアントが X25519MLKEM768 を話せば耐量子になる。
+- 証明書のファイルは 10 秒ごとに見る。更新しても、ノードを起こし直さなくてよい。
+- 読むだけの人の取引は 1 つの時点を読む。その間に `GRANT` や `REVOKE` があると `40001` で失敗するので、
+  最初からやり直す。その時点に見えなかったものが、後から見えることはない。
+- 自分だけのネットワークでは `--postgres-anyone` で、だれでも、どの名前でも、すべてを読み書きできる。
 - 1 文だけなら、HTTP やドライバと同じ往復の数で済む。`BEGIN` から `COMMIT` までと、返事を待たずに
   続けて送った文は、1 つの取引になる。`SAVEPOINT` も使える。
 - 取引はどれも直列化可能で、`SET TRANSACTION` でほかの分離水準を頼んでも変わらない。先を越された
@@ -695,7 +719,7 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
 - ウィンドウ関数(`row_number`、`rank`、`lag`、`first_value`、`ntile` など)と、集計の `OVER` が
   使える。`PARTITION BY`・`ORDER BY`・`WINDOW` 句と、`ROWS`・`RANGE`・`GROUPS` の枠を書ける。
 - `psql` の `\d` や ORM が表の形を読むシステム表(`pg_catalog` と `information_schema`)にも答える。
-- まだ支えていないもの: 認証と TLS、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
+- まだ支えていないもの: `COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 
