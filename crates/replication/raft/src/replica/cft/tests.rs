@@ -19,7 +19,7 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::NamespaceId;
-use oleaph_shard::{Applied, ShardId};
+use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{Command, Deadline, Draft, KvStateOn, Prepare, Primary, TxnId, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -329,6 +329,14 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         .await
         .unwrap();
         assert_eq!(read, Some(b"k".to_vec()));
+        let machine = Arc::clone(&leader);
+        let apart = Replicated::read_apart(&*leader, move |state| {
+            // The state itself is free for writes meanwhile.
+            assert!(machine.machine.is_free(), "none waits for it");
+            let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
+            (state.source(), value)
+        });
+        assert_eq!(apart.await.unwrap(), (Source::Copy, Some(b"k".to_vec())));
         cluster.applied(2, index).await;
         let follower = cluster.replica(2);
         assert_eq!(leader.route(), Route::Here);
@@ -339,14 +347,20 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         assert_eq!(follower.status().role(), Role::Follower);
         let members = leader.settled_members().unwrap();
         assert!((1..=3).all(|node| members.votes(id(node))), "{members:?}");
-        let refused = Replicated::read(&*follower, |_| ()).await.unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                oleaph_consensus::Error::NotLeader { leader: Some(at) } if at == id(1)
-            ),
-            "{refused:?}"
-        );
+        for refused in [
+            Replicated::read(&*follower, |_| ()).await.unwrap_err(),
+            Replicated::read_apart(&*follower, |_| ())
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    oleaph_consensus::Error::NotLeader { leader: Some(at) } if at == id(1)
+                ),
+                "{refused:?}"
+            );
+        }
         let unwritten = follower.replicate(put("x")).await.unwrap_err();
         assert!(
             matches!(unwritten, Error::NotLeader { .. }),

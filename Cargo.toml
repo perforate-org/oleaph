@@ -80,6 +80,7 @@ oleaph-pieces = { path = "crates/disk/pieces" }
 oleaph-doors = { path = "crates/host/doors" }
 oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }
+oleaph-aside = { path = "crates/host/aside" }
 oleaph-graph = { path = "crates/disk/graph", default-features = false }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }

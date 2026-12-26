@@ -374,6 +374,7 @@ impl Procedures {
             | Install::Preparation(_) => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
+            | Install::ReadFuel(_)
             | Install::Heap(_)
             | Install::Bodies(_)
             | Install::Destinations(_)

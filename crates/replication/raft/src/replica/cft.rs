@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use oleaph_aside::aside;
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
     Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
@@ -918,6 +919,16 @@ impl<C: Config> Replica<C> {
         }
     }
 
+    /// Waits until the state reflects every write that returned before: this
+    /// replica leads, and its lease or a quorum's answer makes sure no other
+    /// leader committed anything.
+    async fn readable(&self) -> oleaph_consensus::Result<()> {
+        match self.handle.read().await {
+            Some(Outcome::Readable(_)) => Ok(()),
+            other => Err(self.failed(other.as_ref()).into()),
+        }
+    }
+
     fn not_leader(&self) -> Error {
         Error::NotLeader {
             leader: self.handle.status().and_then(|status| status.leader()),
@@ -992,9 +1003,7 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     /// Runs `read` against a state that reflects every write that returned
-    /// before this call: this replica leads, and its lease or a quorum's
-    /// answer makes sure no other leader committed anything. The state
-    /// holds the keys of the shard's span only.
+    /// before this call. The state holds the keys of the shard's span only.
     ///
     /// # Errors
     ///
@@ -1003,9 +1012,28 @@ impl<C: Config> Replicated for Replica<C> {
         &self,
         read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send,
     ) -> oleaph_consensus::Result<R> {
-        match self.handle.read().await {
-            Some(Outcome::Readable(_)) => Ok(self.machine.read(|state| read(Reading::from(state)))),
-            other => Err(self.failed(other.as_ref()).into()),
+        self.readable().await?;
+        Ok(self.machine.read(|state| read(Reading::from(state))))
+    }
+
+    /// Runs `read` on a copy of the state, if the keys are in memory alone,
+    /// and on a thread of its own, if the replica has threads.
+    async fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send + 'static,
+    ) -> oleaph_consensus::Result<R> {
+        self.readable().await?;
+        let copy = self.machine.read(ShardStateOn::share);
+        let machine = self.machine.clone();
+        let work = move || match copy {
+            Some(copy) => read(Reading::from(&copy).copied()),
+            None => machine.read(|state| read(Reading::from(state))),
+        };
+        match C::DRIVE {
+            Drive::Runtime => Ok(work()),
+            Drive::Threads => aside(work)
+                .await
+                .map_err(|stopped| Error::Stopped(stopped.into()).into()),
         }
     }
 

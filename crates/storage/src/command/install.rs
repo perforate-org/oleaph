@@ -215,8 +215,8 @@ impl Writers {
     }
 }
 
-/// How many instructions a call of a script or an app may run on a
-/// shard.
+/// How many instructions a call of a script or an app that may write may
+/// run on a shard: one that only reads has its own, [`ReadFuel`].
 ///
 /// A unit is about one Wasm instruction, and a Lua instruction burns
 /// several, for as long as it takes. A call that runs out fails, and
@@ -290,6 +290,75 @@ impl fmt::Display for Fuel {
     }
 }
 
+/// How many instructions a call that only reads may run, where the replicas
+/// asked answer it and no log orders it.
+///
+/// No write of the shard waits for it, and only those asked run it, so it
+/// may be more than the [`Fuel`] of a call that every replica runs as it
+/// applies it. A call that only reads and yet goes through the log runs
+/// within that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReadFuel(Fuel);
+
+impl ReadFuel {
+    /// Five billion, until a shard's namespace says another: a second and a
+    /// quarter of a processor, as the queries of an ICP canister may take.
+    pub const DEFAULT: Self = Self(Fuel::new(5_000_000_000));
+
+    /// The most a namespace may say, [`Fuel::MOST`].
+    pub const MOST: Self = Self(Fuel::MOST);
+
+    /// `fuel`, if a call that only reads may be let burn as much.
+    ///
+    /// # Errors
+    ///
+    /// When it is more than [`ReadFuel::MOST`].
+    pub fn new(fuel: Fuel) -> Result<Self, BadFuel> {
+        if fuel <= Fuel::MOST {
+            Ok(Self(fuel))
+        } else {
+            Err(BadFuel)
+        }
+    }
+
+    /// The fuel.
+    #[must_use]
+    pub const fn fuel(self) -> Fuel {
+        self.0
+    }
+
+    /// Appends it, as [`Fuel::encode`] does.
+    fn encode(self, out: &mut Vec<u8>) {
+        self.0.encode(out);
+    }
+
+    /// Reads what [`ReadFuel::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::new(Fuel::decode(reader)?).map_err(|_| DecodeError::Invalid)
+    }
+}
+
+impl Default for ReadFuel {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl FromStr for ReadFuel {
+    type Err = BadFuel;
+
+    fn from_str(text: &str) -> Result<Self, BadFuel> {
+        text.parse().map(Self)
+    }
+}
+
+/// The number of instructions.
+impl fmt::Display for ReadFuel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A change to the apps a shard has installed, to who may write it, or
 /// to what a call may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,8 +377,10 @@ pub enum Install {
     Removal(AppName),
     /// Who may write the shard's keys from now on.
     Writers(Writers),
-    /// How many instructions each call may run from now on.
+    /// How many instructions each call that may write may run from now on.
     Fuel(Fuel),
+    /// How many instructions each call that only reads may run from now on.
+    ReadFuel(ReadFuel),
     /// How much memory each call of an app may hold from now on.
     Heap(Heap),
     /// How large the bodies of the requests and responses of each app may be
@@ -417,6 +488,8 @@ const HEAP: u8 = 13;
 const BODIES: u8 = 14;
 /// The tag of [`Install::Version`].
 const VERSION: u8 = 15;
+/// The tag of [`Install::ReadFuel`].
+const READ_FUEL: u8 = 16;
 
 impl Install {
     /// The most bytes an [`Install::Part`] holds.
@@ -448,9 +521,10 @@ impl Install {
     /// `11 | name | count u32 | digest*` for a body put together,
     /// `12 | count u32 | digest*` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, or `15 | name | digest` for
-    /// an app whose body the log does not carry, the name and the body
-    /// length prefixed.
+    /// bodies of requests and responses may be, `15 | name | digest` for
+    /// an app whose body the log does not carry, or `16 | fuel u64` for how
+    /// much a call that only reads may run, the name and the body length
+    /// prefixed.
     ///
     /// # Errors
     ///
@@ -472,6 +546,10 @@ impl Install {
             }
             Self::Fuel(fuel) => {
                 out.push(FUEL);
+                fuel.encode(out);
+            }
+            Self::ReadFuel(fuel) => {
+                out.push(READ_FUEL);
                 fuel.encode(out);
             }
             Self::Heap(heap) => {
@@ -545,6 +623,7 @@ impl Install {
             REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
+            READ_FUEL => Ok(Self::ReadFuel(ReadFuel::decode(reader)?)),
             HEAP => Ok(Self::Heap(Heap::decode(reader)?)),
             BODIES => Ok(Self::Bodies(Bodies::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),

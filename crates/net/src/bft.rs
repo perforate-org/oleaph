@@ -31,7 +31,7 @@ use std::time::Duration;
 use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
 use oleaph_client::{Call, Reply};
-use oleaph_consensus::{NodeId, Peer, Replicated as _};
+use oleaph_consensus::{Error, NodeId, Peer, Replicated as _};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -46,6 +46,7 @@ pub(crate) use self::share::Share;
 pub use self::vouching::{Believed, Notice, Verdict, Vouching};
 use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
+use crate::wall::Wall;
 
 mod inlet;
 mod share;
@@ -286,6 +287,15 @@ impl Host for Wire {
         drop(self.queues.lock().insert(node, outlet));
     }
 
+    async fn aside<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Error> {
+        oleaph_aside::aside(work)
+            .await
+            .map_err(|stopped| Error::Failed(stopped.into()))
+    }
+
     fn wake(&self, round: Round, after: Duration) {
         let replica = Weak::clone(&self.replica);
         let timer = self.runtime.spawn(async move {
@@ -452,19 +462,9 @@ impl Replicas {
         if replica.standing() == Standing::Behind {
             return Ok(Reply::NoReplica);
         }
-        let Some((within, late)) = oleaph_client::patience(&call) else {
-            return Ok(oleaph_client::answer_bft(&replica, call).await);
-        };
-        let answer = oleaph_client::answer_bft(&replica, call);
-        Ok(tokio::time::timeout(within.min(MOST_WATCH), answer)
-            .await
-            .unwrap_or(late))
+        Ok(oleaph_client::answer_bft(&replica, call, &Wall).await)
     }
 }
-
-/// The longest a node keeps a caller waiting, as one of [`Call::Watch`]: one
-/// that waits longer asks again.
-const MOST_WATCH: Duration = Duration::from_secs(1);
 
 /// Whether [`Replicas::insert`] took a replica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
