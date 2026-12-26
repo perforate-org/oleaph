@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use glev_infer::assets::Layout;
 use glev_infer::late::LateInteraction;
 use glev_infer::text::TextEmbedder;
 
@@ -34,9 +33,7 @@ impl Embedder {
     /// [`ModelFile`] reads it; [`LoadError::Malformed`] when the bytes
     /// are not an embedding image.
     pub fn open(file: &ModelFile) -> Result<Self, LoadError> {
-        let image = file.read()?;
-        let (tokenizer, pack) = parts(&image)?;
-        let text = glev_infer::assets::load(tokenizer, pack).map_err(LoadError::Malformed)?;
+        let text = file.image(glev_infer::assets::load)?;
         Ok(Self {
             text,
             digest: file.digest(),
@@ -120,26 +117,6 @@ impl Embedder {
         self.late()
             .ok_or_else(|| EmbedError("this embedding model has no late-interaction head".into()))
     }
-}
-
-/// The tokenizer and the weight pack of a `GLEVEMB1` image.
-fn parts(image: &[u8]) -> Result<(&[u8], &[u8]), LoadError> {
-    let malformed = || LoadError::Malformed("not a GLEVEMB1 image".into());
-    let (header, _) = image.split_first_chunk().ok_or_else(malformed)?;
-    let layout = Layout::parse(header).map_err(LoadError::Malformed)?;
-    if u64::try_from(image.len()) != Ok(layout.image_len()) {
-        return Err(LoadError::Malformed(
-            "the image's length is not the one its header gives".into(),
-        ));
-    }
-    let part = |(start, len): (u64, u64)| {
-        let start = usize::try_from(start).ok()?;
-        let end = start.checked_add(usize::try_from(len).ok()?)?;
-        image.get(start..end)
-    };
-    let tokenizer = part(layout.tokenizer()).ok_or_else(malformed)?;
-    let pack = part(layout.pack()).ok_or_else(malformed)?;
-    Ok((tokenizer, pack))
 }
 
 /// A unit-length text embedding, compared with others by dot product.

@@ -24,7 +24,7 @@ use oleaph_meta::keepers::layout::Layout;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
 use self::seats::Lacking;
-pub use self::seats::Seats;
+pub use self::seats::{Audited, Seats};
 pub use self::stake::Stake;
 use super::Direct;
 use crate::Shards;
@@ -215,6 +215,24 @@ impl<S: Shards> Direct<'_, S> {
             return Err(lacking.unheld(&seats));
         };
         lacking.hand(self.shards, &chunk).await
+    }
+
+    /// Has `node`, one of `seats`, show that it has its part of the chunk that
+    /// `own` is of, by a leaf of it that `draw` picks, which the node must not
+    /// know before: `None` when it is to keep none, or `own`, which the asker
+    /// trusts, does not tell what its part hashes to, as a piece of another
+    /// code does not.
+    ///
+    /// A node that has the part answers with next to nothing sent, but reads
+    /// it whole. One that lies can make the leaf out of those that others
+    /// show it, so of such this finds only what does not care to.
+    pub async fn audit(
+        self,
+        seats: &Seats,
+        own: &[Share],
+        (node, draw): (NodeId, u64),
+    ) -> Option<Audited> {
+        seats.audit(self.shards, own, (node, draw)).await
     }
 
     /// The chunk of `namespace` that `gathered` is of, of an object at `key`,

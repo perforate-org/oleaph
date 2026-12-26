@@ -12,12 +12,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::ChunkName;
+use oleaph_client::{ChunkName, Shards};
+use oleaph_shard::NamespaceId;
 
 use crate::catalog::{Catalog, Refused, keys_of, uploads_of};
 use crate::entry::{Body, Entry, Moment};
 use crate::name::BucketName;
 use crate::store::Store;
+use crate::store::keys::Keys;
 use crate::upload::UploadId;
 
 /// How long a chunk, or an upload's part, that nothing names is kept
@@ -98,6 +100,56 @@ impl FromIterator<(ChunkName, Vec<u8>)> for Marks {
             marks.add(name, at.into());
         }
         marks
+    }
+}
+
+/// The chunks that the catalog of a namespace named at a moment.
+#[derive(Debug, Clone)]
+pub struct Marked {
+    namespace: NamespaceId,
+    marks: Arc<Marks>,
+    at: SystemTime,
+}
+
+impl Marked {
+    /// Those that the catalog of `namespace`, reached through `shards`, names
+    /// at `now`, marked as [`Marking::mark`] says. It is read as it is now,
+    /// even by one that lags behind: what an old catalog does not name yet
+    /// would be swept.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Marking::mark`].
+    pub async fn read(
+        shards: &impl Shards,
+        namespace: NamespaceId,
+        now: SystemTime,
+    ) -> Result<Self, Refused> {
+        let catalog = Catalog::new(Keys::current(shards, namespace));
+        let marks = Marking::of(&catalog).mark(now).await?;
+        Ok(Self {
+            namespace,
+            marks: Arc::new(marks),
+            at: now,
+        })
+    }
+
+    /// The namespace.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
+    /// The chunks.
+    #[must_use]
+    pub const fn marks(&self) -> &Arc<Marks> {
+        &self.marks
+    }
+
+    /// The moment.
+    #[must_use]
+    pub const fn at(&self) -> SystemTime {
+        self.at
     }
 }
 
