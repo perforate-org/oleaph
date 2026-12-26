@@ -210,8 +210,9 @@ fn a_change_beside_a_statement_reads_nothing_twice() {
     let alone = "UPDATE person SET age = age + 1 WHERE name = 'ann' RETURNING id, age";
     let beside = format!("WITH a AS ({alone}) SELECT p.age, a.age FROM a, person p");
     assert_eq!(fetched(&beside), fetched(alone));
-    // What was found as it was before is known of what is then changed.
-    let other = "UPDATE city SET size = size + 1 WHERE name = 'oslo' RETURNING id";
+    // What was found as it was before is known once the statement changed
+    // something itself.
+    let other = "UPDATE lives SET since = since + 1 WHERE since > 2001 RETURNING since";
     let both = format!("WITH a AS ({alone}) {other}");
     assert_eq!(fetched(&both), fetched(alone) + fetched(other));
 }
