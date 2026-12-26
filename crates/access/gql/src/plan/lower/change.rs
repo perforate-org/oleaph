@@ -288,7 +288,7 @@ fn filled(filler: Filler, mints: &mut Mints, scope: &mut Scope) -> Expr {
 fn may_be_given(terms: &Terms<'_>, property: PropertyId, filler: &Filler) -> Result<(), Refused> {
     match filler {
         Filler::Mint(_, Giving::Refused) => Err(terms.numbered_already(property)),
-        Filler::Mint(_, Giving::Free) | Filler::Value(_) => Ok(()),
+        Filler::Mint(_, Giving::Free | Giving::Identity) | Filler::Value(_) => Ok(()),
     }
 }
 

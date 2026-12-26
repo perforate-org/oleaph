@@ -98,7 +98,7 @@ impl Tally {
             | Reply::Procedures(_)
             | Reply::Held(_)
             | Reply::Ran(_)
-            | Reply::Chunk(_) => None,
+            | Reply::Shares(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Value(_)
             | Reply::Values(..)

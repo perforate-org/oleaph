@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use leaph_sql::{Session, Verb};
+use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Unfit};
 use oleaph_query::{Queries, Text, Value};
 use oleaph_shard::NamespaceId;
 
 use crate::frame::{Format, Formats};
-use crate::kind::Kind;
+use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
 use crate::reply::{Column, Replies};
 use crate::value;
@@ -19,7 +19,15 @@ use crate::value;
 pub(super) struct Prepared {
     statement: Statement,
     parameters: Vec<Parameter>,
-    columns: Vec<(String, Option<Kind>)>,
+    columns: Vec<Known>,
+}
+
+/// What is known of a column before a statement runs.
+#[derive(Debug)]
+struct Known {
+    name: String,
+    kind: Option<Kind>,
+    precision: i32,
 }
 
 /// What a statement is.
@@ -30,7 +38,15 @@ enum Statement {
     /// It is about the connection.
     Session(Session),
     /// It asks for data, changes data or declares it.
-    Data(Verb, Text),
+    Data(Data),
+}
+
+/// A statement about data.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Data {
+    verb: Verb,
+    text: Text,
+    sets: Vec<Set>,
 }
 
 /// What a statement asks for, with the values of its parameters by their
@@ -39,8 +55,8 @@ enum Statement {
 pub(super) enum Asked<'a> {
     /// Something of the connection.
     Session(&'a Session),
-    /// To do this with the data, as the text says.
-    Data(Verb, &'a Text, &'a BTreeMap<String, Value>),
+    /// To do this with the data.
+    Data(&'a Data, &'a BTreeMap<String, Value>),
 }
 
 /// What a parameter is written as, and what it is used as, if that is known.
@@ -48,6 +64,37 @@ pub(super) enum Asked<'a> {
 struct Parameter {
     told: Kind,
     wanted: Option<Kind>,
+}
+
+impl Data {
+    /// What it does.
+    pub(super) const fn verb(&self) -> Verb {
+        self.verb
+    }
+
+    /// It, as it is written.
+    pub(super) const fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// The settings that it changes once it is done, with their new values,
+    /// or none for what they are at first.
+    pub(super) fn sets(
+        &self,
+        parameters: &BTreeMap<String, Value>,
+    ) -> impl Iterator<Item = (&str, Option<String>)> {
+        self.sets.iter().map(|set| {
+            let value = match &set.to {
+                SetTo::Text(text) => Some(text.clone()),
+                SetTo::Parameter(name) => match parameters.get(name) {
+                    Some(Value::Text(text)) => Some(text.clone()),
+                    _ => None,
+                },
+                SetTo::First | _ => None,
+            };
+            (set.name.as_str(), value)
+        })
+    }
 }
 
 impl Prepared {
@@ -73,7 +120,11 @@ impl Prepared {
         };
         if let Some(session) = Session::of(&text)? {
             let columns = if let Session::Show(name) = &session {
-                vec![(name.clone(), Some(Kind::TEXT))]
+                vec![Known {
+                    name: name.clone(),
+                    kind: Some(Kind::TEXT),
+                    precision: -1,
+                }]
             } else {
                 Vec::new()
             };
@@ -85,7 +136,11 @@ impl Prepared {
         let text = Text::counted(text);
         let parsed = match Parsed::of(text.clone()) {
             Err(Unfit::Defining(defining)) => {
-                return Ok(Self::bare(Statement::Data(defining.verb(), text)));
+                return Ok(Self::bare(Statement::Data(Data {
+                    verb: defining.verb(),
+                    text,
+                    sets: Vec::new(),
+                })));
             }
             parsed => parsed?,
         };
@@ -113,9 +168,17 @@ impl Prepared {
             }
         });
         let columns = shape.columns.iter();
-        let columns = columns.map(|(name, ty)| (name.clone(), Kind::of_type(ty)));
+        let columns = columns.map(|column| Known {
+            name: column.name.clone(),
+            kind: Kind::of_column(column),
+            precision: precision(&column.value_type),
+        });
         Ok(Self {
-            statement: Statement::Data(parsed.verb().unwrap_or(Verb::Select), text),
+            statement: Statement::Data(Data {
+                verb: parsed.verb().unwrap_or(Verb::Select),
+                text,
+                sets: parsed.sets().to_vec(),
+            }),
             parameters: parameters.collect(),
             columns: columns.collect(),
         })
@@ -138,7 +201,7 @@ impl Prepared {
         match &self.statement {
             Statement::Nothing => None,
             Statement::Session(session) => Some(Asked::Session(session)),
-            Statement::Data(verb, text) => Some(Asked::Data(*verb, text, parameters)),
+            Statement::Data(data) => Some(Asked::Data(data, parameters)),
         }
     }
 
@@ -152,9 +215,10 @@ impl Prepared {
     /// cannot be told otherwise.
     pub(super) fn columns_of(&self, kind: impl Fn(usize) -> Kind) -> Vec<Column> {
         let columns = self.columns.iter().enumerate();
-        let columns = columns.map(|(place, (name, known))| Column {
-            name: name.clone(),
-            kind: known.unwrap_or_else(|| kind(place)),
+        let columns = columns.map(|(place, known)| Column {
+            name: known.name.clone(),
+            kind: known.kind.unwrap_or_else(|| kind(place)),
+            precision: known.precision,
         });
         columns.collect()
     }
@@ -162,8 +226,9 @@ impl Prepared {
     /// Whether it has to run before the types of its columns can be told,
     /// and may do so whether or not its rows are asked for then.
     pub(super) fn is_vague(&self) -> bool {
-        let is_query = matches!(self.statement, Statement::Data(Verb::Select, _));
-        is_query && self.columns.iter().any(|(_, kind)| kind.is_none())
+        let is_query =
+            matches!(&self.statement, Statement::Data(data) if data.verb == Verb::Select);
+        is_query && self.columns.iter().any(|known| known.kind.is_none())
     }
 
     /// Tells `replies` what it takes and gives.

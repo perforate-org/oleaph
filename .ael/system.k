@@ -263,6 +263,11 @@ ael.Component("query") {
     statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
 }
 
+ael.Component("system") {
+    title = "System tables"
+    statement = "What PostgreSQL's clients read of the tables there are. Nothing keeps it: each query has its rows made of the namespace's catalog, so they never say anything else than that does."
+}
+
 ael.Component("lenticel") {
     title = "Store of resident programs"
     statement = "Keeps a daemon's Plot in one slot, each change one script that checks its owner's generation as the shard applies it."
@@ -406,6 +411,7 @@ impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")]
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**"), impl.glob("crates/procedures/engine/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
+impl.Bind(ref.component("system")) { owns = [impl.glob("crates/access/system/**")] }
 impl.Bind(ref.component("grants")) { owns = [impl.glob("crates/access/gql/grants/**")] }
 impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }

@@ -1,0 +1,213 @@
+//! What a catalog declares, as `PostgreSQL` would keep it.
+
+pub(crate) mod class;
+pub(crate) mod column;
+pub(crate) mod constraint;
+pub(crate) mod index;
+pub(crate) mod made;
+pub(crate) mod relation;
+pub(crate) mod sequence;
+
+use std::sync::LazyLock;
+
+use leaph_sql::catalog::{Namespace, SystemTable, tables};
+use oleaph_gql::Catalog;
+
+use self::column::Column;
+use self::constraint::Constraint;
+use self::relation::{Relation, Shape};
+use crate::kind::Kind;
+use crate::object::Oid;
+use crate::said::quoted;
+
+/// The schema that something is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Home {
+    /// `public`, where all that is declared is.
+    Public,
+    /// `pg_catalog`
+    System,
+    /// `information_schema`
+    Information,
+    /// `pg_toast`, where nothing is: `PostgreSQL` always has it.
+    Toast,
+}
+
+impl Home {
+    /// All there are.
+    pub(crate) const ALL: [Self; 4] = [Self::Public, Self::System, Self::Information, Self::Toast];
+
+    /// Its name.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::System => Namespace::System.name(),
+            Self::Information => Namespace::Information.name(),
+            Self::Toast => "pg_toast",
+        }
+    }
+
+    /// What it is known by.
+    pub(crate) const fn oid(self) -> Oid {
+        Oid::new(match self {
+            Self::Public => 2200,
+            Self::System => 11,
+            Self::Information => 13256,
+            Self::Toast => 99,
+        })
+    }
+}
+
+/// How rows are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Method {
+    /// Those of a table.
+    Heap,
+    /// The entries of an index, in their order.
+    Btree,
+}
+
+impl Method {
+    /// What it is known by.
+    pub(crate) const fn oid(self) -> Oid {
+        Oid::new(match self {
+            Self::Heap => 2,
+            Self::Btree => 403,
+        })
+    }
+
+    /// Its name.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Heap => "heap",
+            Self::Btree => "btree",
+        }
+    }
+}
+
+/// The names of `columns`, as a statement lists them.
+fn listed(columns: &[Column]) -> String {
+    let names: Vec<_> = columns.iter().map(|column| quoted(column.name())).collect();
+    names.join(", ")
+}
+
+/// The tables of the system that `PostgreSQL` keeps, with what it knows them
+/// by. The other ones are views.
+const KEPT: [(&str, u32); 41] = [
+    ("pg_tablespace", 1213),
+    ("pg_shdepend", 1214),
+    ("pg_type", 1247),
+    ("pg_attribute", 1249),
+    ("pg_proc", 1255),
+    ("pg_class", 1259),
+    ("pg_authid", 1260),
+    ("pg_auth_members", 1261),
+    ("pg_database", 1262),
+    ("pg_foreign_server", 1417),
+    ("pg_sequence", 2224),
+    ("pg_foreign_data_wrapper", 2328),
+    ("pg_shdescription", 2396),
+    ("pg_aggregate", 2600),
+    ("pg_am", 2601),
+    ("pg_attrdef", 2604),
+    ("pg_cast", 2605),
+    ("pg_constraint", 2606),
+    ("pg_depend", 2608),
+    ("pg_description", 2609),
+    ("pg_index", 2610),
+    ("pg_inherits", 2611),
+    ("pg_language", 2612),
+    ("pg_namespace", 2615),
+    ("pg_opclass", 2616),
+    ("pg_operator", 2617),
+    ("pg_rewrite", 2618),
+    ("pg_trigger", 2620),
+    ("pg_opfamily", 2753),
+    ("pg_extension", 3079),
+    ("pg_foreign_table", 3118),
+    ("pg_policy", 3256),
+    ("pg_partitioned_table", 3350),
+    ("pg_statistic_ext", 3381),
+    ("pg_collation", 3456),
+    ("pg_event_trigger", 3466),
+    ("pg_enum", 3501),
+    ("pg_range", 3541),
+    ("pg_seclabel", 3596),
+    ("pg_publication", 6104),
+    ("pg_publication_rel", 6106),
+];
+
+/// What the numbers of the views of the system begin at.
+const VIEWS: u32 = 12_000;
+
+/// The tables of the system themselves, which it tells of as well.
+static SYSTEM: LazyLock<Vec<Relation>> = LazyLock::new(|| {
+    let numbered = (VIEWS..).zip(tables());
+    numbered.map(|(number, table)| own(number, table)).collect()
+});
+
+/// `table` of the system, which is known by `number` if it is a view.
+fn own(number: u32, table: &SystemTable) -> Relation {
+    let home = match table.namespace() {
+        Namespace::System => Home::System,
+        Namespace::Information => Home::Information,
+    };
+    let columns = (1..).zip(table.columns());
+    let columns =
+        columns.map(|(nth, (name, kind))| Column::new(nth, (*name).to_owned(), Kind::from(*kind)));
+    let mut kept = KEPT.iter();
+    let kept = kept.find(|(name, _)| home == Home::System && *name == table.name());
+    let (id, shape) = kept.map_or((number, Shape::View), |(_, id)| {
+        (*id, Shape::Table(Oid::NONE, Oid::NONE))
+    });
+    let known = (Oid::new(id), table.name().to_owned());
+    Relation::new(known, home, columns.collect(), shape)
+}
+
+/// What there is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Schema {
+    declared: Vec<Relation>,
+    constraints: Vec<Constraint>,
+}
+
+impl Schema {
+    /// What `catalog` declares.
+    pub(crate) fn of(catalog: &Catalog) -> Self {
+        let (declared, constraints) = made::made(catalog);
+        Self {
+            declared,
+            constraints,
+        }
+    }
+
+    /// What is declared.
+    pub(crate) fn declared(&self) -> &[Relation] {
+        &self.declared
+    }
+
+    /// That, and the tables of the system.
+    pub(crate) fn relations(&self) -> impl Iterator<Item = &Relation> {
+        self.declared.iter().chain(&*SYSTEM)
+    }
+
+    /// The one known by `id`.
+    pub(crate) fn relation(&self, id: Oid) -> Option<&Relation> {
+        self.relations().find(|relation| relation.id() == id)
+    }
+
+    /// The one called `name`, in `place` or, without that, where names are
+    /// looked for that do not say.
+    pub(crate) fn named(&self, place: Option<Home>, name: &str) -> Option<&Relation> {
+        let homes = place.map_or_else(|| vec![Home::System, Home::Public], |home| vec![home]);
+        homes.into_iter().find_map(|home| {
+            let mut relations = self.relations();
+            relations.find(|relation| relation.home() == home && relation.name() == name)
+        })
+    }
+
+    /// What the rows of its tables keep to.
+    pub(crate) fn constraints(&self) -> &[Constraint] {
+        &self.constraints
+    }
+}

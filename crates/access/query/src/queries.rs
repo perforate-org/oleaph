@@ -14,14 +14,15 @@ use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Snapshot, Tri
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, Found, Graph, IndexChange,
-    Mark, Named, Parsed, Query, Refused, Shape, Statement, Text, Unfit, Unplaced, Value, Viewed,
-    numbered,
+    Mark, Named, Parsed, Query, Refused, Shape, Statement, SystemQuery, Text, Unfit, Unplaced,
+    Value, Viewed, numbered, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Deadline, group};
+use oleaph_system::Told;
 
 use self::sight::{Reader, Sight};
 use crate::catalogs::{self, Catalogs};
@@ -289,7 +290,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
-        let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
+        let (query, catalog) = match self.query(namespace, &parsed, parameters).await {
+            Err(unanswered) => {
+                return self.or_system(namespace, Err(unanswered), parameters).await;
+            }
+            Ok(found) => found,
+        };
         let graph = || (namespace, Moment::at(self.shards, namespace, moment));
         let answered = Box::pin(self.run(graph(), &query, &Sight::Whole(catalog))).await;
         if !answered.as_ref().is_err_and(is_unlaid) {
@@ -323,6 +329,21 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let newest = self.catalog(namespace).await?;
         self.known.shaped(namespace, parsed.text());
         Ok(parsed.shape(&newest)?)
+    }
+
+    /// What was `answered`, unless that is that the system is asked: then it
+    /// tells what `namespace` declares now, to one of whom `parameters` tell.
+    pub(crate) async fn or_system(
+        &self,
+        namespace: NamespaceId,
+        answered: Result<Answer, Unanswered>,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let Err(Unanswered::Unfit(Unfit::System(query))) = answered else {
+            return answered;
+        };
+        let catalog = self.catalog(namespace).await?;
+        told(&catalog, &query, parameters).await
     }
 
     /// Makes `changes` to the indexes of `namespace`, one after another.
@@ -403,8 +424,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 continue;
             }
             let Some(answer) = answer else {
-                let _query = query?;
-                break;
+                let seen = reader.sight(&grants, catalog);
+                return match query {
+                    Err(Unfit::System(query)) => told(seen.names(), &query, parameters).await,
+                    Err(unfit) => Err(unfit.into()),
+                    Ok(_) => break,
+                };
             };
             let newest = self.newest(namespace, answer.as_ref().err()).await?;
             // What a statement in SQL means is for the tables to say, and it
@@ -467,10 +492,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = self.known.get(namespace);
         let mut query = Query::new(parsed, &catalog, parameters);
         // One that is refused may be right by what was declared since.
-        if query
-            .as_ref()
-            .map_or(true, |query| !query.unknown().is_empty())
-        {
+        if query.as_ref().map_or_else(
+            |unfit| !is_for_good(unfit),
+            |query| !query.unknown().is_empty(),
+        ) {
             catalog = self.catalog(namespace).await?;
             query = Query::new(parsed, &catalog, parameters);
         }
@@ -563,7 +588,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = self.known.get(namespace);
         let mut edits = edits(asked, &catalog);
         // One that is refused may be right by what was declared since.
-        let is_behind = edits.as_ref().map_or(true, |edits| has_unknown(edits));
+        let is_behind = edits
+            .as_ref()
+            .map_or_else(|unfit| !is_for_good(unfit), |edits| has_unknown(edits));
         // Names are learned only once the newest catalog lacks them: SQL
         // means a label that is there already, whatever its case.
         if is_behind {
@@ -840,9 +867,27 @@ const fn is_unlaid(error: &Unanswered) -> bool {
     matches!(error, Unanswered::Broken(Broken::Fault(Fault::Unlaid)))
 }
 
+/// What the system answers to `query` with `parameters` of the tables in
+/// `catalog`.
+async fn told(
+    catalog: &Catalog,
+    query: &SystemQuery,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Answer, Unanswered> {
+    let told = Arc::new(Told::new(catalog, parameters));
+    let answer = Box::pin(tell(query, told)).await;
+    Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+}
+
+/// Whether no newer catalog makes a query right that is `unfit`: it asks the
+/// system.
+const fn is_for_good(unfit: &Unfit) -> bool {
+    matches!(unfit, Unfit::System(_))
+}
+
 /// Whether every type in `shape` is known.
 fn is_whole(shape: &Shape) -> bool {
-    let columns = shape.columns.iter().map(|(_, ty)| ty);
+    let columns = shape.columns.iter().map(|column| &column.value_type);
     let mut types = shape.parameters.values().chain(columns);
     types.all(|ty| *ty != Type::Unknown)
 }

@@ -312,8 +312,14 @@ impl Body<'_> {
         let name = self.text();
         let _table = (self.long(), self.short());
         let oid = self.long();
-        let _layout = (self.short(), self.long(), self.short());
-        format!("{name}:{oid}")
+        let _size = self.short();
+        let precision = self.long();
+        let _format = self.short();
+        if precision == u32::MAX {
+            format!("{name}:{oid}")
+        } else {
+            format!("{name}:{oid}({precision})")
+        }
     }
 
     /// A value as its text, `-` for NULL.

@@ -1,46 +1,67 @@
-use std::collections::BTreeSet;
+use std::slice;
 
 use leaph_gql::ast::Keyword;
 use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
+use oleaph_gql::{Catalog, Parsed, Text};
 
-use super::{Kind, Scalar, Type, Value, ValueType};
+use super::{Kind, Scalar, Type, Value, ValueType, declared, written};
 
 #[test]
-fn each_type_has_numbers_of_its_own() {
-    let numbers = Scalar::NUMBERS
-        .map(|(_, one, many, _)| [one, many])
-        .concat();
-    assert_eq!(numbers.iter().collect::<BTreeSet<_>>().len(), numbers.len());
-    for (scalar, one, many, size) in Scalar::NUMBERS {
+fn each_type_goes_by_its_number() {
+    for scalar in Scalar::all() {
+        let (one, many) = scalar.numbers();
         assert_eq!(Kind::of_oid(one), Some(Kind::One(scalar)));
         assert_eq!(Kind::of_oid(many), Some(Kind::Many(scalar)));
         assert_eq!(Kind::One(scalar).oid(), one);
         assert_eq!(Kind::Many(scalar).oid(), many);
-        assert_eq!(Kind::One(scalar).size(), size);
-        let is_long = matches!(
-            scalar,
-            Scalar::Bytes
-                | Scalar::Text
-                | Scalar::Json
-                | Scalar::Jsonb
-                | Scalar::Varchar
-                | Scalar::Numeric
-        );
-        assert_eq!(size == -1, is_long, "{scalar:?}");
-        assert!(size == -1 || (1..=16).contains(&size), "{scalar:?}");
+        assert_eq!(Kind::One(scalar).size(), scalar.size());
         assert_eq!(Kind::Many(scalar).size(), -1);
         // What is stored as it is told of as it.
-        let is_text = scalar == Scalar::Varchar;
-        let told = if is_text { Scalar::Text } else { scalar };
-        assert_eq!(Scalar::of_type(&scalar.declared()), told);
+        let told = match scalar {
+            Scalar::Varchar | Scalar::Char | Scalar::Letter | Scalar::Name => {
+                Kind::One(Scalar::Text)
+            }
+            Scalar::Class | Scalar::Function | Scalar::Namespace | Scalar::Type => {
+                Kind::One(Scalar::Object)
+            }
+            Scalar::Int2Vector => Kind::Many(Scalar::Int2),
+            Scalar::ObjectVector => Kind::Many(Scalar::Object),
+            itself @ (Scalar::Bool
+            | Scalar::Bytes
+            | Scalar::Int8
+            | Scalar::Int2
+            | Scalar::Int4
+            | Scalar::Text
+            | Scalar::Object
+            | Scalar::Json
+            | Scalar::Float4
+            | Scalar::Float8
+            | Scalar::Date
+            | Scalar::Time
+            | Scalar::Timestamp
+            | Scalar::TimestampTz
+            | Scalar::Interval
+            | Scalar::TimeTz
+            | Scalar::Numeric
+            | Scalar::Uuid
+            | Scalar::Jsonb) => Kind::One(itself),
+        };
+        let declared = declared(scalar);
+        let stored = if let ValueType::List { element_type, .. } = declared {
+            Type::TypedList(Box::new(Type::Scalar(*element_type)))
+        } else {
+            Type::Scalar(declared)
+        };
+        assert_eq!(Kind::of_type(&stored), Some(told));
     }
     assert_eq!(Kind::of_oid(0), None);
     let varchar = ValueType::Varchar {
         keyword: Keyword::new(""),
         max_length: Some(3),
     };
-    assert_eq!(Scalar::of_type(&varchar), Scalar::Varchar);
+    let varchar = Kind::of_type(&Type::Scalar(varchar));
+    assert_eq!(varchar, Some(Kind::One(Scalar::Varchar)));
 }
 
 #[test]
@@ -55,6 +76,10 @@ fn columns_of_several_types_have_one_with_room_for_all() {
         assert_eq!(of(&both), Kind::One(Scalar::Int8));
     }
     assert_eq!(of(&[large.clone(), half]), Kind::One(Scalar::Float8));
+    // The number of an object may be too large for a shorter integer.
+    let object = Value::Uint32(1);
+    assert_eq!(of(slice::from_ref(&object)), Kind::One(Scalar::Object));
+    assert_eq!(of(&[object, Value::Int32(1)]), Kind::One(Scalar::Int8));
     assert_eq!(of(&[large, text]), Kind::TEXT);
 }
 
@@ -90,7 +115,7 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::Int8(1), Scalar::Int2),
         (Value::Uint8(1), Scalar::Int2),
         (Value::Uint16(1), Scalar::Int4),
-        (Value::Uint32(1), Scalar::Int8),
+        (Value::Uint32(1), Scalar::Object),
         (Value::Uint64(1), Scalar::Numeric),
         (Value::Float32(1.0), Scalar::Float4),
         (Value::Text(String::new()), Scalar::Text),
@@ -105,9 +130,26 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::Duration(1, 0), Scalar::Interval),
         (Value::Record(Vec::new()), Scalar::Json),
     ] {
-        assert_eq!(Scalar::of_value(&value), scalar, "{value:?}");
+        assert_eq!(written(&value), scalar, "{value:?}");
     }
     let of = |values: &[Value]| Kind::of_values(values.iter());
     let numbers = [Value::Uint64(1), Value::Float64(0.5)];
     assert_eq!(of(&numbers), Kind::One(Scalar::Numeric));
+}
+
+#[test]
+fn a_column_of_the_system_has_a_type_of_its_own() {
+    let asked = "SELECT c.relname, c.relkind, i.indkey, i.indclass, c.relhasindex \
+                 FROM pg_class c JOIN pg_index i ON i.indrelid = c.oid";
+    let shape = Parsed::of(Text::sql(asked)).unwrap();
+    let shape = shape.shape(&Catalog::default()).unwrap();
+    let kinds: Vec<_> = shape.columns.iter().map(Kind::of_column).collect();
+    let scalars = [
+        Scalar::Name,
+        Scalar::Letter,
+        Scalar::Int2Vector,
+        Scalar::ObjectVector,
+        Scalar::Bool,
+    ];
+    assert_eq!(kinds, scalars.map(|scalar| Some(Kind::One(scalar))));
 }

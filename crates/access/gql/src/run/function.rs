@@ -6,6 +6,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::json::eval_json_function;
+use leaph_gql_eval::postgres::eval_postgres_function;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -31,6 +32,9 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
     }
     match function {
         Function::Json(function) => return Ok(eval_json_function(function, arguments)?),
+        Function::Postgres(function) => {
+            return Ok(eval_postgres_function(function, &arguments)?);
+        }
         Function::AllDifferent => return all_different(&arguments),
         Function::Same => return same(&arguments),
         Function::In => return is_in(arguments),

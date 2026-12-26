@@ -2,13 +2,13 @@
 
 use std::fmt::Write as _;
 
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::ast::ValueType;
 use leaph_gql::value::temporal::{format_date, format_time};
 use leaph_sql::{interval, literal};
 use oleaph_gql::{Value, store};
 
 use super::{from_json, to_json};
-use crate::kind::{Kind, Scalar};
+use crate::kind::{Kind, Scalar, declared, listed};
 
 /// `value` as `kind` has it.
 ///
@@ -25,6 +25,9 @@ pub(super) fn write(kind: Kind, value: &Value) -> String {
                 }
             });
             format!("{{{}}}", entries.collect::<Vec<_>>().join(","))
+        }
+        (Kind::One(Scalar::Int2Vector | Scalar::ObjectVector), Value::List(entries)) => {
+            entries.iter().map(scalar).collect::<Vec<_>>().join(" ")
         }
         (Kind::One(Scalar::Json | Scalar::Jsonb), value) => to_json(value),
         (_, value) => scalar(value),
@@ -136,7 +139,7 @@ pub(super) fn read(kind: Kind, spelt: &str) -> Option<Value> {
     match kind {
         Kind::One(Scalar::Json) => from_json(spelt),
         Kind::Many(Scalar::Json) => {
-            let texts = literal::read(spelt, &list(Scalar::Text))?;
+            let texts = literal::read(spelt, &listed(Scalar::Text))?;
             let Value::List(texts) = texts else {
                 return None;
             };
@@ -149,17 +152,8 @@ pub(super) fn read(kind: Kind, spelt: &str) -> Option<Value> {
             });
             entries.collect::<Option<_>>().map(Value::List)
         }
-        Kind::One(scalar) => stored(spelt, &scalar.declared()),
-        Kind::Many(scalar) => stored(spelt, &list(scalar)),
-    }
-}
-
-/// The type of the arrays of `entry`.
-fn list(entry: Scalar) -> ValueType {
-    ValueType::List {
-        keyword: Keyword::new("LIST"),
-        element_type: Box::new(entry.declared()),
-        max_length: None,
+        Kind::One(scalar) => stored(spelt, &declared(scalar)),
+        Kind::Many(scalar) => stored(spelt, &listed(scalar)),
     }
 }
 

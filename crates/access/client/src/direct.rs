@@ -33,7 +33,7 @@ use oleaph_storage::{
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::Sent;
-pub use self::held::Lacking;
+pub use self::held::{Seats, Stake};
 pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
 pub use self::snapshot::Snapshot;
@@ -1192,10 +1192,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         labels: &[NodeLabel],
         neighbors: &[GlobalVertexId],
     ) -> Result<Result<GlobalVertexId, Refusal>, Error> {
-        let anywhere = placing::draw(self.shards);
+        let anywhere = basis::placing::draw(self.shards);
         let mut pauses = pauses();
         loop {
-            let (shard, place) = placing::place(self.shards, namespace, neighbors, anywhere)?;
+            let (shard, place) =
+                basis::placing::place(self.shards, namespace, neighbors, anywhere)?;
             let labels = labels.to_vec();
             let command = Command::Graph(Change::PlaceNode { place, labels });
             let error = match self.propose(shard, command, graphed).await {
@@ -1985,7 +1986,6 @@ mod fast;
 mod held;
 pub(crate) mod installs;
 mod moment;
-mod placing;
 mod readying;
 mod removing;
 mod snapshot;

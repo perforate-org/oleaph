@@ -51,6 +51,11 @@ impl Entries {
         self.stretches.into_iter().map(whole)
     }
 
+    /// All of them, in the order they were read.
+    pub(super) fn into_entries(self) -> Vec<KeyValue> {
+        self.whole().flatten().collect()
+    }
+
     /// As a query reads them.
     ///
     /// # Errors
@@ -91,6 +96,11 @@ struct Unread {
     most: u32,
 }
 
+/// The span of `stretch`; `None` when it is empty.
+fn spanned(stretch: &Stretch) -> Option<Span> {
+    Span::new(stretch.start.clone(), End::Before(stretch.end.clone()))
+}
+
 /// Stretches on their way to being read, a part after another and all of
 /// them at once.
 #[derive(Debug)]
@@ -106,8 +116,13 @@ impl Sweeping {
         Self::begun(
             stretches
                 .iter()
-                .map(|stretch| (stretch, Order::Ascending, u32::MAX)),
+                .map(|stretch| (spanned(stretch), Order::Ascending, u32::MAX)),
         )
+    }
+
+    /// The start of reading the first `most` entries of `span`.
+    pub(super) fn first(span: Span, most: u32) -> Self {
+        Self::begun([(Some(span), Order::Ascending, most)].into_iter())
     }
 
     /// The start of reading `pages`.
@@ -115,20 +130,19 @@ impl Sweeping {
         Self::begun(
             pages
                 .iter()
-                .map(|page| (&page.stretch, page.order, page.most)),
+                .map(|page| (spanned(&page.stretch), page.order, page.most)),
         )
     }
 
-    /// The start of reading `wanted`: so many of a stretch at most, from one
-    /// end on. Nothing is read of one that is empty.
-    fn begun<'w>(wanted: impl ExactSizeIterator<Item = (&'w Stretch, Order, u32)>) -> Self {
+    /// The start of reading `wanted`: so many of a span at most, from one end
+    /// on.
+    fn begun(wanted: impl ExactSizeIterator<Item = (Option<Span>, Order, u32)>) -> Self {
         let read = vec![Vec::new(); wanted.len()];
         let unread = wanted
             .enumerate()
-            .filter_map(|(place, (stretch, order, most))| {
-                let end = End::Before(stretch.end.clone());
-                let span = Span::new(stretch.start.clone(), end)?;
-                (most > 0).then_some(Unread {
+            .filter_map(|(place, (span, order, most))| {
+                let span = span.filter(|_| most > 0)?;
+                Some(Unread {
                     place,
                     span,
                     order,

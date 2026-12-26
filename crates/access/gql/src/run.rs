@@ -20,6 +20,7 @@ pub(crate) mod shown;
 pub(crate) mod wanted;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
@@ -36,6 +37,7 @@ use self::wanted::{Wanted, last};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
+use crate::catalog::system::Lore;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Leading, Listed, Repeats, Slot, Step};
 use crate::row::Row;
@@ -127,6 +129,14 @@ impl<'run, G: Graph> Run<'run, G> {
     pub(crate) fn new(graph: &'run G, layouts: Layouts) -> Self {
         Self {
             known: Known::new(graph, layouts),
+        }
+    }
+
+    /// A query of `graph`, which is the system's tables, of which `lore` can
+    /// tell more.
+    pub(crate) fn of_system(graph: &'run G, lore: Arc<dyn Lore>) -> Self {
+        Self {
+            known: Known::with(graph, Facts::of_system(lore)),
         }
     }
 

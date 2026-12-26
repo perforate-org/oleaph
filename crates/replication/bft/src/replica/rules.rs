@@ -20,6 +20,7 @@ use oleaph_storage::{
 
 pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
+pub use self::reaps::Reaps;
 use self::shared::Quota;
 use super::terms::Terms;
 use crate::committee::Passing;
@@ -33,6 +34,7 @@ mod credence;
 pub(crate) mod fixture;
 pub(crate) mod grounds;
 mod proofs;
+mod reaps;
 pub(crate) mod shared;
 pub(crate) mod writers;
 

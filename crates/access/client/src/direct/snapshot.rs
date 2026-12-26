@@ -19,7 +19,7 @@ use oleaph_graph::{
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group;
-use oleaph_storage::{Deadline, Unsettled, Version};
+use oleaph_storage::{Deadline, KeyValue, Span, Unsettled, Version};
 
 use super::swept::{Entries, Sweeping};
 use super::{Direct, answer_to, misrouted};
@@ -443,6 +443,20 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     pub(super) async fn paged(&self, pages: &[Page]) -> Result<Entries, Error> {
         let marks = pages.iter().map(|page| Mark::key(page.partition));
         self.sweep(marks.collect(), Sweeping::paged(pages)).await
+    }
+
+    /// The first `most` entries of the namespace in `span`, in their order.
+    ///
+    /// However many members of a Byzantine fault tolerant shard are behind,
+    /// these are the entries as of the moment: one honest member at least
+    /// says that no more commits by then.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn entries(&self, span: Span, most: u32) -> Result<Vec<KeyValue>, Error> {
+        let swept = self.sweep(BTreeSet::new(), Sweeping::first(span, most));
+        Ok(swept.await?.into_entries())
     }
 
     /// What `sweeping` comes to, and what each of `marks` held.

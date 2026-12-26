@@ -170,7 +170,11 @@ impl<'f> Sight<'f> {
 
     /// `function` of `arguments`.
     fn applied(&self, function: Function, arguments: &[Expr], row: &Row) -> Result<Value, Fault> {
-        let value = function::apply(function, self.each(arguments, row)?)?;
+        let arguments = self.each(arguments, row)?;
+        if let Function::System(function) = function {
+            return Ok(self.facts.tell(function, &arguments)?);
+        }
+        let value = function::apply(function, arguments)?;
         Ok(match (function, Element::of(&value)) {
             (Function::ElementId, Some(Element::Id(vertex))) => self.id(*vertex),
             (Function::VertexOf, Some(Element::Node(id))) => {

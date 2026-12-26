@@ -1,0 +1,169 @@
+//! What `pg_catalog` has whatever is declared.
+
+use oleaph_gql::{Sheet, Value};
+
+use super::system::{ARRAY_INPUT, ROW_INPUT};
+use super::{DATABASE, OWNER};
+use crate::cell::Cell as _;
+use crate::object::Oid;
+use crate::scalar::Scalar;
+use crate::schema::{Home, Method, class};
+use crate::session::Session;
+
+/// Where tables are that do not say.
+const TABLESPACE: Oid = Oid::new(1663);
+
+/// The number of UTF-8 among encodings.
+pub(crate) const UTF8: i32 = 6;
+
+/// How texts are compared.
+const COMPARED: &str = "C.UTF-8";
+
+/// The functions that a table names, by what they are known by.
+pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
+    let own = Scalar::all().map(Scalar::input);
+    own.chain([ARRAY_INPUT, ROW_INPUT])
+}
+
+/// The rows of `table`, if there are always the same.
+pub(super) fn rows(table: &str, session: &Session) -> Option<Sheet> {
+    Some(match table {
+        "pg_namespace" => namespaces(),
+        "pg_am" => methods(),
+        "pg_opclass" => class::rows(OWNER),
+        "pg_collation" => collations(),
+        "pg_database" => Sheet::from_iter([database(session.database())]),
+        "pg_tablespace" => tablespaces(),
+        "pg_proc" => functions().map(|(name, id)| function(name, id)).collect(),
+        "pg_authid" | "pg_roles" => Sheet::from_iter([role(session.user())]),
+        "pg_user" => Sheet::from_iter([user(session.user())]),
+        "pg_timezone_names" => Sheet::from_iter([[
+            ("name", "UTC".cell()),
+            ("abbrev", "UTC".cell()),
+            ("utc_offset", Value::Duration(0, 0)),
+            ("is_dst", false.cell()),
+        ]]),
+        _ => return None,
+    })
+}
+
+fn namespaces() -> Sheet {
+    let homes = Home::ALL.into_iter().map(|home| {
+        [
+            ("oid", home.oid().cell()),
+            ("nspname", home.name().cell()),
+            ("nspowner", OWNER.cell()),
+        ]
+    });
+    homes.collect()
+}
+
+fn methods() -> Sheet {
+    let methods = [(Method::Heap, 't'), (Method::Btree, 'i')];
+    let rows = methods.map(|(method, sort)| {
+        [
+            ("oid", method.oid().cell()),
+            ("amname", method.name().cell()),
+            ("amtype", sort.cell()),
+        ]
+    });
+    rows.into_iter().collect()
+}
+
+fn collations() -> Sheet {
+    let all = [
+        (100, "default", 'd', None),
+        (950, "C", 'c', Some("C")),
+        (951, "POSIX", 'c', Some("POSIX")),
+    ];
+    let rows = all.map(|(id, name, provider, locale)| {
+        [
+            ("oid", Oid::new(id).cell()),
+            ("collname", name.cell()),
+            ("collnamespace", Home::System.oid().cell()),
+            ("collowner", OWNER.cell()),
+            ("collprovider", provider.cell()),
+            ("collisdeterministic", true.cell()),
+            ("collencoding", (-1_i32).cell()),
+            ("collcollate", locale.cell()),
+            ("collctype", locale.cell()),
+        ]
+    });
+    rows.into_iter().collect()
+}
+
+fn tablespaces() -> Sheet {
+    let spaces = [(TABLESPACE, "pg_default"), (Oid::new(1664), "pg_global")];
+    let rows = spaces.map(|(id, name)| {
+        [
+            ("oid", id.cell()),
+            ("spcname", name.cell()),
+            ("spcowner", OWNER.cell()),
+        ]
+    });
+    rows.into_iter().collect()
+}
+
+fn database(name: &str) -> [(&'static str, Value); 13] {
+    [
+        ("oid", DATABASE.cell()),
+        ("datname", name.cell()),
+        ("datdba", OWNER.cell()),
+        ("encoding", UTF8.cell()),
+        ("datlocprovider", 'c'.cell()),
+        ("datistemplate", false.cell()),
+        ("datallowconn", true.cell()),
+        ("datconnlimit", (-1_i32).cell()),
+        ("datfrozenxid", Oid::NONE.cell()),
+        ("datminmxid", Oid::NONE.cell()),
+        ("dattablespace", TABLESPACE.cell()),
+        ("datcollate", COMPARED.cell()),
+        ("datctype", COMPARED.cell()),
+    ]
+}
+
+/// The function `name`, which reads a value from its text.
+fn function(name: &str, id: Oid) -> [(&'static str, Value); 12] {
+    [
+        ("oid", id.cell()),
+        ("proname", name.cell()),
+        ("pronamespace", Home::System.oid().cell()),
+        ("proowner", OWNER.cell()),
+        ("prokind", 'f'.cell()),
+        ("prosecdef", false.cell()),
+        ("proleakproof", false.cell()),
+        ("proisstrict", true.cell()),
+        ("proretset", false.cell()),
+        ("provolatile", 'i'.cell()),
+        ("proparallel", 's'.cell()),
+        ("prosrc", name.cell()),
+    ]
+}
+
+fn role(name: &str) -> [(&'static str, Value); 11] {
+    [
+        ("oid", OWNER.cell()),
+        ("rolname", name.cell()),
+        ("rolsuper", false.cell()),
+        ("rolinherit", true.cell()),
+        ("rolcreaterole", false.cell()),
+        ("rolcreatedb", false.cell()),
+        ("rolcanlogin", true.cell()),
+        ("rolreplication", false.cell()),
+        ("rolbypassrls", false.cell()),
+        ("rolconnlimit", (-1_i32).cell()),
+        ("rolpassword", "********".cell()),
+    ]
+}
+
+fn user(name: &str) -> [(&'static str, Value); 7] {
+    [
+        ("usename", name.cell()),
+        ("usesysid", OWNER.cell()),
+        ("usecreatedb", false.cell()),
+        ("usesuper", false.cell()),
+        ("userepl", false.cell()),
+        ("usebypassrls", false.cell()),
+        ("passwd", "********".cell()),
+    ]
+}

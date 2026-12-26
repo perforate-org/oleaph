@@ -22,6 +22,7 @@ oleaph-gql = { workspace = true, features = ["json"] }
 oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-system.workspace = true
 parking_lot.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "macros"] }
 

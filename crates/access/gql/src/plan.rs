@@ -21,6 +21,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
 
 use self::change::{Change, Merge};
+use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::lower::Ending;
 use crate::catalog::index::readable::Readable;
@@ -55,6 +56,32 @@ pub(crate) struct Plan {
     pub columns: Vec<(String, Slot)>,
     /// What its rows are for.
     pub ending: Ending,
+}
+
+/// A query of the system's tables, which can run once someone knows what is in
+/// them. It reads no graph.
+#[derive(Debug)]
+pub struct SystemQuery {
+    plan: Plan,
+    columns: Vec<ResultColumn>,
+}
+
+impl SystemQuery {
+    /// The one that `plan` is, by the names of the system, whose answer has
+    /// `columns`.
+    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>) -> Self {
+        Self { plan, columns }
+    }
+
+    /// What it does.
+    pub(crate) const fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// The columns of its answer.
+    pub(crate) fn columns(&self) -> &[ResultColumn] {
+        &self.columns
+    }
 }
 
 impl Plan {
@@ -401,10 +428,11 @@ impl Step {
             | Self::Page(_, lookup, _) => lookup.by.iter_mut().map(|(_, value)| value).collect(),
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
-                let folds = folds
-                    .iter_mut()
-                    .flat_map(|(_, fold)| [&mut fold.value, &mut fold.fraction, &mut fold.filter]);
-                by.iter_mut().chain(folds.flatten()).collect()
+                let mut exprs: Vec<_> = by.iter_mut().collect();
+                for (_, fold) in folds {
+                    exprs.extend(fold.exprs());
+                }
+                exprs
             }
             Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
             Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),

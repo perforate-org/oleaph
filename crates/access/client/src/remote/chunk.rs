@@ -1,20 +1,11 @@
 //! Chunks: the pieces of a large value that the replicas of a shard hold
 //! beside its history, each named by its BLAKE3 hash. The history names
 //! them; the replicas hold the bytes.
-//!
-//! ```text
-//! call  = hold  bytes(chunk)
-//!       | chunk name[32]
-//! reply = held  name[32]
-//!       | chunk 0 | 1 bytes(chunk)
-//! ```
 
 use std::str::FromStr;
 use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-
-use super::{NONE, SOME};
 
 /// The most bytes a chunk holds: 1 MiB.
 pub const MOST_CHUNK: usize = 1 << 20;
@@ -138,29 +129,11 @@ pub(super) fn put_name(out: &mut Vec<u8>, tag: u8, name: ChunkName) {
     out.extend_from_slice(name.as_bytes());
 }
 
-/// Writes a chunk that may be absent: `0`, or `1` and the chunk.
-pub(super) fn put_found(out: &mut Vec<u8>, found: Option<&Chunk>) -> io::Result<()> {
-    match found {
-        None => out.push(NONE),
-        Some(chunk) => put_chunk(out, SOME, chunk)?,
-    }
-    Ok(())
-}
-
-/// Reads what [`put_found`] wrote.
-pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<Option<Chunk>, DecodeError> {
-    match reader.read::<u8>()? {
-        NONE => Ok(None),
-        SOME => Ok(Some(Chunk::decode(reader)?)),
-        other => Err(DecodeError::Tag(other)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use oleaph_shard::ShardId;
 
-    use super::super::{Call, Request};
+    use super::super::{Call, Request, Share, Sharing};
     use super::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 
     #[test]
@@ -172,10 +145,12 @@ mod tests {
         );
         assert_eq!(Chunk::new(vec![0; MOST_CHUNK + 1]), None, "one too many");
         let hold = |len: usize| {
-            let mut bytes =
-                Request::Shard(ShardId::new(1), Call::Hold(Chunk::new(vec![7]).unwrap()))
-                    .encode()
-                    .unwrap();
+            let mut bytes = Request::Shard(
+                ShardId::new(1),
+                Call::Share(Sharing::Hold(Share::Whole(Chunk::new(vec![7]).unwrap()))),
+            )
+            .encode()
+            .unwrap();
             // The tags, the shard, the chunk's length, its byte.
             bytes.truncate(bytes.len() - 5);
             bytes.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes());

@@ -199,7 +199,8 @@ fn accumulator(fold: &Fold) -> Result<Accumulator, Fault> {
         Repeats::Kept => Duplicates::Keep,
         Repeats::Dropped => Duplicates::Drop,
     };
-    Ok(Accumulator::new(fold.function, duplicates, Vec::new())?)
+    let order = fold.order.iter().map(|(_, order)| *order).collect();
+    Ok(Accumulator::new(fold.function, duplicates, order)?)
 }
 
 /// Rows of a few places, those alike as one.
@@ -348,7 +349,12 @@ impl Operands for Operand<'_> {
     }
 
     fn sort_keys(&self) -> Result<Vec<Value>, Fault> {
-        Ok(vec![])
+        let keys = self.fold.order.iter();
+        let keys: Vec<_> = keys
+            .map(|(key, _)| self.sight.eval(key, self.row))
+            .collect::<Result<_, _>>()?;
+        known(&keys)?;
+        Ok(keys)
     }
 }
 
