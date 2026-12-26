@@ -90,7 +90,7 @@ pub use self::places::{
 };
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
-    ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
+    ASKED_PASSAGES, Answered, Depth, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
 };
 

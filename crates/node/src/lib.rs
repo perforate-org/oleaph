@@ -178,6 +178,9 @@ pub enum NodeError {
     /// The model that embeds passages for search did not load.
     #[error("the embedder: {0}")]
     Embedder(#[from] oleaph_infer::LoadError),
+    /// The reranker could not be loaded.
+    #[error("the reranker: {0}")]
+    Reranker(#[source] oleaph_infer::LoadError),
     /// The judge's model is not the one its digest names.
     #[error("the judge: {0}")]
     Judge(#[source] oleaph_infer::LoadError),
@@ -388,6 +391,18 @@ fn encoder_and_router(
     })
 }
 
+/// What reads the best of what a reranked search finds, if `settings`
+/// name a model for it.
+fn reader(settings: &Settings) -> Result<Option<oleaph_index::Reader>, NodeError> {
+    settings
+        .reranker()
+        .map(|file| {
+            let model = oleaph_infer::Reranker::open(file).map_err(NodeError::Reranker)?;
+            Ok(oleaph_index::Reader::new(model))
+        })
+        .transpose()
+}
+
 /// The judge `settings` has the node run, if any, started once its model
 /// is verified, which reads the whole file.
 async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, NodeError> {
@@ -475,6 +490,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
     let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
+    let indexes = match reader(&settings)? {
+        Some(reader) => indexes.read_by(reader),
+        None => indexes,
+    };
     server.search_with(&indexes);
     server.judge_with(judge(&settings).await?);
     server.route_with(router);

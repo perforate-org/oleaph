@@ -17,6 +17,10 @@ without `--late`:
     cargo run --release -p glev-infer --features tokenizer \\
         --example export_embedding_pack -- OUT_DIR OUT_DIR/tiny.pack \\
         --image plain.glevemb1
+
+and with a classifier in its place, ranker.glevemb1, the same after
+
+    python3 make.py OUT_DIR --classifier
 """
 
 import json
@@ -55,7 +59,18 @@ def write_f32(path, values):
     path.write_bytes(struct.pack(f"<{len(values)}f", *values))
 
 
-def main(out):
+def classifier():
+    """The tensors that make the model a cross-encoder, at random."""
+    scale = 1.0 / math.sqrt(HIDDEN)
+    return {
+        "head.dense.weight": ([HIDDEN, HIDDEN], normal(HIDDEN * HIDDEN, scale)),
+        "head.norm.weight": ([HIDDEN], [1.0] * HIDDEN),
+        "classifier.weight": ([1, HIDDEN], normal(HIDDEN, 1.0)),
+        "classifier.bias": ([1], [0.25]),
+    }
+
+
+def main(out, more):
     out.mkdir(parents=True, exist_ok=True)
     vocab = SPECIAL + WORDS
     tensors = {
@@ -73,6 +88,7 @@ def main(out):
         tensors[f"layers.{layer}.mlp.Wi.weight"] = ([2 * FFN, HIDDEN], normal(2 * FFN * HIDDEN, scale))
         tensors[f"layers.{layer}.mlp.Wo.weight"] = ([HIDDEN, FFN], normal(HIDDEN * FFN, 1.0 / math.sqrt(FFN)))
 
+    tensors.update(more)
     header, payload = {}, b""
     for name, (shape, values) in tensors.items():
         data = struct.pack(f"<{len(values)}f", *values)
@@ -128,4 +144,4 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), classifier() if "--classifier" in sys.argv[2:] else {})
