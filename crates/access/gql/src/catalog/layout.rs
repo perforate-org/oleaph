@@ -385,7 +385,7 @@ impl Layouts {
                 let tag = tag.and_then(|tag| u8::try_from(tag).ok());
                 let tag = tag.unwrap_or(u8::MAX);
                 let shown = property.map(|property| (property.get(), tag));
-                let (number, tag) = shown.unwrap_or((0, tag | HIDDEN));
+                let (number, tag) = shown.unwrap_or((0, tag.saturating_add(HIDDEN)));
                 out.extend_from_slice(&number.to_le_bytes());
                 out.push(tag);
             }
