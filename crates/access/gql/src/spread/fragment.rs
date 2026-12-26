@@ -975,6 +975,20 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_come_from_several_places_go_on_as_one() {
+        let nowhere = Nowhere::<Infallible>(PhantomData);
+        let alike = Step::Alike {
+            of: vec![Slot::FIRST],
+            times: None,
+        };
+        let row = |held| Placed::new(1, placed(held).row);
+        let rows = vec![row(1), row(2), row(1)];
+        let Ok(carried) = advance(&nowhere, &[alike], rows).now_or_never().unwrap();
+        let done = [1, 2].map(|held| (Standing::Done, row(held)));
+        assert_eq!(carried.rows, done);
+    }
+
+    #[test]
     fn only_rows_that_are_of_use_stay() {
         let columns = vec![(Slot::FIRST, Expr::Bound(Slot::FIRST))];
         let steps = [Step::Project(columns, Repeats::Dropped)];
