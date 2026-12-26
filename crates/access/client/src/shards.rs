@@ -466,6 +466,7 @@ impl Error {
             | Reply::Rehearsed(_)
             | Reply::Held(_)
             | Reply::Shares(_)
+            | Reply::Proof(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

@@ -10,7 +10,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
-use super::Stake;
+use super::{Audited, Stake};
 use crate::Direct;
 use crate::remote::{Call, Chunk, ChunkName, Part, Reply, Request, Share, Sharing};
 use crate::shards::untold::{Task, Untold};
@@ -56,6 +56,7 @@ impl Node {
                 Reply::Held(name)
             }
             (Confused, Sharing::Affirm(..)) => Reply::Held(self.has.first()?.chunk()),
+            (Confused, Sharing::Prove(_, _, leaf)) => Reply::Proof(self.has.first()?.prove(leaf)?),
             (Confused, Sharing::Give(..)) => {
                 Reply::Shares(self.has.first().cloned().into_iter().collect())
             }
@@ -74,6 +75,12 @@ impl Node {
                     }
                 };
                 Reply::Shares(self.has.iter().find_map(cut).into_iter().collect())
+            }
+            (Full, Sharing::Prove(..)) => Reply::Failed("its disk".to_owned()),
+            (_, Sharing::Prove(name, part, leaf)) => {
+                let its = self.has.iter().find(|share| is(share, name, part));
+                its.and_then(|share| share.prove(leaf))
+                    .map_or_else(|| Reply::Shares(Vec::new()), Reply::Proof)
             }
             (_, Sharing::Any(name)) => {
                 let of = self.has.iter().filter(|share| share.chunk() == name);
@@ -686,6 +693,50 @@ fn the_rest_take_their_parts_behind_the_caller() {
         task.now_or_never().unwrap();
     }
     assert_eq!(world.having(name).len(), 6, "every one");
+}
+
+#[test]
+fn a_node_shows_that_it_has_its_part() {
+    let [wanted, other] = [1, 2].map(chunk);
+    let name = wanted.name();
+    let keepers = World::new(&[Fine; 6], 3, seated(&Layouts::default(), 6));
+    assert_eq!(keepers.hold(&wanted), Ok(name));
+    let at = keepers.seats(name);
+    keepers.set(at[1], |node| node.has.clear());
+    keepers.set(at[2], |node| node.mood = Down);
+    keepers.set(at[3], |node| node.mood = Full);
+    keepers.set(at[4], |node| node.mood = Left);
+    let others = Share::of(&other, ["4+2.5".parse().unwrap()]);
+    let last = Node {
+        mood: Confused,
+        has: others,
+    };
+    keepers.set(at[5], |node| *node = last);
+    let audit = |own: Share, node| {
+        let direct = Direct::new(&keepers);
+        let seats = direct.seats(HERE, Some(b"k"), name).unwrap();
+        assert!(seats.nodes().map(NodeId::get).eq(at.iter().copied()));
+        let asked = direct.audit(&seats, std::slice::from_ref(&own), (NodeId::new(node), 7));
+        asked.now_or_never().unwrap()
+    };
+    let expected = [
+        Audited::Kept,
+        Audited::Lacking,
+        Audited::Silent,
+        Audited::Wrong,
+        Audited::Lacking,
+        Audited::Wrong,
+    ];
+    for own in [whole(&wanted), piece(&wanted, "4+2.3")] {
+        let found: Vec<_> = at.iter().map(|id| audit(own.clone(), *id)).collect();
+        assert_eq!(found, expected.map(Some), "to one that has {own:?}");
+    }
+    assert_eq!(
+        audit(piece(&wanted, "2+2.0"), at[0]),
+        None,
+        "no way to tell"
+    );
+    assert_eq!(audit(whole(&wanted), 7), None, "it is to keep none");
 }
 
 #[test]
