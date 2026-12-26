@@ -35,7 +35,7 @@ pub enum Fault {
     #[error("only a node or an edge has labels")]
     NoLabels,
     /// Entries of what is no list.
-    #[error("FOR wants a list")]
+    #[error("only a list has entries")]
     NotAList,
     /// A number of rows that is none.
     #[error("LIMIT and OFFSET want a number of rows")]
@@ -58,6 +58,10 @@ pub enum Fault {
     /// An edge from or to what is no vertex.
     #[error("an edge wants a node at each end")]
     NoEnd,
+    /// The id of a row for a table, by which no vertex is there, or one that
+    /// is in the table already.
+    #[error("no node outside the table has this id")]
+    NoRow,
     /// A vertex that would leave its edges behind.
     #[error("a node that has edges is only deleted by DETACH DELETE")]
     HasEdges,

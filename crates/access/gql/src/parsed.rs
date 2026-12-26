@@ -4,11 +4,14 @@ pub(crate) mod defining;
 pub(crate) mod indexing;
 mod kept;
 mod returned;
+mod said;
 mod tables;
 pub(crate) mod text;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use leaph_gql::ast::{
     ResultStatement, Statement, StatementBlock, TransactionAccessMode, TransactionActivity,
@@ -16,7 +19,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, SqlError};
+use leaph_sql::{Effect, Shape, SqlError, Verb};
 
 use self::defining::Defining;
 use self::indexing::IndexChange;
@@ -25,6 +28,7 @@ use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::plan::column::ResultColumn;
+use crate::plan::given::NOW;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -145,12 +149,56 @@ impl Parsed {
         }
     }
 
+    /// What kind of statement it is, in SQL.
+    #[must_use]
+    pub fn verb(&self) -> Option<Verb> {
+        match &self.0.body {
+            Body::Planned(..) => None,
+            Body::Sql(sql) => Some(sql.verb()),
+        }
+    }
+
+    /// Whether it may ask what time it is, also by the default of a column.
+    fn may_ask_the_time(&self) -> bool {
+        self.is_edit() || said::asks_the_time(self.0.text.as_str())
+    }
+
+    /// `parameters`, and [what time it is](crate::NOW) if it may ask, also by
+    /// the default of a column: `now` says that, since the Unix epoch.
+    #[must_use]
+    pub fn timed<'a>(
+        &self,
+        parameters: &'a BTreeMap<String, Value>,
+        now: impl FnOnce() -> Duration,
+    ) -> Cow<'a, BTreeMap<String, Value>> {
+        if !self.may_ask_the_time() {
+            return Cow::Borrowed(parameters);
+        }
+        let mut timed = parameters.clone();
+        let _own = timed.insert(NOW.to_owned(), time(now()));
+        Cow::Owned(timed)
+    }
+
+    /// What it takes and gives, by what `catalog` declares: nothing is known
+    /// of a query in GQL.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`], for SQL that means nothing over the tables there are.
+    pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
+        match &self.0.body {
+            Body::Planned(..) => Ok(Shape::default()),
+            Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
+        }
+    }
+
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
         match &self.0.body {
             Body::Planned(gql) => gql.ending,
-            Body::Sql(_) if self.is_edit() => Ending::Silent,
-            Body::Sql(_) => Ending::Result,
+            Body::Sql(sql) if sql.returns() => Ending::Result,
+            Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
+            Body::Sql(_) => Ending::Silent,
         }
     }
 
@@ -166,7 +214,7 @@ impl Parsed {
             Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
             Body::Sql(sql) => {
                 let sql = tables::plan(sql, catalog)?;
-                lower::lower(&sql.plan, purpose, catalog, parameters)?
+                enlisted(&sql.plan, purpose, catalog, parameters)?
             }
         })
     }
@@ -179,17 +227,16 @@ impl Parsed {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
-        let lower = |plan| lower::lower(plan, purpose, catalog, parameters);
         Ok(match &self.0.body {
             Body::Planned(gql) => {
-                let lowered = lower(&gql.plan)?;
+                let lowered = lower::lower(&gql.plan, purpose, catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Sql(sql) => {
                 let sql = tables::plan(sql, catalog)?;
-                let lowered = lower(&sql.plan)?;
+                let lowered = enlisted(&sql.plan, purpose, catalog, parameters)?;
                 let scales = Scales::of(&sql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan).into_iter();
                 let columns = columns.zip(sql.columns);
@@ -206,12 +253,21 @@ impl Read {
         let body = match text.language() {
             Language::Gql => Body::gql(text.as_str())?,
             Language::Sql => Body::sql(text.as_str())?,
+            Language::Counted => Body::sql(text.as_str())?.by_row(),
         };
         Ok(Self { text, body })
     }
 }
 
 impl Body {
+    /// It, where a change in SQL ends in a row for each that it changed.
+    fn by_row(self) -> Self {
+        match self {
+            Self::Sql(sql) => Self::Sql(Box::new(sql.by_row())),
+            body @ Self::Planned(..) => body,
+        }
+    }
+
     /// `text`, which is SQL.
     fn sql(text: &str) -> Result<Self, Unfit> {
         let parsed = leaph_sql::Parsed::of(text)?;
@@ -289,4 +345,22 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .next
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
+}
+
+/// The moment that is `since` the Unix epoch, as a query is told of it: in
+/// UTC.
+fn time(since: Duration) -> Value {
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
+}
+/// The plan of SQL as [`lower::lower`] has it, which is to list what it finds.
+fn enlisted(
+    plan: &PhysicalPlan,
+    purpose: Purpose,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Lowered, Unfit> {
+    let mut lowered = lower::lower(plan, purpose, catalog, parameters)?;
+    lowered.plan = lowered.plan.enlisting();
+    Ok(lowered)
 }

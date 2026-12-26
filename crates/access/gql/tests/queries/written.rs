@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::thread;
+use std::time::Duration;
 
 use oleaph_gql::{
-    Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, ResultColumn, Unfit, Value,
+    Answer, Answered, Broken, Catalog, NOW, Named, Parsed, Query, Refused, ResultColumn, Text,
+    USER, Unfit, Value,
 };
 use oleaph_graph::GlobalVertexId;
 
@@ -57,6 +59,29 @@ const ANSWERS: &[(&str, &str)] = &[
         "Bob; Dan",
     ),
     ("MATCH (n:Person) WHERE n.age > $least RETURN n.name", "Cyd"),
+    (
+        "MATCH (n:Person) WHERE any(x IN ['Bob', 'Cyd'] WHERE n.name = x) RETURN n.name",
+        "Bob; Cyd",
+    ),
+    (
+        "RETURN any(x IN [1, 2] WHERE x = 2) AS a, any(x IN [1, 2] WHERE x = 3) AS b, \
+         any(x IN [1, NULL] WHERE x = 1) AS c, any(x IN [NULL, 1] WHERE x = 2) AS d, \
+         any(x IN [] WHERE x = 1) AS e, any(x IN NULL WHERE x = 1) AS f",
+        "true, false, true, -, false, -",
+    ),
+    (
+        "RETURN all(x IN [1, 2] WHERE x > 0) AS a, all(x IN [1, 2] WHERE x > 1) AS b, \
+         all(x IN [1, NULL] WHERE x > 0) AS c, all(x IN [NULL, 1] WHERE x > 1) AS d, \
+         all(x IN [] WHERE x > 0) AS e",
+        "true, false, -, false, true",
+    ),
+    (
+        "RETURN none(x IN [1, 2] WHERE x > 2) AS a, none(x IN [1, 2] WHERE x > 1) AS b, \
+         none(x IN [1, NULL] WHERE x > 1) AS c, single(x IN [1, 2] WHERE x > 1) AS d, \
+         single(x IN [1, 2] WHERE x > 0) AS e, single(x IN [1, 2] WHERE x > 2) AS f, \
+         single(x IN [2, NULL] WHERE x > 1) AS g, single(x IN [2, NULL, 3] WHERE x > 1) AS h",
+        "true, false, -, true, false, false, -, false",
+    ),
     (
         "MATCH (n) WHERE n IS LABELED City RETURN n.name",
         "Oslo; Rome",
@@ -384,6 +409,12 @@ const VALUES: &[(&str, &str)] = &[
     ("1 IS NULL", "false"),
     ("NULL IS NOT NULL", "false"),
     ("CAST('a' AS STRING)", "a"),
+    (
+        "CAST('2020-01-02' AS DATE) < CAST('2020-01-03' AS DATE)",
+        "true",
+    ),
+    ("CAST(CAST('2020-01-02' AS DATE) AS STRING)", "2020-01-02"),
+    ("CAST('7' AS INT32) + 1", "8"),
     ("CASE 2 WHEN 1 THEN 'one' WHEN 2 THEN 'two' END", "two"),
     ("CASE 3 WHEN 1 THEN 'one' ELSE 'more' END", "more"),
     ("CASE WHEN 1 = 2 THEN 'one' END", "NULL"),
@@ -419,7 +450,8 @@ const ORDERED: &[(&str, &str)] = &[
 
 /// Queries that fail over the values they find, and why.
 const FAILING: &[(&str, &str)] = &[
-    ("FOR x IN 3 RETURN x", "FOR wants a list"),
+    ("FOR x IN 3 RETURN x", "only a list has entries"),
+    ("RETURN any(x IN 3 WHERE x = 3)", "only a list has entries"),
     (
         "MATCH (a:Admin) LET x = a.age RETURN x.name",
         "only a node or a record has properties",
@@ -468,8 +500,6 @@ const REFUSED: &[(&str, &str)] = &[
         "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b",
         "a shortest path",
     ),
-    ("RETURN SESSION_USER AS who", "SESSION_USER"),
-    ("RETURN CURRENT_DATE AS today", "the current time"),
     ("USE elsewhere MATCH (a) RETURN a", "USE"),
     (
         "MATCH (a:Person) CALL (a) { MATCH (a)-[:LIVES]->(c) RETURN c AS a } RETURN a.name",
@@ -792,8 +822,46 @@ const AROUND: &[(&str, &str, &str)] = &[
     ("true", "", " IS TRUE"),
     ("true", "true AND ", ""),
     ("true", "(", " OR false)"),
+    ("true", "(", " IN [true])"),
     ("true", "(", " IS NOT NULL)"),
 ];
+
+#[test]
+fn the_time_and_the_user_are_given() {
+    let (held, _known) = people();
+    // 2026-01-02 23:30:00.5 where it is told, two hours ahead of UTC.
+    let now = Value::ZonedDateTime(1_767_389_400, 500_000_000, 7200);
+    let ann = Value::Text("ann".to_owned());
+    let given = [(NOW.to_owned(), now), (USER.to_owned(), ann)];
+    let given = BTreeMap::from(given);
+    for (asked, said) in [
+        ("CURRENT_TIMESTAMP", "2026-01-02T23:30:00.5+02:00"),
+        ("LOCAL_TIMESTAMP", "2026-01-02T23:30:00.5"),
+        ("CURRENT_DATE", "2026-01-02"),
+        ("CURRENT_TIME", "23:30:00.5+02:00"),
+        ("LOCAL_TIME", "23:30:00.5"),
+        ("SESSION_USER", "ann"),
+    ] {
+        let answer = held
+            .gql(&format!("RETURN {asked} AS value"), &given)
+            .unwrap();
+        assert_eq!(answer.rows()[0][0].to_string(), said, "{asked}");
+    }
+    for (text, asks) in [
+        ("RETURN current_Date AS a", true),
+        ("RETURN 1 AS now", true),
+        ("RETURN 1 AS a", false),
+        ("INSERT (:Person)", true),
+    ] {
+        let parsed = Parsed::of(Text::gql(text)).unwrap();
+        let none = BTreeMap::new();
+        let timed = parsed.timed(&none, || Duration::from_millis(1_500));
+        let moment = Value::ZonedDateTime(1, 500_000_000, 0);
+        assert_eq!(timed.get(NOW), asks.then_some(&moment), "{text}");
+    }
+    assert!(Text::sql("SELECT Version()").may_ask_the_session());
+    assert!(!Text::sql("SELECT now()").may_ask_the_session());
+}
 
 /// Half of what a thread that serves queries has: the rest is for what goes
 /// before a query is asked.

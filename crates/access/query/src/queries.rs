@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{Either, join, select};
+use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Fault, IndexChange, Mark, Named, Parsed,
-    Query, Refused, Statement, Text, Unfit, Unplaced, Value, numbered,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
+    Parsed, Query, Refused, Shape, Statement, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -19,6 +20,7 @@ use oleaph_storage::Deadline;
 
 use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
+use crate::known::Known;
 use crate::sent::{self, Asked, Report};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
@@ -32,29 +34,6 @@ const TRIES: usize = 3;
 /// is for that. Queries that take longer run where they were asked.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// The catalogs that queries have read, for the next ones.
-///
-/// A name never changes its number, so one that is known is right for good,
-/// and a query reads a catalog again only for a name that is not in it.
-#[derive(Debug, Default)]
-pub struct Known(Mutex<BTreeMap<NamespaceId, Arc<Catalog>>>);
-
-impl Known {
-    /// The names known of `namespace`, which are none at first.
-    fn get(&self, namespace: NamespaceId) -> Arc<Catalog> {
-        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(&namespace).map(Arc::clone).unwrap_or_default()
-    }
-
-    fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
-        let _older = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(namespace, Arc::clone(catalog));
-    }
-}
-
 /// The queries of the namespaces on some shards.
 #[derive(Debug)]
 pub struct Queries<'shards, S> {
@@ -66,7 +45,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Those of the namespaces on `shards`.
     #[must_use]
     pub fn new(shards: &'shards S) -> Self {
-        Self::knowing(shards, Arc::default())
+        Self::knowing(shards, Arc::new(Known::nothing()))
     }
 
     /// Those of the namespaces on `shards`, some of whose catalogs are
@@ -181,12 +160,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
             Err(Unfit::Defining(defining)) => {
                 let tabling = Tabling::new(self.shards, namespace);
-                Box::pin(tabling.change(&defining)).await?;
-                let _newer = self.catalog(namespace).await?;
+                let made = Box::pin(tabling.change(&defining)).await;
+                // One that was not made may have left its marks as well.
+                let newer = self.catalog(namespace).await;
+                made?;
+                let _newer = newer?;
                 return Ok(Answer::default());
             }
             parsed => parsed?,
         };
+        let parameters = &*parsed.timed(parameters, || self.now());
         if parsed.is_edit() {
             let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
@@ -208,11 +191,31 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         namespace: NamespaceId,
         queries: &[(Text, &BTreeMap<String, Value>)],
     ) -> Result<Vec<Answer>, Unanswered> {
-        let parsed = queries
-            .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, *parameters)));
-        let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
-        Box::pin(self.edit(namespace, &parsed)).await
+        let (mut parsed, mut given) = (Vec::new(), Vec::new());
+        let now = self.now();
+        for (text, parameters) in queries {
+            let one = Parsed::of(text.clone())?;
+            given.push(one.timed(parameters, || now));
+            parsed.push(one);
+        }
+        let asked = parsed.into_iter().zip(given.iter().map(|all| &**all));
+        let asked: Vec<_> = asked.collect();
+        Box::pin(self.edit(namespace, &asked)).await
+    }
+
+    /// What time it is, since the Unix epoch.
+    pub(crate) fn now(&self) -> Duration {
+        Duration::from_nanos(self.shards.now().nanos())
+    }
+
+    /// The same, for as long as the shards.
+    pub(crate) fn again(&self) -> Self {
+        Self::knowing(self.shards, Arc::clone(&self.known))
+    }
+
+    /// The graph of `namespace` as it is now, for changes to be made to it.
+    pub(crate) fn basis(&self, namespace: NamespaceId) -> Basis<'shards, S> {
+        Basis::now(self.shards, namespace)
     }
 
     /// As [`Self::gql`], for whoever may read the namespace but not change
@@ -228,6 +231,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
+        let parameters = &*parsed.timed(parameters, || self.now());
         Box::pin(self.look(namespace, &parsed, parameters)).await
     }
 
@@ -246,9 +250,34 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
+        let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
         let graph = Moment::at(self.shards, namespace, moment);
         Box::pin(self.run((namespace, graph), &query, &catalog)).await
+    }
+
+    /// What `parsed`, in SQL, takes and gives, by what `namespace` declares
+    /// now, as far as that says: a type of which it says nothing is unknown.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], for one that means nothing over the tables there
+    /// are.
+    pub async fn shape(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+    ) -> Result<Shape, Unanswered> {
+        let shape = parsed.shape(&self.known.get(namespace));
+        // What was declared since may tell more. It is looked at once for
+        // each statement: what is not declared is so for good, mostly.
+        let is_whole = shape.as_ref().is_ok_and(is_whole);
+        if is_whole || (shape.is_ok() && self.known.is_shaped(namespace, parsed.text())) {
+            return Ok(shape?);
+        }
+        let newest = self.catalog(namespace).await?;
+        self.known.shaped(namespace, parsed.text());
+        Ok(parsed.shape(&newest)?)
     }
 
     /// Makes `changes` to the indexes of `namespace`, one after another.
@@ -258,10 +287,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         changes: Vec<IndexChange>,
     ) -> Result<Answer, Unanswered> {
         let indexing = Indexing::new(self.shards, namespace);
+        let mut made = Ok(());
         for change in &changes {
-            indexing.change(change).await?;
+            if made.is_ok() {
+                made = indexing.change(change).await;
+            }
         }
-        let _newer = self.catalog(namespace).await?;
+        // One that was not made may have left its marks as well.
+        let newer = self.catalog(namespace).await;
+        made?;
+        let _newer = newer?;
         Ok(Answer::default())
     }
 
@@ -278,16 +313,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             // It may be right by what was declared since.
             let newer = self.catalog(namespace).await?;
             let query = Query::new(parsed, &newer, parameters)?;
-            return self.now(namespace, asked, (query, newer)).await;
+            return self.look_by(namespace, asked, (query, newer)).await;
         };
         if query.unknown().is_empty() {
-            return self.now(namespace, asked, (query, known)).await;
+            return self.look_by(namespace, asked, (query, known)).await;
         }
         // It may be the field of a record or a name that nothing has, and
         // then the answer stands.
         let unknown = query.unknown().to_vec();
         let (answer, newer) = join(
-            self.now(namespace, asked, (query, Arc::clone(&known))),
+            self.look_by(namespace, asked, (query, Arc::clone(&known))),
             self.catalog(namespace),
         )
         .await;
@@ -296,14 +331,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         if again.unknown() == unknown {
             answer
         } else {
-            self.now(namespace, asked, (again, newer)).await
+            self.look_by(namespace, asked, (again, newer)).await
         }
     }
 
     /// The answer of `namespace`, as it is now, to `parsed` with `parameters`:
     /// it is `query` by the names in `catalog`. None if whatever it met was
     /// newer each time.
-    async fn now(
+    async fn look_by(
         &self,
         namespace: NamespaceId,
         (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
@@ -406,7 +441,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
 
     /// `asked` by the names of `namespace`, and the names. It learns those
     /// that they write.
-    async fn edits(
+    pub(crate) async fn edits(
         &self,
         namespace: NamespaceId,
         asked: &[Asked<'_>],
@@ -456,7 +491,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Report::Declined => Ok(None),
             Report::Done(_) | Report::Unknown => match errand.settle(self.shards).await {
                 Some(Fate::Unmade) => Ok(None),
-                Some(Fate::Made) if edits.iter().any(Edit::returns) => Err(Unanswered::Unheard),
+                Some(Fate::Made) if edits.iter().any(Edit::tells) => Err(Unanswered::Unheard),
                 Some(Fate::Made) => Ok(Some(Ok(vec![Answer::default(); edits.len()]))),
                 None => Err(Broken::Unread(Uncertain).into()),
             },
@@ -547,7 +582,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// which is not changed yet.
     async fn found(
         &self,
-        basis: &Basis<'_, S>,
+        basis: &Basis<'shards, S>,
         (edits, catalog): (&[Edit], &Arc<Catalog>),
     ) -> Result<Result<(Vec<Unplaced>, Changes), Unmade>, Unanswered> {
         let mut catalog = Arc::clone(catalog);
@@ -555,28 +590,45 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
-            let mut edited = match Box::pin(edit.run(draft)).await {
-                Ok(edited) => edited,
-                Err(Broken::Unread(error)) => return Ok(Err(error.into())),
-                Err(broken @ Broken::Fault(Fault::Breach(_))) => {
-                    return self.breached(basis.namespace(), broken, &catalog).await;
-                }
-                Err(broken) => return Err(broken.into()),
+            let step = self.step(basis.namespace(), (edit, draft), &mut catalog);
+            let (answer, edited) = match Box::pin(step).await? {
+                Ok(done) => done,
+                Err(unmade) => return Ok(Err(unmade)),
             };
-            // It is answered before anything changes, so that nothing can go
-            // wrong with that any more once it has.
-            self.heed(basis.namespace(), edited.mark(), &catalog).await;
-            let mut answered = edited.answer(&catalog).await?;
-            if matches!(answered, Answered::Numbered(_)) {
-                catalog = self.catalog(basis.namespace()).await?;
-                answered = edited.answer(&catalog).await?;
-            }
-            let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
             answers.push(answer);
             changes = edited.changes().map_err(Broken::from)?;
             draft = edited.into_draft();
         }
         Ok(Ok((answers, changes)))
+    }
+
+    /// Runs `edit` on `draft`, of the graph of `namespace`: its answer by the
+    /// names in `catalog`, or in a newer one which that becomes, but for the
+    /// ids of new vertices, and what the edits come to with it.
+    pub(crate) async fn step<'q, 'run>(
+        &self,
+        namespace: NamespaceId,
+        (edit, draft): (&'q Edit, Draft<'run, Basis<'shards, S>>),
+        catalog: &mut Arc<Catalog>,
+    ) -> Result<Result<(Unplaced, Ran<'q, 'run, 'shards, S>), Unmade>, Unanswered> {
+        let mut edited = match Box::pin(edit.run(draft)).await {
+            Ok(edited) => edited,
+            Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+                return self.breached(namespace, broken, catalog).await;
+            }
+            Err(broken) => return Err(broken.into()),
+        };
+        // It is answered before anything changes, so that nothing can go
+        // wrong with that any more once it has.
+        self.heed(namespace, edited.mark(), catalog).await;
+        let mut answered = edited.answer(catalog).await?;
+        if matches!(answered, Answered::Numbered(_)) {
+            *catalog = self.catalog(namespace).await?;
+            answered = edited.answer(catalog).await?;
+        }
+        let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
+        Ok(Ok((answer, edited)))
     }
 
     /// What becomes of edits by `catalog` that `broken` says do not keep to a
@@ -605,12 +657,18 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// The catalog of `namespace` as it is now.
-    async fn catalog(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, catalogs::Error> {
+    pub(crate) async fn catalog(
+        &self,
+        namespace: NamespaceId,
+    ) -> Result<Arc<Catalog>, catalogs::Error> {
         let catalog = Arc::new(Catalogs::new(self.shards).read(namespace).await?);
         self.known.keep(namespace, &catalog);
         Ok(catalog)
     }
 }
+
+/// An edit that ran over a namespace.
+type Ran<'q, 'run, 'shards, S> = Edited<'q, 'run, Basis<'shards, S>>;
 
 /// What edits that ran once came to: their answers, or why nothing is
 /// changed.
@@ -648,6 +706,13 @@ fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
     }
 }
 
+/// Whether every type in `shape` is known.
+fn is_whole(shape: &Shape) -> bool {
+    let columns = shape.columns.iter().map(|(_, ty)| ty);
+    let mut types = shape.parameters.values().chain(columns);
+    types.all(|ty| *ty != Type::Unknown)
+}
+
 /// The names that `unfit` says are to be learned.
 const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
     if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
@@ -664,20 +729,17 @@ fn has_unknown(edits: &[Edit]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use oleaph_gql::{Catalog, Parsed};
 
-    use oleaph_gql::{Catalog, Named};
-    use oleaph_shard::NamespaceId;
-
-    use super::Known;
+    use super::is_whole;
 
     #[test]
-    fn a_catalog_is_known_once_it_was_read() {
-        let known = Known::default();
-        assert_eq!(*known.get(NamespaceId::DEFAULT), Catalog::default());
-        let label = Named::NodeLabel("Person".parse().unwrap());
-        let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
-        known.keep(NamespaceId::DEFAULT, &read);
-        assert_eq!(known.get(NamespaceId::DEFAULT), read);
+    fn a_shape_is_whole_when_each_type_is_known() {
+        let shape = |text: &str| {
+            let parsed = Parsed::sql(text).unwrap();
+            parsed.shape(&Catalog::default()).unwrap()
+        };
+        assert!(is_whole(&shape("SELECT 1 AS one, 'a' AS a")));
+        assert!(!is_whole(&shape("SELECT 1 AS one, $1 AS other")));
     }
 }

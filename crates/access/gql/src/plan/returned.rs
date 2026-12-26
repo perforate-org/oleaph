@@ -32,6 +32,7 @@ fn passed(expr: &Expr) -> BTreeSet<Slot> {
         | Expr::Labeled(..)
         | Expr::And(_)
         | Expr::Or(_)
+        | Expr::Each(..)
         | Expr::Apply(..)
         | Expr::Cast(..) => BTreeSet::new(),
     }

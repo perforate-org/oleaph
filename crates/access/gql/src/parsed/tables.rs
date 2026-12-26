@@ -5,11 +5,11 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
-use leaph_gql::ast::{StatementBlock, ValueType};
+use leaph_gql::ast::{Keyword, StatementBlock, ValueType};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
-use leaph_sql::{Lowered, Source, SqlError};
+use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
@@ -51,6 +51,11 @@ pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned
         plan,
         columns,
     })
+}
+
+/// What `sql` takes and gives over the tables that `catalog` names.
+pub(super) fn shape(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Shape, SqlError> {
+    sql.shape(&Named(catalog))
 }
 
 /// The tables that a catalog names, with the columns that it declares.
@@ -121,6 +126,14 @@ impl PropertySchema for Named<'_> {
         let ends = table.flat_map(|(_, table)| table.ends());
         let name = |end| vec![self.0.called(Rows::Nodes(end)).to_string()];
         ends.map(|(from, to)| (name(*from), name(*to))).collect()
+    }
+
+    /// An id leaves the upper 16 of its 64 bits, so that a signed integer has
+    /// room for it, which is all that SQL has.
+    fn element_id_type(&self) -> ValueType {
+        ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        }
     }
 
     fn node_key(&self, label: &str) -> Option<String> {

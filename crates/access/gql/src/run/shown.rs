@@ -9,7 +9,6 @@ use oleaph_graph::GlobalVertexId;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::row::element::{Edge, Element, Owner, Walk};
-use crate::run::changed::is_new;
 use crate::run::eval::Sight;
 use crate::run::facts::Want;
 use crate::run::fault::Fault;
@@ -75,7 +74,7 @@ impl<'a> Shown<'a> {
             .map(|label| self.name(self.catalog.node_label_name(*label), label.id()))
             .map(Value::Text);
         Ok(record([
-            ("id", Self::id(vertex)),
+            ("id", self.sight.id(vertex)),
             ("labels", Value::List(labels.collect())),
             ("properties", self.properties(Owner::Node(vertex))?),
         ]))
@@ -90,23 +89,13 @@ impl<'a> Shown<'a> {
         Ok(Value::Record(properties.collect::<Result<_, Fault>>()?))
     }
 
-    /// What `vertex` goes by in the graph, which stands for itself where it has
-    /// no place there yet.
-    fn id(vertex: GlobalVertexId) -> Value {
-        if is_new(vertex) {
-            Element::Id(vertex).into_value()
-        } else {
-            Value::Uint64(vertex.to_bits())
-        }
-    }
-
     fn edge(&self, edge: Edge) -> Result<Value, Fault> {
         let label = self.sight.label(edge)?;
         let name = self.name(self.catalog.edge_label_name(label), label.id());
         Ok(record([
             ("label", Value::Text(name)),
-            ("from", Self::id(edge.from())),
-            ("to", Self::id(edge.to())),
+            ("from", self.sight.id(edge.from())),
+            ("to", self.sight.id(edge.to())),
             ("properties", self.properties(Owner::Edge(edge))?),
         ]))
     }
