@@ -28,6 +28,7 @@ use self::entry::{Layout, Numbered, Place, Seen, Stretch, Unordered, Upkeep};
 use self::readable::Readable;
 use super::mark::Mark;
 use super::name::Name;
+use super::visible::Visible;
 
 /// The number of an index: none has it again, for the entries of one that
 /// is gone may still be there.
@@ -251,6 +252,15 @@ impl Index {
         entry::stretches(id, self.layout())
     }
 
+    /// Whether its entries tell of nothing but what is `visible`. Those of
+    /// edges would tell of the ones whose ends are hidden.
+    fn is_seen(&self, visible: &Visible) -> bool {
+        match self.carriers() {
+            Carriers::Nodes(label) => visible.node_shows(&[label], self.property),
+            Carriers::Edges(_) | Carriers::EdgesAt(..) => false,
+        }
+    }
+
     /// How its entries lie.
     const fn layout(&self) -> Layout {
         match self.of {
@@ -350,6 +360,13 @@ impl Indexes {
             mark: self.mark.next(),
             ..self.clone()
         }
+    }
+
+    /// Those that tell of nothing but what is `visible`, by the same mark.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let mut seen = self.clone();
+        seen.held.retain(|_, index| index.is_seen(visible));
+        seen
     }
 
     /// Each index, by its number.

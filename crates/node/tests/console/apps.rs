@@ -611,6 +611,60 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// The handler, with a custom section of `more` bytes after it, which
+/// changes nothing it does.
+fn padded(more: usize) -> Vec<u8> {
+    let named = [b"\x06images".as_slice(), &vec![7; more]].concat();
+    let mut left = u32::try_from(named.len()).unwrap();
+    let mut length = Vec::new();
+    while left >= 0x80 {
+        length.push(u8::try_from(left & 0x7f).unwrap() | 0x80);
+        left >>= 7;
+    }
+    length.push(u8::try_from(left).unwrap());
+    let handler = std::fs::read(WEB_GUEST).unwrap();
+    [handler, vec![0], length, named].concat()
+}
+
+#[test]
+fn an_app_larger_than_a_command_of_the_log_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+        "--found",
+    ];
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let large = dir.path().join("large.wasm");
+    std::fs::write(&large, padded(65 << 20)).unwrap();
+    let install = format!("install default site {}", large.display());
+    let refused = ask_for(&mut console, &install, 1, "error: ");
+    assert!(refused.ends_with("more than 67108864"), "{refused}");
+    drop(ask_for(
+        &mut console,
+        "sizes default body 104857600 code 12582912 functions 50000 globals 1000",
+        1,
+        "ok: ",
+    ));
+    drop(ask_for(&mut console, &install, 1, "ok: "));
+    let hello = http_until(
+        &mut console,
+        (addr.as_str(), "GET", "/default/site/"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(hello.ends_with("\r\n\r\nhello"), "{hello}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     let dir = tempfile::tempdir().unwrap();

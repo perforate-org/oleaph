@@ -20,9 +20,9 @@ use crate::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::namespace::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::namespace::mix::{MIXES, MIXES_END, Mix};
+use crate::namespace::signing::{self, SIGNED, SIGNED_END};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::Placement;
-use crate::signing::{self, SIGNED, SIGNED_END};
 
 /// The key of the next id.
 pub(crate) const NEXT: &[u8] = b"next";
@@ -678,9 +678,9 @@ mod tests {
     use crate::announcement::{JudgeNode, Model, judge_key};
     use crate::namespace::durability::{Durability, Period};
     use crate::namespace::mix::Mix;
+    use crate::namespace::signing;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
-    use crate::signing;
     use oleaph_wal::{Protection, Signer};
 
     fn record(state: &mut KvState, version: u64, key: Vec<u8>, value: Vec<u8>) {

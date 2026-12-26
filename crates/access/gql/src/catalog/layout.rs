@@ -20,6 +20,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::EdgeValue;
 
+use super::visible::Visible;
+
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
 
@@ -224,9 +226,10 @@ const fn unsigned(value: u64) -> i64 {
 }
 
 /// Which properties the edges of a label carry in one number, the first in its
-/// highest bytes.
+/// highest bytes. One that is hidden from whoever the layout is for takes its
+/// bytes and goes by no name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Layout(Vec<(PropertyId, Fixed)>);
+pub(crate) struct Layout(Vec<(Option<PropertyId>, Fixed)>);
 
 /// Why there is no such layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -251,7 +254,8 @@ impl Layout {
     }
 
     fn fitting(columns: Vec<(PropertyId, Fixed)>) -> Result<Option<Self>, Unlaid> {
-        let layout = Self(columns);
+        let columns = columns.into_iter();
+        let layout = Self(columns.map(|(id, fixed)| (Some(id), fixed)).collect());
         match layout.width() {
             0 => Ok(None),
             1..=WIDEST => Ok(Some(layout)),
@@ -266,8 +270,17 @@ impl Layout {
     }
 
     /// Whether it has `column`.
-    pub(super) fn has(&self, column: (PropertyId, Fixed)) -> bool {
-        self.0.contains(&column)
+    pub(super) fn has(&self, (property, fixed): (PropertyId, Fixed)) -> bool {
+        self.0.contains(&(Some(property), fixed))
+    }
+
+    /// It, that of `label`, to whoever sees what is `visible`.
+    fn seen(&self, label: EdgeLabel, visible: &Visible) -> Self {
+        let columns = self.0.iter().map(|(property, fixed)| {
+            let shown = property.filter(|property| visible.edge_shows(label, *property));
+            (shown, *fixed)
+        });
+        Self(columns.collect())
     }
 
     /// The number that says all of `record`, if one does.
@@ -276,7 +289,7 @@ impl Layout {
             return None;
         }
         self.0.iter().try_fold(0_u64, |packed, (property, fixed)| {
-            let value = Value::from_binary_bytes(record.get(*property)?).ok()?;
+            let value = Value::from_binary_bytes(record.get((*property)?)?).ok()?;
             let above = packed.checked_shl(u32::from(fixed.width()).saturating_mul(8));
             // The first may take all of it: there was nothing before.
             Some(above.unwrap_or_default() | fixed.pack(&value)?)
@@ -284,14 +297,16 @@ impl Layout {
     }
 
     /// The record that [`Self::pack`] made `packed` of; `None` for a number
-    /// that is of none.
+    /// that is of none. What is hidden is left out.
     pub(crate) fn unpack(&self, mut packed: u64) -> Option<Record> {
         let mut values = Vec::new();
         for (property, fixed) in self.0.iter().rev() {
             let bits = u32::from(fixed.width()).saturating_mul(8);
             let own = u64::MAX.unbounded_shr(64_u32.saturating_sub(bits));
             let value = fixed.unpack(packed & own)?;
-            values.push((*property, value.to_binary_bytes().ok()?));
+            if let Some(property) = property {
+                values.push((*property, value.to_binary_bytes().ok()?));
+            }
             packed = packed.unbounded_shr(bits);
         }
         Record::of(values).ok()
@@ -328,6 +343,16 @@ impl Layouts {
         self.0.is_empty()
     }
 
+    /// These, as they are to whoever sees what is `visible`.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let held = self
+            .0
+            .iter()
+            .filter(|(label, _)| visible.has_edges(**label));
+        let seen = held.map(|(label, layout)| (*label, layout.seen(*label, visible)));
+        Self(seen.collect())
+    }
+
     /// These with `layout` for `label`, unless it has one.
     pub(super) fn with(&self, label: EdgeLabel, layout: Option<Layout>) -> Self {
         let mut layouts = self.clone();
@@ -346,6 +371,9 @@ impl Layouts {
             out.extend_from_slice(&label.id().to_le_bytes());
             out.push(u8::try_from(columns.len()).map_err(std::io::Error::other)?);
             for (property, fixed) in columns {
+                // What someone sees of a graph is not all there is to keep.
+                let hidden = || std::io::Error::other("a column of an edge is hidden");
+                let property = property.ok_or_else(hidden)?;
                 out.extend_from_slice(&property.get().to_le_bytes());
                 let tag = Fixed::ALL.iter().position(|kind| kind == fixed);
                 let tag = tag.and_then(|tag| u8::try_from(tag).ok());

@@ -13,10 +13,10 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes, End,
-    Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed,
-    Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed,
-    Value,
+    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
+    End, Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged,
+    Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit,
+    Unindexed, Value, View, Viewed,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -482,6 +482,20 @@ impl Held {
             }));
         }
         entries
+    }
+
+    /// The answer to `text` for whoever is `allowed` so.
+    pub(crate) fn seen(
+        &self,
+        allowed: &Allowed,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let view = View::new(allowed, &self.catalog);
+        let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
+        let viewed = Viewed::new(&view, self);
+        let answered = async { query.run(&viewed).await?.answer(view.catalog()).await };
+        named(answered.now_or_never().unwrap()?)
     }
 
     /// The answer to `text`, made by two shards.

@@ -4,6 +4,7 @@
   "expiry": 1798000150000,
   "principal": "jsa33-ecayj-mx7hi-po2y5-rck6i-gpimm-46h2b-bzxim-tliua-fjuz4-cqe",
   "delegation": { "expiration": "1798086400000000000", "challenge": "5b4aa7e16297bd2ee7973fd1ccb301c96ed778a90156fdf5df3f0c91956bcaf8" },
+  "voucher": { "secret": "8PHy8_T19vf4-fr7_P3-_wABAgMEBQYHCAkKCwwNDg8", "id": "4bb4138571737ebfd5119142385169476408f73992902aa122ac189d38f6e643" },
   "request": {
     "method": "POST",
     "host": "app.example:8080",

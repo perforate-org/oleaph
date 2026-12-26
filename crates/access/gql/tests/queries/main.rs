@@ -20,4 +20,5 @@ mod made_up;
 mod outlines;
 mod shown;
 mod tables;
+mod viewed;
 mod written;
