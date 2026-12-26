@@ -923,7 +923,9 @@ mod tests {
 
     use super::index::{Phase, Sharing, Unindexed};
     use super::permit::{Allowed, Extent, Permit, Right, Selected};
-    use super::{Catalog, Name, Named, Unnamed};
+    use super::table::Rows;
+    use super::table::tests::{begun, done, indexed};
+    use super::{Catalog, Name, Named, Undeclared, Unnamed};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -1124,6 +1126,50 @@ mod tests {
             let seen = catalog.seen(&catalog.visible(&allowed));
             assert_eq!(seen.has_stretch(&stretch), is_there, "{allowed:?}");
         }
+    }
+
+    /// A catalog with the tables `a` and `b`, and what they are.
+    fn two_tables() -> (Catalog, [Rows; 2]) {
+        let (one, a) = done(&Catalog::default(), "CREATE TABLE a (x INTEGER, y INTEGER)");
+        let (both, b) = done(&one, "CREATE TABLE b (x INTEGER PRIMARY KEY)");
+        (both, [a, b])
+    }
+
+    #[test]
+    fn a_key_comes_after_its_index_and_goes_with_it() {
+        let (both, [a, _]) = two_tables();
+        let key = "ALTER TABLE a ADD CONSTRAINT k UNIQUE (x)";
+        let (bare, _) = indexed(&both, "other", a, "y");
+        assert_eq!(begun(&bare, key).0, Err(Undeclared::Unkept(name("a"))));
+        let (with, its) = indexed(&bare, "k", a, "x");
+        assert_eq!(with.sharing(its), Some(Sharing::One));
+        let bound = begun(&with, key).0.unwrap();
+        assert_eq!(bound.table(a).unwrap().keys().len(), 1);
+        assert_eq!(bound.leaving(a), []);
+        let without = begun(&bound, "ALTER TABLE a DROP CONSTRAINT k").0.unwrap();
+        assert_eq!(without.leaving(a), [its]);
+    }
+
+    #[test]
+    fn a_catalog_concerns_whoever_knows_what_it_changed() {
+        let (older, [a, b]) = two_tables();
+        let after = |sql| {
+            let (newer, rows) = done(&older, sql);
+            (newer.concerns(&older), older.has(rows))
+        };
+        assert!(!older.concerns(&older));
+        let wider = "ALTER TABLE a ADD COLUMN z INTEGER";
+        assert_eq!(after(wider), (true, true));
+        assert_eq!(after("CREATE TABLE c (x INTEGER)"), (false, false));
+        let referring = "CREATE TABLE c (x INTEGER REFERENCES b)";
+        assert_eq!(after(referring), (true, false), "it has a say in `b`");
+        let between = "CREATE EDGE TABLE c (FROM a TO b)";
+        assert_eq!(after(between), (true, false), "it goes from `a`");
+        for rows in [a, b] {
+            assert!(indexed(&older, "i", rows, "x").0.concerns(&older));
+        }
+        let (more, c) = done(&older, "CREATE TABLE c (x INTEGER)");
+        assert!(!indexed(&more, "i", c, "x").0.concerns(&older));
     }
 
     #[test]

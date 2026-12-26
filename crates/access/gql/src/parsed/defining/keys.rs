@@ -130,7 +130,7 @@ pub(super) fn free(parts: &[&str], is_taken: impl Fn(&Name) -> bool) -> Result<N
         .filter(|part| !part.is_empty())
         .collect();
     let base = parts.join("_");
-    let numbered = (1_u32..).map(|number| format!("{base}{number}"));
+    let numbered = (1..=u16::MAX).map(|number| format!("{base}{number}"));
     for text in std::iter::once(base.clone()).chain(numbered) {
         let name = name(&text)?;
         if !is_taken(&name) {

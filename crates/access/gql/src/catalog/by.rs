@@ -204,6 +204,8 @@ mod tests {
         assert_eq!(two.alone(), None);
         assert!(!two.is_as(&turned) && !one.is_as(&two));
         assert!(turned.has(PropertyId::new(1)) && !one.has(PropertyId::new(2)));
+        assert!(turned.has_all_of(&two) && !two.has_all_of(&one));
+        assert!(!one.has_all_of(&PropertyId::new(2).into()));
     }
 
     #[test]

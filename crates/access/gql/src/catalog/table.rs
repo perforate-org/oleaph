@@ -1238,7 +1238,7 @@ pub(crate) mod tests {
     }
 
     /// `catalog` once `sql` is begun, and what it is of.
-    fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared>, Rows) {
+    pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared>, Rows) {
         let (change, catalog) = defined(catalog, sql);
         match change {
             TableChange::Make(rows, table, _) => (catalog.declare(rows, &table), rows),
@@ -1329,7 +1329,12 @@ pub(crate) mod tests {
 
     /// `catalog` with an index that is ready, of the column `property` of
     /// `rows`.
-    fn indexed(catalog: &Catalog, called: &str, rows: Rows, property: &str) -> (Catalog, IndexId) {
+    pub(crate) fn indexed(
+        catalog: &Catalog,
+        called: &str,
+        rows: Rows,
+        property: &str,
+    ) -> (Catalog, IndexId) {
         let by = (rows.carriers(), catalog.property(&name(property)).unwrap());
         let (building, id) = catalog.index(&name(called), by, Sharing::One).unwrap();
         (building.advance(id, Phase::Ready).unwrap(), id)
