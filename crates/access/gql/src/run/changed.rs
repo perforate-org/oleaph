@@ -331,11 +331,6 @@ impl<'f> Keeping<'f> {
         self.indexes.mark()
     }
 
-    /// Whether vertices have entries.
-    fn has_nodes(self) -> bool {
-        self.indexes.are_of(None)
-    }
-
     /// `record` as an edge of `label` carries it.
     fn packed(self, label: EdgeLabel, record: &Record) -> Option<EdgeValue> {
         let layout = self.layouts.get(label)?;
@@ -622,7 +617,7 @@ impl Changed {
         labels: impl Fn(GlobalVertexId) -> Option<&'f [NodeLabel]>,
         record: impl Fn(Owner) -> Option<&'f Record>,
     ) -> Result<Vec<Moved>, Fault> {
-        if !keeping.has_nodes() {
+        if !keeping.indexes.are_of(None) {
             return Ok(Vec::new());
         }
         let gone = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));

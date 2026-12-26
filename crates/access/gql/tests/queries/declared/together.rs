@@ -61,6 +61,7 @@ fn an_index_has_edges_as_they_are_in_the_end() {
         "INSERT INTO person VALUES (20, NULL, 'Eve')",
         "CREATE INDEX by_since ON knows (since)",
         "UPDATE knows SET since = 5 WHERE since = 10",
+        "UPDATE knows SET since = 11 WHERE since = 11",
         "MATCH (a:person {id: 20}) INSERT (a)-[:knows {since: 20}]->(a)",
     ]);
     let since = asked.sql("SELECT since FROM knows ORDER BY since");

@@ -176,6 +176,7 @@ fn what_is_named_has_to_be_a_key() {
     let mut asked = people("REFERENCES team");
     // A label that is no table is not named.
     asked.writes("INSERT (:other {id: 3, team: 3})");
+    asked.gql_fails("MATCH (o:other {id: 3}) SET o:person", GONE);
     for (said, why) in [
         ("team INTEGER REFERENCES nothing", "nothing"),
         ("team INTEGER REFERENCES other", "other"),
@@ -301,4 +302,31 @@ fn numbers_of_other_types_are_the_same() {
     asked.change_fails("INSERT INTO two VALUES (2)", GONE);
     asked.changes("DELETE FROM one WHERE id = 1");
     assert!(asked.sql("SELECT one FROM two").is_empty());
+}
+
+#[test]
+fn what_a_row_names_is_looked_for_by_an_index() {
+    let mut asked = people("REFERENCES team");
+    let scans = asked.held().scans();
+    asked.changes("INSERT INTO person VALUES (14, 2)");
+    asked.change_fails("INSERT INTO person VALUES (15, 3)", GONE);
+    assert_eq!(asked.held().scans(), scans);
+    // Without one, they are all looked at.
+    let catalog = asked.held().catalog();
+    let key = catalog.index_called(&"team_pkey".parse().unwrap(), None);
+    let catalog = catalog.advance(key.unwrap(), Phase::Leaving).unwrap();
+    let mut unkeyed = asked.with(|held| held.by(catalog));
+    unkeyed.change_fails("INSERT INTO person VALUES (15, 3)", GONE);
+    unkeyed.changes("INSERT INTO person VALUES (15, 1)");
+    assert!(unkeyed.held().scans() > scans);
+}
+
+#[test]
+fn rows_that_were_written_go_with_those_that_were_not() {
+    let mut asked = people("REFERENCES team ON DELETE CASCADE");
+    asked.together(&[
+        "INSERT INTO person VALUES (14, 2)",
+        "DELETE FROM team WHERE id = 2",
+    ]);
+    assert_eq!(teams(&asked), [(10, Some(1)), (11, Some(1)), (13, None)]);
 }
