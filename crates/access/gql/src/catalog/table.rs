@@ -1701,8 +1701,8 @@ pub(crate) mod tests {
         let sql = "CREATE TABLE sale (price INTEGER, cost INTEGER, no INTEGER, \
                    CHECK (price > 0), CHECK (price > cost))";
         let (all, _) = done(&Catalog::default(), sql);
-        let altered = |sql: &str| {
-            let (change, _) = defined(&all, &format!("ALTER TABLE sale ALTER COLUMN {sql}"));
+        let altered = |how: &str| {
+            let (change, _) = defined(&all, &format!("ALTER TABLE sale ALTER COLUMN {how}"));
             let TableChange::Alter(_, alteration) = change else {
                 panic!("{change:?} alters nothing");
             };
