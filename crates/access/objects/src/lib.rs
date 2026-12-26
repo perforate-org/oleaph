@@ -7,9 +7,9 @@
 //! as the namespace is, crash or Byzantine, and an app's procedure can
 //! write it in the same transaction as the rest of its keys. An object's
 //! body of at most [`MOST_INLINE`] bytes lies in its entry; longer
-//! bodies, up to [`MOST_BODY`], lie apart, in chunks of 1 MiB that the
-//! replicas of the entry's shard hold beside it, which the entry names by
-//! their hash.
+//! bodies, up to [`MOST_BODY`], lie apart, in chunks of 1 MiB, which the
+//! entry names by their hash: the replicas of the entry's shard hold them
+//! beside it, or the nodes that offer room for them, a piece each.
 //!
 //! ```
 //! use oleaph_objects::{BucketName, ObjectKey};

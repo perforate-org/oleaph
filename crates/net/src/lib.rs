@@ -76,7 +76,7 @@ pub use bft::{
 };
 pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
-pub use given::{Holding, Judges, Routing, Running, Searching, Unsearched};
+pub use given::{Holding, Judges, Offer, Routing, Running, Searching, Unsearched};
 pub use publish::{Hearing, Plane, Publisher};
 pub use socket::Cramped;
 pub use steer::{Leading, Steer, Steered, leading};

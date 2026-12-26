@@ -33,7 +33,7 @@ use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
-use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
+use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
 use oleaph_objects::Depot;
@@ -427,6 +427,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         shared,
         anchors,
         chunks,
+        me,
         said: restored,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
@@ -445,7 +446,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = rounds(namespace::KEPT_EVERY);
     let mut replaces = rounds(committees::endorse::EVERY);
     let mut errands = rounds(errand::EVERY);
-    let mover = within(&settings, &store, &server, &anchors)?;
+    let mover = within(&settings, me.clone(), (&store, &server), &anchors)?;
     let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
     let mut movers = errand::Movers::new(mover);
     let mut looks = rounds(errand::MOVES_EVERY);
@@ -453,7 +454,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
-        within(&settings, &store, &server, &anchors)?,
+        within(&settings, me.clone(), (&store, &server), &anchors)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
     let mut archives = rounds(archive::LOOKS);
@@ -462,9 +463,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .map(|kept| {
             let archive = kept.place().open()?;
             let births = settings.dir().join(REPLICAS);
-            let client = Arc::new(client((&store, &quic, &anchors)));
-            let bodies = archive::bodies::Bodies::new(chunks.depot(), client);
-            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
+            let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
+            let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
+            Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
         .transpose()?;
     let mut reaping = reap::Reaping::default();
@@ -869,24 +870,26 @@ fn inside(
     server: &Server,
     anchors: &Anchors,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    let entry = settings
-        .peers()
-        .iter()
-        .cloned()
-        .chain([(settings.id(), me)])
-        .collect();
-    nearby(settings.id(), entry, server, anchors)
+    nearby(settings.id(), entries(settings, me), server, anchors)
 }
 
-/// A client like [`inside`]'s, entering at the nodes `store` knows of.
+/// A client like [`inside`]'s, entering at the nodes `store` knows of too.
+/// It may know of none yet: a node that was not added does not.
 fn within(
     settings: &Settings,
-    store: &Store,
-    serving: &Serving,
+    me: Peer,
+    (store, serving): (&Store, &Serving),
     anchors: &Anchors,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    let entry = store.inbox().memberships().nodes();
+    let mut entry = entries(settings, me);
+    entry.extend(store.inbox().memberships().nodes());
     nearby(settings.id(), entry, &serving.server, anchors)
+}
+
+/// The nodes `settings` name, and this one, reached as `me`.
+fn entries(settings: &Settings, me: Peer) -> BTreeMap<NodeId, Peer> {
+    let peers = settings.peers().iter().cloned();
+    peers.chain([(settings.id(), me)]).collect()
 }
 
 /// A client that reaches the cluster from inside node `me`, through
@@ -1073,6 +1076,8 @@ struct Opened {
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
+    /// Where the others reach it, and by which key they know it.
+    me: Peer,
     /// What to say of what it was restored from.
     said: Vec<String>,
 }
@@ -1142,6 +1147,7 @@ async fn open(
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::chunks::Chunks::open(
         &settings.dir().join(bodies::CHUNKS),
+        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
     )?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
     let tidying = Arc::clone(&chunks).tidy(
@@ -1157,7 +1163,7 @@ async fn open(
     let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
-    begin(settings, &store, me)?;
+    begin(settings, &store, me.clone())?;
     Ok(Opened {
         store,
         quic,
@@ -1178,6 +1184,7 @@ async fn open(
         shared: shared(&kept),
         anchors,
         chunks,
+        me,
         said,
     })
 }

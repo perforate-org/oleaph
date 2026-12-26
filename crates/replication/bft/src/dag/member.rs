@@ -775,12 +775,14 @@ impl Member {
                 self.leave(&mut done)?;
                 self.catch_up(None, &mut done)?;
             }
-            Told::Start => self.tell(Event::Start, None, &mut done)?,
-            Told::Applied => {
-                let learned = self.gather(Until::Told, &mut done)?.events();
-                self.due.extend(learned);
-                self.catch_up(None, &mut done)?;
+            Told::Start => {
+                self.tell(Event::Start, None, &mut done)?;
+                // Nobody is to read of a state older than the one it had when
+                // it stopped: with a few that start again at once, more than
+                // may lie would tell of it alike.
+                self.collect(Until::All, &mut done)?;
             }
+            Told::Applied => self.collect(Until::Told, &mut done)?,
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
             Told::Given(commands) => self.tell(Event::Given(commands), None, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
@@ -1309,6 +1311,14 @@ impl Member {
         }
         self.foretell();
         Ok(())
+    }
+
+    /// Learns what became of the heights it handed over, waiting for them as
+    /// `until` says, and tells the consensus.
+    fn collect(&mut self, until: Until, done: &mut Done) -> oleaph_wal::Result<()> {
+        let learned = self.gather(until, done)?.events();
+        self.due.extend(learned);
+        self.catch_up(None, done)
     }
 
     /// Has the heights it is likely to commit next run before it does, while

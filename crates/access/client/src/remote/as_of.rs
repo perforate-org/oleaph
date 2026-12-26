@@ -31,7 +31,7 @@ use oleaph_graph::{
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, Unsettled, Version, Window};
 
-use super::swept::Swept;
+use super::places::Swept;
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
 const VERTEX: u8 = 1;
@@ -375,12 +375,14 @@ impl AsOf {
     }
 
     /// The moment the shard is read as of.
-    pub(crate) const fn moment(&self) -> Deadline {
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
         self.moment
     }
 
     /// The reads, in their order.
-    pub(crate) fn looks(&self) -> &[Look] {
+    #[must_use]
+    pub fn looks(&self) -> &[Look] {
         &self.looks
     }
 }

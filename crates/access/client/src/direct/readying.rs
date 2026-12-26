@@ -20,7 +20,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Digest, Readiness};
 
-use crate::remote::{Call, Reply};
+use crate::remote::{Call, Reply, Request};
 use crate::shards::{Error, Shards};
 
 /// How long a controller waits between two looks at the members.
@@ -97,7 +97,9 @@ impl Round {
         digest: Digest,
     ) -> Self {
         let asked = members.iter().map(|&member| async move {
-            let reply = shards.call_on(shard, member, Call::Readiness(digest)).await;
+            let reply = shards
+                .ask_one(member, Request::Shard(shard, Call::Readiness(digest)))
+                .await;
             match reply {
                 Some(Reply::Readiness(readiness)) => Some((member, readiness)),
                 Some(_) | None => None,

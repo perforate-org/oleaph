@@ -29,7 +29,7 @@ use parking_lot::Mutex;
 use super::{Direct, Next, Watched};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Place, Procedure,
-    Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
+    Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
 };
 use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};
@@ -141,7 +141,10 @@ impl Shards for Scripted {
         Some(replicas.copied().collect())
     }
 
-    async fn call_on(&self, _shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        let Request::Shard(_, call) = request else {
+            return None;
+        };
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);
             let mut says = self.readiness.as_ref()?.get(&node)?.lock();
@@ -1935,4 +1938,11 @@ fn a_procedure_the_namespace_lacks_is_not_invoked() {
             "{app}/{procedure}: {invoked:?}"
         );
     }
+}
+
+#[test]
+fn shards_that_do_not_say_know_no_keepers() {
+    let shards = Scripted::default();
+    assert_eq!(shards.nodes(), BTreeSet::new());
+    assert_eq!(shards.layouts().now(), None);
 }

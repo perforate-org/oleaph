@@ -18,7 +18,7 @@ fn pieces(criterion: &mut Criterion) {
     let _: &mut _ = group.bench_function("hash", |bench| {
         bench.iter(|| blake3::hash(black_box(&chunk)));
     });
-    for (data, spare) in [(4, 2), (6, 3), (10, 4)] {
+    for (data, spare) in [(4, 2), (6, 3), (10, 4), (8, 5), (26, 14)] {
         let Some(code) = Code::new(data, spare) else {
             continue;
         };

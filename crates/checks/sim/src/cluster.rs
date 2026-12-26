@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call, Ended, Reply, Shards, Task, Transacted, Untold, Witnesses, answer, resolve,
+    Call, Ended, Reply, Request, Shards, Task, Transacted, Untold, Witnesses, answer, resolve,
     resolve_expired,
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
@@ -1550,8 +1550,11 @@ impl Shards for Cluster {
         }
     }
 
-    /// Answers `call` on `node`'s replica of `shard`, if it is up.
-    async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+    /// Answers a call on `node`'s replica of a shard, if it is up.
+    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        let Request::Shard(shard, call) = request else {
+            return None;
+        };
         let replica = self.up.get(&node)?.replica(shard).ok()??;
         self.network.hop().await;
         let reply = answer(&replica, call).await;
