@@ -9,7 +9,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Abort, Settling};
 
-use crate::direct::placing::place;
+use super::placing::place;
 use crate::shards::{Error, Shards};
 
 /// About how many bytes a vertex takes, with the edges that led to its

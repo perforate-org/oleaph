@@ -297,9 +297,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Face(_)
         | Call::Readiness(_)
         | Call::Rehearse(_)
-        | Call::Hold(_)
-        | Call::Chunk(_)
-        | Call::Affirm(_)
+        | Call::Share(_)
         | Call::Digests(_)
         | Call::Accept { .. }
         | Call::Witness { .. }
@@ -351,7 +349,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Readiness(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
-        | Reply::Chunk(_)
+        | Reply::Shares(_)
         | Reply::Certified(_)
         | Reply::Uncertified
         | Reply::Listed(_)

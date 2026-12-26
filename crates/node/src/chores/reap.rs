@@ -1,39 +1,52 @@
 //! Removing values whose lifetimes have ended.
 //!
 //! Reads hide a value past its deadline already; reaping frees the room
-//! it takes. The leader of each shard this node holds looks at a stretch
-//! of the shard's keys now and then, from where it stopped, and proposes
-//! [`Op::Reap`] for those it finds expired. A reap removes a key only if
+//! it takes, which whoever it belongs to pays for. One node of each shard
+//! looks at a stretch of the shard's keys now and then, from where it stopped,
+//! and proposes [`Op::Reap`] for those it finds expired: the leader, or, of a
+//! BFT shard, the member whose turn it is. A reap removes a key only if
 //! its value has expired at the moment it applies, so one proposed on a
-//! state the leader read a little earlier removes nothing it should not.
+//! state read a little earlier removes nothing it should not. The more of a
+//! stretch had expired, the sooner the next one is looked at; and a shard
+//! that nobody wrote to since it was looked at from end to end is left alone
+//! until something there expires.
 //!
 //! The same round sweeps what is left of the spans of keys a shard gave to
 //! another, or that never came: values nothing reads any more.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures_util::future::join_all;
+use oleaph_bft::Reaps;
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_net::Store;
-use oleaph_shard::{ShardId, ShardStateOn};
-use oleaph_storage::{
-    Answer, AnyMedium, Command, Deadline, Expired, Hand, Keys, Op, Outcome, Script,
-};
+use oleaph_net::{BftReplica, Replica, Store};
+use oleaph_shard::{LookOn, ReapPass, ShardId};
+use oleaph_storage::{Answer, Command, Deadline, Hand, Op, Outcome, Script};
+use tokio::task::JoinSet;
+
+use super::committees::errand::on_turn;
+use crate::charter::Committees;
 
 /// How often the node reaps.
 pub const EVERY: Duration = Duration::from_secs(1);
 
-/// How many keys of a shard one round looks at.
-pub const LOOKED: usize = 1024;
+/// How many looks one round takes at most.
+const LOOKS: usize = 16;
 
 /// Where reaping goes on in each shard.
 #[derive(Debug, Default)]
 pub struct Reaping {
-    from: BTreeMap<ShardId, Vec<u8>>,
+    /// Where, in those this node leads.
+    led: BTreeMap<ShardId, ReapPass>,
+    /// The round of each BFT shard that goes on or ended last, which comes to
+    /// where the next begins. It ends with this.
+    seated: BTreeMap<ShardId, JoinSet<ReapPass>>,
 }
 
 impl Reaping {
-    /// Looks at the next [`LOOKED`] keys of each shard this node leads,
+    /// Looks at the next keys of each shard this node leads,
     /// and reaps those expired by this node's clock: how many it removed.
     /// It sweeps a little of what is left of keys that went to other shards
     /// too.
@@ -48,82 +61,98 @@ impl Reaping {
             if littered.is_ok_and(|littered| littered) {
                 drop(replica.propose(Command::Hand(Hand::Sweep)).await);
             }
-            let shard = replica.shard().id();
-            let from = self.from.remove(&shard).unwrap_or_default();
-            // A shard whose keys could not be read is looked at again on
-            // the next round, from the start.
-            let now = Deadline::of(SystemTime::now());
-            let Ok((expired, next)) = replica.read_local(|state| expired(state, &from, now)) else {
-                continue;
-            };
-            if let Some(next) = next {
-                let _old = self.from.insert(shard, next);
-            }
-            if expired.is_empty() {
-                continue;
-            }
-            let script = expired
-                .into_iter()
-                .fold(Script::new(), |script, key| script.then(Op::Reap { key }));
-            // A reap that did not apply is found again on the next pass.
-            if let Ok(Outcome::Ran { answers, .. }) = replica.propose(Command::Script(script)).await
-            {
-                let removed = answers
-                    .iter()
-                    .filter(|answer| **answer == Answer::Integer(1))
-                    .count();
-                reaped = reaped.saturating_add(removed);
-            }
+            let pass = self.led.entry(replica.shard().id()).or_default();
+            reaped = reaped.saturating_add(led(&replica, pass).await);
         }
         reaped
     }
+
+    /// Starts to do so in each shard of `committees` whose members' turn is
+    /// this node's, beside the node's other chores: a committee may take long
+    /// to decide.
+    pub fn attend(&mut self, committees: &Committees) {
+        let now = Deadline::of(SystemTime::now());
+        for (shard, replica) in committees {
+            let vouchers = replica.vouchers();
+            if !on_turn(vouchers.committee().members(), replica.node(), now) {
+                continue;
+            }
+            let round = self.seated.entry(*shard).or_default();
+            let mut pass = ReapPass::default();
+            while let Some(ended) = round.try_join_next() {
+                pass = ended.unwrap_or_default();
+            }
+            if round.is_empty() {
+                let _handle = round.spawn(attended(Arc::clone(replica), pass));
+            }
+        }
+    }
 }
 
-/// The keys of the shard past their deadline at `now`, among the next
-/// [`LOOKED`] that `state` keeps from `from` on, and where to go on. Those
-/// the shard does not hold are swept, not reaped.
-fn expired(
-    state: &ShardStateOn<AnyMedium>,
-    from: &[u8],
-    now: Deadline,
-) -> Result<Expired, <AnyMedium as Keys>::Error> {
-    let held = state.shard().keys();
-    let (mut expired, next) = state.kv().expired(from, LOOKED, now)?;
-    expired.retain(|key| held.contains(key));
-    Ok((expired, next))
+/// Has the shard that `replica` leads remove what expired of the next keys, as
+/// `pass` goes on: how many values.
+async fn led(replica: &Replica, pass: &mut ReapPass) -> usize {
+    let mut reaped = 0_usize;
+    for _ in 0..LOOKS {
+        let now = Deadline::of(SystemTime::now());
+        let was = std::mem::take(pass);
+        // A shard whose keys could not be read is looked at again on the next
+        // round, from the start.
+        let looked = replica.read_local(|state| was.look((state.shard(), state.kv()), now));
+        let Ok(found) = looked else {
+            break;
+        };
+        *pass = found.pass;
+        if !found.keys.is_empty() {
+            let script = found
+                .keys
+                .into_iter()
+                .fold(Script::new(), |script, key| script.then(Op::Reap { key }));
+            // A reap that did not apply is found again on the next pass.
+            let outcome = replica.propose(Command::Script(script)).await;
+            reaped = reaped.saturating_add(outcome.map_or(0, |outcome| removed(&outcome)));
+        }
+        if found.next == LookOn::Later {
+            break;
+        }
+    }
+    reaped
 }
 
-#[cfg(test)]
-mod tests {
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
-    use oleaph_storage::{
-        AnyMedium, Command, Deadline, End, KvStateOn, Lifetime, Outcome, Span, Version, WriteBatch,
+/// Has the shard that `replica` keeps remove what expired of the next keys, as
+/// `pass` goes on: where the next round does.
+async fn attended(replica: Arc<BftReplica>, mut pass: ReapPass) -> ReapPass {
+    for _ in 0..LOOKS {
+        let now = Deadline::of(SystemTime::now());
+        let version = replica.read(|state| state.kv().version()).await;
+        if version.is_ok_and(|version| pass.rests(version, now)) {
+            break;
+        }
+        let looked = replica.read_apart(move |state| pass.look((state.shard(), state.kv()), now));
+        let Ok(Ok(found)) = looked.await else {
+            return ReapPass::default();
+        };
+        pass = found.pass;
+        // They go under one signature.
+        let commands = Reaps::of(found.keys).into_iter();
+        let bytes = commands.filter_map(|command| command.encode().ok());
+        let issued = bytes.map(|bytes| replica.issue(bytes.payload().to_vec()));
+        // What did not apply is found again on the next pass.
+        drop(join_all(issued).await);
+        if found.next == LookOn::Later {
+            break;
+        }
+    }
+    pass
+}
+
+/// How many values the reap that came to `outcome` removed.
+fn removed(outcome: &Outcome) -> usize {
+    let Outcome::Ran { answers, .. } = outcome else {
+        return 0;
     };
-
-    use super::expired;
-
-    /// A shard of the keys before `m`, whose state keeps `a` and, on its way
-    /// between two shards, `z`.
-    fn state() -> ShardStateOn<AnyMedium> {
-        let mut kv = KvStateOn::<AnyMedium>::default();
-        let batch = ["a", "z"].iter().fold(WriteBatch::new(), |batch, key| {
-            batch.put_for(*key, "1", Lifetime::Until(Deadline::from_millis(5)))
-        });
-        let applied = kv.apply(Version::new(1), Command::Kv(batch));
-        assert!(matches!(applied, Ok(Outcome::Committed(_))), "{applied:?}");
-        let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
-        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1));
-        ShardStateOn::new(shard, kv)
-    }
-
-    #[test]
-    fn only_keys_the_shard_holds_are_reaped() {
-        let (state, now) = (state(), Deadline::from_millis(6));
-        assert_eq!(
-            expired(&state, &[], now).unwrap(),
-            (vec![b"a".to_vec()], None)
-        );
-        let early = expired(&state, &[], Deadline::from_millis(4)).unwrap();
-        assert_eq!(early, (Vec::new(), None), "in time");
-    }
+    let removed = answers.iter();
+    removed
+        .filter(|answer| **answer == Answer::Integer(1))
+        .count()
 }

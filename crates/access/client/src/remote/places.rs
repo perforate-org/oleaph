@@ -1,5 +1,6 @@
 //! Reads of keys by where they stand in key order: a sorted set by rank
-//! and score, a list by index, and any span by position. A crash fault
+//! and score, a list by index, and any span by position, or as much of it
+//! as was read at once. A crash fault
 //! tolerant shard's leader counts the keys down its tree, so each takes a
 //! few steps however far in it reaches.
 
@@ -10,10 +11,12 @@ use oleaph_codec::{DecodeError, Reader};
 mod indexing;
 mod ranking;
 mod slicing;
+mod swept;
 
 pub use self::indexing::{Indexed, Indexing};
 pub use self::ranking::{Ask, Ranked, Ranking, Sorted, Standing};
 pub use self::slicing::{Known, Slice, Sliced, Slicing};
+pub use self::swept::Swept;
 
 /// A read by place, or what it found, as it is sent after its tag.
 pub(super) trait Body: Sized {
