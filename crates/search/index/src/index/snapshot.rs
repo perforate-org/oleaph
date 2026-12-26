@@ -31,7 +31,7 @@ const CANDIDATES: usize = 50;
 /// How many of the best passages a [`Reader`] reads. Over 100 questions each
 /// of MIRACL's English and Japanese and ESCI's American and Japanese
 /// products, reading 10, 20 and 30 took nDCG@10 from 0.630 to 0.679, 0.701
-/// and 0.708.
+/// and 0.708, of each document its first 700 characters.
 const READ: usize = 30;
 
 /// How long a text a [`Reader`] reads for a passage, at least, in characters,
