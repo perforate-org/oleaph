@@ -256,9 +256,9 @@ async fn a_signed_connection_listens_on_channels_too() {
 async fn a_message_of_bytes_as_long_as_a_body_is_heard() {
     let apps = Arc::new(Echo::default());
     let (mut socket, mut speaking) = welcomed(&apps).await;
-    let long = "a".repeat(crate::MOST_BODY - 64);
+    let long = "a".repeat(crate::MOST_MESSAGE - 64);
     let frame = speaking.say(&said(&long), soon()).unwrap();
-    assert!(frame.len() > crate::MOST_BODY, "with its signature");
+    assert!(frame.len() > crate::MOST_MESSAGE, "with its signature");
     socket.send(Message::binary(frame)).await.unwrap();
     assert_eq!(text(&mut socket).await, long.to_ascii_uppercase());
 }

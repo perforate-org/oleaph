@@ -763,8 +763,9 @@ impl Routes {
             kv.apps()
                 .map(|(app, digest)| {
                     let body = (!self.0.knows(digest))
-                        .then(|| kv.procedure(digest).map(|body| (body.to_vec(), kv.fuel())))
-                        .flatten();
+                        .then(|| kv.procedure(digest))
+                        .flatten()
+                        .map(|body| (body.to_vec(), kv.allowance()));
                     oleaph_route::Installed::new(app.clone(), digest, body)
                 })
                 .collect()

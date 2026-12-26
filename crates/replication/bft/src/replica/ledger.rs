@@ -1852,6 +1852,9 @@ impl Ledger {
                 | _ => touched.note(change),
             })?;
         self.apps.burn(burned);
+        if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
+            self.apps.reply(reply.bytes().len());
+        }
         Ok(Some(applied))
     }
 

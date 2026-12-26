@@ -85,6 +85,11 @@ impl Interpret for Shop {
                 session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
+            // Replies as many KiB as it is told.
+            Some(b"recite") => {
+                let kibibytes: usize = text.parse().unwrap_or(0);
+                return Interpreted::Replied(vec![b'.'; kibibytes << 10]);
+            }
             Some(b"post") => {
                 for number in 0..text.parse().unwrap_or(0_u32) {
                     let said = Said::Text(number.to_string().into());

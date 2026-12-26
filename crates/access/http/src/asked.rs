@@ -4,7 +4,7 @@
 use std::fmt;
 
 use hyper::{HeaderMap, Method, Uri};
-use oleaph_client::{Error, Quality, Search};
+use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
@@ -272,11 +272,11 @@ impl Visit {
         format!("{origin}{}", self.mounted.target())
     }
 
-    /// The namespace it is to, as `apps` knows it, if its app answers
-    /// with an HTTP handler there.
-    pub(crate) async fn handled(&self, apps: &impl Apps) -> Option<NamespaceId> {
+    /// The namespace it is to, as `apps` knows it, and how its app meets
+    /// the web there.
+    pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(NamespaceId, Faced)> {
         let namespace = apps.namespace(&self.namespace).await?;
-        (apps.face(namespace, &self.app).await == Face::Handler).then_some(namespace)
+        Some((namespace, apps.face(namespace, &self.app).await))
     }
 
     /// The call of the app's handler with the request of `method`, with

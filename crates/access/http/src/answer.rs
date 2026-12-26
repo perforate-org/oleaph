@@ -7,11 +7,13 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_query::{Broken, Unanswered};
-use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
+use oleaph_storage::{
+    Abort, Barred, Bodies, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE,
+};
 use oleaph_web::Unasked;
 
 use crate::signed::Forged;
-use crate::{Door, MOST_BODY};
+use crate::Door;
 
 /// What a request is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +199,6 @@ impl Answer {
         Self::why(StatusCode::UNAUTHORIZED, forged.to_string())
     }
 
-    /// The answer to a request whose body is longer than [`MOST_BODY`].
     /// The answer that sends a browser to `location` for good, with the
     /// same method and body.
     pub(crate) fn moved(location: &str) -> Self {
@@ -237,10 +238,12 @@ impl Answer {
         )
     }
 
-    pub(crate) fn too_long() -> Self {
+    /// The answer to a request whose body is longer than `bodies` lets it
+    /// be.
+    pub(crate) fn too_long(bodies: Bodies) -> Self {
         Self::why(
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("a body holds at most {MOST_BODY} bytes"),
+            format!("a body holds at most {} bytes", bodies.request()),
         )
     }
 

@@ -233,7 +233,7 @@ fn a_call_of_an_app_run_ahead_names_the_app_in_every_part() {
     let call = crate::fixture::call("put", &["app/shop/a", "z"]).with_shared(vec![b"z".to_vec()]);
     let kept = oleaph_storage::Kept::installed(
         Some(std::sync::Arc::from(b"shop 1".as_slice())),
-        oleaph_storage::Fuel::DEFAULT,
+        oleaph_storage::Allowance::DEFAULT,
         digest,
     );
     let committed = async {
