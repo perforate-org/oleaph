@@ -501,7 +501,7 @@ mod tests {
             "longer than the base"
         );
         mark.ground(Deadline::from_millis(60), 3, 0);
-        mark.reach(&section(9, Vec::new()), LEAST);
+        mark.reach(&section(9, Vec::new()), 1_000_000);
         assert!(
             !mark.is_afloat(Deadline::from_millis(60)),
             "little enough to play"

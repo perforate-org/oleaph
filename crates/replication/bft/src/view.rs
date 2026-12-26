@@ -133,12 +133,6 @@ impl Rank {
         self.0
     }
 
-    /// The rank after it, or `None` after the last.
-    #[must_use]
-    pub const fn next(self) -> Option<Self> {
-        Self::new(self.0.saturating_add(1))
-    }
-
     /// The ranks, from the top.
     pub fn all() -> impl Iterator<Item = Self> {
         (0..Self::COUNT).map(Self)
