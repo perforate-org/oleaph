@@ -27,20 +27,23 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::bond::Bond;
-pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
+pub use catalog::bond::{Bond, Numbered};
+pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
+pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
-    Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
+    Building, Carriers, End, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
+pub use catalog::table::key::{Key, Rank};
 pub use catalog::table::preset::{Filling, Giving, Sequence, Uuids};
+pub use catalog::table::reference::{Action, Actions, Checked, Reference};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{
-    Column, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
+    Column, More, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
 };
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
@@ -51,7 +54,7 @@ pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, TableChange};
 pub use parsed::granting::{Granting, Whom};
-pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
+pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;
@@ -72,6 +75,7 @@ pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
 pub use run::change::fill::{fill, fill_edges, numbered_edges};
 pub use run::change::outline::Outline;
 pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
+pub use run::change::within::Whereabouts;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};

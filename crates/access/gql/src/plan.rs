@@ -214,13 +214,15 @@ pub(crate) struct Hop {
     pub reach: Reach,
 }
 
-/// A look into an index, for what has a value there that compares so with
-/// each of these. It may find a few others.
+/// A look into an index, for what has such values there. It may find a few
+/// others.
 #[derive(Debug, Clone)]
 pub(crate) struct Lookup {
     /// The index.
     pub index: Readable,
-    /// What the value stands so to: `value op expr`.
+    /// What the values are under the first properties of the index, one of each.
+    pub alike: Vec<Expr>,
+    /// What the value under the next one stands so to: `value op expr`.
     pub by: Vec<(CmpOp, Expr)>,
 }
 
@@ -425,7 +427,10 @@ impl Step {
             Self::Lookup(_, _, lookup)
             | Self::Along(_, lookup)
             | Self::Near(_, lookup)
-            | Self::Page(_, lookup, _) => lookup.by.iter_mut().map(|(_, value)| value).collect(),
+            | Self::Page(_, lookup, _) => {
+                let by = lookup.by.iter_mut().map(|(_, value)| value);
+                lookup.alike.iter_mut().chain(by).collect()
+            }
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let mut exprs: Vec<_> = by.iter_mut().collect();

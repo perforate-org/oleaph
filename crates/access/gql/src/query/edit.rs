@@ -10,10 +10,14 @@ use super::Found;
 use super::answer::{Answered, Unplaced};
 use super::heading::heading;
 use crate::catalog::Catalog;
+use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::mark::Mark;
+use crate::catalog::table::Rows;
+use crate::catalog::table::preset::Sequence;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
+use crate::run::change::within::{self, Whereabouts};
 use crate::run::changed::Changes;
 use crate::run::facts::Facts;
 use crate::run::fault::Fault;
@@ -123,6 +127,67 @@ impl<'q, G: Graph> Draft<'q, G> {
         }
     }
 
+    /// It from here on by `catalog`, a newer one than it went by.
+    #[must_use]
+    pub fn by(mut self, catalog: &Catalog) -> Self {
+        self.run.known().facts_mut().go_by(catalog);
+        self
+    }
+
+    /// Has each row of the table of `rows` in `catalog`, which it goes by, keep
+    /// to it: the greatest number that one has already, by what numbers them.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::Breach`] when one cannot keep to it.
+    pub async fn adapt(
+        &mut self,
+        (catalog, rows): (&Catalog, Rows),
+        extent: Whereabouts,
+    ) -> Result<BTreeMap<Sequence, i64>, Broken<G::Error>> {
+        within::adapted(self.run.known(), (catalog, rows), extent).await
+    }
+
+    /// Has index `id` of `carriers`, one of the catalog that it goes by and none
+    /// that the graph has any entry of, have its entries in the end.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn fill(
+        &mut self,
+        (id, carriers): (IndexId, Carriers),
+        extent: Whereabouts,
+    ) -> Result<(), Broken<G::Error>> {
+        within::filled(self.run.known(), (id, carriers), extent).await
+    }
+
+    /// Whether anything has the label of `rows`.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn is_any(
+        &mut self,
+        rows: Rows,
+        extent: Whereabouts,
+    ) -> Result<bool, Broken<G::Error>> {
+        within::is_any(self.run.known(), rows, extent).await
+    }
+
+    /// What is to be changed by all the edits, which are over: rows name others
+    /// that are there, as far as that could wait.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::Breach`] when some do not, with
+    /// [`Fault::Unordered`] when a vertex is to have a value that an index it
+    /// belongs in cannot tell of, and with [`Fault::Taken`] when two are to have
+    /// one that only one may.
+    pub async fn conclude(self) -> Result<Changes, Broken<G::Error>> {
+        self.run.conclude().await
+    }
+
     /// What the edits so far read and would change, to go on from later.
     #[must_use]
     pub fn into_written(self) -> Written {
@@ -140,11 +205,12 @@ pub struct Written {
 }
 
 impl Written {
-    /// What is to be changed by all the edits so far.
+    /// What is to be changed by all the edits so far, some of which may still
+    /// lack something: [`Draft::conclude`] tells.
     ///
     /// # Errors
     ///
-    /// As [`Edited::changes`].
+    /// As [`Draft::conclude`].
     pub fn changes(&self) -> Result<Changes, Fault> {
         self.facts.changes()
     }
@@ -163,17 +229,6 @@ pub struct Edited<'q, 'run, G> {
 }
 
 impl<'run, G: Graph> Edited<'_, 'run, G> {
-    /// What is to be changed by all the edits so far.
-    ///
-    /// # Errors
-    ///
-    /// [`Fault::Unordered`] when a vertex is to have a value that an index
-    /// it belongs in cannot tell of, and [`Fault::Taken`] when two are to
-    /// have one that only one may.
-    pub fn changes(&self) -> Result<Changes, Fault> {
-        self.found.changes()
-    }
-
     /// What it found as an answer, the graph shown by the names in
     /// `catalog`.
     ///

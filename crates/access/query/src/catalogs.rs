@@ -95,34 +95,13 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
             .await
     }
 
-    /// Makes `change` to the indexes in the catalog of `namespace`: the
-    /// catalog that has it, as [`Self::learn`].
+    /// Makes `change` to the catalog of `namespace`: the catalog that has it,
+    /// as [`Self::learn`].
     ///
     /// # Errors
     ///
     /// As [`Self::learn`], and why `change` was not made.
-    pub(crate) async fn index(
-        self,
-        namespace: NamespaceId,
-        change: impl Fn(&Catalog) -> Result<Catalog, Unindexed> + Send + Sync,
-    ) -> Result<Catalog, Error> {
-        self.change(namespace, change).await
-    }
-
-    /// Makes `change` to the tables, as [`Self::index`] does to the indexes.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::learn`], and why `change` was not made.
-    pub(crate) async fn table(
-        self,
-        namespace: NamespaceId,
-        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
-    ) -> Result<Catalog, Error> {
-        self.change(namespace, change).await
-    }
-
-    async fn change<E>(
+    pub(crate) async fn change<E>(
         self,
         namespace: NamespaceId,
         change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
@@ -150,7 +129,7 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
 }
 
 /// The catalog `held` keeps; the empty one when a namespace keeps none.
-fn kept(held: Option<&[u8]>) -> Result<Catalog, DecodeError> {
+pub(crate) fn kept(held: Option<&[u8]>) -> Result<Catalog, DecodeError> {
     held.map_or_else(|| Ok(Catalog::default()), Catalog::decode)
 }
 

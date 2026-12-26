@@ -1,5 +1,5 @@
-//! Indexes: which vertices or edges of a label have which value under a
-//! property.
+//! Indexes: which vertices or edges of a label have which values under some
+//! properties.
 //!
 //! The entries of an index are keys of the namespace, in the order of their
 //! values, wherever that is: not beside the vertices they tell of, so that
@@ -16,19 +16,21 @@
 pub(crate) mod entry;
 pub(crate) mod readable;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_data::{PropertyId, Record};
+use oleaph_data::Record;
 use oleaph_graph::{GlobalVertexId, Vgp};
 
-use self::entry::{Layout, Numbered, Place, Seen, Stretch, Unordered, Upkeep};
+use self::entry::{Layout, Place, Seen, Stretch, Unordered, Upkeep};
 use self::readable::Readable;
+use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
 use super::visible::Visible;
+use crate::catalog::bond::Numbered;
 
 /// The number of an index: none has it again, for the entries of one that
 /// is gone may still be there.
@@ -59,6 +61,18 @@ pub enum Sharing {
     One,
 }
 
+/// Whom an index is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Purpose {
+    /// Whoever made it by its name.
+    Asked,
+    /// The rows that name others by a [`Reference`](crate::Reference), to be
+    /// found when one of those changes. Nobody is told of it, and what it is
+    /// called is in nobody's way.
+    Referring,
+}
+
 /// How far an index has come, the first first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "the spec has no other")]
@@ -75,6 +89,11 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Whether an index stays, or will come to: it is not on its way out.
+    fn is_staying(self) -> bool {
+        self < Self::Leaving
+    }
+
     /// Whether whoever changes a vertex changes its entry.
     const fn is_kept(self) -> bool {
         match self {
@@ -184,13 +203,14 @@ impl From<EdgeLabel> for Carriers {
 }
 
 /// An index of the vertices or the edges that carry a label by what they have
-/// under a property. One that has nothing there is not in it.
+/// under some properties. One that has nothing under the first is not in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
     name: Name,
     of: Carriers,
-    property: PropertyId,
+    by: By,
     sharing: Sharing,
+    purpose: Purpose,
     phase: Phase,
     /// The mark of the [`Indexes`] that first had it at its phase.
     since: Mark,
@@ -209,16 +229,22 @@ impl Index {
         self.of
     }
 
-    /// The property whose values it orders.
+    /// The properties by whose values it has them in order.
     #[must_use]
-    pub const fn property(&self) -> PropertyId {
-        self.property
+    pub const fn by(&self) -> &By {
+        &self.by
     }
 
     /// How many may have one value.
     #[must_use]
     pub const fn sharing(&self) -> Sharing {
         self.sharing
+    }
+
+    /// Whom it is for.
+    #[must_use]
+    pub const fn purpose(&self) -> Purpose {
+        self.purpose
     }
 
     /// How far it has come.
@@ -241,7 +267,7 @@ impl Index {
     /// The vertex that its entry at `key`, which keeps `value`, tells of.
     #[must_use]
     pub fn vertex(&self, key: &[u8], value: &[u8]) -> Option<GlobalVertexId> {
-        entry::vertex(self.sharing, key, value)
+        entry::vertex(key, value)
     }
 
     /// The edge that its entry at `key`, which keeps `value`, tells of.
@@ -249,7 +275,7 @@ impl Index {
     pub fn edge(&self, key: &[u8], value: &[u8]) -> Option<Numbered> {
         let label = self.of.edges()?;
         match self.layout() {
-            Layout::Whole(sharing) => entry::edge(label, sharing, key, value),
+            Layout::Whole(_) => entry::edge(label, key, value),
             Layout::At(end) => entry::near(label, end, (key, value)),
         }
     }
@@ -264,7 +290,10 @@ impl Index {
     /// edges would tell of the ones whose ends are hidden.
     fn is_seen(&self, visible: &Visible) -> bool {
         match self.carriers() {
-            Carriers::Nodes(label) => visible.node_shows(&[label], self.property),
+            Carriers::Nodes(label) => {
+                let mut by = self.by.properties();
+                by.all(|property| visible.node_shows(&[label], property))
+            }
             Carriers::Edges(_) | Carriers::EdgesAt(..) => false,
         }
     }
@@ -298,7 +327,7 @@ pub enum Unindexed {
     #[error("there is an index called {0}")]
     Named(Name),
     /// Another index is of the same.
-    #[error("the index {0} is of the same label and property")]
+    #[error("the index {0} is of the same label and properties")]
     Alike(Name),
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any index.
@@ -331,10 +360,9 @@ impl Building<'_> {
     /// Where the index has what is `seen`; `None` where it does not.
     pub(crate) fn place(self, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
         let index = self.index;
-        let place = index.record_of(seen).map(|record| {
-            let kept = record.get(index.property);
-            Place::of(self.id, index.layout(), kept)
-        });
+        let place = index
+            .record_of(seen)
+            .map(|record| Place::of(self.id, index.layout(), &index.by.kept(record)));
         Ok(place.transpose()?.flatten())
     }
 
@@ -388,31 +416,57 @@ impl Indexes {
         self.held.get(&id)
     }
 
-    /// The index called `name`.
+    /// The index that someone made as `name`.
     #[must_use]
     pub fn named(&self, name: &Name) -> Option<(IndexId, &Index)> {
-        self.iter().find(|(_, index)| index.name == *name)
+        let is_it = |index: &Index| index.purpose == Purpose::Asked && index.name == *name;
+        self.iter().find(|(_, index)| is_it(index))
     }
 
-    /// The index that tells which of `carriers` have a value under
-    /// `property`, if queries read it.
-    pub(crate) fn readable(&self, carriers: Carriers, property: PropertyId) -> Option<Readable> {
-        let (id, index) = self.iter().find(|(_, index)| {
-            index.phase == Phase::Ready && (index.of, index.property) == (carriers, property)
-        })?;
-        Some(Readable::new(id, index.clone(), self.mark))
+    /// The indexes that are not on their way out.
+    fn staying(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.iter().filter(|(_, index)| index.phase.is_staying())
     }
 
-    /// Whether whoever changes a vertex is to know all of it, to keep the
-    /// entries of some index.
-    pub(crate) fn are_of_nodes(&self) -> bool {
-        self.kept().any(|of| matches!(of, Carriers::Nodes(_)))
+    /// The index of `of` by some properties, both as in `like`, with that
+    /// `sharing`, which is not on its way out: there is one at most.
+    fn alike(&self, like: (Carriers, &By), sharing: Sharing) -> Option<(IndexId, &Index)> {
+        let is_same = |index: &Index| {
+            index.of == like.0 && index.by.is_as(like.1) && index.sharing == sharing
+        };
+        self.staying().find(|(_, index)| is_same(index))
     }
 
-    /// Whether whoever changes an edge of `label` is to know all of it, as
-    /// for a vertex.
-    pub(crate) fn are_of_edges(&self, label: EdgeLabel) -> bool {
-        self.kept().any(|of| of.edges() == Some(label))
+    /// The indexes of `of` that are not on their way out, by which what has the
+    /// same under all of `by` lies together.
+    pub(super) fn serving(&self, of: Carriers, by: &By) -> impl Iterator<Item = (IndexId, &Index)> {
+        let staying = self.staying();
+        staying.filter(move |(_, index)| index.of == of && index.by.leads(by))
+    }
+
+    /// These, with index `id` made as `name` for `purpose`.
+    pub(super) fn given(&self, id: IndexId, name: &Name, purpose: Purpose) -> Self {
+        let mut given = self.clone();
+        if let Some(index) = given.held.get_mut(&id) {
+            index.name = name.clone();
+            index.purpose = purpose;
+        }
+        given
+    }
+
+    /// The indexes that tell which of `carriers` have which values, if queries
+    /// read them.
+    pub(crate) fn readable(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
+        let ready = self
+            .iter()
+            .filter(move |(_, index)| index.phase == Phase::Ready && index.of == carriers);
+        ready.map(|(id, index)| Readable::new(id, index.clone(), self.mark))
+    }
+
+    /// Whether whoever changes an edge of `edges`, or a vertex where that is
+    /// none, is to know all of it, to keep the entries of some index.
+    pub(crate) fn are_of(&self, edges: Option<EdgeLabel>) -> bool {
+        self.kept().any(|of| of.edges() == edges)
     }
 
     /// What those are of that writers keep.
@@ -433,16 +487,29 @@ impl Indexes {
         before: Option<Seen<'_>>,
         after: Option<Seen<'_>>,
     ) -> Result<Upkeep, Unordered> {
+        const NONE: &BTreeSet<IndexId> = &BTreeSet::new();
+        self.upkeep_but(NONE, before, after)
+    }
+
+    /// As [`Self::upkeep`], where the indexes in `fresh` had no entry of
+    /// anything before.
+    pub(crate) fn upkeep_but(
+        &self,
+        fresh: &BTreeSet<IndexId>,
+        before: Option<Seen<'_>>,
+        after: Option<Seen<'_>>,
+    ) -> Result<Upkeep, Unordered> {
         let mut upkeep = Upkeep::default();
         for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
-            let [was, is] = [before, after].map(|seen| {
+            let had = before.filter(|_| !fresh.contains(&id));
+            let [was, is] = [had, after].map(|seen| {
                 let record = seen.and_then(|seen| index.record_of(seen));
-                record.map(|record| record.get(index.property))
+                record.map(|record| index.by.kept(record))
             });
             if was == is {
                 continue;
             }
-            let place = |kept| Place::of(id, index.layout(), kept);
+            let place = |kept: Vec<_>| Place::of(id, index.layout(), &kept);
             // A value that no index can tell of has no entry to lose.
             let was = was.and_then(|was| place(was).ok().flatten());
             let is = is.map(place).transpose()?.flatten();
@@ -466,28 +533,43 @@ impl Indexes {
         }
     }
 
-    /// These and an index `name` of what `of` says by a property, which is to
-    /// be built: they alone, when it is being built already.
+    /// These and an index `name` for `purpose` of what `of` says, `by` some
+    /// properties, which is to be built: they alone, when it is being built
+    /// already, and with that one instead that is there for a reference, or
+    /// would do for one.
     pub(crate) fn with(
         &self,
-        name: &Name,
-        (of, property): (Carriers, PropertyId),
+        (name, purpose): (&Name, Purpose),
+        (of, by): (Carriers, impl Into<By>),
         sharing: Sharing,
     ) -> Result<(Self, IndexId), Unindexed> {
-        for (id, index) in self.iter() {
-            let is_same = (index.of, index.property) == (of, property);
-            let is_begun = index.sharing == sharing && index.phase == Phase::Building;
-            if is_same && is_begun && index.name == *name {
-                return Ok((self.clone(), id));
-            }
-            if index.name == *name {
-                return Err(Unindexed::Named(name.clone()));
-            }
-            // One that goes is no reason not to have another.
-            let stays = index.phase < Phase::Leaving;
-            if stays && is_same {
-                return Err(Unindexed::Alike(index.name.clone()));
-            }
+        let by = by.into();
+        let there = self.alike((of, &by), sharing);
+        let named = self.named(name).filter(|_| purpose == Purpose::Asked);
+        if let Some((id, named)) = named {
+            let is_begun = named.phase == Phase::Building && named.by == by;
+            return if is_begun && there.is_some_and(|(there, _)| there == id) {
+                Ok((self.clone(), id))
+            } else {
+                Err(Unindexed::Named(name.clone()))
+            };
+        }
+        if let Some((id, index)) = there {
+            return match (purpose, index.purpose) {
+                (Purpose::Referring, _) => Ok((self.clone(), id)),
+                (Purpose::Asked, Purpose::Asked) => Err(Unindexed::Alike(index.name.clone())),
+                (Purpose::Asked, Purpose::Referring) => {
+                    let mut given = self.clone();
+                    let asked = Index {
+                        name: name.clone(),
+                        by,
+                        purpose,
+                        ..index.clone()
+                    };
+                    let _before = given.held.insert(id, asked);
+                    Ok((given, id))
+                }
+            };
         }
         let id = IndexId(self.next);
         let mut with = self.clone();
@@ -496,8 +578,9 @@ impl Indexes {
         let index = Index {
             name: name.clone(),
             of,
-            property,
+            by,
             sharing,
+            purpose,
             phase: Phase::Building,
             since: with.mark,
         };
@@ -518,6 +601,15 @@ impl Indexes {
         Ok(next)
     }
 
+    /// These, once each that `goes` is on its way out.
+    pub(crate) fn left(&self, goes: impl Fn(&Index) -> bool) -> Self {
+        let going = self.iter().filter(|(_, index)| goes(index));
+        going.fold(self.clone(), |indexes, (id, _)| {
+            let without = indexes.advanced(id, Phase::Leaving);
+            without.unwrap_or(indexes)
+        })
+    }
+
     /// These without index `id`, which is gone and has no entry left.
     pub(crate) fn without(&self, id: IndexId) -> Result<Self, Unindexed> {
         let mut next = self.clone();
@@ -530,7 +622,7 @@ impl Indexes {
     }
 
     /// Appends `mark u64 | next u32 | count u32 | (id u32 | name |
-    /// carriers u8 | label u16 | property u16 | sharing u8 | phase u8 |
+    /// carriers u8 | label u16 | by | sharing u8 | purpose u8 | phase u8 |
     /// since u64) * count`, the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.extend_from_slice(&self.mark.encode());
@@ -541,10 +633,14 @@ impl Indexes {
             put_bytes(out, index.name.as_str().as_bytes())?;
             out.push(index.of.tag());
             out.extend_from_slice(&index.of.number().to_le_bytes());
-            out.extend_from_slice(&index.property.get().to_le_bytes());
+            index.by.encode(out);
             out.push(match index.sharing {
                 Sharing::Many => 0,
                 Sharing::One => 1,
+            });
+            out.push(match index.purpose {
+                Purpose::Asked => 0,
+                Purpose::Referring => 1,
             });
             out.push(index.phase.tag());
             out.extend_from_slice(&index.since.encode());
@@ -565,10 +661,15 @@ impl Indexes {
             let index = Index {
                 name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
                 of: Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?,
-                property: PropertyId::new(reader.read()?),
+                by: By::decode(reader)?,
                 sharing: match reader.read::<u8>()? {
                     0 => Sharing::Many,
                     1 => Sharing::One,
+                    _ => return Err(DecodeError::Invalid),
+                },
+                purpose: match reader.read::<u8>()? {
+                    0 => Purpose::Asked,
+                    1 => Purpose::Referring,
                     _ => return Err(DecodeError::Invalid),
                 },
                 phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
@@ -577,7 +678,8 @@ impl Indexes {
             let last = indexes.held.last_key_value();
             let ascends = last.is_none_or(|(last, _)| *last < id);
             let was = id.0 < indexes.next && index.since <= indexes.mark;
-            if !ascends || !was || indexes.named(&index.name).is_some() {
+            let is_named = index.purpose == Purpose::Asked && indexes.named(&index.name).is_some();
+            if !ascends || !was || is_named {
                 return Err(DecodeError::Invalid);
             }
             let _none = indexes.held.insert(id, index);
@@ -595,10 +697,15 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{Carriers, IndexId, Indexes, Name, Phase, Seen, Sharing, Unindexed};
+    use super::{Carriers, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing, Unindexed};
+    use crate::catalog::by::{By, Direction, Sorted};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));
+
+    const fn asked(name: &Name) -> (&Name, Purpose) {
+        (name, Purpose::Asked)
+    }
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -620,13 +727,32 @@ mod tests {
     /// The indexes with one, and those of each phase it comes to.
     fn life() -> (IndexId, [Indexes; 5]) {
         let (building, id) = Indexes::default()
-            .with(&name("i"), OF, Sharing::Many)
+            .with(asked(&name("i")), OF, Sharing::Many)
             .unwrap();
         let ready = building.advanced(id, Phase::Ready).unwrap();
         let leaving = ready.advanced(id, Phase::Leaving).unwrap();
         let gone = leaving.advanced(id, Phase::Gone).unwrap();
         let last = gone.without(id).unwrap();
         (id, [building, ready, leaving, gone, last])
+    }
+
+    #[test]
+    fn an_index_of_a_reference_is_read_as_whoever_asks_for_it_says() {
+        let its = name("r");
+        let (made, id) = Indexes::default()
+            .with((&its, Purpose::Referring), OF, Sharing::Many)
+            .unwrap();
+        let down = Sorted {
+            direction: Direction::Descending,
+            ..OF.1.into()
+        };
+        let down = By::new([down]).unwrap();
+        let of = (OF.0, down.clone());
+        let given = made.with(asked(&name("i")), of, Sharing::Many).unwrap();
+        assert_eq!(given.1, id);
+        let index = given.0.get(id).unwrap();
+        assert_eq!((index.name(), index.purpose()), asked(&name("i")));
+        assert_eq!(*index.by(), down);
     }
 
     #[test]
@@ -647,15 +773,15 @@ mod tests {
             assert_eq!(at.without(id).is_ok(), phase == Phase::Gone);
             assert_eq!(at.advanced(id, phase), untimely, "it is there");
             assert_eq!(phase.is_kept(), phase != Phase::Gone);
-            assert_eq!(at.are_of_nodes(), phase != Phase::Gone);
-            assert!(!at.are_of_edges(EdgeLabel::new(LABEL.id())));
+            assert_eq!(at.are_of(None), phase != Phase::Gone);
+            assert!(!at.are_of(Some(EdgeLabel::new(LABEL.id()))));
         }
         let [.., last] = &life;
         assert_eq!(last.iter().count(), 0);
         let missing = Err(Unindexed::Missing(id));
         assert_eq!(last.advanced(id, Phase::Ready), missing);
         assert_eq!(last.without(id), missing);
-        let (again, other) = last.with(&name("i"), OF, Sharing::One).unwrap();
+        let (again, other) = last.with(asked(&name("i")), OF, Sharing::One).unwrap();
         assert_ne!(other, id, "a number is given once");
         assert_eq!(again.named(&name("i")).unwrap().0, other);
         assert_eq!([id, other].map(|id| id.to_string()), ["0", "1"]);
@@ -681,7 +807,7 @@ mod tests {
     fn an_index_of_edges_has_no_vertices_and_those_of_its_label_alone() {
         let label = EdgeLabel::new(LABEL.id());
         let (edges, id) = Indexes::default()
-            .with(&name("i"), (label.into(), OF.1), Sharing::Many)
+            .with(asked(&name("i")), (label.into(), OF.1), Sharing::Many)
             .unwrap();
         let value = Value::Int64(5).to_binary_bytes().unwrap();
         let record = Record::of([(OF.1, value)]).unwrap();
@@ -697,9 +823,9 @@ mod tests {
         assert!(has(Seen::Edge(label, &record)));
         assert!(!has(Seen::Edge(EdgeLabel::new(0x8002), &record)));
         assert!(!has(Seen::Node(&[LABEL], &record)));
-        assert!(!edges.are_of_nodes());
-        assert!(edges.are_of_edges(label));
-        assert!(!edges.are_of_edges(EdgeLabel::new(0x8002)));
+        assert!(!edges.are_of(None));
+        assert!(edges.are_of(Some(label)));
+        assert!(!edges.are_of(Some(EdgeLabel::new(0x8002))));
         let (vertices, [building, ..]) = life();
         assert_eq!(
             building
@@ -710,8 +836,8 @@ mod tests {
             Ok(None)
         );
         assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
-        let (both, _) = edges.with(&name("j"), OF, Sharing::Many).unwrap();
-        assert!(both.are_of_nodes(), "a number of each kind");
+        let (both, _) = edges.with(asked(&name("j")), OF, Sharing::Many).unwrap();
+        assert!(both.are_of(None), "a number of each kind");
     }
 
     #[test]
@@ -719,19 +845,26 @@ mod tests {
         let (_, [building, ready, leaving, ..]) = life();
         let other = (OF.0, PropertyId::new(1));
         let named = Err(Unindexed::Named(name("i")));
-        assert_eq!(building.with(&name("i"), other, Sharing::Many), named);
+        assert_eq!(
+            building.with(asked(&name("i")), other, Sharing::Many),
+            named
+        );
         let alike = Err(Unindexed::Alike(name("i")));
         for at in [&building, &ready] {
-            assert_eq!(at.with(&name("j"), OF, Sharing::One), alike);
+            assert_eq!(at.with(asked(&name("j")), OF, Sharing::Many), alike);
+            assert!(
+                at.with(asked(&name("j")), OF, Sharing::One).is_ok(),
+                "it tells more"
+            );
         }
-        assert!(leaving.with(&name("j"), OF, Sharing::One).is_ok());
-        assert!(ready.with(&name("j"), other, Sharing::One).is_ok());
+        assert!(leaving.with(asked(&name("j")), OF, Sharing::Many).is_ok());
+        assert!(ready.with(asked(&name("j")), other, Sharing::One).is_ok());
         let full = Indexes {
             next: u32::MAX,
             ..Indexes::default()
         };
         assert_eq!(
-            full.with(&name("i"), OF, Sharing::One),
+            full.with(asked(&name("i")), OF, Sharing::One),
             Err(Unindexed::Full)
         );
     }
@@ -752,7 +885,7 @@ mod tests {
                         let sharing = [Sharing::Many, Sharing::One][usize::from(what)];
                         let of = (OF.0, PropertyId::new(of));
                         let name = name(&format!("i{id}"));
-                        indexes.with(&name, of, sharing).map(|(next, _)| next)
+                        indexes.with(asked(&name), of, sharing).map(|(next, _)| next)
                     }
                     2 => indexes.advanced(id, Phase::Ready),
                     3 => indexes.advanced(id, Phase::Leaving),
@@ -776,7 +909,7 @@ mod tests {
     fn what_indexes_cannot_be_does_not_decode() {
         let (id, [building, ready, ..]) = life();
         let more = (OF.0, PropertyId::new(1));
-        let (two, second) = ready.with(&name("j"), more, Sharing::Many).unwrap();
+        let (two, second) = ready.with(asked(&name("j")), more, Sharing::Many).unwrap();
         let broken = |change: &dyn Fn(&mut Indexes)| {
             let mut broken = two.clone();
             change(&mut broken);

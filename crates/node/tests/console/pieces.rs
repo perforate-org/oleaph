@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
-use super::objects::{SECRET, keeping, s3, seated};
+use super::objects::{SECRET, answering, keeping, s3, seated};
 use super::{Console, SLOW_ROUNDS, ask_for, http_get, key_of, member_line, metrics_at};
 
 /// The files under `dir`.
@@ -25,6 +25,17 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// How many files of chunks each of the nodes in `dirs` keeps, once each has a
+/// piece that no other does.
+fn spread(dirs: &[PathBuf]) -> Option<Vec<usize>> {
+    let found: Vec<Vec<PathBuf>> = dirs.iter().map(|dir| files(&dir.join("chunks"))).collect();
+    let pieces: BTreeSet<&str> = found
+        .iter()
+        .filter_map(|files| files.iter().find_map(|file| file.extension()?.to_str()))
+        .collect();
+    (pieces.len() == dirs.len()).then(|| found.iter().map(Vec::len).collect())
+}
+
 /// Where a node may listen.
 fn free() -> String {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -42,14 +53,16 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let archive = root.path().join("archive");
     let offer = ["--room", "1", "--listen", &listen];
     let archived = ["--archive", archive.to_str().unwrap()];
-    let (mut first, addr) = keeping(&node(1), &[&offer[..], &archived].concat());
+    let (mut first, mut addr) = keeping(&node(1), &[&offer[..], &archived].concat());
+    let addrs: Vec<String> = (2..=6).map(|_| free()).collect();
+    let other = |id: usize| {
+        let (own, at) = (id.to_string(), addrs[id - 2].as_str());
+        let args = ["--id", &own, "--listen", at, "--peer", &peer, "--room", "1"];
+        Console::start(&[&args[..], &archived].concat(), &node(id))
+    };
     let mut others: Vec<Console> = Vec::new();
-    for id in 2..=6 {
-        let (own, at) = (id.to_string(), free());
-        let args = [
-            "--id", &own, "--listen", &at, "--peer", &peer, "--room", "1",
-        ];
-        others.push(Console::start(&[&args[..], &archived].concat(), &node(id)));
+    for (id, at) in (2..).zip(&addrs) {
+        others.push(other(id));
         let add = format!("add {id} {at} {}", key_of(&node(id)));
         let _added = ask_for(&mut first, &add, 1, "ok");
     }
@@ -70,17 +83,31 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let dirs: Vec<PathBuf> = std::iter::once(first_dir)
         .chain((2..=6).map(node))
         .collect();
-    let mut found: Vec<Vec<PathBuf>> = Vec::new();
+    let mut kept = None;
     let is_spread = first.rounds_within("follow", SLOW_ROUNDS, |_| {
-        found = dirs.iter().map(|dir| files(&dir.join("chunks"))).collect();
-        let parts: BTreeSet<String> = found
-            .iter()
-            .filter_map(|files| files.first()?.file_name()?.to_str()?.split_once('.'))
-            .map(|(_, part)| part.to_owned())
-            .collect();
-        parts.len() == 6 && found.iter().all(|files| files.len() == 1)
+        kept = spread(&dirs);
+        kept.is_some()
     });
-    assert!(is_spread, "a piece each, and no more: {found:?}");
+    assert!(is_spread, "a piece each");
+    // A put that takes long hands the replicas the whole too, and those that
+    // mended before it look again in an hour, or as they start.
+    for (id, count) in (1..).zip(kept.into_iter().flatten()) {
+        match id {
+            _ if count == 1 => {}
+            1 => {
+                assert!(first.quit().is_empty(), "nothing more");
+                (first, addr) = answering(&node(1), &[&offer[..], &archived].concat());
+            }
+            _ => {
+                assert!(others.remove(id - 2).quit().is_empty(), "nothing more");
+                others.insert(id - 2, other(id));
+            }
+        }
+    }
+    let is_alone = first.rounds_within("follow", SLOW_ROUNDS * 2, |_| {
+        spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
+    });
+    assert!(is_alone, "and no more: {:?}", spread(&dirs));
 
     // Whichever of them the archive has it from makes it whole.
     let is_archived = first.rounds_within("archive", SLOW_ROUNDS, |_| {

@@ -26,8 +26,7 @@ use leaph_gql::value::{ExtensionBinaryDecode, ExtensionValue, ValueBinaryError};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-use crate::catalog::bond::Bond;
-use crate::catalog::index::entry::Numbered;
+use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::layout::Layouts;
 use crate::catalog::numbers::{Form, as_named};
 
@@ -206,6 +205,16 @@ pub(crate) enum Owner {
     Node(GlobalVertexId),
     /// An edge.
     Edge(Edge),
+}
+
+impl Owner {
+    /// The vertex, unless it is an edge.
+    pub(crate) const fn vertex(self) -> Option<GlobalVertexId> {
+        match self {
+            Self::Node(vertex) => Some(vertex),
+            Self::Edge(_) => None,
+        }
+    }
 }
 
 impl From<Owner> for Element {

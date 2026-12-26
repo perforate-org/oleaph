@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Parsed, Unfit};
-use oleaph_query::{Text, Value};
+use oleaph_gql::{Parsed, Shape, Unfit};
+use oleaph_query::{Text, Transaction, Unanswered, Value};
 use oleaph_shard::NamespaceId;
 
 use super::block::Client;
@@ -98,16 +98,34 @@ impl Data {
     }
 }
 
+/// What says which tables there are.
+#[derive(Debug)]
+pub(super) enum Tables<'b, 'a, S> {
+    /// A namespace, as far as the client sees it.
+    Of(&'b Client<'a, S>, NamespaceId),
+    /// A transaction, which may have declared some itself.
+    Within(&'b Transaction<'a, S>),
+}
+
+impl<S: Shards> Tables<'_, '_, S> {
+    /// What `parsed` takes and gives over them.
+    async fn shape(self, parsed: &Parsed) -> Result<Shape, Unanswered> {
+        match self {
+            Self::Of(client, namespace) => client.shape(namespace, parsed).await,
+            Self::Within(transaction) => transaction.shape(parsed).await,
+        }
+    }
+}
+
 impl Prepared {
     /// The one statement in `text`, whose parameters are of the types
-    /// numbered `told`, as far as the client says, over what `namespace`
-    /// declares.
+    /// numbered `told`, as far as the client says, over `tables`.
     ///
     /// # Errors
     ///
     /// When there are more, or it means nothing.
     pub(super) async fn of<S: Shards>(
-        (client, namespace): (&Client<'_, S>, NamespaceId),
+        tables: Tables<'_, '_, S>,
         text: &str,
         told: &[u32],
     ) -> Result<Self, Refusal> {
@@ -145,7 +163,7 @@ impl Prepared {
             }
             parsed => parsed?,
         };
-        let shape = client.shape(namespace, &parsed).await?;
+        let shape = tables.shape(&parsed).await?;
         // They have numbers, and one that is left out is of no known type.
         let numbers = shape.parameters.keys();
         let numbers = numbers.map(|name| name.parse::<u16>().ok().filter(|number| *number > 0));

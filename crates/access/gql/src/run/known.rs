@@ -49,7 +49,7 @@ impl<'run, G: Graph> Known<'run, G> {
     }
 
     /// What is known, to change it.
-    pub(super) const fn facts_mut(&mut self) -> &mut Facts {
+    pub(crate) const fn facts_mut(&mut self) -> &mut Facts {
         &mut self.facts
     }
 

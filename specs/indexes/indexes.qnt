@@ -26,6 +26,11 @@
 /// lie beside the vertex. The mark that a query reads for it is that of the
 /// partition whose entries it reads, which is one as good as any.
 ///
+/// A transaction that makes an index among other things does so in one step,
+/// `once`: all entries are there as it commits, and every partition is marked.
+/// Where what the index is of has no name yet there is nothing to enter, nobody
+/// to be told, and one partition marked is enough for queries to read it.
+///
 /// The spec is about one index, over the values of vertices; the catalog
 /// changes for others too, which makes it newer and is no reason to trust
 /// this one less. The code is `crates/access/gql/src/catalog/index.rs`
@@ -51,6 +56,8 @@ module indexes {
   /// What a version of the catalog says of the index. It never comes back
   /// once it is gone: another has another number.
   pure val Absent = 0
+  /// What it is to be of has no name, so that nobody gives a vertex a value.
+  pure val Nameless = -1
   /// Writers keep it, and what was there before is being added.
   pure val Building = 1
   /// Readers use it too.
@@ -87,8 +94,11 @@ module indexes {
     catalogs.indices().filter(n => catalogs[n] < catalogs[version]).size()
 
   /// No index yet, and each vertex has what `first` says.
-  action start(first: str -> int): bool = all {
-    catalogs' = [Absent],
+  action start(first: str -> int): bool = begin(Absent, first)
+
+  /// The catalog says `said`, and each vertex has what `first` does.
+  action begin(said: int, first: str -> int): bool = all {
+    catalogs' = [said],
     known' = Clients.mapBy(_ => 0),
     marks' = Partitions.mapBy(_ => 0),
     has' = first,
@@ -97,9 +107,10 @@ module indexes {
     ahead' = Set(),
   }
 
-  action init = {
+  action init = any {
+    begin(Nameless, Vertices.mapBy(_ => 0)),
     nondet first = Vertices.setOfMaps(Values.union(Set(0))).oneOf()
-    start(first)
+    start(first),
   }
 
   /// `c` reads the catalog.
@@ -123,6 +134,7 @@ module indexes {
     val by = known.get(c)
     all {
       marks.get(p) <= by,
+      catalogs[by] == Nameless implies x == 0,
       isKept(catalogs[by]) implies not(isTaken(v, x)),
       marks' = marks.set(p, by),
       has' = has.set(v, x),
@@ -186,6 +198,7 @@ module indexes {
   action advance(c: str, said: int): bool = all {
     known.get(c) == catalog,
     or {
+      phase == Nameless and said == Absent,
       phase == Absent and said == Building,
       and {
         phase == Building,
@@ -202,6 +215,25 @@ module indexes {
       },
     },
     changed(c, said),
+  }
+
+  /// `c` commits a transaction that makes the index of all that there is, and
+  /// marks every partition, or `p` alone where nobody could give a value.
+  action once(c: str, p: int): bool = {
+    val coming = catalog + 1
+    all {
+      catalog < Most,
+      phase <= Absent,
+      Unique implies Vertices.forall(v => Vertices.forall(w =>
+        (v != w and has.get(v) != 0) implies has.get(v) != has.get(w))),
+      catalogs' = catalogs.append(Ready),
+      known' = known.set(c, coming),
+      marks' = if (phase == Nameless) marks.set(p, coming) else Partitions.mapBy(_ => coming),
+      entries' = Vertices.filter(v => has.get(v) != 0).map(v => (has.get(v), v)),
+      has' = has,
+      listed' = listed,
+      ahead' = ahead,
+    }
   }
 
   /// `c` changes the catalog for another index.
@@ -241,7 +273,7 @@ module indexes {
     nondet p = Partitions.oneOf()
     nondet v = Vertices.oneOf()
     nondet x = Values.union(Set(0)).oneOf()
-    nondet said = Building.to(Gone).oneOf()
+    nondet said = Absent.to(Gone).oneOf()
     any {
       learn(c),
       write(c, v, x),
@@ -249,6 +281,7 @@ module indexes {
       list(c, p),
       fill(c, v),
       advance(c, said),
+      once(c, p),
       other(c),
     },
   }
@@ -399,6 +432,25 @@ module many {
     .then(mark("A", 0))
     .then(clear)
     .fail()
+
+  /// A transaction makes it, and it is read from then on.
+  run anIndexIsMadeAtOnceTest = start(Map("u" -> 1, "v" -> 0, "w" -> 2))
+    .then(once("A", 0))
+    .expect(safety and trusts("A", 1) and entries == Set((1, "u"), (2, "w")))
+    .then(write("B", "v", 2))
+    .fail()
+  /// One marked partition tells of an index of what had no name.
+  run anIndexOfWhatHadNoNameTest = begin(Nameless, Map("u" -> 0, "v" -> 0, "w" -> 0))
+    .then(once("A", 1))
+    .expect(trusts("A", 1) and not(trusts("A", 0)))
+    .then(write("A", "u", 2))
+    .expect(safety and trusts("A", 0))
+    .then(write("B", "w", 0))
+    .fail()
+  run whatHasNoNameIsNotGivenTest = begin(Nameless, Map("u" -> 0, "v" -> 0, "w" -> 0))
+    .then(once("A", 1))
+    .then(write("B", "u", 2))
+    .fail()
 }
 
 /// As little as an index comes and goes over, for a run to get to its end.
@@ -410,6 +462,10 @@ module few {
 module one {
   import indexes(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0, "v" -> 0, "w" -> 1),
     Values = Set(1, 2), Unique = true, Most = 7).*
+
+  run twoAlikeAreFoundAtOnceTest = start(Map("u" -> 1, "v" -> 0, "w" -> 1))
+    .then(once("A", 0))
+    .fail()
 
   /// Two that have one value from before keep the index from being ready.
   run twoAlikeAreFoundTest =

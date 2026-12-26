@@ -24,6 +24,10 @@ if runs mutants; then
     "a row left not found|s/here.forall\(v => is.get\(v\) == Other\)\n/true\n/"
     "a table settled before each row keeps to it|s/        tasks.get\(c\).made == Vertices,\n//"
     "a table gone before all was looked at|s/        said == Absent,\n        isAt\(c\),\n        tasks.get\(c\).seen == Partitions,/        said == Absent,\n        isAt\(c\),/"
+    "a table made at once that marks nothing|s/if \(phase == Nameless\) marks else Partitions.mapBy\(_ => coming\)/marks/"
+    "a table made at once of what is broken|s/          Vertices.forall\(v => is.get\(v\) != Broken\),\n//"
+    "a table gone at once with its rows|s/          Vertices.forall\(v => is.get\(v\) == Other\),\n//"
+    "a label given that has no name|s/    phase == Nameless implies turned == Other,\n    or \{\n      phase == Absent,/    or {\n      Set(Absent, Nameless).contains(phase),/"
     "what was seen of an earlier table counted|s/begun > 0 and isSince\(begun\)/begun > 0/"
   )
   check_mutants "$spec" many

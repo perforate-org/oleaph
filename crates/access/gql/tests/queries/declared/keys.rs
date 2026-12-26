@@ -1,0 +1,300 @@
+//! Tables with keys and indexes of more than one column.
+
+use std::collections::BTreeMap;
+
+use oleaph_gql::{Direction, Nulls, Value};
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+
+use crate::asked::Asked;
+
+const LINE: &str = "CREATE TABLE line (book INTEGER, nth INTEGER, says TEXT, \
+                    PRIMARY KEY (book, nth), UNIQUE (says, nth))";
+
+fn numbers(rows: &[Vec<Value>]) -> Vec<i128> {
+    rows.iter().map(|row| row[0].as_i128().unwrap()).collect()
+}
+
+/// The names of the indexes of `asked`.
+fn named(asked: &Asked) -> Vec<String> {
+    let indexes = asked.held().catalog().each_index();
+    let names = indexes.map(|(_, index)| index.name().as_str().to_owned());
+    names.collect()
+}
+
+#[test]
+fn rows_may_share_a_part_of_a_key_but_not_all_of_it() {
+    let mut asked = Asked::default();
+    asked.does(LINE);
+    asked.changes("INSERT INTO line VALUES (1, 1, 'a'), (1, 2, 'a'), (2, 1, 'b')");
+    asked.change_fails("INSERT INTO line VALUES (1, 2, 'c')", "only one may");
+    asked.change_fails("INSERT INTO line VALUES (3, 1, 'b')", "only one may");
+    asked.change_fails("INSERT INTO line VALUES (NULL, 1, 'c')", "may not be null");
+    asked.change_fails("UPDATE line SET nth = 1 WHERE nth = 2", "only one may");
+    asked.gql_fails(
+        "INSERT (:line {book: 2, nth: 1, says: 'c'})",
+        "only one may",
+    );
+    // What is not known is the same as nothing.
+    asked.changes("INSERT INTO line VALUES (4, 4, NULL), (5, 4, NULL)");
+    asked.changes("UPDATE line SET book = 3 WHERE says = 'b'");
+    asked.changes("INSERT INTO line VALUES (2, 1, 'c')");
+    let books = asked.sql("SELECT book FROM line WHERE nth = 1 ORDER BY book");
+    assert_eq!(numbers(&books), [1, 2, 3]);
+    asked.changes("DELETE FROM line WHERE book = 1");
+    asked.changes("INSERT INTO line VALUES (1, 2, 'a')");
+}
+
+#[test]
+fn a_key_is_called_as_said_or_after_its_columns() {
+    let mut asked = Asked::default();
+    asked.does(LINE);
+    assert_eq!(named(&asked), ["line_pkey", "line_says_nth_key"]);
+    asked.does("CREATE INDEX ON line (nth, book)");
+    asked.does("CREATE INDEX ON line (nth, book DESC, says)");
+    asked.does("CREATE INDEX ON line (nth)");
+    asked.does("CREATE UNIQUE INDEX one ON line (says, book)");
+    let made = [
+        "line_nth_book_idx",
+        "line_nth_book_says_idx",
+        "line_nth_idx",
+        "one",
+    ];
+    assert_eq!(named(&asked)[2..], made);
+    asked.does(
+        "CREATE TABLE page (a INTEGER CONSTRAINT mine PRIMARY KEY, b INTEGER, \
+                CONSTRAINT \"its Own\" UNIQUE (b, a))",
+    );
+    assert_eq!(named(&asked)[6..], ["mine", "its Own"]);
+    asked.sql_fails("CREATE TABLE leaf (a INTEGER CONSTRAINT one UNIQUE)", "one");
+    asked.does("CREATE TABLE leaf (a INTEGER, b INTEGER)");
+    asked.sql_fails("CREATE INDEX one ON leaf (a, b)", "one");
+    asked.does("CREATE INDEX IF NOT EXISTS one ON leaf (a, b)");
+    asked.sql_fails("CREATE INDEX ON leaf (c)", "no column called c");
+    asked.sql_fails("CREATE INDEX ON leaf (a, a)", "twice");
+}
+
+#[test]
+fn a_name_that_something_else_has_is_not_given_again() {
+    let after = |taking: &str, more: &str| {
+        let mut asked = Asked::default();
+        asked.does("CREATE TABLE a (x INTEGER, y INTEGER)");
+        asked.does("CREATE TABLE b (x INTEGER)");
+        asked.does(taking);
+        asked.does(more);
+        named(&asked)
+    };
+    for taking in [
+        "CREATE UNIQUE INDEX a_x_key ON b (x)",
+        "CREATE UNIQUE INDEX a_x_key ON a (y)",
+        "CREATE INDEX a_x_key ON a (x)",
+    ] {
+        let names = after(taking, "ALTER TABLE a ADD UNIQUE (x)");
+        assert_eq!(names, ["a_x_key", "a_x_key1"], "{taking}");
+    }
+    let within = "CREATE TABLE c (x INTEGER, y INTEGER, \
+                  CONSTRAINT c_x_key UNIQUE (y), UNIQUE (x))";
+    let both = after("CREATE INDEX a_y_idx ON a (y)", within);
+    assert_eq!(both, ["a_y_idx", "c_x_key", "c_x_key1"]);
+    for taking in [
+        "CREATE INDEX a_x_idx ON b (x)",
+        "CREATE INDEX a_x_idx ON a (y)",
+        "CREATE UNIQUE INDEX a_x_idx ON a (x)",
+    ] {
+        let names = after(taking, "CREATE INDEX ON a (x)");
+        assert_eq!(names, ["a_x_idx", "a_x_idx1"], "{taking}");
+    }
+}
+
+#[test]
+fn an_index_is_to_be_read_as_was_said() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE a (x INTEGER, y INTEGER, z INTEGER)");
+    asked.does("CREATE INDEX ON a (x, y DESC, z DESC NULLS LAST)");
+    let ways: Vec<_> = asked
+        .held()
+        .catalog()
+        .each_index()
+        .flat_map(|(_, index)| index.by().sorted().to_vec())
+        .map(|sorted| (sorted.direction, sorted.nulls))
+        .collect();
+    let said = [
+        (Direction::Ascending, Nulls::Last),
+        (Direction::Descending, Nulls::First),
+        (Direction::Descending, Nulls::Last),
+    ];
+    assert_eq!(ways, said);
+}
+
+#[test]
+fn a_key_comes_and_goes() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE page (a INTEGER NOT NULL, b INTEGER NOT NULL, c INTEGER)");
+    asked.changes("INSERT INTO page VALUES (1, 1, 1), (1, 2, 1), (1, 2, 2)");
+    asked.sql_fails("ALTER TABLE page ADD UNIQUE (a, b)", "only one may");
+    asked.sql_fails("ALTER TABLE page ADD PRIMARY KEY (a, c)", "NOT NULL");
+    asked.changes("DELETE FROM page WHERE c = 2");
+    asked.does("ALTER TABLE page ADD CONSTRAINT pair UNIQUE (a, b)");
+    asked.change_fails("INSERT INTO page VALUES (1, 2, 3)", "only one may");
+    asked.sql_fails("ALTER TABLE page ADD CONSTRAINT pair UNIQUE (b)", "pair");
+    asked.sql_fails("DROP INDEX pair", "table page");
+    asked.does("ALTER TABLE page ADD PRIMARY KEY (b, a)");
+    asked.sql_fails("ALTER TABLE page ADD PRIMARY KEY (a)", "key");
+    asked.does("CREATE INDEX pairs ON page (a, b)");
+    asked.does("ALTER TABLE page DROP CONSTRAINT pair");
+    asked.sql_fails("ALTER TABLE page DROP CONSTRAINT pair", "pair");
+    asked.does("ALTER TABLE page DROP CONSTRAINT IF EXISTS pair");
+    asked.change_fails("INSERT INTO page VALUES (1, 2, 3)", "only one may");
+    asked.does("ALTER TABLE page DROP CONSTRAINT page_pkey");
+    asked.changes("INSERT INTO page VALUES (1, 2, 3)");
+    // It took no other index with it.
+    asked.does("DROP INDEX pairs");
+    asked.sql_fails("DROP INDEX pairs", "pairs");
+    asked.does("DROP INDEX IF EXISTS pairs");
+}
+
+#[test]
+fn a_column_takes_the_keys_with_it_that_it_is_of() {
+    let mut asked = Asked::default();
+    asked.does(LINE);
+    asked.does("ALTER TABLE line ADD COLUMN more INTEGER UNIQUE");
+    asked.changes("INSERT INTO line VALUES (1, 1, 'a', 1)");
+    asked.change_fails("INSERT INTO line VALUES (2, 2, 'b', 1)", "only one may");
+    asked.does("ALTER TABLE line DROP COLUMN says");
+    let keys = asked.held().catalog().standing();
+    let keys = keys.flat_map(|(_, table)| table.keys());
+    let keys: Vec<_> = keys.map(|key| key.name().as_str()).collect();
+    assert_eq!(keys, ["line_pkey", "line_more_key"]);
+}
+
+#[test]
+fn a_query_reads_no_more_of_an_index_than_its_columns_say() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE happened (kind TEXT, at INTEGER, what INTEGER)");
+    asked.does("CREATE INDEX ON happened (kind, at, what)");
+    for kind in ["'a'", "'b'", "NULL"] {
+        for at in 0..30 {
+            asked.changes(&format!(
+                "INSERT INTO happened VALUES ({kind}, {at}, {})",
+                at % 7
+            ));
+        }
+    }
+    for (text, wanted, entries) in [
+        ("kind = 'a' AND at = 8", vec![8], 1),
+        ("kind = 'a' AND at = 8 AND what = 1", vec![8], 1),
+        ("kind = 'a' AND at = 8 AND what = 2", vec![], 0),
+        ("kind = 'a' AND at > 27", vec![28, 29], 2),
+        ("at > 27 AND kind = 'b'", vec![28, 29], 2),
+        ("kind = 'a' AND at >= 3 AND at < 5", vec![3, 4], 2),
+    ] {
+        let text = format!("SELECT at FROM happened WHERE {text} ORDER BY at");
+        let before = asked.held().looked_at();
+        let answer = asked.held().sql(&text, &BTreeMap::new()).unwrap();
+        assert_eq!(numbers(answer[0].rows()), wanted, "{text}");
+        let after = asked.held().looked_at();
+        assert_eq!(after - before, 2 * entries, "{text}, asked in two ways");
+    }
+    let last = "SELECT at FROM happened WHERE kind = 'b' ORDER BY at DESC LIMIT 3";
+    assert_eq!(numbers(&asked.sql(last)), [29, 28, 27]);
+}
+
+#[test]
+fn the_edges_of_a_node_have_an_index_of_their_own() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE p (id INTEGER PRIMARY KEY)");
+    asked.does("CREATE EDGE TABLE likes (FROM p TO p, kind INTEGER, at INTEGER)");
+    asked.does("CREATE INDEX ON likes (src, kind, at DESC)");
+    asked.does("CREATE UNIQUE INDEX ON likes (kind, at)");
+    let made = ["p_pkey", "likes_src_kind_at_idx", "likes_kind_at_idx"];
+    assert_eq!(named(&asked), made);
+    asked.changes("INSERT INTO p VALUES (1), (2)");
+    let edges = (0..12).map(|at| format!("({}, 1, {}, {at})", at % 2 + 1, at % 3));
+    let edges: Vec<_> = edges.collect();
+    let insert = format!(
+        "INSERT INTO likes (src, dst, kind, at) VALUES {}",
+        edges.join(", ")
+    );
+    asked.changes(&insert);
+    let twice = "INSERT INTO likes (src, dst, kind, at) VALUES (2, 2, 0, 0)";
+    asked.change_fails(twice, "only one may");
+    let last = "MATCH (:p {id: 1})-[l:likes WHERE l.kind = 2]->() \
+                RETURN l.at ORDER BY l.at DESC LIMIT 2";
+    assert_eq!(numbers(&asked.gql(last)), [8, 2]);
+    for (columns, why) in [
+        ("src, dst", "the ends of edges"),
+        ("src", "the ends of edges"),
+        ("src, kind, dst", "after another column"),
+        ("kind, src", "after another column"),
+    ] {
+        asked.sql_fails(&format!("CREATE INDEX ON likes ({columns})"), why);
+    }
+    asked.sql_fails("CREATE UNIQUE INDEX ON likes (src, at)", "of each node");
+}
+
+const VALUES: [&str; 5] = ["NULL", "0", "1", "2", "3"];
+
+/// What a query wants of `a`, `b` and `c`, and in what order.
+fn asks() -> impl Strategy<Value = String> {
+    let one = (
+        select(&["a", "b", "c"][..]),
+        select(&["=", "=", "<", ">=", ">"][..]),
+        select(&VALUES[1..]),
+    );
+    let one = one.prop_map(|(column, op, value)| format!("{column} {op} {value}"));
+    let order = select(
+        &[
+            "",
+            " ORDER BY a, b, c, no LIMIT 4",
+            " ORDER BY b DESC, no LIMIT 3",
+            " ORDER BY b, no LIMIT 3",
+            " ORDER BY c DESC, no LIMIT 2",
+            " ORDER BY a DESC, no LIMIT 5",
+        ][..],
+    );
+    (vec(one, 1..4), order).prop_map(|(all, order)| {
+        let all = all.join(" AND ");
+        format!("SELECT no, a, b, c FROM t WHERE {all}{order}")
+    })
+}
+
+fn rows() -> impl Strategy<Value = Vec<[&'static str; 3]>> {
+    let value = || select(&VALUES[..]);
+    vec([value(), value(), value()], 1..24)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, max_shrink_time: 10_000, ..ProptestConfig::default() })]
+
+    /// Whether by an index or not, a query finds the same.
+    #[test]
+    fn an_index_of_some_columns_answers_as_the_rows_do(
+        there in rows(),
+        asks in vec(asks(), 12),
+        by in select(&["(a, b)", "(b, a, c)", "(c DESC, a)", "(a, b, c)"][..]),
+    ) {
+        let mut bare = Asked::default();
+        bare.does("CREATE TABLE t (no INTEGER, a INTEGER, b INTEGER, c INTEGER)");
+        let values = (0..).zip(&there);
+        let values = values.map(|(no, [a, b, c])| format!("({no}, {a}, {b}, {c})"));
+        let values: Vec<_> = values.collect();
+        bare.changes(&format!("INSERT INTO t VALUES {}", values.join(", ")));
+        let mut indexed = Asked::default().with(|_| bare.held().clone());
+        indexed.does(&format!("CREATE INDEX i ON t {by}"));
+        for text in &asks {
+            let sorted = |asked: &Asked| {
+                let [one, apart] = asked.held().sql(text, &BTreeMap::new()).unwrap();
+                [one, apart].map(|answer| {
+                    let rows = answer.rows().iter();
+                    let mut rows: Vec<_> = rows.map(|row| format!("{row:?}")).collect();
+                    if !text.contains("ORDER") {
+                        rows.sort();
+                    }
+                    rows
+                })
+            };
+            prop_assert_eq!(sorted(&indexed), sorted(&bare), "{}", text);
+        }
+    }
+}

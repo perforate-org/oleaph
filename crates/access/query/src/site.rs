@@ -1,0 +1,93 @@
+//! Where the tables and indexes of a namespace are changed.
+//!
+//! What a change takes, and in what order, is the same everywhere
+//! ([`Tabling`](crate::tabling::Tabling), [`Indexing`](crate::indexing::Indexing)).
+//! By itself it takes many transactions, while everyone reads and writes on
+//! ([`Live`]). In a transaction with other queries nobody sees any of it before
+//! the end ([`Within`]).
+
+mod live;
+mod within;
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
+
+use oleaph_gql::{Carriers, Catalog, IndexId, Rows, Sequence};
+
+pub(crate) use self::live::Live;
+pub(crate) use self::within::{Own, Within};
+use crate::catalogs::Error;
+use crate::unanswered::Unanswered;
+
+/// The greatest number that a row has already, by where new ones come from.
+pub(crate) type Greatest = BTreeMap<Sequence, i64>;
+
+/// What is done with each row of a table that is new.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Pass {
+    /// It is looked at.
+    Look,
+    /// It is made to keep to the table.
+    Adapt,
+}
+
+/// A namespace, as its tables and indexes are changed.
+///
+/// Each step fails with an [`Unanswered`] that says why.
+pub(crate) trait Site: Send {
+    /// The catalog as it is now.
+    fn read(&mut self) -> impl Future<Output = Result<Arc<Catalog>, Unanswered>> + Send;
+
+    /// The catalog with `change` made to it.
+    fn change<E: Send>(
+        &mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
+    ) -> impl Future<Output = Result<Arc<Catalog>, Unanswered>> + Send
+    where
+        Error: From<E>;
+
+    /// Has everyone who changes something from here on know of `catalog`.
+    fn mark(
+        &mut self,
+        catalog: &Arc<Catalog>,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+
+    /// Goes through all that is of the table of `rows` in `catalog` as `pass`
+    /// says: the greatest number that is in a column which numbers them, as
+    /// far as it looked at that.
+    fn each(
+        &mut self,
+        rows: Rows,
+        catalog: &Arc<Catalog>,
+        pass: Pass,
+    ) -> impl Future<Output = Result<Greatest, Unanswered>> + Send;
+
+    /// Whether anything is of the table of `rows`.
+    fn is_occupied(&mut self, rows: Rows) -> impl Future<Output = Result<bool, Unanswered>> + Send;
+
+    /// Adds each of `carriers` to index `id`, which is being built in
+    /// `catalog`.
+    fn fill(
+        &mut self,
+        of: (IndexId, Carriers),
+        catalog: &Arc<Catalog>,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+
+    /// Has index `id` go, and its entries, whatever became of it so far.
+    fn end(&mut self, id: IndexId) -> impl Future<Output = Result<(), Unanswered>> + Send;
+
+    /// Has the numbers of `sequence` that are still to come be greater than
+    /// `number`.
+    fn pass(
+        &mut self,
+        sequence: Sequence,
+        number: i64,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+
+    /// Lets go of how many of each of `sequences` were taken.
+    fn forget(
+        &mut self,
+        sequences: Vec<Sequence>,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+}

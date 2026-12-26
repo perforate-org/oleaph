@@ -1,0 +1,142 @@
+//! Keys and indexes of several columns, which come and go by themselves.
+
+use std::collections::BTreeMap;
+
+use futures_util::future::join3;
+use oleaph_query::{Queries, Text, Unanswered, Value};
+use oleaph_sim::Cluster;
+
+use super::{Asked, over, text};
+use crate::graph::HERE;
+
+const PAGE: &str = "CREATE TABLE page (book INTEGER NOT NULL, nth INTEGER NOT NULL, says TEXT, \
+                    UNIQUE (says, nth))";
+
+#[test]
+fn keys_and_indexes_of_a_table_come_and_go() {
+    over(330, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(PAGE).await;
+        asked
+            .does("INSERT INTO page VALUES (1, 1, 'a'), (1, 2, 'a'), (2, 1, 'b'), (1, 2, NULL)")
+            .await;
+        asked
+            .sql_fails("INSERT INTO page VALUES (3, 1, 'a')", "only one may")
+            .await;
+        let key = "ALTER TABLE page ADD PRIMARY KEY (book, nth)";
+        asked.sql_fails(key, "only one may").await;
+        asked
+            .sql_fails("ALTER TABLE page ADD PRIMARY KEY (says)", "NOT NULL")
+            .await;
+        // Nothing of it is left behind.
+        asked.does("INSERT INTO page VALUES (1, 2, 'c')").await;
+        asked
+            .does("DELETE FROM page WHERE says IS NULL OR says = 'c'")
+            .await;
+        asked.does(key).await;
+        asked
+            .sql_fails("INSERT INTO page VALUES (1, 2, 'c')", "only one may")
+            .await;
+        asked
+            .gql_fails("INSERT (:page {book: 2, nth: 1})", "only one may")
+            .await;
+        asked
+            .does("CREATE INDEX lately ON page (book, says DESC)")
+            .await;
+        asked
+            .does("CREATE INDEX IF NOT EXISTS lately ON page (nth)")
+            .await;
+        asked
+            .sql_fails("CREATE INDEX lately ON page (nth)", "lately")
+            .await;
+        let last = "SELECT says FROM page WHERE book = 1 ORDER BY says DESC, nth DESC LIMIT 1";
+        assert_eq!(asked.sql(last).await, [[text("a")]]);
+        asked.sql_fails("DROP INDEX page_pkey", "needs that").await;
+        asked.does("DROP INDEX lately").await;
+        asked.sql_fails("DROP INDEX lately", "lately").await;
+        asked.does("DROP INDEX IF EXISTS lately").await;
+        let gone = "ALTER TABLE page DROP CONSTRAINT page_pkey";
+        asked.does(gone).await;
+        asked.sql_fails(gone, "page_pkey").await;
+        asked.does("INSERT INTO page VALUES (1, 2, 'c')").await;
+        asked
+            .does("ALTER TABLE page DROP CONSTRAINT IF EXISTS page_pkey")
+            .await;
+        asked
+            .does("ALTER TABLE page ADD COLUMN IF NOT EXISTS says TEXT")
+            .await;
+        asked.does("ALTER TABLE page DROP COLUMN nth").await;
+        asked.does("INSERT INTO page VALUES (3, 'a')").await;
+    });
+}
+
+#[test]
+fn a_table_whose_key_has_the_name_of_another_index_does_not_come_to_be() {
+    over(331, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE other (a INTEGER)").await;
+        asked.does("CREATE INDEX mine ON other (a)").await;
+        let table = "CREATE TABLE page (a INTEGER, b INTEGER, CONSTRAINT mine UNIQUE (a, b))";
+        asked.sql_fails(table, "mine").await;
+        asked.does("CREATE TABLE page (a TEXT)").await;
+        asked.does("DROP TABLE page").await;
+        asked.does("DROP INDEX mine").await;
+        asked.does(table).await;
+    });
+}
+
+/// Writes pages of which another may have some, and says how many it wrote.
+async fn busy(cluster: &Cluster, from: i64) -> i64 {
+    let queries = Queries::new(cluster);
+    let mut written = 0;
+    for nth in from..from + 10 {
+        let insert = format!("INSERT INTO page VALUES (1, {nth}, NULL)");
+        match queries
+            .ask(HERE, Text::sql(&insert), &BTreeMap::default())
+            .await
+        {
+            Ok(_) => written += 1,
+            Err(Unanswered::Broken(_)) => {}
+            Err(error) => panic!("{insert}: {error}"),
+        }
+    }
+    written
+}
+
+#[test]
+fn a_key_comes_while_others_write_or_not_at_all() {
+    let mut came = 0;
+    for seed in 340..342 {
+        let outcome = std::cell::Cell::new(false);
+        over(seed, async |cluster| {
+            let asked = Asked(cluster);
+            asked.does(PAGE).await;
+            let key = "ALTER TABLE page ADD CONSTRAINT once UNIQUE (book, nth)";
+            let bind = asked.ask(Text::sql(key));
+            let (one, two, bound) = Box::pin(join3(
+                busy(cluster, 0),
+                busy(cluster, if seed % 2 == 0 { 5 } else { 10 }),
+                bind,
+            ))
+            .await;
+            let counted = "SELECT count(*) FROM page";
+            assert_eq!(asked.sql(counted).await, [[Value::Int64(one + two)]]);
+            let twice = "SELECT nth FROM page GROUP BY nth HAVING count(*) > 1";
+            let again = asked.ask(Text::sql("INSERT INTO page VALUES (1, 0, NULL)"));
+            match bound {
+                Ok(_) => {
+                    outcome.set(true);
+                    assert_eq!(asked.sql(twice).await, Vec::<Vec<Value>>::new());
+                    assert!(again.await.is_err());
+                }
+                Err(Unanswered::Broken(_)) => {
+                    assert_ne!(asked.sql(twice).await, Vec::<Vec<Value>>::new());
+                    assert!(again.await.is_ok());
+                }
+                Err(error) => panic!("{key}: {error}"),
+            }
+        });
+        came += usize::from(outcome.get());
+    }
+    assert!(came >= 1, "it does where no two are the same");
+}

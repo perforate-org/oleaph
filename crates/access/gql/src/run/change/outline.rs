@@ -15,7 +15,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::{Record, Value as _};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-use super::conform::conform;
+use super::refer::confirm;
 use super::{Doomed, of_edge};
 use crate::run::Broken;
 
@@ -146,7 +146,7 @@ impl Outline {
     /// [`Broken`]: with [`Fault::Gone`] when it writes something of what is
     /// not there, with [`Fault::Unnamed`] when it goes by a number that the
     /// catalog gave no name, with [`Fault::Breach`] when it would not keep to a
-    /// table, and as [`Edited::changes`](crate::Edited::changes).
+    /// table, and as [`Draft::conclude`](crate::Draft::conclude).
     pub async fn changes<G: Graph>(
         &self,
         graph: &G,
@@ -180,7 +180,7 @@ impl Outline {
         self.link(known.facts_mut())?;
         // No program is believed that what it wrote keeps to the tables.
         known.facts_mut().retype().map_err(Fault::from)?;
-        conform(&mut known).await?;
+        confirm(&mut known).await?;
         let changes = known.facts().changes()?;
         are_named(&changes, catalog)?;
         Ok(changes)

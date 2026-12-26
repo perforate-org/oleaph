@@ -22,8 +22,6 @@ use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::row::Row;
-use crate::run::changed::Changes;
-use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 use crate::spread::asked::Asked;
@@ -157,11 +155,6 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
     /// The graph as it is known now.
     pub(crate) fn into_run(self) -> Run<'run, G> {
         self.run
-    }
-
-    /// What was changed.
-    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
-        self.run.changes()
     }
 
     /// It as an answer, the graph shown by the names in `catalog`, but for
