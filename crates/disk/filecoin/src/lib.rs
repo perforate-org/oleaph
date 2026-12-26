@@ -8,6 +8,7 @@ mod chain;
 mod label;
 mod piece;
 mod provider;
+mod refusal;
 mod shelf;
 mod signing;
 mod site;

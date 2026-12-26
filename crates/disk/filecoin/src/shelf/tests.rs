@@ -161,6 +161,15 @@ fn files_that_the_chain_refuses_are_as_good_as_not_put() {
 }
 
 #[test]
+fn a_refusal_is_told_in_words() {
+    let files = World::new(Chain::Reverting).open();
+    files.put("a", "file", b"it").unwrap();
+    let error = files.settle().unwrap_err().to_string();
+    let why = "too little money is laid aside to pay for it (400 Bad Request chain: failed";
+    assert!(error.contains(why), "{error}");
+}
+
+#[test]
 fn a_chain_that_does_nothing_is_not_waited_for_forever() {
     let files = World::new(Chain::Stuck).open();
     files.put("a", "file", b"it").unwrap();
@@ -169,15 +178,30 @@ fn a_chain_that_does_nothing_is_not_waited_for_forever() {
 }
 
 #[test]
-fn the_set_is_found_among_many() {
-    for others in [99, 100, 201] {
-        let world = World::new(Chain::Quick);
-        world.crowd(others);
+fn a_set_that_ended_makes_room_for_another() {
+    let world = World::new(Chain::Quick);
+    for name in ["one", "two", "three"] {
         let files = world.open();
-        files.put("a", "file", b"it").unwrap();
+        assert!(names(&files, "a").is_empty());
+        files.put("a", name, b"it").unwrap();
         files.settle().unwrap();
-        assert_eq!(names(&world.open(), "a"), ["file"], "behind {others}");
+        assert_eq!(names(&world.open(), "a"), [name]);
+        world.end();
     }
+}
+
+/// Else one of the two would be paid for and never found.
+#[test]
+fn two_who_make_the_set_at_once_make_the_same() {
+    let world = World::new(Chain::Refusing);
+    for site in ["db", "db", "other"] {
+        let files = world.open_as(&format!("filecoin://calibration/4/{site}"));
+        files.put("a", "file", b"it").unwrap();
+        let _refused = files.settle().unwrap_err();
+    }
+    let numbers = world.numbers();
+    assert_eq!(numbers[0], numbers[1]);
+    assert_ne!(numbers[0], numbers[2]);
 }
 
 #[test]
@@ -199,6 +223,26 @@ fn a_file_that_was_sent_twice_is_put_once() {
     let files = world.open();
     files.put("a", "file", b"it").unwrap();
     assert_eq!(files.get("a", "file").unwrap().unwrap(), b"it");
+}
+
+#[test]
+fn a_provider_may_know_later_than_the_chain() {
+    let world = World::new(Chain::Quick);
+    let files = world.open();
+    files.put("a", "one", b"").unwrap();
+    files.settle().unwrap();
+    world.serve(Server::Behind(2));
+    files.put("a", "two", b"").unwrap();
+    files.settle().unwrap();
+    world.serve(Server::Behind(2));
+    files.remove("a", "one").unwrap();
+    files.settle().unwrap();
+    assert_eq!(names(&world.open(), "a"), ["two"]);
+
+    world.serve(Server::Behind(u8::MAX));
+    files.remove("a", "two").unwrap();
+    let error = files.settle().unwrap_err();
+    assert!(error.to_string().contains("404 Not Found"), "{error}");
 }
 
 #[test]

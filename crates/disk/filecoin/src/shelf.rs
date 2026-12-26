@@ -12,13 +12,13 @@ use oleaph_vault::{Ranged, Vault};
 use parking_lot::Mutex;
 
 use crate::abi::{Value, Word, encode};
-use crate::chain::{Chain, Listed, Set};
+use crate::chain::{Chain, Listed, Named, Set};
 use crate::label::{LABEL, Label};
 use crate::piece::PieceCid;
 use crate::provider::{Outcome, Provider, Sent, Span};
 use crate::site::{Account, Site};
 
-/// Under which key the chain knows the name of a set of files.
+/// Under which key the chain tells people the name of a set of files.
 const NAMED: &str = "oleaph";
 
 /// How many files are added at once: each time costs a fee, and the provider
@@ -153,14 +153,25 @@ impl Filecoin {
         Ok(&self.asked()?.provider)
     }
 
+    /// The set of the files, or the number that it is to have.
+    fn named(&self, known: &mut Known) -> io::Result<Named> {
+        if let Some(set) = known.set {
+            return Ok(Named::There(set));
+        }
+        let (payer, provider) = (self.account.payer(), self.site.provider());
+        let named = self.chain()?.named(payer, provider, self.site.name())?;
+        if let Named::There(set) = named {
+            known.set = Some(set);
+        }
+        Ok(named)
+    }
+
     /// The set of the files, if there is one.
     fn set(&self, known: &mut Known) -> io::Result<Option<Set>> {
-        if known.set.is_none() {
-            let about = (NAMED, self.site.name());
-            let payer = self.account.payer();
-            known.set = self.chain()?.set(payer, self.site.provider(), about)?;
-        }
-        Ok(known.set)
+        Ok(match self.named(known)? {
+            Named::There(set) => Some(set),
+            Named::Free(_) => None,
+        })
     }
 
     /// Has `known` know the files as they are now, or were a moment ago.
@@ -223,22 +234,25 @@ impl Filecoin {
         let domain = self.site.network().domain();
         let nonce = any()?;
         known.pieces = None;
-        let word = if let Some(set) = self.set(known)? {
-            let permit = self
-                .account
-                .sign(|signer| domain.add(signer, set.number, nonce, &pieces))?;
-            self.provider()?.add(set.id, &pieces, &permit)?
-        } else {
-            let (number, about) = (any()?, [(NAMED, self.site.name())]);
-            let parties = (self.account.payer(), self.asked()?.listed.payee);
-            let permits = self.account.sign(|signer| {
-                [
-                    domain.create(signer, parties, number, &about),
-                    domain.add(signer, number, nonce, &pieces),
-                ]
-            })?;
-            let permit = encode(&permits.map(Value::Bytes));
-            self.provider()?.create(domain.contract, &pieces, &permit)?
+        let word = match self.named(known)? {
+            Named::There(set) => {
+                let permit = self
+                    .account
+                    .sign(|signer| domain.add(signer, set.number, nonce, &pieces))?;
+                self.provider()?.add(set.id, &pieces, &permit)?
+            }
+            Named::Free(number) => {
+                let about = [(NAMED, self.site.name())];
+                let parties = (self.account.payer(), self.asked()?.listed.payee);
+                let permits = self.account.sign(|signer| {
+                    [
+                        domain.create(signer, parties, number, &about),
+                        domain.add(signer, number, nonce, &pieces),
+                    ]
+                })?;
+                let permit = encode(&permits.map(Value::Bytes));
+                self.provider()?.create(domain.contract, &pieces, &permit)?
+            }
         };
         self.wait(Some(&word), || {
             let set = self.set(known)?;

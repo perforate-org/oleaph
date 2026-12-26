@@ -39,6 +39,8 @@ pub(super) enum Chain {
     Slow,
     /// It refuses it.
     Refusing,
+    /// It would refuse it, as the provider finds before it sends it.
+    Reverting,
     /// It never does it.
     Stuck,
 }
@@ -52,6 +54,8 @@ pub(super) enum Server {
     Again,
     /// With whole pieces when asked for a part.
     Whole,
+    /// As if it did not know of what the chain did, so many more times.
+    Behind(u8),
 }
 
 /// What the chain is sent.
@@ -69,8 +73,10 @@ struct State {
     server: Server,
     uploads: Vec<Vec<u8>>,
     parked: BTreeMap<String, Vec<u8>>,
-    /// How many other sets the payer has, all before this one.
-    others: usize,
+    /// The numbers of the sets that ended.
+    ended: Vec<Word>,
+    /// The numbers that sets were to have.
+    numbers: Vec<Word>,
     /// The number that the payer gave the set, once there is one.
     set: Option<Word>,
     /// All pieces that were ever in it, by their numbers.
@@ -108,7 +114,8 @@ impl World {
             server: Server::Well,
             uploads: Vec::new(),
             parked: BTreeMap::new(),
-            others: 2,
+            ended: Vec::new(),
+            numbers: Vec::new(),
             set: None,
             pieces: Vec::new(),
             leaving: Vec::new(),
@@ -158,9 +165,17 @@ impl World {
         self.0.lock().asked
     }
 
-    /// Has the payer have `others` other sets, all before this one.
-    pub(super) fn crowd(&self, others: usize) {
-        self.0.lock().others = others;
+    /// Ends the set, and lets its pieces go.
+    pub(super) fn end(&self) {
+        let mut state = self.0.lock();
+        let set = state.set.take().unwrap();
+        state.ended.push(set);
+        state.pieces.clear();
+    }
+
+    /// The numbers that sets were to have.
+    pub(super) fn numbers(&self) -> Vec<Word> {
+        self.0.lock().numbers.clone()
     }
 
     /// Has the provider's server answer like `server`.
@@ -242,6 +257,13 @@ impl State {
     fn answer(&mut self, asked: &Asked) -> Told {
         let json = || serde_json::from_slice::<Json>(&asked.body).unwrap();
         let path = asked.path.as_str();
+        if let Server::Behind(times) = &mut self.server
+            && path.starts_with("/pdp/data-sets/7/pieces")
+            && let Some(rest) = times.checked_sub(1)
+        {
+            *times = rest;
+            return (404, None, Vec::new());
+        }
         match (asked.method.as_str(), path) {
             ("post", "/rpc") => {
                 self.asked = self.asked.saturating_add(1);
@@ -258,7 +280,7 @@ impl State {
             ("put", _) => {
                 self.uploads[number(path)].clone_from(&asked.body);
                 let status = match self.server {
-                    Server::Well | Server::Whole => 204,
+                    Server::Well | Server::Whole | Server::Behind(_) => 204,
                     Server::Again => 409,
                 };
                 (status, None, Vec::new())
@@ -326,7 +348,7 @@ impl State {
         let answer = match self.chain {
             Chain::Refusing => json!({ named: false }),
             Chain::Stuck => json!({ named: null }),
-            Chain::Quick | Chain::Slow => return (404, None, Vec::new()),
+            Chain::Quick | Chain::Slow | Chain::Reverting => return (404, None, Vec::new()),
         };
         (200, None, answer.to_string().into_bytes())
     }
@@ -340,9 +362,19 @@ impl State {
         let permits = Answer::new(&permits);
         let (create, add) = (permits.bytes(0).unwrap(), permits.bytes(1).unwrap());
         let set = Answer::new(create).word(1).unwrap();
-        let expected = domain.create(&key(), (PAYER, PAYEE), set, &[("oleaph", "db")]);
-        assert_eq!(create, expected);
+        assert_eq!(self.numbered(set), 0, "each number is taken once");
+        self.numbers.push(set);
+        let named = |name| domain.create(&key(), (PAYER, PAYEE), set, &[("oleaph", name)]);
+        assert!(
+            ["db", "other"]
+                .into_iter()
+                .any(|name| create == named(name))
+        );
         check(add, set, &pieces);
+        if self.chain == Chain::Reverting {
+            let why = "chain: failed (exit=[33], revert reason=[0xdae0340300], vm error=[])";
+            return (400, None, why.into());
+        }
         self.send(Order::Create(set, pieces));
         (
             201,
@@ -368,7 +400,7 @@ impl State {
         match self.chain {
             Chain::Quick => self.obey(order),
             Chain::Slow => self.orders.push((order, 6)),
-            Chain::Refusing | Chain::Stuck => {}
+            Chain::Refusing | Chain::Reverting | Chain::Stuck => {}
         }
     }
 
@@ -420,14 +452,14 @@ impl State {
         } else if is(REGISTRY, "getProviderWithProduct(uint256,uint8)") {
             assert_eq!((args.id(0), args.id(1)), (Some(4), Some(0)));
             self.provider()
-        } else if is(VIEW, "getClientDataSets(address,uint256,uint256)") {
+        } else if is(VIEW, "clientNonces(address,uint256)") {
             assert_eq!(args.word(0), Some(PAYER.word()));
-            let part = [1, 2].map(|at| usize::try_from(args.id(at).unwrap()).unwrap());
-            self.sets(part)
-        } else if is(VIEW, "getDataSetMetadata(uint256,string)") {
-            assert_eq!(args.id(0), Some(SET));
-            assert_eq!(args.bytes(1), Some(&b"oleaph"[..]));
-            encode(&[Value::number(1_u8), Value::text("db")])
+            word(self.numbered(args.word(1).unwrap())).to_vec()
+        } else if is(VIEW, "getDataSet(uint256)") {
+            let mut words = [[0; 32]; 13];
+            words[8] = word(if args.id(0) == Some(SET) { 0_u8 } else { 99 });
+            words[9] = word(4_u8);
+            words.concat()
         } else {
             assert_eq!(args.id(0), Some(SET));
             if is(VERIFIER, "getActivePiecesByCursor(uint256,uint256,uint256)") {
@@ -472,23 +504,13 @@ impl State {
         ])])
     }
 
-    /// The sets of the payer from the one numbered `from` on, at most `most`:
-    /// others that ended or are another provider's, and ours, if it is there.
-    fn sets(&self, [from, most]: [usize; 2]) -> Vec<u8> {
-        let set = |id: u64, number: Word, provider: u64, ends: u64| {
-            let mut words = [[0; 32]; 13];
-            words[7] = number;
-            words[8] = word(ends);
-            words[9] = word(provider);
-            words[12] = word(id);
-            words.concat()
-        };
-        let others = [set(5, [1; 32], 4, 99), set(6, [2; 32], 3, 0)];
-        let others = others.into_iter().cycle().take(self.others);
-        let ours = self.set.map(|number| set(SET, number, 4, 0));
-        let sets: Vec<_> = others.chain(ours).skip(from).take(most).collect();
-        let count = u64::try_from(sets.len()).unwrap();
-        [&word(32_u8)[..], &word(count), &sets.concat()].concat()
+    /// The set numbered `number` by the payer, or 0.
+    fn numbered(&self, number: Word) -> u64 {
+        if self.set == Some(number) {
+            return SET;
+        }
+        let ended = self.ended.iter().position(|ended| *ended == number);
+        ended.map_or(0, |at| u64::try_from(at).unwrap().saturating_add(100))
     }
 
     /// The pieces from the one numbered `from` on.

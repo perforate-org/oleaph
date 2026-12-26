@@ -11,12 +11,15 @@ use hyper::header::CONTENT_TYPE;
 use oleaph_fetch::Fetcher;
 use serde_json::{Value as Json, json};
 
-use crate::abi::{Answer, Value, Word, encode};
+use crate::abi::{Answer, Value, Word, encode, word};
 use crate::piece::PieceCid;
-use crate::signing::{Address, Domain, Entry, from_hex, hex, keccak};
+use crate::signing::{Address, Domain, from_hex, hex, keccak};
 
 /// How many of a list are asked for at once: what a node answers in time.
 const PAGE: u64 = 100;
+
+/// How many sets of one name are looked at, that ended one after another.
+const SETS: u64 = 1_000;
 
 /// How many seconds after one block the next one comes.
 const EPOCH: u64 = 30;
@@ -123,6 +126,15 @@ pub(crate) struct Set {
     pub number: Word,
 }
 
+/// What goes by a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// This set.
+    There(Set),
+    /// None: the next one that does is to have this number.
+    Free(Word),
+}
+
 /// A provider of storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listed {
@@ -192,48 +204,41 @@ impl Chain {
         provided(Answer::new(&answer)).ok_or_else(|| odd(name))
     }
 
-    /// The set that `provider` keeps for `payer`, not ended, of which `about`
-    /// is known.
-    pub(crate) fn set(
-        &self,
-        payer: Address,
-        provider: u64,
-        about: Entry<'_>,
-    ) -> io::Result<Option<Set>> {
-        let name = "getClientDataSets(address,uint256,uint256)";
-        let mut from = 0_u64;
-        loop {
-            let args = [
-                Value::Word(payer.word()),
-                Value::number(from),
-                Value::number(PAGE),
-            ];
-            let answer = self.call(self.contracts.view, name, &args)?;
-            let sets = kept(Answer::new(&answer)).ok_or_else(|| odd(name))?;
-            let last = u64::try_from(sets.len()).is_ok_and(|len| len < PAGE);
-            let sets = sets.iter().filter_map(|kept| kept.with(provider));
-            let mut meant = sets.map(|set| {
-                let known = self.about(set.id, about.0)?;
-                let is_meant = known.as_deref() == Some(about.1.as_bytes());
-                Ok(is_meant.then_some(set))
-            });
-            let found = meant.find_map(io::Result::transpose).transpose()?;
-            if found.is_some() || last {
-                return Ok(found);
+    /// The set called `name` that `provider` keeps for `payer`, and goes on to,
+    /// or the number that the next one so called is to have.
+    ///
+    /// The chain takes each number of a payer once, so that of two who make
+    /// the same set at once, only one does.
+    pub(crate) fn named(&self, payer: Address, provider: u64, name: &str) -> io::Result<Named> {
+        for before in 0..SETS {
+            let number = keccak(&[b"oleaph", &word(provider), &word(before), name.as_bytes()]);
+            let id = self.numbered(payer, number)?;
+            if id == 0 {
+                return Ok(Named::Free(number));
             }
-            from = from.saturating_add(PAGE);
+            if self.is_kept(id, provider)? {
+                return Ok(Named::There(Set { id, number }));
+            }
         }
+        Err(io::Error::other(format!(
+            "{SETS} sets called {name:?} ended: choose another name"
+        )))
     }
 
-    /// What is known of the set `id` under `key`.
-    fn about(&self, id: u64, key: &str) -> io::Result<Option<Vec<u8>>> {
-        let name = "getDataSetMetadata(uint256,string)";
-        let args = [Value::number(id), Value::text(key)];
+    /// The set to which `payer` gave the number `number`, or 0.
+    fn numbered(&self, payer: Address, number: Word) -> io::Result<u64> {
+        let name = "clientNonces(address,uint256)";
+        let args = [payer.word(), number].map(Value::Word);
         let answer = self.call(self.contracts.view, name, &args)?;
-        let answer = Answer::new(&answer);
-        let known = answer.id(0).ok_or_else(|| odd(name))?;
-        let value = answer.bytes(1).ok_or_else(|| odd(name))?;
-        Ok((known != 0).then(|| value.to_vec()))
+        Answer::new(&answer).id(0).ok_or_else(|| odd(name))
+    }
+
+    /// Whether `provider` keeps the set `id`, and goes on to.
+    fn is_kept(&self, id: u64, provider: u64) -> io::Result<bool> {
+        let name = "getDataSet(uint256)";
+        let answer = self.call(self.contracts.view, name, &[Value::number(id)])?;
+        let kept = kept(Answer::new(&answer)).ok_or_else(|| odd(name))?;
+        Ok(kept == Kept { provider, end: 0 })
     }
 
     /// The pieces in the set `id`, by their numbers, in order, but those that
@@ -314,35 +319,20 @@ impl Chain {
     }
 }
 
-/// A set as the service tells it.
+/// What the service tells of a set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Kept {
-    set: Set,
+    /// Who keeps it: 0 once it is gone.
     provider: u64,
-    /// When it ends, or ended, if it was ended.
-    ends: Option<u64>,
+    /// The block at which it ends, or ended: 0 if it goes on.
+    end: u64,
 }
 
-impl Kept {
-    /// The set, if `provider` keeps it and goes on to.
-    fn with(&self, provider: u64) -> Option<Set> {
-        (self.provider == provider && self.ends.is_none()).then_some(self.set)
-    }
-}
-
-/// The sets that `answer` tells: 13 words each, `DataSetInfoView`.
-fn kept(answer: Answer<'_>) -> Option<Vec<Kept>> {
-    answer.list(0, |sets, at| {
-        let first = at.checked_mul(13)?;
-        let field = |field: usize| first.checked_add(field);
-        Some(Kept {
-            set: Set {
-                id: sets.id(field(12)?)?,
-                number: sets.word(field(7)?)?,
-            },
-            ends: Some(sets.id(field(8)?)?).filter(|end| *end != 0),
-            provider: sets.id(field(9)?)?,
-        })
+/// What `answer` tells of a set, `DataSetInfoView`.
+fn kept(answer: Answer<'_>) -> Option<Kept> {
+    Some(Kept {
+        end: answer.id(8)?,
+        provider: answer.id(9)?,
     })
 }
 
@@ -390,9 +380,9 @@ fn odd(name: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, Listed, Network, Rest, Set, kept, listed, provided};
+    use super::{Kept, Listed, Network, Rest, kept, listed, provided};
     use crate::PieceCid;
-    use crate::abi::{Answer, word};
+    use crate::abi::Answer;
     use crate::signing::from_hex;
 
     /// Who is paid in the answers below.
@@ -472,23 +462,8 @@ mod tests {
     }
 
     #[test]
-    fn sets_are_read_from_an_answer() {
+    fn a_set_is_read_from_an_answer() {
         let answer = written(&[
-            "0000000000000000000000000000000000000000000000000000000000000020",
-            "0000000000000000000000000000000000000000000000000000000000000002",
-            "0000000000000000000000000000000000000000000000000000000000000001",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "0000000000000000000000002e988a386a799f506693793c6a5af6b54dfaabfb",
-            "00000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c8",
-            "00000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c8",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "0000000000123400000000000000000000000000000000000000000000000000",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "0000000000000000000000000000000000000000000000000000000000000004",
-            "0000000000000000000000000000000000000000000000000000000000000005",
-            "0000000000000000000000000000000000000000000000000000000000000006",
-            "0000000000000000000000000000000000000000000000000000000000000007",
             "0000000000000000000000000000000000000000000000000000000000000001",
             "0000000000000000000000000000000000000000000000000000000000000000",
             "0000000000000000000000000000000000000000000000000000000000000000",
@@ -503,19 +478,12 @@ mod tests {
             "0000000000000000000000000000000000000000000000000000000000000006",
             "0000000000000000000000000000000000000000000000000000000000000008",
         ]);
-        let mut number = [0; 32];
-        number[5..7].copy_from_slice(&[0x12, 0x34]);
-        let of = |id, provider, ends| Kept {
-            set: Set { id, number },
-            provider,
-            ends,
+        let expected = Kept {
+            provider: 5,
+            end: 99,
         };
-        let sets = [of(7, 4, None), of(8, 5, Some(99))];
-        assert_eq!(kept(Answer::new(&answer)).as_deref(), Some(&sets[..]));
-        assert_eq!(sets[0].with(4), Some(Set { id: 7, number }));
-        assert_eq!(sets[0].with(5), None, "another's");
-        assert_eq!(sets[1].with(5), None, "it ends");
-        assert_ne!(number, word(0x1234_u16));
+        assert_eq!(kept(Answer::new(&answer)), Some(expected));
+        assert_eq!(kept(Answer::new(&answer[..64])), None);
     }
 
     #[test]

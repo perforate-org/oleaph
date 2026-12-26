@@ -2,6 +2,8 @@
 
 use std::io;
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, LOCATION, RANGE};
@@ -10,7 +12,15 @@ use oleaph_fetch::{Answer, Fetcher};
 use serde_json::{Value as Json, json};
 
 use crate::piece::PieceCid;
+use crate::refusal::why;
 use crate::signing::{Address, hex};
+
+/// How often it is asked again about a set or a piece that it does not know.
+const TRIES: usize = 60;
+
+/// How long to wait before that: it looks at what the chain did only now and
+/// then.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 10_000 });
 
 /// The server of a provider.
 #[derive(Debug)]
@@ -69,7 +79,8 @@ impl Provider {
     /// lets it.
     pub(crate) fn add(&self, set: u64, pieces: &[PieceCid], permit: &[u8]) -> io::Result<Sent> {
         let asked = json!({ "pieces": named(pieces), "extraData": hex(permit) });
-        self.sent(&format!("/pdp/data-sets/{set}/pieces"), &asked)
+        let path = format!("/pdp/data-sets/{set}/pieces");
+        self.sent(&self.noted((Method::POST, &path), &body(&asked))?)
     }
 
     /// Has it make a set of `pieces`, which `service` keeps the record of, as
@@ -85,7 +96,8 @@ impl Provider {
             "pieces": named(pieces),
             "extraData": hex(permit),
         });
-        self.sent("/pdp/data-sets/create-and-add", &asked)
+        let path = "/pdp/data-sets/create-and-add";
+        self.sent(&self.told((Method::POST, path), &body(&asked))?)
     }
 
     /// Has it remove the pieces numbered `pieces` from the set `set`, as
@@ -96,7 +108,7 @@ impl Provider {
         };
         let path = format!("/pdp/data-sets/{set}/pieces/{first}");
         let asked = json!({ "pieceIds": pieces, "extraData": hex(permit) });
-        let _sent = self.told((Method::DELETE, &path), &body(&asked))?;
+        let _sent = self.noted((Method::DELETE, &path), &body(&asked))?;
         Ok(())
     }
 
@@ -142,11 +154,25 @@ impl Provider {
         }
     }
 
-    /// Has it send `asked`, at `path`, to the chain.
-    fn sent(&self, path: &str, asked: &Json) -> io::Result<Sent> {
-        let answer = self.told((Method::POST, path), &body(asked))?;
-        let there = location(&answer).ok_or_else(|| self.failed("no word of what it sent"))?;
+    /// What it sent to the chain, as `answer` says.
+    fn sent(&self, answer: &Answer) -> io::Result<Sent> {
+        let there = location(answer).ok_or_else(|| self.failed("no word of what it sent"))?;
         Ok(Sent(there))
+    }
+
+    /// What it answers to `what`, which it must do, about a set or pieces that
+    /// the chain knows. It may take some minutes to know them too.
+    fn noted(&self, (method, path): (Method, &str), body: &Bytes) -> io::Result<Answer> {
+        let asked = || self.ask((method.clone(), path), body, None);
+        let mut answer = asked()?;
+        for _ in 0..TRIES {
+            if answer.status() != StatusCode::NOT_FOUND {
+                break;
+            }
+            thread::sleep(PAUSE);
+            answer = asked()?;
+        }
+        self.accepted(answer)
     }
 
     /// What it answers to `what`, which it must do.
@@ -190,8 +216,12 @@ impl Provider {
 
     fn refused(&self, answer: &Answer) -> io::Error {
         let said = String::from_utf8_lossy(answer.body());
-        let said: String = said.trim().chars().take(300).collect();
-        self.failed(&format!("{} {said}", answer.status()))
+        let short: String = said.trim().chars().take(300).collect();
+        let short = format!("{} {short}", answer.status());
+        self.failed(&match why(&said) {
+            Some(why) => format!("{why} ({short})"),
+            None => short,
+        })
     }
 
     fn failed(&self, why: &str) -> io::Error {
