@@ -204,10 +204,7 @@ fn every_read_leaves_out_what_is_hidden() {
     let see = |of| Permit::new(of, Right::See);
     let permits = [
         see(Selected::Nodes(person.clone())),
-        Permit::new(
-            Selected::Nodes(person),
-            Right::Read(Extent::Property(name.clone())),
-        ),
+        Permit::new(Selected::Nodes(person), Right::Read(Extent::Property(name))),
         see(Selected::Edges(knows)),
     ];
     let view = View::new(&permits.into_iter().collect(), &catalog);
@@ -218,7 +215,7 @@ fn every_read_leaves_out_what_is_hidden() {
     };
 
     let of = Neighbors::new(one, label, Direction::Outgoing);
-    let [own, name, secret, newer] = COLUMNS;
+    let [own, seen, secret, newer] = COLUMNS;
     let value = PropertyValue::of(&7_u64).unwrap();
     for (read, found) in [
         (GraphRead::Neighbors(of), Found::Neighbors(vec![two])),
@@ -238,14 +235,14 @@ fn every_read_leaves_out_what_is_hidden() {
             GraphRead::Incident(one, 9),
             Found::Incident(vec![ends(one, two)]),
         ),
-        (GraphRead::Property(one, name), Found::Property(Some(value))),
+        (GraphRead::Property(one, seen), Found::Property(Some(value))),
         (GraphRead::Property(one, secret), Found::Property(None)),
         (GraphRead::Property(one, own), Found::Property(None)),
         // Of what lies in a column that the catalog lacks, whoever reads it
         // is told, and learns a newer one.
         (
             GraphRead::Properties(one),
-            Found::Properties(vec![(name, value), (newer, value)]),
+            Found::Properties(vec![(seen, value), (newer, value)]),
         ),
     ] {
         assert_eq!(find(read), Ok(found), "{read:?}");
@@ -258,7 +255,7 @@ fn every_read_leaves_out_what_is_hidden() {
         GraphRead::Labels(three),
         GraphRead::Incident(three, 9),
         GraphRead::Between(ends(three, one)),
-        GraphRead::Property(three, name),
+        GraphRead::Property(three, seen),
         GraphRead::Properties(three),
     ] {
         assert_eq!(find(read), Err(gone), "{read:?}");
