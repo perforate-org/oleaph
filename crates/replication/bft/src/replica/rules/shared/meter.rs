@@ -492,7 +492,9 @@ mod tests {
         let Some(Residence::Here { since, tenancy }) = Residence::of(kv, SHOP).unwrap() else {
             panic!("it is there");
         };
-        let tenancy = tenancy.having_paid(Credits::new(paid)).unwrap();
+        let tenancy = tenancy
+            .having_paid(Credits::new(paid), (PRICES, 0))
+            .unwrap();
         let batch = Residence::Here { since, tenancy }.put(SHOP, WriteBatch::new());
         put(kv, batch.unwrap());
     }

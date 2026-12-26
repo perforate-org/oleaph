@@ -54,7 +54,9 @@ use crate::whole;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{DualKey, Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
-use oleaph_storage::{Command, End, Entry, FieldedState, PagedError, Span, Stage, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, End, Entry, FieldedState, PagedError, Span, Stage, WriteBatch,
+};
 
 use super::anchor::{Anchor, AnchorCertificate};
 use super::conveying::{ConveyanceCertificate, Turn, parties};
@@ -1689,7 +1691,7 @@ impl Rules for Registry {
     fn read(
         &self,
         kv: &FieldedState,
-        _sender: Principal,
+        _signed: (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         self.record(kv, command).map_err(|refusal| {

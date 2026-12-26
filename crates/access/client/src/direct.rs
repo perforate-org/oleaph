@@ -26,9 +26,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Face, Finished,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp,
-    Version, Window, WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Interpreted,
+    KeyValue, KvOp, Order, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
+    Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -43,8 +43,9 @@ use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
-    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
+    ASKED_PASSAGES, Answered, Call, Faced, Hit, Indexed, Indexing, Judging, MOST_JUDGED,
+    MOST_LATEST, Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing,
+    is_told,
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
@@ -1425,11 +1426,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         namespace: NamespaceId,
         app: &AppName,
-    ) -> Result<(Digest, Face), Error> {
+    ) -> Result<(Digest, Faced), Error> {
         let shard = self.locate(namespace, &[])?;
         let reply = self.call(shard, Call::Face(app.clone())).await?;
-        if let Reply::Face(digest, face) = reply {
-            Ok((digest, face))
+        if let Reply::Face(digest, faced) = reply {
+            Ok((digest, faced))
         } else {
             Err(Error::of(reply))
         }
@@ -1452,9 +1453,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         };
         let kept = || {
             let installed = self.shards.installed(namespace, app);
-            let (digest, fuel) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
+            let (digest, allowance) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
             let body = oleaph_storage::module(digest);
-            Ok(oleaph_storage::Kept::installed(body, fuel, digest))
+            Ok(oleaph_storage::Kept::installed(body, allowance, digest))
         };
         let mut settling = Settling::default();
         let mut pauses = pauses();

@@ -2,8 +2,8 @@
 //! axum.
 
 use oleaph_storage::{
-    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Incoming, Install,
-    Interpreted, KvState, Language, Method, Outcome, Response, Version,
+    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Incoming,
+    Install, Interpreted, KvState, Language, Method, Outcome, Response, Version,
 };
 
 use super::interpreting;
@@ -199,11 +199,20 @@ fn a_response_at_the_limit_is_answered() {
 }
 
 #[test]
-fn a_response_too_large_fails() {
+fn a_response_larger_than_its_namespace_lets_it_be_fails() {
     let mut state = installed();
-    assert_eq!(
-        visit(&mut state, (2, 1_000), (Method::Get, "/big", "")),
-        Interpreted::Failed(b"ERR the handler's response is too large".to_vec())
+    let mut letting = |version, mebibytes| {
+        let bodies = Install::Bodies(Bodies::new(1, mebibytes).unwrap());
+        let _installed = state
+            .apply(Version::new(version), Command::Install(bodies))
+            .unwrap_or_else(|never| match never {});
+        visit(&mut state, (version + 1, 1_000), (Method::Get, "/big", ""))
+    };
+    let (code, body) = answered(&letting(2, 2));
+    assert_eq!((code, body.len()), (200, 2 << 20), "as large as it may be");
+    assert!(
+        letting(4, 1) == Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        "larger"
     );
 }
 
@@ -213,7 +222,7 @@ fn a_handler_meets_the_web_as_one_and_procedures_by_name() {
     let face = |bytes: &[u8]| {
         oleaph_storage::face(
             Language::Wasm,
-            Body::new(Digest::component(bytes), bytes, Fuel::DEFAULT),
+            Body::new(Digest::component(bytes), bytes, Allowance::DEFAULT),
         )
     };
     assert_eq!(face(WEB_GUEST), Face::Handler);
@@ -306,7 +315,7 @@ fn a_handlers_job_runs_every_period_until_it_stops() {
 #[test]
 fn a_handler_says_the_cards_of_its_procedures() {
     interpreting();
-    let body = Body::new(Digest::component(WEB_GUEST), WEB_GUEST, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(WEB_GUEST), WEB_GUEST, Allowance::DEFAULT);
     let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
     let names: Vec<_> = cards
         .iter()

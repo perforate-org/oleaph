@@ -1,5 +1,4 @@
-//! Ranking passages by embedding, fusing rankings and reranking: the same
-//! arithmetic as Gleaph's `SEARCH … RERANK` (its ADRs 0153 and 0157), so a
+//! Fusing rankings of passages and reranking them: the same arithmetic as Gleaph's `SEARCH … RERANK` (its ADRs 0153 and 0157), so a
 //! namespace ranks as a Gleaph search with the default weights does.
 #![expect(
     clippy::float_arithmetic,
@@ -7,10 +6,6 @@
 )]
 
 use std::collections::BTreeMap;
-
-use sextant_index::F32Row;
-
-use super::dense::Dense;
 
 /// The share of a fused score that BM25 gives; the embedding gives the
 /// rest. With bekko-embedding-v1-a8m an embedding share of 0.65 to 0.8 was
@@ -25,30 +20,17 @@ const RERANK_SHARE: f64 = 0.5;
 /// What a score of 1 is worth in a [`fixed`] score.
 const UNIT: f64 = 16_777_216.0;
 
-/// A passage's key and its score in one ranking: higher is better.
-pub(super) type Scored = (Vec<u8>, f64);
-
-/// The `wanted` passages whose embeddings lie nearest `query` by dot
-/// product, nearest first (ties by key), with their dot products.
-pub(super) fn nearest<'a>(
-    passages: impl Iterator<Item = (&'a Vec<u8>, &'a Dense)>,
-    query: &[f32],
-    wanted: usize,
-) -> Vec<Scored> {
-    let mut scored: Vec<(f32, &Vec<u8>)> = passages
-        .map(|(key, dense)| (F32Row::new(dense.row()).dot(query), key))
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    scored
-        .into_iter()
-        .take(wanted)
-        .map(|(score, key)| (key.clone(), f64::from(score)))
-        .collect()
-}
+/// A passage and its score in one ranking: higher is better. Ties go by the
+/// passages' order.
+pub(super) type Scored<P> = (P, f64);
 
 /// The `k` best passages of a BM25 ranking and, when the index embeds, an
 /// embedding ranking, by [`normalized`] with [`TEXT_SHARE`].
-pub(super) fn hybrid(lexical: &[Scored], nearest: Option<&[Scored]>, k: usize) -> Vec<Scored> {
+pub(super) fn hybrid<P: Ord + Clone>(
+    lexical: &[Scored<P>],
+    nearest: Option<&[Scored<P>]>,
+    k: usize,
+) -> Vec<Scored<P>> {
     nearest.map_or_else(
         || normalized([(lexical, 1.0)], k),
         |nearest| normalized([(lexical, TEXT_SHARE), (nearest, 1.0 - TEXT_SHARE)], k),
@@ -57,11 +39,14 @@ pub(super) fn hybrid(lexical: &[Scored], nearest: Option<&[Scored]>, k: usize) -
 
 /// The `k` best passages of `lists`, each a ranking and its share, by the
 /// shares' sum of each ranking's min-max normalized scores (a convex
-/// combination; Bruch, Gai and Ingber, TOIS 2023): best first, ties by
-/// key. A passage a ranking lacks earns nothing from it; a ranking whose
+/// combination; Bruch, Gai and Ingber, TOIS 2023): best first, ties in
+/// passage order. A passage a ranking lacks earns nothing from it; a ranking whose
 /// scores are all equal scores each of its passages 1.
-fn normalized<const N: usize>(lists: [(&[Scored], f64); N], k: usize) -> Vec<Scored> {
-    let mut fused: BTreeMap<&Vec<u8>, f64> = BTreeMap::new();
+fn normalized<P: Ord + Clone, const N: usize>(
+    lists: [(&[Scored<P>], f64); N],
+    k: usize,
+) -> Vec<Scored<P>> {
+    let mut fused: BTreeMap<&P, f64> = BTreeMap::new();
     for (list, share) in lists {
         let scale = MinMax::over(list.iter().map(|(_, score)| *score));
         for (key, score) in list {
@@ -69,9 +54,9 @@ fn normalized<const N: usize>(lists: [(&[Scored], f64); N], k: usize) -> Vec<Sco
             *fused = share.mul_add(scale.scale(*score), *fused);
         }
     }
-    let mut ranked: Vec<Scored> = fused
+    let mut ranked: Vec<Scored<P>> = fused
         .into_iter()
-        .map(|(key, score)| (key.clone(), score))
+        .map(|(passage, score)| (passage.clone(), score))
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ranked.truncate(k);
@@ -83,7 +68,7 @@ fn normalized<const N: usize>(lists: [(&[Scored], f64); N], k: usize) -> Vec<Sco
 /// `late` holds each passage's late-interaction score in window order and
 /// a passage without one takes the window's lowest. Ties keep the window's
 /// order.
-pub(super) fn rerank(window: Vec<Scored>, late: &[Option<f32>]) -> Vec<Scored> {
+pub(super) fn rerank<P>(window: Vec<Scored<P>>, late: &[Option<f32>]) -> Vec<Scored<P>> {
     let scale = MinMax::over(window.iter().map(|(_, score)| *score));
     let floor = late
         .iter()
@@ -92,7 +77,7 @@ pub(super) fn rerank(window: Vec<Scored>, late: &[Option<f32>]) -> Vec<Scored> {
         .reduce(f32::min)
         .map(f64::from);
     let late_scale = MinMax::over(late.iter().flatten().map(|&score| f64::from(score)));
-    let mut mixed: Vec<Scored> = window
+    let mut mixed: Vec<Scored<P>> = window
         .into_iter()
         .zip(late.iter().copied().chain(std::iter::repeat(None)))
         .map(|((key, score), late)| {
@@ -151,13 +136,13 @@ impl MinMax {
 mod tests {
     use super::{Scored, fixed, hybrid, normalized, rerank};
 
-    fn scored(list: &[(&str, f64)]) -> Vec<Scored> {
+    fn scored(list: &[(&str, f64)]) -> Vec<Scored<Vec<u8>>> {
         list.iter()
             .map(|(key, score)| (key.as_bytes().to_vec(), *score))
             .collect()
     }
 
-    fn order(ranked: &[Scored]) -> Vec<&str> {
+    fn order(ranked: &[Scored<Vec<u8>>]) -> Vec<&str> {
         ranked
             .iter()
             .map(|(key, _)| std::str::from_utf8(key).unwrap())

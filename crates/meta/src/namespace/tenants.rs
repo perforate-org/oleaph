@@ -3,7 +3,9 @@
 //!
 //! It is a shard of its own, apart from the registry, which would otherwise
 //! take a mutation for every namespace. Anyone opens a namespace there,
-//! under a name none goes by, and it is theirs to erase. A steward of the
+//! under a name none goes by, and it is theirs to erase; whoever proves that
+//! it [ended](oleaph_bft::Standing::Ended), as nobody paid its shard for it,
+//! has it erased too. A steward of the
 //! directory moves one to another shard, and whoever proves that one shard is
 //! busy and another is not has it move one from there. The directory gives it a
 //! number none had before and places it where the fewest are. It tells the
@@ -48,7 +50,7 @@ use oleaph_bft::{
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, FieldedState, PagedError, WriteBatch};
+use oleaph_storage::{Command, Deadline, FieldedState, PagedError, WriteBatch};
 
 use crate::NamespaceName;
 use crate::whole;
@@ -66,6 +68,7 @@ const ERASE: u8 = 3;
 const LEARN: u8 = 4;
 const MOVE: u8 = 5;
 const RELIEVE: u8 = 6;
+const LAPSE: u8 = 7;
 
 /// For how many minutes after the directory moved a namespace to relieve a
 /// shard it takes no word of how busy that one or the other was: by then the
@@ -98,11 +101,14 @@ pub enum Ask {
     /// proofs of the [`Strain`] of both, if that relieves the first: anyone's
     /// to ask.
     Relieve(ShardId, ShardId),
+    /// To erase this namespace, on a proof that it
+    /// [ended](oleaph_bft::Standing::Ended) on its shard: anyone's to ask.
+    Lapse(Tenant),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
-    /// 5 move or 6 relieve, then the shard's id, `u64`, the name with its
+    /// 5 move, 6 relieve or 7 lapse, then the shard's id, `u64`, the name with its
     /// length, or the number, `u64`, and of a move or a relief the id of the
     /// shard it is to.
     ///
@@ -138,6 +144,10 @@ impl Ask {
                 out.extend_from_slice(&from.get().to_le_bytes());
                 out.extend_from_slice(&to.get().to_le_bytes());
             }
+            Self::Lapse(tenant) => {
+                out.push(LAPSE);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -154,6 +164,7 @@ impl Ask {
                 let from = ShardId::new(reader.read()?);
                 Ok(Self::Relieve(from, ShardId::new(reader.read()?)))
             }
+            LAPSE => tenant(reader).map(Self::Lapse),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -465,6 +476,9 @@ pub enum Unlistable {
     /// does for anything.
     #[error("no proof shows {0} moved or erased")]
     Unproved(Tenant),
+    /// A namespace of which nothing proves that it ended where it is.
+    #[error("no proof shows that {0} ended")]
+    Unended(Tenant),
     /// A shard that takes no namespaces.
     #[error("{0} is not shared")]
     Unshared(ShardId),
@@ -669,6 +683,7 @@ impl Tenants {
             Ask::Move(tenant, to) => self.shift(kv, sender, (tenant, to)),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
+            Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
         }
     }
 
@@ -733,6 +748,26 @@ impl Tenants {
         if entry.owner != sender {
             return Err(Unlistable::Foreign(sender));
         }
+        Self::erasing(kv, tenant, entry)
+    }
+
+    /// Has the shard of `tenant` erase it, if `proofs` show that it ended
+    /// there. That is for good, so that an old proof is as good as a new one.
+    fn lapse(
+        kv: &FieldedState,
+        proofs: &Proofs<'_>,
+        tenant: Tenant,
+    ) -> Result<WriteBatch, Unlistable> {
+        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+        if Residence::shown_ended(proofs, entry.shard, tenant) {
+            Self::erasing(kv, tenant, entry)
+        } else {
+            Err(Unlistable::Unended(tenant))
+        }
+    }
+
+    /// Has the shard of `tenant`, of `entry`, erase it.
+    fn erasing(kv: &FieldedState, tenant: Tenant, entry: Listed) -> Result<WriteBatch, Unlistable> {
         entry.stays(tenant)?;
         let load = Self::sharing(kv, entry.shard)?;
         let batch = load.ask(WriteBatch::new(), entry.shard, &Errand::Erase(tenant))?;
@@ -977,14 +1012,14 @@ impl Rules for Tenants {
     fn read(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        (sender, _now): (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         told(asked(command).and_then(|ask| self.answer(kv, sender, ask)))
     }
 
-    /// What `command`, an [`Ask::Learn`] or [`Ask::Relieve`], changes on
-    /// `proofs` of what shards hold. Nothing else is asked on proofs.
+    /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`] or [`Ask::Lapse`],
+    /// changes on `proofs` of what shards hold. Nothing else is asked on proofs.
     fn shown(
         &self,
         kv: &FieldedState,
@@ -994,6 +1029,7 @@ impl Rules for Tenants {
         told(asked(command).and_then(|ask| match ask {
             Ask::Learn(tenant) => Self::learn(kv, proofs, tenant),
             Ask::Relieve(from, to) => Self::relieve(kv, proofs, (from, to)),
+            Ask::Lapse(tenant) => Self::lapse(kv, proofs, tenant),
             Ask::Share(_) | Ask::Open(_) | Ask::Erase(_) | Ask::Move(..) => {
                 Err(Unlistable::Needless)
             }
@@ -1006,7 +1042,7 @@ mod tests {
     use oleaph_bft::{Errand, Rules as _, Tenancy, Tenant, Undone};
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
-    use oleaph_storage::{FieldedState, Version};
+    use oleaph_storage::{Deadline, FieldedState, Version};
 
     use super::{Ask, Phase, Tenants};
     use crate::NamespaceName;
@@ -1029,7 +1065,7 @@ mod tests {
     fn ask(kv: &mut FieldedState, sender: &str, ask: &Ask) -> String {
         let bytes = ask.to_bytes().unwrap();
         let rules = Tenants::new([principal("sam")]);
-        match rules.read(kv, principal(sender), &bytes) {
+        match rules.read(kv, (principal(sender), Deadline::ZERO), &bytes) {
             Ok(command) => {
                 let version = Version::new(kv.version().get().strict_add(1));
                 let _outcome = kv.apply(version, command).unwrap();
@@ -1145,7 +1181,7 @@ mod tests {
         let mut long = Ask::Erase(FIRST).to_bytes().unwrap();
         long.push(0);
         for bytes in [vec![], vec![9], long] {
-            let read = rules.read(&directory(), principal("sam"), &bytes);
+            let read = rules.read(&directory(), (principal("sam"), Deadline::ZERO), &bytes);
             assert!(read.is_err(), "{bytes:?}");
         }
     }
