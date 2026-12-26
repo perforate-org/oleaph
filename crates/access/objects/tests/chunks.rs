@@ -15,7 +15,7 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Call, ChunkName, Part, Reply, Request, Shards, Sharing};
+use oleaph_client::{Call, ChunkName, Look, Part, Reply, Request, Shards, Sharing, Sight, Swept};
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_meta::keepers::{Keeper, Layouts, Room};
@@ -24,7 +24,8 @@ use oleaph_objects::{
 };
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Command, Cut, Deadline, End, Export, KvState, Retention, Span, TxnId, Version, WriteBatch,
+    Command, Cut, Deadline, End, Export, KvState, Retention, Span, TxnId, Version, Window,
+    WriteBatch,
 };
 
 /// The namespace of the catalog, in two shards.
@@ -61,6 +62,9 @@ struct Told {
     /// How the namespaces are kept: as crash fault tolerant ones, if nothing
     /// is said.
     assurance: Option<Assurance>,
+    /// What [`LOW`] held long ago, if enough of its members that are asked how
+    /// far it is are as far behind.
+    behind: Option<KvState>,
     /// What [`HIGH`] holds once a node is given a chunk of [`MOVED`].
     late: Option<KvState>,
 }
@@ -266,8 +270,30 @@ fn answer(state: &mut KvState, shard: ShardId, call: Call) -> Option<Reply> {
             let mut export = Export::new(span, at, Cut::new(few, few));
             Reply::Parcel(export.next_parcel(state).ok()?.ok()?)
         }
+        Call::AsOf(asked) => {
+            let looks = asked.looks().iter();
+            let sights = looks.map(|look| swept(state, shard, look));
+            Reply::AsOf(sights.collect::<Option<_>>()?)
+        }
         _ => return None,
     })
+}
+
+/// What `look` of a scan finds in `shard`, whose state is `state`: nothing, if
+/// it is none.
+fn swept(state: &KvState, shard: ShardId, look: &Look) -> Option<Sight> {
+    let Look::Sweep(window) = look else {
+        return None;
+    };
+    let (front, rest) = spanning(shard).keys().head(window.span())?;
+    let front = Window::new(front, window.order(), window.limit());
+    let latest = state.latest_by(Deadline::from_millis(1));
+    let held = latest.window(&front).map(|entry| {
+        let (key, value) = entry.unwrap();
+        (key.into_owned(), value.into_owned())
+    });
+    let rest = rest.map(|rest| rest.start().to_vec());
+    Some(Sight::Swept(Swept::new(held.collect(), rest)))
 }
 
 impl Shards for World {
@@ -288,7 +314,14 @@ impl Shards for World {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        answer(self.told().shards.get_mut(&shard)?, shard, call)
+        let told = &mut *self.told();
+        let newest = matches!(call, Call::Begin | Call::Parcel { .. });
+        let behind = told.behind.as_mut().filter(|_| newest && shard == LOW);
+        let state = match behind {
+            Some(behind) => behind,
+            None => told.shards.get_mut(&shard)?,
+        };
+        answer(state, shard, call)
     }
 
     fn now(&self) -> Deadline {
@@ -472,6 +505,33 @@ async fn a_chunk_nothing_names_is_swept_once_old() {
     let mended = mending.mend(NOTES, at(4_000_000_000)).await.unwrap();
     assert_eq!(mended.swept(), 1);
     assert!(!world.keep(NOTES, names[0]).contains(&1));
+}
+
+#[tokio::test]
+async fn members_that_tell_of_an_old_catalog_have_nothing_swept() {
+    let world = World::new();
+    world.elect(&[1, 2, 3, 4]);
+    let names = world.put(NOTES, "a", &[1]).await;
+    world.told().behind = Some(KvState::new(Retention::DEFAULT));
+    let one = NodeId::new(1);
+    let mending = Mending::new(&world, &world.depots[&one], one);
+    let mended = mending.mend(NOTES, at(4_000_000_000)).await.unwrap();
+    assert_eq!(mended.swept(), 0, "it is named");
+    assert_ne!(world.kept_parts(NOTES, names[0]), Vec::new());
+    assert!(!mended.is_whole(), "the others are yet to cut their pieces");
+}
+
+#[tokio::test]
+async fn a_chunk_that_no_one_knows_who_is_to_keep_is_looked_at_again() {
+    let world = World::new();
+    let _names = world.put(NOTES, "a", &[1]).await;
+    assert!(world.mend(1).await.is_whole());
+    let holders = world.told().holders.remove(&LOW).unwrap();
+    let mended = world.mend(1).await;
+    assert_eq!(mended.unplaced(), 1);
+    assert!(!mended.is_whole());
+    let _none = world.told().holders.insert(LOW, holders);
+    assert_eq!(world.mend(1).await.unplaced(), 0);
 }
 
 #[tokio::test]

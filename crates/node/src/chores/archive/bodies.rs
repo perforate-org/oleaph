@@ -445,7 +445,7 @@ mod tests {
             let gives = self.gives.as_ref()?;
             Some(Reply::Shares(match sharing {
                 Sharing::Give(_, part) => Share::of(gives, [part]),
-                _ => Vec::new(),
+                Sharing::Hold(_) | Sharing::Affirm(..) | Sharing::Any(_) | _ => Vec::new(),
             }))
         }
     }

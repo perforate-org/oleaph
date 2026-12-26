@@ -59,6 +59,7 @@ pub struct Mended {
     lacking: u64,
     left: u64,
     staying: u64,
+    unplaced: u64,
 }
 
 impl Mended {
@@ -94,10 +95,16 @@ impl Mended {
         self.staying
     }
 
+    /// The chunks of which it does not know who is to keep them.
+    #[must_use]
+    pub const fn unplaced(&self) -> u64 {
+        self.unplaced
+    }
+
     /// Whether nothing is left to do.
     #[must_use]
     pub const fn is_whole(&self) -> bool {
-        self.lacking == 0 && self.staying == 0
+        self.lacking == 0 && self.staying == 0 && self.unplaced == 0
     }
 }
 
@@ -168,7 +175,8 @@ impl<'a, S: Shards> Mending<'a, S> {
     /// [`Unmended`], when nothing was pulled or let go of. A chunk that
     /// could not be is counted instead.
     pub async fn mend(&self, namespace: NamespaceId, now: SystemTime) -> Result<Mended, Unmended> {
-        let catalog = Catalog::new(Keys::of(self.shards, namespace));
+        // What an old catalog does not name yet would be swept.
+        let catalog = Catalog::new(Keys::current(self.shards, namespace));
         let marks = Arc::new(Marking::of(&catalog).mark(now).await?);
         let before = now.checked_sub(GRACE).unwrap_or(SystemTime::UNIX_EPOCH);
         let (swept, kept) = {
@@ -179,7 +187,7 @@ impl<'a, S: Shards> Mending<'a, S> {
             })
             .await?
         };
-        let (mut lacked, mut leaving) = (Vec::new(), Vec::new());
+        let (mut lacked, mut leaving, mut unplaced) = (Vec::new(), Vec::new(), 0_u64);
         for (name, _) in marks.iter() {
             let due = self.due(namespace, name, marks.at(name));
             let kept = kept.get(&name);
@@ -187,11 +195,13 @@ impl<'a, S: Shards> Mending<'a, S> {
             let pulled = due.keep.iter().filter(|(part, _)| !is_kept(part));
             lacked.extend(pulled.map(|(part, key)| ((name, *part), Arc::clone(key))));
             // Nothing goes while no one knows who is to keep it.
-            if let Others::At(keys) = &due.others {
-                let gone = kept.into_iter().flatten();
-                let gone = gone.filter(|part| !due.keep.contains_key(part));
-                leaving.extend(gone.map(|part| ((name, *part), keys.clone())));
-            }
+            let Others::At(keys) = &due.others else {
+                unplaced = unplaced.saturating_add(1);
+                continue;
+            };
+            let gone = kept.into_iter().flatten();
+            let gone = gone.filter(|part| !due.keep.contains_key(part));
+            leaving.extend(gone.map(|part| ((name, *part), keys.clone())));
         }
         // Each in an order of its own, so that nodes that let go of parts of
         // the same chunks do not all hand them over.
@@ -210,6 +220,7 @@ impl<'a, S: Shards> Mending<'a, S> {
             lacking,
             left,
             staying,
+            unplaced,
         })
     }
 

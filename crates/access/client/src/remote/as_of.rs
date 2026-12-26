@@ -375,12 +375,14 @@ impl AsOf {
     }
 
     /// The moment the shard is read as of.
-    pub(crate) const fn moment(&self) -> Deadline {
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
         self.moment
     }
 
     /// The reads, in their order.
-    pub(crate) fn looks(&self) -> &[Look] {
+    #[must_use]
+    pub fn looks(&self) -> &[Look] {
         &self.looks
     }
 }
