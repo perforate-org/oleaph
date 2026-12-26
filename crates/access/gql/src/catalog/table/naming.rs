@@ -103,3 +103,29 @@ impl Owed {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeLabel;
+    use leaph_gql::Value;
+    use oleaph_data::{PropertyId, Record};
+
+    use super::{Owed, Party, Same};
+    use crate::catalog::table::Rows;
+
+    #[test]
+    fn what_is_owed_moves_with_its_reference_and_goes_with_it() {
+        let property = PropertyId::new(1);
+        let five = Value::Int64(5).to_binary_bytes().unwrap();
+        let record = Record::of([(property, five)]).unwrap();
+        let rows = Rows::Nodes(NodeLabel::new(7));
+        let mut owed = Owed::default();
+        for place in 0..2 {
+            let same = Same::of(&property.into(), &record).unwrap().unwrap();
+            owed.owe((rows, place), same, Party::Naming);
+        }
+        let moved = owed.moved(|(of, place)| (place == 1).then_some((of, 0)));
+        let all: Vec<_> = moved.all().map(|(through, ..)| through).collect();
+        assert_eq!(all, [(rows, 0)]);
+    }
+}
