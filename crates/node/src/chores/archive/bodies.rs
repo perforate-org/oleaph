@@ -566,6 +566,35 @@ mod tests {
         assert!(sent.is_ok() && depot.fresh().is_empty());
     }
 
+    /// A chunk that no one has is looked for again only while this node keeps
+    /// a part of it: one swept since is named by nothing.
+    #[tokio::test]
+    async fn a_chunk_swept_before_it_was_sent_is_not_due_any_more() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let ours = NamespaceId::new(1);
+        let depot = Arc::new(Depot::open(root.path().join("depot")).unwrap());
+        // The others answer, and have nothing but this.
+        let other = Chunk::new(b"another".to_vec()).unwrap();
+        let round = async |name| {
+            let _before = depot.fresh();
+            depot.renew(BTreeSet::from([(ours, name)]));
+            let keeping = Keeping::new(6, Some(other.clone()));
+            let of = (keeping.first(ours, name).await, BTreeSet::new());
+            let bodies = Bodies::new(Arc::clone(&depot), keeping);
+            let sent = bodies.send(archive.clone(), of, Reach::Fresh).await;
+            sent.unwrap();
+            depot.fresh()
+        };
+
+        let kept = Chunk::new(b"kept".to_vec()).unwrap();
+        let piece = Share::of(&kept, ["4+2.0".parse().unwrap()]);
+        depot.hold(ours, &piece[0]).unwrap();
+        assert_eq!(round(kept.name()).await, [(ours, kept.name())].into());
+        let gone = Chunk::new(b"gone".to_vec()).unwrap().name();
+        assert_eq!(round(gone).await, BTreeSet::new());
+    }
+
     #[tokio::test]
     async fn the_archive_gets_what_a_catalog_names_from_whoever_keeps_it() {
         let root = tempfile::tempdir().unwrap();
