@@ -55,7 +55,8 @@ impl Settings {
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
-            | Install::Preparation(_) => {}
+            | Install::Preparation(_)
+            | Install::Version { .. } => {}
         }
     }
 

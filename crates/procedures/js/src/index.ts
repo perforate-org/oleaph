@@ -43,3 +43,4 @@ export { every, Every, type Due, type Job } from "./every.ts";
 export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";
 export { GraphError, Refused, shared, type Caller, type Refusal } from "./db.ts";
+export type { Bucket, Listing, StoredObject, Upload, Voucher } from "./objects.ts";

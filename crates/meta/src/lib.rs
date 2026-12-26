@@ -57,6 +57,8 @@
 //! Every operation runs on the meta shard's leader, as a transaction or a
 //! linearizable read of its replica.
 
+#[cfg(test)]
+mod alone;
 mod announcement;
 mod apps;
 mod client;
@@ -67,7 +69,6 @@ mod namespace;
 mod placement;
 mod registry;
 mod remote;
-mod signing;
 
 pub use announcement::Announcement;
 pub use announcement::{Gateway, JudgeNode, Model};

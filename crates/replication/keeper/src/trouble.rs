@@ -29,6 +29,10 @@ pub enum Trouble {
     /// copied anew next time.
     #[error("no place has the bundle {0} any more")]
     Gone(String),
+    /// A page that says which files are needed still cannot be read, so none is
+    /// removed.
+    #[error("the page {0}, which says what is needed still, is damaged or gone: none is removed")]
+    Unread(String),
     /// No place has such a copy, of that moment or before.
     #[error("no place has a copy of it from then")]
     NoCopy,
