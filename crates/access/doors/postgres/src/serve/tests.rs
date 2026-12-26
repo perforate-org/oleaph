@@ -869,13 +869,13 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
 }
 
 /// Asks each of the queries, which come to the rows beside them, as in
-/// PostgreSQL 16.
+/// `PostgreSQL` 16.
 async fn come_to(client: &mut Client, all: &[(&str, &str)]) {
     for (sql, rows) in all {
         let told = client.sql(sql).await;
         let (_, told) = told.split_once("], ").unwrap_or(("", &told));
-        let end = told.rfind(", SELECT ").unwrap_or(told.len());
-        assert_eq!(&told[..end], *rows, "{sql}");
+        let (told, _) = told.rsplit_once(", SELECT ").unwrap_or((told, ""));
+        assert_eq!(told, *rows, "{sql}");
     }
 }
 
@@ -911,7 +911,7 @@ fn moments_are_told_by_the_clocks_of_the_zone_that_is_set() {
                 "SELECT k, at, day, seen, many FROM z WHERE k IN (1, 3) ORDER BY k",
                 "(1 2025-12-31 22:00:00-05 2026-01-01 2026-01-01 05:00:00 \
                  {\"2026-03-08 03:30:00-04\",\"2026-06-30 20:00:00-04\"}), \
-                 (3 2026-07-01 12:00:00-04 2026-07-01 2026-07-01 12:00:00 null)",
+                 (3 2026-07-01 12:00:00-04 2026-07-01 2026-07-01 12:00:00 -)",
             ),
             (
                 "SELECT date_trunc('month', at) AS m, extract(hour FROM at) AS h, \

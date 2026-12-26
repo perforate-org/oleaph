@@ -348,8 +348,8 @@ mod tests {
     fn the_clocks_are_set_to_a_zone() {
         let mut settings = Settings::default();
         let nothing = BTreeMap::new();
-        let placed = |settings: &Settings| {
-            let placed = settings.placed(Cow::Borrowed(&nothing));
+        let placed = |of: &Settings| {
+            let placed = of.placed(Cow::Borrowed(&nothing));
             placed.get(ZONE).cloned()
         };
         assert_eq!(settings.get("TimeZone"), Ok("UTC"));
@@ -369,7 +369,7 @@ mod tests {
         let back = Heard::Changed("TimeZone", "UTC".to_owned());
         assert_eq!(settings.set("TimeZone", None), Ok(back));
         assert_eq!(placed(&settings), None);
-        let _tokyo = set(&mut settings, "timezone", "Asia/Tokyo");
+        let _again = set(&mut settings, "timezone", "Asia/Tokyo");
         settings.reset();
         assert_eq!(settings.zone(), None);
     }
