@@ -434,9 +434,7 @@ mod tests {
                 | Call::Readiness(_)
                 | Call::Run(_)
                 | Call::Rehearse(_)
-                | Call::Hold(_)
-                | Call::Chunk(_)
-                | Call::Affirm(_)
+                | Call::Share(_)
                 | Call::Await { .. }
                 | Call::Propose(_)
                 | Call::Submit(_)

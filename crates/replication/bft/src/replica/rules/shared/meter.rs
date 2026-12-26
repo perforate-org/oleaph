@@ -204,8 +204,18 @@ impl Meter {
         })
     }
 
+    /// What `tenant` used as of its last command: before the height, `kv`
+    /// tells.
+    fn tab(&self, kv: &FieldedState, tenant: Tenant) -> Result<Tab, Undone<Disallowed>> {
+        if let Some(tab) = self.used.get(&tenant) {
+            return Ok(*tab);
+        }
+        let tenancy = Residence::tenancy(kv, tenant)?.unwrap_or_default();
+        Ok(Tab::open(&tenancy, self.quota, self.second))
+    }
+
     /// Counts `command`, of `bytes`, for the namespace whose keys it is of,
-    /// if it is of one: of what that one used before the height, `kv` tells.
+    /// if it is of one, and nothing for one that only removes what expired: of what that one used before the height, `kv` tells.
     ///
     /// # Errors
     ///
@@ -219,15 +229,18 @@ impl Meter {
         command: &Command,
         bytes: usize,
     ) -> Result<(), Undone<Disallowed>> {
+        if let Some(tenants) = Tenant::reaped(command) {
+            // What that leaves them is written down with their tabs.
+            for tenant in tenants {
+                let tab = self.tab(kv, tenant)?;
+                let _before = self.used.insert(tenant, tab);
+            }
+            return Ok(());
+        }
         let Some(tenant) = Tenant::of(command) else {
             return Ok(());
         };
-        let tab = if let Some(tab) = self.used.get(&tenant) {
-            *tab
-        } else {
-            let tenancy = Residence::tenancy(kv, tenant)?.unwrap_or_default();
-            Tab::open(&tenancy, self.quota, self.second)
-        };
+        let tab = self.tab(kv, tenant)?;
         let usage = tab.usage;
         let length = u64::try_from(bytes).unwrap_or(u64::MAX);
         let more = (!command.only_removes()).then_some(length);

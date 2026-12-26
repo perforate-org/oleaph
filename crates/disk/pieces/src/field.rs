@@ -89,9 +89,11 @@ pub(crate) fn times_add(into: &mut [u8], from: &[u8], factor: u8) {
 }
 
 /// Sets each byte of `into` to what `make` gives of it and of that of
-/// `from` at its place.
+/// `from` at its place, as far as both go.
 #[inline]
 fn each(into: &mut [u8], from: &[u8], make: impl Fn(u8, u8) -> u8) {
+    let both = into.len().min(from.len());
+    let (into, from) = (into.split_at_mut(both).0, from.split_at(both).0);
     let (blocks, rest) = into.as_chunks_mut::<LANES>();
     let (from_blocks, from_rest) = from.as_chunks::<LANES>();
     for (block, bytes) in blocks.iter_mut().zip(from_blocks) {
@@ -202,6 +204,12 @@ mod tests {
             for ((sum, was), byte) in sums.iter().zip(&before).zip(&from) {
                 assert_eq!(*sum, long(*byte, one) ^ long(*was, other));
             }
+        }
+        // The shorter one ends amid other lanes than the longer one.
+        let mut partly = before.clone();
+        double_add(&mut partly, &from[..40], 0);
+        for (at, (sum, was)) in partly.iter().zip(&before).enumerate() {
+            assert_eq!(*sum, was ^ if at < 40 { from[at] } else { 0 });
         }
         for doublings in 0..4 {
             let mut sums = before.clone();

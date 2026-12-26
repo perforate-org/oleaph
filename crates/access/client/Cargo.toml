@@ -36,6 +36,7 @@ oleaph-gql.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-crypto = { workspace = true, optional = true }
 oleaph-meta.workspace = true
+oleaph-pieces.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true

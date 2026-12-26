@@ -11,7 +11,7 @@ use crate::across::partition_start;
 use crate::shards::{Error, Shards};
 
 /// A slot drawn at random: the one the next transaction's id falls in.
-pub(super) fn draw(shards: &impl Shards) -> Slot {
+pub(in crate::direct) fn draw(shards: &impl Shards) -> Slot {
     Slot::of(&shards.next_txn().get().to_le_bytes())
 }
 
@@ -20,7 +20,7 @@ pub(super) fn draw(shards: &impl Shards) -> Slot {
 /// partitions, or to one close by when none is worth it, so that a community
 /// that outgrows a partition stays on its shard. `drawn`, a slot drawn at
 /// random, says which, and where a vertex without neighbors goes.
-pub(super) fn place(
+pub(in crate::direct) fn place(
     shards: &impl Shards,
     namespace: NamespaceId,
     neighbors: &[GlobalVertexId],

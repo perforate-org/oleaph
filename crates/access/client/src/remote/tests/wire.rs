@@ -21,7 +21,7 @@ use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
 };
-use super::super::{Chunk, ChunkName};
+use super::super::{Chunk, ChunkName, Part, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Hit, Search};
 use super::super::{Known, Slicing};
@@ -354,11 +354,18 @@ fn call() -> impl Strategy<Value = Call> {
 
 /// Asks of what a node keeps in chunks.
 fn keeping() -> impl Strategy<Value = Call> {
+    sharing().prop_map(Call::Share)
+}
+
+fn sharing() -> impl Strategy<Value = Sharing> {
     let name = any::<[u8; 32]>().prop_map(ChunkName::from_bytes);
     prop_oneof![
-        chunk().prop_map(Call::Hold),
-        name.clone().prop_map(Call::Chunk),
-        name.prop_map(Call::Affirm),
+        chunk().prop_map(|chunk| Sharing::Hold(Share::Whole(chunk))),
+        name.clone()
+            .prop_map(|name| Sharing::Give(name, Part::Whole)),
+        name.clone()
+            .prop_map(|name| Sharing::Affirm(name, Part::Whole)),
+        name.prop_map(Sharing::Any),
     ]
 }
 
@@ -493,7 +500,7 @@ fn reply() -> impl Strategy<Value = Reply> {
             Reply::Witnessed(term.map_or(Witnessed::Declined, Witnessed::Recorded))
         }),
         any::<[u8; 32]>().prop_map(|hash| Reply::Held(ChunkName::from_bytes(hash))),
-        proptest::option::of(chunk()).prop_map(Reply::Chunk),
+        proptest::collection::vec(chunk().prop_map(Share::Whole), 0..3).prop_map(Reply::Shares),
         rehearsed(),
     ]
 }

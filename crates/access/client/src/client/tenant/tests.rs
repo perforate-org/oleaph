@@ -166,9 +166,7 @@ impl Town {
             | Call::Readiness(_)
             | Call::Run(_)
             | Call::Rehearse(_)
-            | Call::Hold(_)
-            | Call::Chunk(_)
-            | Call::Affirm(_)
+            | Call::Share(_)
             | Call::Digests(_)
             | Call::Accept { .. }
             | Call::Witness { .. }) => Reply::Failed(format!("not asked here: {other:?}")),
@@ -861,7 +859,7 @@ fn a_namespace_that_shares_a_shard_takes_calls_about_keys_alone() {
         matches!(&refused, Some(Reply::Failed(why)) if why.contains("holds keys alone")),
         "{refused:?}"
     );
-    let asked = ann.call_on(own, NodeId::new(1), Call::Begin);
+    let asked = ann.ask_one(NodeId::new(1), Request::Shard(own, Call::Begin));
     assert_eq!(ready(asked), None, "no one else knows the shard");
 }
 
