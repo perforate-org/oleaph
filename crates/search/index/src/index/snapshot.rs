@@ -2,7 +2,7 @@
 //! meanwhile.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use blake3::Hash;
 use concorde_rank::Bm25Params;
@@ -22,10 +22,21 @@ use super::stored::Section;
 use super::tiers::{Fill, pick};
 use super::{Hit, IndexError};
 use crate::filter::Filter;
+use crate::reader::Reader;
 
 /// The documents and the passages a search looks at in each ranking before
 /// fusing them, at least.
 const CANDIDATES: usize = 50;
+
+/// How many of the best passages a [`Reader`] reads. Over 100 questions each
+/// of MIRACL's English and Japanese and ESCI's American and Japanese
+/// products, reading 10, 20 and 30 took nDCG@10 from 0.630 to 0.679, 0.701
+/// and 0.708, of each document its first 700 characters.
+const READ: usize = 30;
+
+/// How long a text a [`Reader`] reads for a passage, at least, in characters,
+/// if its document has as many.
+const READ_CHARS: usize = 640;
 
 /// How many passages, for each wanted, the codes of the embeddings pick for
 /// the embeddings to rank: as many hold all those wanted, as
@@ -202,6 +213,46 @@ impl Snapshot {
         (query, filter): (&str, Option<&Filter>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
+        self.hits(&self.ranked(encoder, (query, filter), k)?)
+    }
+
+    /// See [`super::Index::search_reranked`].
+    pub(super) fn search_reranked(
+        &self,
+        encoder: &Encoder,
+        query: &str,
+        k: usize,
+        reader: &Reader,
+    ) -> Result<Vec<Hit>, IndexError> {
+        let mut read = self.ranked(encoder, (query, None), k.max(READ))?;
+        let unread = read.split_off(read.len().min(READ));
+        // Passages of one document with the same around them are read once.
+        let mut texts = BTreeMap::new();
+        let mut around = Vec::with_capacity(read.len());
+        for (spot, _) in &read {
+            let (docids, text) = self.around(spot)?;
+            let place = (spot.part, docids);
+            let _same = texts.insert(place.clone(), text);
+            around.push(place);
+        }
+        let (places, texts): (Vec<_>, Vec<_>) = texts.into_iter().unzip();
+        let scores: BTreeMap<_, _> = places.iter().zip(reader.read(query, &texts)?).collect();
+        let scores: Vec<Option<f32>> = around
+            .iter()
+            .map(|place| scores.get(place).copied())
+            .collect();
+        let mut ranked = fuse::read(read, &scores, unread);
+        ranked.truncate(k);
+        self.hits(&ranked)
+    }
+
+    /// The `k` best passages by all but reading them.
+    fn ranked(
+        &self,
+        encoder: &Encoder,
+        (query, filter): (&str, Option<&Filter>),
+        k: usize,
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let within = self
             .parts
             .iter()
@@ -226,10 +277,33 @@ impl Snapshot {
             self.passages(best, &asked, &[])?
         };
         ranked.truncate(k);
-        ranked
-            .iter()
-            .map(|(spot, score)| self.hit(spot, *score))
-            .collect()
+        Ok(ranked)
+    }
+
+    /// The passage at `spot` with what stands around it in its document, as
+    /// a [`Reader`] reads it: the document's first passage, which tells what
+    /// it is, those that follow this one, then those before it, until they
+    /// are [`READ_CHARS`] long; and which passages they are.
+    fn around(&self, spot: &Spot) -> Result<(BTreeSet<u32>, String), IndexError> {
+        let held = self.part_of(spot)?;
+        let all = held.beside(spot.docid);
+        let nearest = [spot.docid, all.start]
+            .into_iter()
+            .chain(spot.docid..all.end)
+            .chain((all.start..spot.docid).rev());
+        let mut texts = BTreeMap::new();
+        let mut chars = 0_usize;
+        for docid in nearest {
+            if chars >= READ_CHARS {
+                break;
+            }
+            if let btree_map::Entry::Vacant(vacant) = texts.entry(docid) {
+                let text = vacant.insert(held.passage(docid).record()?.text().to_owned());
+                chars = chars.saturating_add(text.chars().count());
+            }
+        }
+        let (docids, texts): (_, Vec<String>) = texts.into_iter().unzip();
+        Ok((docids, texts.join("\n")))
     }
 
     /// `nearest`, and those of `passages` that are embedded but not among
@@ -373,8 +447,15 @@ impl Snapshot {
         self.part_of(spot)?.passage(spot.docid).record()
     }
 
+    fn hits(&self, ranked: &[Scored<Spot>]) -> Result<Vec<Hit>, IndexError> {
+        ranked
+            .iter()
+            .map(|(spot, score)| self.hit(spot, *score))
+            .collect()
+    }
+
     fn hit(&self, spot: &Spot, score: f64) -> Result<Hit, IndexError> {
-        let first = self.part_of(spot)?.first_beside(spot.docid);
+        let first = self.part_of(spot)?.beside(spot.docid).start;
         let number = spot.docid.saturating_sub(first);
         Ok(Hit {
             key: spot.key.clone(),
@@ -570,5 +651,32 @@ mod tests {
         let one = after(&snapshot, 2, &[("a", &[]), ("a\0\0\0", &[])]);
         assert_eq!(found(&one, "x"), ["a\0\0#0 x"]);
         assert_eq!(one.len(), 2);
+    }
+
+    #[test]
+    fn a_passage_is_read_with_what_stands_around_it() {
+        let long = ["a", "b", "c", "d", "e", "f", "g"].map(|letter| letter.repeat(250));
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        let documents: [(&str, &[&str]); 2] = [("long", &long), ("short", &["hh", "ii"])];
+        let snapshot = after(&Snapshot::default(), 1, &documents);
+        let read = |word: &str| {
+            let ranked = snapshot
+                .ranked(&Encoder::Lexical, (&format!("{word} "), None), 1)
+                .unwrap();
+            let [(spot, _)] = &ranked[..] else {
+                panic!("one is found: {ranked:?}");
+            };
+            let (docids, text) = snapshot.around(spot).unwrap();
+            let letters: String = text
+                .lines()
+                .filter_map(|line| line.chars().next())
+                .collect();
+            assert_eq!(docids.len(), letters.len(), "each passage a line");
+            letters
+        };
+        assert_eq!(read(long[3]), "ade", "the first, it and the next");
+        assert_eq!(read(long[0]), "abc", "the first is it");
+        assert_eq!(read(long[6]), "afg", "the last, with the one before");
+        assert_eq!(read("hh"), "hi", "all of a short one");
     }
 }

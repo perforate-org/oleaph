@@ -8,13 +8,16 @@
 use std::error::Error;
 use std::fs;
 
-use oleaph_infer::{Digest, Embedder, Embedding, LateVectors, LoadError, ModelFile};
+use oleaph_infer::{Digest, Embedder, Embedding, LateVectors, LoadError, ModelFile, Reranker};
 
 /// The image `tests/tiny/make.py` and glev's exporter wrote.
 const IMAGE: &[u8] = include_bytes!("tiny.glevemb1");
 
 /// The same model without its late-interaction head.
 const PLAIN: &[u8] = include_bytes!("plain.glevemb1");
+
+/// A model of the same shape with a classifier in its place.
+const RANKER: &[u8] = include_bytes!("ranker.glevemb1");
 
 /// Words of `tests/tiny/make.py`'s vocabulary.
 const SHIP: &str = "the ship opened the harbour";
@@ -162,8 +165,46 @@ fn an_image_cut_short_or_with_bytes_past_its_end_is_malformed() {
     }
 }
 
+/// The cross-encoder `image` holds, read from a file as a node reads it.
+fn ranker(image: &[u8]) -> Result<Reranker, Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("model.glevemb1");
+    fs::write(&path, image)?;
+    Ok(Reranker::open(&ModelFile::new(path, Digest::of(image)))?)
+}
+
+#[test]
+fn a_reranker_reads_the_question_and_the_passage_together() {
+    let model = ranker(RANKER).unwrap();
+    let score = model.score(SHIP, NERVE).unwrap();
+    assert!(score.is_finite(), "{score}");
+    assert_eq!(model.score(SHIP, NERVE), Ok(score), "the same each time");
+    assert_ne!(model.score(NERVE, SHIP), Ok(score), "which is which");
+    assert_ne!(model.score(SHIP, SHIP), Ok(score), "the passage counts");
+    let debug = format!("{model:?}");
+    assert!(debug.contains("digest"), "{debug}");
+}
+
+#[test]
+fn a_long_question_is_read_from_its_front() {
+    let model = ranker(RANKER).unwrap();
+    // A word the model does not know, however long, is one token.
+    let after = |unknown: usize| format!("{} ship", "ぬ".repeat(unknown));
+    let score = |asked: &str| model.score(asked, SHIP).unwrap().to_bits();
+    assert_eq!(score(&after(507)), score("ぬ ship"), "512 are read");
+    assert_eq!(score(&after(508)), score("ぬ shi"), "and no more");
+    assert_ne!(score("ぬ ship"), score("ぬ shi"), "which differ");
+}
+
+#[test]
+fn an_embedder_is_no_reranker_and_a_reranker_no_embedder() {
+    assert!(ranker(IMAGE).is_err());
+    assert!(open(RANKER).is_err());
+}
+
 #[test]
 fn one_model_serves_every_thread() {
     fn shared<T: Send + Sync>(_: &T) {}
+    shared(&ranker(RANKER).unwrap());
     shared(&model().unwrap());
 }

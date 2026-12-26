@@ -32,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use oleaph_client::Hit;
+use oleaph_client::{Depth, Hit};
 use oleaph_consensus::Replicated as _;
-use oleaph_index::{Embedded, Encoder, Index, IndexError};
+use oleaph_index::{Embedded, Encoder, Index, IndexError, Reader};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -52,6 +52,8 @@ const SAVE_EVERY: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct Indexes {
     encoder: Encoder,
+    /// What reads the best of what a reranked search finds, if anything.
+    reader: Option<Arc<Reader>>,
     /// Where each index is saved, by namespace and shard.
     dir: PathBuf,
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
@@ -75,8 +77,19 @@ impl Indexes {
     pub fn new(encoder: Encoder, dir: PathBuf) -> Self {
         Self {
             encoder,
+            reader: None,
             dir,
             held: Arc::default(),
+        }
+    }
+
+    /// The same indexes, where `reader` reads the best of what a reranked
+    /// search finds.
+    #[must_use]
+    pub fn read_by(self, reader: Reader) -> Self {
+        Self {
+            reader: Some(Arc::new(reader)),
+            ..self
         }
     }
 
@@ -454,9 +467,23 @@ impl oleaph_net::Searching for Indexes {
         search: &oleaph_client::Search,
     ) -> Result<Vec<Hit>, Unsearched> {
         let index = self.of(shard).ok_or(Unsearched::Unindexed)?;
-        let hits = index
-            .search(search.query(), usize::from(search.most()))
-            .map_err(|_| Unsearched::Unindexed)?;
+        let (query, most) = (search.query(), usize::from(search.most()));
+        let hits = match search.depth() {
+            Depth::Found => index.search(query, most),
+            Depth::Reranked => {
+                let reader = self.reader.as_deref();
+                let unread = || Unsearched::Failed("this node has no reranker".to_owned());
+                index.search_reranked(query, most, reader.ok_or_else(unread)?)
+            }
+            _ => return Err(Unsearched::Failed("no such depth of search".to_owned())),
+        }
+        .map_err(|error| {
+            if let IndexError::Unread(why) = error {
+                Unsearched::Failed(why.to_string())
+            } else {
+                Unsearched::Unindexed
+            }
+        })?;
         Ok(hits.iter().map(found).collect())
     }
 }
@@ -493,8 +520,10 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use oleaph_index::{Embedded, Encoder, Index};
-    use oleaph_infer::{Digest, Embedder, ModelFile};
+    use oleaph_client::{Depth, Search};
+    use oleaph_index::{Embedded, Encoder, Index, Reader};
+    use oleaph_infer::{Digest, Embedder, ModelFile, Reranker};
+    use oleaph_net::{Searching as _, Unsearched};
     use oleaph_raft::Followed;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
     use oleaph_storage::group::Slot;
@@ -661,6 +690,38 @@ mod tests {
         let digest = Digest::of(&fs::read(model).unwrap());
         let model = Embedder::open(&ModelFile::new(model, digest)).unwrap();
         Encoder::Embedded(Arc::new(model))
+    }
+
+    /// A reader with a small model.
+    fn reader() -> Reader {
+        let model = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../search/infer/tests/ranker.glevemb1"
+        );
+        let digest = Digest::of(&fs::read(model).unwrap());
+        Reader::new(Reranker::open(&ModelFile::new(model, digest)).unwrap())
+    }
+
+    #[test]
+    fn a_reranked_search_needs_a_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let (indexes, index) = indexes(Encoder::Lexical, dir.path(), 0);
+        let documents = ["sea", "sea ship", "sea fire"]
+            .map(|text| (text.as_bytes().to_vec(), Some(text.as_bytes().to_vec())));
+        let _applied = index.apply(Version::new(1), documents).unwrap();
+        let search = Search::new("sea", 2);
+        let deep = search.clone().at(Depth::Reranked);
+        let found = |here: &Indexes, asked| here.search(ShardId::FIRST, asked);
+        assert_eq!(
+            found(&indexes, &deep),
+            Err(Unsearched::Failed("this node has no reranker".to_owned()))
+        );
+        let reading = indexes.clone().read_by(reader());
+        let expected = index.search_reranked("sea", 2, &reader()).unwrap();
+        let expected: Vec<_> = expected.iter().map(super::found).collect();
+        assert_eq!(found(&reading, &deep), Ok(expected.clone()));
+        assert_ne!(found(&reading, &search), Ok(expected), "not unless asked");
+        assert_eq!(found(&reading, &search), found(&indexes, &search));
     }
 
     #[test]

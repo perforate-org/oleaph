@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator, Direct,
-    Error as ClientError, Hit, Part, Reach as _, Reply, Request as ClientRequest, Search,
+    Audited, Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator,
+    Direct, Error as ClientError, Hit, Part, Reach as _, Reply, Request as ClientRequest, Search,
     Shards as _, Share, Sharing, Transacted,
 };
 use oleaph_consensus::Replicated as _;
@@ -969,7 +969,7 @@ async fn nodes_keep_chunks_once_given_a_place(
 }
 
 /// Asked whether they have a chunk whole, the replicas that have none say
-/// so, and are handed it; one whose node keeps no chunks at all, as the
+/// so, and are handed it, which they can show then; one whose node keeps no chunks at all, as the
 /// third until now, does not say. `second` keeps those of node 2.
 async fn replicas_say_whether_they_have_a_chunk(
     routed: &Client<Quic, Wall>,
@@ -991,6 +991,14 @@ async fn replicas_say_whether_they_have_a_chunk(
     nodes[&3].server.hold_with(Arc::new(Kept::new(Offer::Room)));
     assert_eq!(affirm(Some(chunk.clone())).await, Ok(()), "handed");
     assert_eq!(affirm(None).await, Ok(()), "none lacks it");
+    let own = [Share::Whole(chunk.clone())];
+    let seats = direct
+        .seats(NamespaceId::DEFAULT, Some(b"k"), name)
+        .unwrap();
+    let audit = |id, draw| direct.audit(&seats, &own, (NodeId::new(id), draw));
+    assert_eq!(audit(2, 1).await, Some(Audited::Kept), "it shows a leaf");
+    second.kept.lock().unwrap().clear();
+    assert_eq!(audit(2, 1).await, Some(Audited::Lacking), "it has none");
     // Any node gives a chunk of a namespace it holds no shard of, which is
     // that namespace's alone, and takes one only if it offers room.
     let (left, whole) = (NamespaceId::new(9), Share::Whole(chunk.clone()));

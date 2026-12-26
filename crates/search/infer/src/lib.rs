@@ -12,11 +12,17 @@
 //! late-interaction head, into a [`Query`] and stored [`LateVectors`] that
 //! [`Embedder::rerank`] scores against each other (`MaxSim`), the cheap
 //! stage of `ask` before a judge model reads the candidates.
+//!
+//! The second is the reranker (`hs-rerank-1`, INT8, 8 layers), in the same
+//! kind of image: [`Reranker`] reads a question and a passage together, on
+//! the CPU, and scores how well the passage answers.
 
 mod digest;
 mod embedder;
 mod model;
+mod reranker;
 
 pub use digest::{Digest, MalformedDigest};
 pub use embedder::{EmbedError, Embedder, Embedding, LateVectors, Query};
 pub use model::{LoadError, ModelFile};
+pub use reranker::{RerankError, Reranker};
