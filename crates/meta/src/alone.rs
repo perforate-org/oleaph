@@ -25,6 +25,13 @@ impl Alone {
     pub(crate) fn empty() -> Self {
         Self::new(ShardState::new(Shard::first(), KvState::default()))
     }
+
+    /// The replica, holding what `held` puts.
+    pub(crate) fn holding(held: WriteBatch) -> Self {
+        let mut state = ShardState::new(Shard::first(), KvState::default());
+        let _applied = state.apply(Version::new(1), Command::Kv(held)).sure();
+        Self::new(state)
+    }
 }
 
 /// A transaction on [`Alone`]: it reads the newest state, and writes

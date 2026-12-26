@@ -20,6 +20,7 @@ pub mod namespace;
 pub mod restore;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io;
@@ -30,7 +31,7 @@ use std::sync::Arc;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
-use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
+use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
@@ -49,6 +50,7 @@ use crate::charter::lineage::{self, Lineage};
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
+use crate::chores::install::Unrecorded;
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
@@ -81,6 +83,12 @@ pub enum NodeError {
     /// erased.
     #[error(transparent)]
     Unopened(#[from] oleaph_client::Unopened),
+    /// The meta shard was not reached, or failed.
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// The meta shard did not record what a namespace was to install.
+    #[error(transparent)]
+    Unrecorded(#[from] Unrecorded),
     /// A charter of a shard this node keeps could not be read, or is
     /// wrong.
     #[error(transparent)]
@@ -896,9 +904,9 @@ async fn http(
         client,
         client::Serving::new(
             http.trust().clone(),
-            http.apps().cloned(),
+            (http.apps().cloned(), http.domains()),
             http.open().clone(),
-        ),
+        )?,
         broadcasting,
     )?))
 }
@@ -1028,6 +1036,13 @@ async fn record(
     Ok(left)
 }
 
+/// What a node that starts the replicas of `charters` tells its operator on
+/// stderr of a socket that is `cramped`: only a committee fills one.
+fn told_of_room(charters: &[PathBuf], cramped: Option<impl fmt::Display>) -> Option<String> {
+    let cramped = cramped.filter(|_| !charters.is_empty())?;
+    Some(format!("oleaph: {cramped}\n"))
+}
+
 /// A node that opened.
 struct Opened {
     store: Store,
@@ -1078,6 +1093,9 @@ async fn open(
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(told) = told_of_room(settings.charters(), endpoint.cramped()) {
+        tokio::io::stderr().write_all(told.as_bytes()).await?;
+    }
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
         let started = bft(path, settings, credentials.clone(), quic.clone(), &tidings).await?;
@@ -1317,12 +1335,22 @@ fn starting(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
 
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_shard::ShardId;
 
-    use super::{Awaited, Chore, divisible};
+    use super::{Awaited, Chore, divisible, told_of_room};
+
+    #[test]
+    fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
+        let charters = [PathBuf::from("charter")];
+        let told = told_of_room(&charters, Some("little room"));
+        assert_eq!(told.as_deref(), Some("oleaph: little room\n"));
+        assert_eq!(told_of_room(&[], Some("little room")), None, "no committee");
+        assert_eq!(told_of_room(&charters, None::<&str>), None, "room enough");
+    }
 
     #[test]
     fn a_shard_splits_unless_namespaces_share_it_or_it_lists_them() {

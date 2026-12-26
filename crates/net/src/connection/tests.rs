@@ -35,6 +35,14 @@ fn alone() -> (Store, crate::Server, oleaph_raft::Peer, tempfile::TempDir) {
     (store, server, peer, dir)
 }
 
+#[tokio::test]
+async fn an_endpoint_tells_whether_its_socket_is_cramped() {
+    let addr = LOOPBACK.parse().unwrap();
+    let endpoint = Endpoint::bind(addr, &secret(1), BTreeMap::new()).unwrap();
+    let (_socket, cramped) = crate::socket::bound(addr).unwrap();
+    assert_eq!(endpoint.cramped(), cramped);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     let (store, server, peer, _dir) = alone();
@@ -140,4 +148,14 @@ fn a_link_waits_until_a_whole_redial_passed() {
     let almost = REDIAL.checked_sub(Duration::from_nanos(1)).unwrap();
     assert!(resting(Some(almost)), "not quite a while later");
     assert!(!resting(Some(REDIAL)), "a while later");
+}
+
+#[test]
+fn a_request_is_given_time_by_its_length() {
+    assert_eq!(super::travel(0), Duration::ZERO, "none");
+    assert_eq!(
+        super::travel(1_000_000),
+        Duration::from_secs(8),
+        "a megabyte"
+    );
 }

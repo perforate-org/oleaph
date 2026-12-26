@@ -74,10 +74,11 @@ mod nodes;
 mod registry;
 mod remote;
 
+pub use apps::controllers::{BadControllers, Controllers};
 pub use apps::{Day, Installing, Spending, module};
 pub use client::{
-    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
-    protect, registry, report, seat, spend,
+    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
+    controllers, create, install, keep, mix, protect, registry, report, seat, spend,
 };
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
@@ -96,7 +97,7 @@ pub use nodes::place::{BadLabel, BadPlace, Label, Place};
 pub use nodes::placement::{Placement, Reported};
 pub use oleaph_wal::Protection;
 pub use registry::Registry;
-pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
+pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 
 use oleaph_codec::DecodeError;
 

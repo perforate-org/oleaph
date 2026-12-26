@@ -591,6 +591,8 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
 負荷の高い委員会では、ノードは UDP の送受信バッファを 8 MiB まで求める。Linux は
 `net.core.rmem_max`・`net.core.wmem_max` を上限に削るので(既定は約 200 KiB)、別機で
 動かすときは上げておく。足りないと混んだときにデータグラムが落ち、書き込みが待たされる。
+`CAP_NET_ADMIN` を持つノードはこの上限を超えて確保する。`--bft` で動かすノードは、受信側が
+足りないと起動時に標準エラーでそう知らせる。
 
 ```sh
 sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608

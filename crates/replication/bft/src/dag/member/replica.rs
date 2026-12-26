@@ -1390,6 +1390,9 @@ impl<H: Host> Replicated for Replica<H> {
         {
             return Err(misrouted(to));
         }
+        if let Settled::Disallowed(why) = settled {
+            return Ok(why.outcome());
+        }
         Err(Error::Failed(
             format!("the command settled as {settled:?}").into(),
         ))
