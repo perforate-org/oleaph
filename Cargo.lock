@@ -3510,6 +3510,7 @@ dependencies = [
  "oleaph-storage",
  "rand 0.10.4",
  "rayon",
+ "serde_json",
  "tempfile",
  "thiserror",
  "wasm-encoder 0.263.0",
