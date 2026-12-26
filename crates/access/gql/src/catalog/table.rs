@@ -22,6 +22,7 @@ use self::source::Source;
 use super::index::{Carriers, Sharing};
 use super::mark::Mark;
 use super::name::Name;
+use super::visible::Visible;
 
 /// What the rows of a table are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -62,6 +63,22 @@ impl Rows {
             0 => Some(Self::Nodes(NodeLabel::new(number))),
             1 => Some(Self::Edges(EdgeLabel::new(number))),
             _ => None,
+        }
+    }
+
+    /// Whether they are `visible`.
+    fn are_seen(self, visible: &Visible) -> bool {
+        match self {
+            Self::Nodes(label) => visible.has_nodes(label),
+            Self::Edges(label) => visible.has_edges(label),
+        }
+    }
+
+    /// Whether what they have under `property` is `visible`.
+    fn are_shown(self, visible: &Visible, property: PropertyId) -> bool {
+        match self {
+            Self::Nodes(label) => visible.node_shows(&[label], property),
+            Self::Edges(label) => visible.edge_shows(label, property),
         }
     }
 }
@@ -256,6 +273,17 @@ impl Table {
             orphan,
             ..self
         }
+    }
+
+    /// It, a table of `rows`, as it is to whoever sees what is `visible`.
+    fn seen(&self, rows: Rows, visible: &Visible) -> Self {
+        let mut seen = self.clone();
+        seen.columns
+            .retain(|column| rows.are_shown(visible, column.property));
+        seen.key = self.key.filter(|key| rows.are_shown(visible, *key));
+        seen.ends
+            .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
+        seen
     }
 
     /// Its columns, in the order they were declared.
@@ -647,6 +675,16 @@ impl Tables {
         let held = self.iter().filter(|(of, _)| rows(*of));
         Self {
             held: held.map(|(of, table)| (of, table.clone())).collect(),
+        }
+    }
+
+    /// These, as they are to whoever sees what is `visible`.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let held = self.iter().filter(|(rows, _)| rows.are_seen(visible));
+        Self {
+            held: held
+                .map(|(rows, table)| (rows, table.seen(rows, visible)))
+                .collect(),
         }
     }
 

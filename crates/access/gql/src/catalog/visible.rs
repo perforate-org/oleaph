@@ -1,0 +1,197 @@
+//! What someone sees of a graph, by its numbers.
+//!
+//! - A vertex is seen for any label it carries that is seen, and shows only
+//!   those of its labels.
+//! - An edge is seen when its label and both of its ends are.
+//! - A property is seen where a label that is seen lets it be read.
+//!
+//! There is no seeing an edge from one of its ends alone: `(a)-[r]->(b)` and
+//! `(b)<-[r]-(a)` say the same, and which end a query begins at is for its
+//! plan to choose.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use lara_graph::{EdgeLabel, NodeLabel};
+use oleaph_data::PropertyId;
+
+use super::numbers::{Numbers, as_named};
+use super::permit::{Allowed, Extent, Right, Selected};
+
+/// The properties that may be read of something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Readable {
+    /// All of them.
+    All,
+    /// These.
+    These(BTreeSet<PropertyId>),
+}
+
+impl Default for Readable {
+    fn default() -> Self {
+        Self::These(BTreeSet::new())
+    }
+}
+
+impl Readable {
+    fn has(&self, property: PropertyId) -> bool {
+        match self {
+            Self::All => true,
+            Self::These(these) => these.contains(&property),
+        }
+    }
+
+    /// What `self` or `other` has.
+    fn or(self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::These(these), Self::These(others)) => Self::These(&these | others),
+            (Self::All, _) | (_, Self::All) => Self::All,
+        }
+    }
+}
+
+/// What is seen of the vertices, or of the edges, by their labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ByLabel<L> {
+    /// What may be read of each, whatever its labels, if all are seen.
+    all: Option<Readable>,
+    /// What may be read for each label that is seen.
+    labels: BTreeMap<L, Readable>,
+}
+
+impl<L: Ord + Copy> ByLabel<L> {
+    /// What `allowed` lets see of what `all` selects, and of what `one`
+    /// selects by a label, by the names in `properties`.
+    fn new(
+        allowed: &Allowed,
+        properties: &Numbers,
+        all: &Selected,
+        one: impl Fn(&Selected) -> Option<L>,
+    ) -> Self {
+        let read = |extent: &Extent| match extent {
+            Extent::All => Readable::All,
+            Extent::Property(name) => {
+                let property = properties.number(name).map(PropertyId::new);
+                Readable::These(property.into_iter().collect())
+            }
+        };
+        let (mut seen, mut whole) = (BTreeSet::new(), Readable::default());
+        let mut reads = BTreeMap::<L, Readable>::new();
+        let mut is_all = None;
+        for permit in allowed.iter() {
+            match (permit.of() == all, permit.right()) {
+                (true, Right::See) => is_all = Some(()),
+                (true, Right::Read(extent)) => whole = whole.or(&read(extent)),
+                (false, right) => match (one(permit.of()), right) {
+                    (Some(label), Right::See) => {
+                        let _new = seen.insert(label);
+                    }
+                    (Some(label), Right::Read(extent)) => {
+                        let reads = reads.entry(label).or_default();
+                        *reads = std::mem::take(reads).or(&read(extent));
+                    }
+                    (None, _) => {}
+                },
+            }
+        }
+        // What may be read of something is of no use to whoever may not see
+        // that it is there.
+        reads.retain(|label, _| is_all.is_some() || seen.contains(label));
+        for label in seen {
+            let _reads = reads.entry(label).or_default();
+        }
+        for readable in reads.values_mut() {
+            *readable = std::mem::take(readable).or(&whole);
+        }
+        Self {
+            all: is_all.map(|()| whole),
+            labels: reads,
+        }
+    }
+
+    /// Whether what carries `label` is seen for that.
+    fn sees(&self, label: L) -> bool {
+        self.all.is_some() || self.labels.contains_key(&label)
+    }
+
+    /// Whether `property` may be read of what carries `labels`.
+    fn reads(&self, labels: &[L], property: PropertyId) -> bool {
+        let mut by_label = labels.iter().filter_map(|label| self.labels.get(label));
+        self.all.iter().any(|all| all.has(property)) || by_label.any(|by| by.has(property))
+    }
+
+    fn reads_somewhere(&self, property: PropertyId) -> bool {
+        let mut all = self.all.iter().chain(self.labels.values());
+        all.any(|readable| readable.has(property))
+    }
+}
+
+/// What someone sees of a graph, by the numbers of its labels and properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Visible {
+    nodes: ByLabel<NodeLabel>,
+    edges: ByLabel<EdgeLabel>,
+}
+
+impl Visible {
+    /// What `allowed` lets see of a graph whose vertex labels, edge labels and
+    /// properties are called by `names`. A name that they lack is of nothing
+    /// yet.
+    pub(super) fn new(allowed: &Allowed, names: [&Numbers; 3]) -> Self {
+        let [nodes, edges, properties] = names;
+        let node = |of: &Selected| match of {
+            Selected::Nodes(name) => nodes.number(name).map(NodeLabel::new),
+            Selected::AllNodes | Selected::AllEdges | Selected::Edges(_) => None,
+        };
+        let edge = |of: &Selected| match of {
+            Selected::Edges(name) => edges.number(name).map(EdgeLabel::new),
+            Selected::AllNodes | Selected::AllEdges | Selected::Nodes(_) => None,
+        };
+        Self {
+            nodes: ByLabel::new(allowed, properties, &Selected::AllNodes, node),
+            edges: ByLabel::new(allowed, properties, &Selected::AllEdges, edge),
+        }
+    }
+
+    /// Whether all vertices are seen, so that none has to be looked at to
+    /// know that it is.
+    pub(crate) const fn has_all_nodes(&self) -> bool {
+        self.nodes.all.is_some()
+    }
+
+    /// The labels for which a vertex is seen, where not all are.
+    pub(crate) fn node_labels(&self) -> impl Iterator<Item = NodeLabel> {
+        self.nodes.labels.keys().copied()
+    }
+
+    /// Whether what carries `label` is seen for that.
+    pub(crate) fn has_nodes(&self, label: NodeLabel) -> bool {
+        self.nodes.sees(label)
+    }
+
+    /// Whether a vertex that carries `labels` is seen.
+    pub(crate) fn has_node(&self, labels: &[NodeLabel]) -> bool {
+        self.has_all_nodes() || labels.iter().any(|label| self.has_nodes(*label))
+    }
+
+    /// Whether the edges that the graph keeps by `label` are seen where their
+    /// ends are.
+    pub(crate) fn has_edges(&self, label: EdgeLabel) -> bool {
+        self.edges.sees(as_named(label))
+    }
+
+    /// Whether a vertex that carries `labels` shows what it has under
+    /// `property`.
+    pub(crate) fn node_shows(&self, labels: &[NodeLabel], property: PropertyId) -> bool {
+        self.nodes.reads(labels, property)
+    }
+
+    /// Whether an edge that the graph keeps by `label` does.
+    pub(crate) fn edge_shows(&self, label: EdgeLabel, property: PropertyId) -> bool {
+        self.edges.reads(&[as_named(label)], property)
+    }
+
+    /// Whether there may be anything that does.
+    pub(crate) fn shows_somewhere(&self, property: PropertyId) -> bool {
+        self.nodes.reads_somewhere(property) || self.edges.reads_somewhere(property)
+    }
+}

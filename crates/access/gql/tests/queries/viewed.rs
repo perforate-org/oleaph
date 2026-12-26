@@ -1,0 +1,333 @@
+//! What is hidden from someone is as if it were not there: their queries are
+//! answered as over a graph that never had it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_gql::{
+    Allowed, Extent, Name, Permit, Right, Selected, Sharing, Text, Value, View, numbered,
+};
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+use crate::graph::{Failed, Held, name};
+use crate::made_up::model::{Asked, Drawing, Spot};
+use crate::made_up::{
+    EDGE_LABELS, MOST_MATCHES, NODE_LABELS, drawings, held, held_as, queries, table,
+};
+
+fn nodes(label: &str) -> Selected {
+    Selected::Nodes(name(label))
+}
+
+fn edges(label: &str) -> Selected {
+    Selected::Edges(name(label))
+}
+
+const fn see(of: Selected) -> Permit {
+    Permit::new(of, Right::See)
+}
+
+fn read(of: Selected, property: &str) -> Permit {
+    Permit::new(of, Right::Read(Extent::Property(name(property))))
+}
+
+const fn read_all(of: Selected) -> Permit {
+    Permit::new(of, Right::Read(Extent::All))
+}
+
+fn gql(held: &Held, allowed: &[Permit], text: &str) -> Vec<Vec<Value>> {
+    let allowed = allowed.iter().cloned().collect();
+    let answer = held.seen(&allowed, Text::gql(text), &BTreeMap::new());
+    answer.unwrap().rows().to_vec()
+}
+
+fn sql(held: &Held, allowed: &[Permit], text: &str) -> Result<Vec<Vec<Value>>, Failed> {
+    let allowed = allowed.iter().cloned().collect();
+    let answer = held.seen(&allowed, Text::sql(text), &numbered([]))?;
+    Ok(answer.rows().to_vec())
+}
+
+/// Some of what there is to permit of a made-up graph. Everyone may read the
+/// `id` of what they see, by which the answers are told apart.
+fn allowances() -> impl Strategy<Value = Allowed> {
+    let every_node = NODE_LABELS
+        .map(nodes)
+        .into_iter()
+        .chain([Selected::AllNodes]);
+    let every_edge = EDGE_LABELS
+        .map(edges)
+        .into_iter()
+        .chain([Selected::AllEdges]);
+    let all: Vec<_> = every_node
+        .flat_map(|of| [see(of.clone()), read(of.clone(), "x"), read_all(of)])
+        .chain(every_edge.map(see))
+        .collect();
+    let most = all.len();
+    let some = prop::sample::subsequence(all, 0..=most);
+    some.prop_map(|some| {
+        some.into_iter()
+            .chain([read(Selected::AllNodes, "id")])
+            .collect()
+    })
+}
+
+/// What is left of `drawing` for whoever is `allowed` so, and the place that
+/// each node had in it.
+fn left(drawing: &Drawing, allowed: &Allowed) -> (Drawing, Vec<usize>) {
+    let has = |permit: Permit| allowed.iter().any(|held| *held == permit);
+    let sees = |label: &str| has(see(Selected::AllNodes)) || has(see(nodes(label)));
+    let reads = |of: Selected| has(read(of.clone(), "x")) || has(read_all(of));
+    let mut places = Vec::new();
+    let mut spots = Vec::new();
+    for (place, spot) in drawing.spots.iter().enumerate() {
+        let labels = spot.labels.iter().copied().filter(|label| sees(label));
+        let labels: BTreeSet<_> = labels.collect();
+        if labels.is_empty() && !has(see(Selected::AllNodes)) {
+            continue;
+        }
+        let is_read = reads(Selected::AllNodes) || labels.iter().any(|label| reads(nodes(label)));
+        let x = spot.x.filter(|_| is_read);
+        places.push(place);
+        spots.push(Spot { labels, x });
+    }
+    let place = |old: usize| places.iter().position(|place| *place == old);
+    let lines = drawing.lines.iter().filter_map(|(from, label, to)| {
+        let is_seen = has(see(Selected::AllEdges)) || has(see(edges(label)));
+        is_seen.then_some((place(*from)?, *label, place(*to)?))
+    });
+    let lines = lines.collect();
+    (Drawing { spots, lines }, places)
+}
+
+/// Asks `all` of `drawing` for whoever is `allowed` so, and of what is left of
+/// it for them.
+fn check(drawing: &Drawing, allowed: &Allowed, all: &[Asked]) -> Result<(), TestCaseError> {
+    let (left, places) = left(drawing, allowed);
+    let places = places
+        .into_iter()
+        .map(|place| i64::try_from(place).unwrap());
+    let hidden = held(drawing);
+    let indexed = NODE_LABELS.into_iter().fold(held(drawing), |held, label| {
+        held.indexed([label, "x"], Sharing::Many)
+    });
+    let indexed = indexed.ready();
+    let gone = held_as(&left, places);
+    let few = |asked: &&Asked| asked.most_matches(drawing) <= MOST_MATCHES;
+    for asked in all.iter().filter(few) {
+        let text = asked.to_string();
+        let wanted = gone.gql(&text, &BTreeMap::new());
+        let wanted = wanted.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+        for held in [&hidden, &indexed] {
+            let told = held.seen(allowed, Text::gql(&text), &BTreeMap::new());
+            let told = told.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+            prop_assert_eq!(told.columns(), wanted.columns());
+            prop_assert_eq!(table(asked, &told), table(asked, &wanted), "{}", &text);
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 96,
+        max_shrink_time: 10_000,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn what_is_hidden_is_as_if_it_were_gone(
+        drawing in drawings(),
+        allowed in allowances(),
+        asked in vec(queries(), 16),
+    ) {
+        check(&drawing, &allowed, &asked)?;
+    }
+}
+
+/// Ada, a member of staff, manages Bob and knows Cyd, a spy, who pays Bob.
+fn office() -> Held {
+    let mut held = Held::new(&[], &[], &[]);
+    let edits = [
+        "INSERT (:Person&Staff {name: 'Ada', salary: 9})",
+        "INSERT (:Person {name: 'Bob', salary: 5})",
+        "INSERT (:Person&Spy {name: 'Cyd', salary: 7})",
+        "INSERT (:Spy {name: 'Dot', salary: 8})",
+        "MATCH (a {name: 'Ada'}), (b {name: 'Bob'}) \
+         INSERT (a)-[:Manages {since: 2020, secret: 'x'}]->(b), (a)-[:Knows]->(b)",
+        "MATCH (a {name: 'Ada'}), (d {name: 'Dot'}) \
+         INSERT (a)-[:Knows {since: 1}]->(d), (a)-[:Knows]->(d), (d)-[:Pays {sum: 3}]->(a)",
+    ];
+    for edit in edits {
+        let _done = held.edit(edit, &BTreeMap::new()).unwrap();
+    }
+    held
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.into())
+}
+
+fn people() -> Vec<Permit> {
+    vec![see(nodes("Person")), read(nodes("Person"), "name")]
+}
+
+#[test]
+fn a_vertex_shows_only_the_labels_that_are_seen() {
+    let held = office();
+    let answer = gql(&held, &people(), "MATCH (n) RETURN n ORDER BY n.name");
+    let part = |row: &[Value], name: &str| {
+        let Value::Record(parts) = &row[0] else {
+            panic!("{row:?} is no vertex");
+        };
+        parts
+            .iter()
+            .find(|(part, _)| part == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    let person = Value::List(vec![text("Person")]);
+    // Dot is a spy and nothing else.
+    let expected = ["Ada", "Bob", "Cyd"].map(|name| {
+        let properties = Value::Record(vec![("name".into(), text(name))]);
+        (person.clone(), properties)
+    });
+    let shown: Vec<_> = answer
+        .iter()
+        .map(|row| (part(row, "labels"), part(row, "properties")))
+        .collect();
+    assert_eq!(shown, expected);
+    let spies = gql(&held, &people(), "MATCH (n:Spy) RETURN n.name");
+    assert_eq!(spies, Vec::<Vec<_>>::new());
+}
+
+#[test]
+fn a_property_that_may_not_be_read_is_not_there() {
+    let held = office();
+    let salary = "MATCH (n:Person) WHERE n.salary IS NOT NULL RETURN COUNT(*)";
+    assert_eq!(gql(&held, &people(), salary), [[Value::Int64(0)]]);
+    let staff = [
+        people(),
+        vec![see(nodes("Staff")), read_all(nodes("Staff"))],
+    ]
+    .concat();
+    let salaries = "MATCH (n:Person) RETURN n.name AS name, n.salary ORDER BY name";
+    let nine = Value::Int64(9);
+    let rows = [("Ada", nine), ("Bob", Value::Null), ("Cyd", Value::Null)];
+    assert_eq!(
+        gql(&held, &staff, salaries),
+        rows.map(|(name, paid)| vec![text(name), paid])
+    );
+}
+
+#[test]
+fn reading_is_of_no_use_where_nothing_is_seen() {
+    let held = office();
+    let allowed = [
+        read_all(nodes("Person")),
+        read_all(Selected::AllNodes),
+        see(Selected::AllEdges),
+    ];
+    assert_eq!(
+        gql(&held, &allowed, "MATCH (n) RETURN COUNT(*)"),
+        [[Value::Int64(0)]]
+    );
+    assert_eq!(
+        gql(&held, &allowed, "MATCH ()-[r]->() RETURN COUNT(*)"),
+        [[Value::Int64(0)]]
+    );
+}
+
+#[test]
+fn an_edge_is_seen_with_both_of_its_ends() {
+    let held = office();
+    let knows = [people(), vec![see(edges("Knows"))]].concat();
+    for hop in [
+        "(a)-[r:Knows]->(b)",
+        "(b)<-[r:Knows]-(a)",
+        "(a)-[r]->(b)",
+        "(a)-[r]->{1,3}(b)",
+    ] {
+        let count = format!("MATCH {hop} RETURN COUNT(*)");
+        assert_eq!(gql(&held, &knows, &count), [[Value::Int64(1)]], "{hop}");
+    }
+    let all = [knows, vec![see(Selected::AllNodes)]].concat();
+    let count = "MATCH (a)-[r]->(b) RETURN COUNT(*)";
+    assert_eq!(gql(&held, &all, count), [[Value::Int64(3)]]);
+}
+
+#[test]
+fn what_an_edge_has_is_read_by_its_own_label() {
+    let held = office();
+    let some = [
+        people(),
+        vec![
+            see(edges("Manages")),
+            read(edges("Manages"), "since"),
+            see(edges("Knows")),
+        ],
+    ]
+    .concat();
+    let since = "MATCH (a)-[r:Manages]->(b) RETURN r.since, r.secret";
+    let of_ada = [[Value::Int64(2020), Value::Null]];
+    assert_eq!(gql(&held, &some, since), of_ada);
+    let back = "MATCH (b)<-[r:Manages]-(a) RETURN r.since, r.secret";
+    assert_eq!(gql(&held, &some, back), of_ada);
+    let any = "MATCH (a:Person)-[r]->(b:Person) WHERE r.since IS NOT NULL RETURN r.since, r.secret";
+    assert_eq!(gql(&held, &some, any), of_ada);
+    let all = [some, vec![read_all(Selected::AllEdges)]].concat();
+    let secret = "MATCH (a)-[r:Manages]->(b) RETURN r.secret";
+    assert_eq!(gql(&held, &all, secret), [[text("x")]]);
+}
+
+#[test]
+fn an_index_of_edges_is_left_alone() {
+    let held = office().indexed(["Knows", "since"], Sharing::Many).ready();
+    let knows = [
+        people(),
+        vec![see(edges("Knows")), read_all(edges("Knows"))],
+    ]
+    .concat();
+    let since = "MATCH (a)-[r:Knows]->(b) WHERE r.since = 1 RETURN COUNT(*)";
+    assert_eq!(gql(&held, &knows, since), [[Value::Int64(0)]]);
+    let spies = [knows, vec![see(nodes("Spy"))]].concat();
+    assert_eq!(gql(&held, &spies, since), [[Value::Int64(1)]]);
+    assert_eq!(held.looks(), 0);
+}
+
+#[test]
+fn an_index_of_what_is_seen_is_read() {
+    let held = office().indexed(["Person", "name"], Sharing::Many).ready();
+    let ada = "MATCH (n:Person {name: 'Ada'}) RETURN n.name";
+    assert_eq!(gql(&held, &people(), ada), [[text("Ada")]]);
+    assert_eq!(held.looks(), 1);
+    let blind = [see(nodes("Person"))];
+    assert_eq!(gql(&held, &blind, ada), Vec::<Vec<_>>::new());
+    assert_eq!(held.looks(), 1, "it would tell who has the name");
+}
+
+#[test]
+fn sql_knows_no_table_of_what_is_hidden() {
+    let held = office();
+    let count = "SELECT COUNT(*) FROM \"Person\"";
+    assert_eq!(sql(&held, &people(), count).unwrap(), [[Value::Int64(3)]]);
+    let hidden = sql(&held, &people(), "SELECT COUNT(*) FROM \"Spy\"");
+    let unheard = sql(&held, &people(), "SELECT COUNT(*) FROM \"Sky\"");
+    let said = |told: Result<Vec<Vec<Value>>, Failed>| match told {
+        Ok(rows) => format!("{rows:?}"),
+        Err(unfit) => unfit.to_string(),
+    };
+    assert_eq!(said(hidden).replace("Spy", "Sky"), said(unheard));
+}
+
+#[test]
+fn a_hidden_name_is_as_one_that_nobody_wrote() {
+    let held = office();
+    let allowed: Allowed = people().into_iter().collect();
+    let view = View::new(&allowed, held.catalog());
+    let labels = view.catalog().node_labels().map(|(_, name)| name.clone());
+    assert_eq!(labels.collect::<Vec<Name>>(), [name("Person")]);
+    assert_eq!(view.catalog().edge_labels().count(), 0);
+    let has = |property| view.catalog().property(&name(property)).is_some();
+    assert_eq!(["name", "salary", "since"].map(has), [true, false, false]);
+}
