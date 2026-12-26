@@ -445,8 +445,10 @@ fn a_member_that_starts_again_applies_what_its_ledger_lacks_and_goes_on() {
             let ran = table.ran(2);
             table.settled[2].clear();
             table.restart(2, kept);
+            let held = "what its journal holds, before it says anything";
+            assert_eq!(table.ledger(2), before, "{held}");
             table.carry();
-            assert_eq!(table.ledger(2), before, "what its journal holds");
+            assert_eq!(table.ledger(2), before, "and no more");
             // With no ledger it runs every height again, and none of those
             // its ledger holds.
             let again = table.settled[2].clone();

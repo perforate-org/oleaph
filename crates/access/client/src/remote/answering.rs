@@ -56,7 +56,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Locked(spans) => locked::answer(replica, &spans).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.
-        Call::Search(_) | Call::Hold(_) | Call::Chunk(_) | Call::Affirm(_) => Reply::NoReplica,
+        Call::Search(_) | Call::Share(_) => Reply::NoReplica,
         // Nor routes: the node beside it does, as it reads its apps.
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),

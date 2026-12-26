@@ -119,9 +119,7 @@ impl Changed {
             | Call::Readiness(_)
             | Call::Rehearse(_)
             | Call::Run(_)
-            | Call::Hold(_)
-            | Call::Chunk(_)
-            | Call::Affirm(_)
+            | Call::Share(_)
             | Call::Digests(_)
             | Call::Witness { .. } => false,
         }

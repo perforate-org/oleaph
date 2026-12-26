@@ -587,6 +587,14 @@ impl Script {
             .chain(watched.map(Vec::as_slice))
     }
 
+    /// Whether it does nothing but [`Op::Reap`], and that at least once,
+    /// whatever else the shard holds.
+    #[must_use]
+    pub fn only_reaps(&self) -> bool {
+        let reaps = |op: &Op| matches!(op, Op::Reap { .. });
+        self.watch.is_none() && !self.ops.is_empty() && self.ops.iter().all(reaps)
+    }
+
     /// Adds `op`.
     #[must_use]
     pub fn then(mut self, op: Op) -> Self {

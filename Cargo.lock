@@ -2910,6 +2910,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-meta",
+ "oleaph-pieces",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-web",
