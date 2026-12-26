@@ -788,6 +788,9 @@ oleaph namespace --dir me --charter directory --charter shared balance shop
 消えるまでの日数は `balance` に出て、その間に置いている分を払えば消えない。消え始めた後は、
 払っても戻せない。
 
+期限つきの値は、期限が切れるとすぐ読めなくなり、その後シャードのメンバーが見回って消す。消すまでは
+置いている分に数え、消す分は使った分に数えない。
+
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
 oleaph client --dir me --charter directory --charter shared --namespace shop put apple red

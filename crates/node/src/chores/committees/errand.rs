@@ -142,7 +142,11 @@ fn turn(now: Deadline) -> Option<u64> {
 
 /// Whether it is the turn of `node` among `members`, which take turns of
 /// [`EVERY`], at `now`.
-fn on_turn(members: impl IntoIterator<Item = NodeId>, node: NodeId, now: Deadline) -> bool {
+pub(in crate::chores) fn on_turn(
+    members: impl IntoIterator<Item = NodeId>,
+    node: NodeId,
+    now: Deadline,
+) -> bool {
     let members: Vec<_> = members.into_iter().collect();
     let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
     turn(now)

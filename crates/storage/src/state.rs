@@ -877,8 +877,8 @@ impl<M: Keys> KvStateOn<M> {
     /// Among the next `most` keys from `start` on whose newest version is
     /// a value, the ones whose values have expired by the later of the
     /// clock's moment and `moment`, for a leader to reap with
-    /// [`Op::Reap`](crate::Op::Reap); and the key to look on from, or
-    /// `None` past the last. A leader passes its own clock's moment: the
+    /// [`Op::Reap`](crate::Op::Reap); the key to look on from; and when the
+    /// next of them expire. A leader passes its own clock's moment: the
     /// state's moves on only as commands apply.
     ///
     /// # Errors
@@ -894,15 +894,26 @@ impl<M: Keys> KvStateOn<M> {
         let mut looked = self
             .latest()
             .stored_range(Bound::Included(start), Bound::Unbounded);
-        let mut expired = Vec::new();
+        let mut keys = Vec::new();
+        let mut soonest: Option<Deadline> = None;
         for record in looked.by_ref().take(most) {
             let (key, stored) = record?;
-            if Stored::read(&stored).is_some_and(|stored| !stored.lifetime().lives_at(now)) {
-                expired.push(key.into_owned());
+            let Some(lifetime) = Stored::read(&stored).map(Stored::lifetime) else {
+                continue;
+            };
+            if lifetime.lives_at(now) {
+                let ends = lifetime.deadline();
+                soonest = soonest.into_iter().chain(ends).min();
+            } else {
+                keys.push(key.into_owned());
             }
         }
         let next = looked.next().transpose()?.map(|(key, _)| key.into_owned());
-        Ok((expired, next))
+        Ok(Expired {
+            keys,
+            next,
+            soonest,
+        })
     }
 
     /// Moves every key at or after `at`, with its history, into a new state
@@ -1877,9 +1888,17 @@ impl<M: Keys> KvStateOn<M> {
     }
 }
 
-/// The keys [`KvStateOn::expired`] found expired, and the key to look on
-/// from.
-pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
+/// What [`KvStateOn::expired`] found among the keys it looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Expired {
+    /// Those whose values have expired.
+    pub keys: Vec<Vec<u8>>,
+    /// The key to look on from; `None` past the last.
+    pub next: Option<Vec<u8>>,
+    /// When the first value of the others expires, if any does.
+    pub soonest: Option<Deadline>,
+}
 
 /// A key and what a write records there: its value, or none for a removal.
 type Recorded = (Vec<u8>, Option<Vec<u8>>);
