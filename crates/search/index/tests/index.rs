@@ -135,6 +135,58 @@ fn a_hit_names_its_passage() {
 }
 
 #[test]
+fn a_document_ranks_by_all_its_text_and_is_found_once() {
+    let index = Index::new(Encoder::Lexical);
+    let filler = "filler words here. ".repeat(20);
+    let both = format!("A green one.\n{filler}\nA tall green teapot.\n{filler}\nThe spout.");
+    let documents = [
+        put("both", &both),
+        put("green", &format!("A green thing.\n{filler}\n{filler}")),
+        put("spout", &format!("A spout.\n{filler}\n{filler}")),
+    ];
+    let _indexed = index.apply(Version::new(1), documents).unwrap();
+    let hits = index.search("green spout ", 10).unwrap();
+    let first = hits.first().unwrap();
+    assert_eq!(first.key(), b"both", "no passage of it has both words");
+    assert_eq!(hits.len(), 3, "each once");
+    let teapot = index.search("green teapot ", 1).unwrap();
+    let teapot = teapot.first().unwrap();
+    assert!(teapot.text().contains("teapot"), "{}", teapot.text());
+}
+
+#[test]
+fn a_word_in_a_title_tells_more() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = [
+        put("body", r#"{"title": "Kettle", "body": "For your tea"}"#),
+        put("title", r#"{"title": "Tea", "body": "For your kettle"}"#),
+        put("other", r#"{"label": "Tea", "body": "For your kettle"}"#),
+    ];
+    let _indexed = index.apply(Version::new(1), documents).unwrap();
+    let first = |query: &str| found(&index, query).unwrap().first().cloned();
+    assert_eq!(first("tea ").as_deref(), Some("title"));
+    assert_eq!(first("kettle ").as_deref(), Some("body"));
+    index.tidy().unwrap();
+    assert_eq!(first("tea ").as_deref(), Some("title"));
+}
+
+#[test]
+fn a_word_finds_its_other_forms_and_what_it_was_mistyped_for() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = [put("run", "Running shoes"), put("tea", "Café teapots")];
+    let _indexed = index.apply(Version::new(1), documents).unwrap();
+    for (query, key) in [
+        ("shoe ", "run"),
+        ("runs ", "run"),
+        ("runing shoe ", "run"),
+        ("cafe ", "tea"),
+        ("teap", "tea"),
+    ] {
+        assert_eq!(found(&index, query).unwrap(), [key], "{query}");
+    }
+}
+
+#[test]
 fn embeddings_find_what_words_find_and_follow_changes() {
     let index = Index::new(tiny().unwrap());
     assert_eq!(

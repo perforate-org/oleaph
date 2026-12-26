@@ -467,12 +467,12 @@ dependencies = [
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
 dependencies = [
  "concorde-index",
 ]
@@ -480,7 +480,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -2956,6 +2956,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-wal",
  "proptest",
+ "rust-stemmers",
  "serde_json",
  "sextant-index",
  "tempfile",
@@ -4235,6 +4236,16 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rust-stemmers"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ebbb7e2644c6ec3e28d6817153bd55edf0cc69e2d9d8c806a5b2b4a731338b8"
+dependencies = [
+ "serde",
+ "serde_derive",
 ]
 
 [[package]]
