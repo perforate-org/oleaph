@@ -175,6 +175,9 @@ fn a_change_beside_another_that_cannot_be_made_undoes_it() {
     asked.change_fails(taken, "only one may");
     let unnamed = "WITH a AS (DELETE FROM lives) SELECT * FROM a";
     asked.change_fails(unnamed, "does not have a RETURNING clause");
+    // A row is made of a node that is there, beside a statement too.
+    let of_none = "WITH a AS (INSERT INTO city (_id, id) VALUES (NULL, 8)) SELECT 1";
+    asked.change_fails(of_none, "no node outside the table");
     assert_eq!(kept(&asked), before);
 }
 
@@ -207,4 +210,8 @@ fn a_change_beside_a_statement_reads_nothing_twice() {
     let alone = "UPDATE person SET age = age + 1 WHERE name = 'ann' RETURNING id, age";
     let beside = format!("WITH a AS ({alone}) SELECT p.age, a.age FROM a, person p");
     assert_eq!(fetched(&beside), fetched(alone));
+    // What was found as it was before is known of what is then changed.
+    let other = "UPDATE city SET size = size + 1 WHERE name = 'oslo' RETURNING id";
+    let both = format!("WITH a AS ({alone}) {other}");
+    assert_eq!(fetched(&both), fetched(alone) + fetched(other));
 }
