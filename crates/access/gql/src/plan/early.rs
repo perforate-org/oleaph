@@ -13,7 +13,10 @@ use super::{Repeats, Slot, Step};
 /// `steps`, after which `columns` are read, with what those that look at
 /// many rows want worked out before them, and what is read of several
 /// vertices of a row read of one after another.
-pub(crate) fn early(mut steps: Vec<Step>, columns: &[(String, Slot)]) -> Vec<Step> {
+///
+/// So it is with the steps of a query within, after which what it fills is
+/// read.
+pub(crate) fn early(mut steps: Vec<Step>, columns: &[Slot]) -> Vec<Step> {
     let mut taken = BTreeSet::new();
     for step in &mut steps {
         mentions(step, &mut taken);
@@ -22,8 +25,7 @@ pub(crate) fn early(mut steps: Vec<Step>, columns: &[(String, Slot)]) -> Vec<Ste
         next: taken.last().map_or(Slot::FIRST, |last| last.next()),
         values: Vec::new(),
     };
-    let steps = lifted.before(steps, columns);
-    lifted.one_by_one(steps)
+    lifted.all(steps, columns, &BTreeSet::new())
 }
 
 /// Values worked out early, each in a place of its own.
@@ -33,9 +35,27 @@ struct Lifted {
 }
 
 impl Lifted {
+    /// `steps`, after which `columns` are read, of rows that have vertices in
+    /// `began`.
+    fn all(&mut self, steps: Vec<Step>, columns: &[Slot], began: &BTreeSet<Slot>) -> Vec<Step> {
+        let steps = self.before(steps, columns);
+        self.one_by_one(steps, began)
+    }
+
+    /// [`Self::all`] of the steps of a query within, which has nothing worked
+    /// out by then.
+    fn within(&mut self, steps: &mut Vec<Step>, columns: &[Slot], began: &BTreeSet<Slot>) {
+        let mut inner = Self {
+            next: self.next,
+            values: Vec::new(),
+        };
+        *steps = inner.all(std::mem::take(steps), columns, began);
+        self.next = inner.next;
+    }
+
     /// `steps`, after which `columns` are read, those that look at many rows
     /// after a [`Step::Project`] of what they want.
-    fn before(&mut self, steps: Vec<Step>, columns: &[(String, Slot)]) -> Vec<Step> {
+    fn before(&mut self, steps: Vec<Step>, columns: &[Slot]) -> Vec<Step> {
         let mut ahead = VecDeque::from(steps);
         let mut out: Vec<Step> = Vec::with_capacity(ahead.len());
         while let Some(mut step) = ahead.pop_front() {
@@ -65,8 +85,8 @@ impl Lifted {
     /// `steps`, each of which reads the properties of one vertex of a row
     /// at most where the row is on its way: two may be far apart, and no
     /// one place has both.
-    fn one_by_one(&mut self, steps: Vec<Step>) -> Vec<Step> {
-        let mut vertices = BTreeSet::new();
+    fn one_by_one(&mut self, steps: Vec<Step>, began: &BTreeSet<Slot>) -> Vec<Step> {
+        let mut vertices = began.clone();
         let mut out = Vec::with_capacity(steps.len());
         let mut is_sorted = false;
         for mut step in steps.into_iter().flat_map(conditions_apart) {
@@ -76,6 +96,17 @@ impl Lifted {
             is_sorted = matches!(step, Step::Sort(_)) || (is_sorted && step.keeps_order());
             if step.is_by_row() && !is_sorted {
                 out.extend(self.apart(&mut step, &vertices));
+            }
+            if let Step::Each {
+                steps: inner,
+                fills,
+                ..
+            } = &mut step
+            {
+                self.within(inner, fills, &vertices);
+            } else if let Step::Combine { with, columns, .. } = &mut step {
+                let there: Vec<_> = columns.iter().map(|(_, there)| *there).collect();
+                self.within(with, &there, began);
             }
             if let Step::Project(columns, _) = &step {
                 self.values.clear();
@@ -168,12 +199,7 @@ impl Lifted {
 
     /// The rows that `step` and those `ahead` of it want, `columns` last:
     /// the values lifted for it, and what they read besides.
-    fn project(
-        &mut self,
-        step: &mut Step,
-        ahead: &mut VecDeque<Step>,
-        columns: &[(String, Slot)],
-    ) -> Step {
+    fn project(&mut self, step: &mut Step, ahead: &mut VecDeque<Step>, columns: &[Slot]) -> Step {
         let mut wanted = BTreeSet::new();
         wants(step, &mut wanted);
         let mut is_over = false;
@@ -189,7 +215,7 @@ impl Lifted {
             }
         }
         if !is_over {
-            wanted.extend(columns.iter().map(|(_, slot)| *slot));
+            wanted.extend(columns);
         }
         let mut values = std::mem::take(&mut self.values);
         for (slot, _) in &values {
@@ -270,7 +296,7 @@ pub(super) fn mentions(step: &mut Step, places: &mut BTreeSet<Slot>) {
 
 /// Adds each place that `expr` reads or fills to `places`.
 pub(super) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
-    if let Expr::Bound(slot) | Expr::Let(slot, _) = expr {
+    if let Expr::Bound(slot) | Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
         let _is_new = places.insert(*slot);
     }
     for child in expr.children() {
@@ -389,7 +415,7 @@ mod tests {
         let kept = |after: Vec<Step>| {
             let sort = Step::Sort(vec![(read(a), Order::default())]);
             let steps = scans().into_iter().chain([sort]).chain(after).collect();
-            let steps = early(steps, &[("b".to_owned(), b)]);
+            let steps = early(steps, &[b]);
             let mut projects = steps.into_iter().filter_map(|step| {
                 let is_project = matches!(step, Step::Project(..));
                 is_project.then(|| step.places().contains(&b))

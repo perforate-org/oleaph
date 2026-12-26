@@ -36,7 +36,7 @@ use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
-    AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
+    Allowance, AppName, Curb, Destinations, Grants, Install, Searchable, Settings, Writers,
 };
 use crate::command::outcall::cause::Once;
 use crate::command::outcall::message::Delivery;
@@ -92,7 +92,7 @@ impl Procedures {
         let digest = call.installed(|app| self.apps.get(app).copied())?;
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
-            let kept = Kept::installed(carried, self.fuel(), digest);
+            let kept = Kept::installed(carried, self.allowance(), digest);
             // It is granted nothing, and names keys as they are: so the
             // graph.
             return Ok(kept.reaching(Some(Access::Write)));
@@ -108,7 +108,7 @@ impl Procedures {
         {
             return Err(Abort::Ungranted);
         }
-        let kept = Kept::installed(modules::body(digest), self.fuel(), digest);
+        let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
         Ok(kept.reaching(grants.graph()))
     }
 
@@ -279,9 +279,9 @@ impl Procedures {
         self.curbs.iter().map(|(app, curb)| (app, *curb))
     }
 
-    /// How many instructions a call may run.
-    pub(crate) const fn fuel(&self) -> Fuel {
-        self.settings.fuel()
+    /// What a call may use.
+    pub(crate) const fn allowance(&self) -> Allowance {
+        self.settings.allowance()
     }
 
     /// Where the shard's apps may call out to.
@@ -339,6 +339,10 @@ impl Procedures {
                 modules::keep(digest, Arc::from(body));
                 let _was = self.apps.insert(app, digest);
             }
+            Install::Version { app, digest } => {
+                modules::expect([digest]);
+                let _was = self.apps.insert(app, digest);
+            }
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
@@ -370,6 +374,9 @@ impl Procedures {
             | Install::Preparation(_) => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
+            | Install::ReadFuel(_)
+            | Install::Heap(_)
+            | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Searchable(_)) => self.settings.set(setting),
         }

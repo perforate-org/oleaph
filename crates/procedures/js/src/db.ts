@@ -17,11 +17,14 @@ import * as sharedHost from "oleaph:db/shared@0.1.0";
 
 import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
 import { hosted } from "./build.ts";
+import { asking } from "./refused.ts";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
-export { gql, GraphError, sql } from "./gql.ts";
+export { forCaller, gql, GraphError, sql } from "./gql.ts";
 export * as graph from "./graph.ts";
+export { bucket } from "./objects.ts";
+export { type Refusal, Refused } from "./refused.ts";
 
 const callers = hosted(callerHost);
 const channels = hosted(channelsHost);
@@ -29,38 +32,6 @@ const clock = hosted(clockHost);
 const outcalls = hosted(outcallsHost);
 const own = hosted(keysHost);
 const granted = hosted(sharedHost);
-
-/** Why the host refused a read or a write. */
-export type Refusal = "undeclared" | "read-only" | "not-an-integer" | "overflow" | "misnamed";
-
-/** A read or a write the host refused. */
-export class Refused extends Error {
-  readonly refusal: Refusal;
-
-  constructor(refusal: Refusal) {
-    super(`refused: ${refusal}`);
-    this.name = "Refused";
-    this.refusal = refusal;
-  }
-}
-
-/** The host's refusal `error` carries, thrown as a `Refused`. */
-function refused(error: unknown): never {
-  const payload =
-    typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
-  if (typeof payload === "string") {
-    throw new Refused(payload as Refusal);
-  }
-  throw error;
-}
-
-function asking<T>(ask: () => T): T {
-  try {
-    return ask();
-  } catch (error) {
-    return refused(error);
-  }
-}
 
 /** The most entries one read answers: the host counts them in 32 bits. */
 const MOST_ENTRIES = 2 ** 32 - 1;

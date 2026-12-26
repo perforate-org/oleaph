@@ -61,9 +61,11 @@ pub enum Sight {
 ///
 /// Every replica of the shard must hold the same rules,
 /// and they must read alike on every replica: from the state and the
-/// command alone, with no clock, no randomness and no I/O.
+/// command alone, at the moment of the shard's own clock, with no other, no
+/// randomness and no I/O.
 pub trait Rules: fmt::Debug + Send + Sync {
-    /// What `command`, which `sender` signed, does to `kv`.
+    /// What `command` does to `kv`, by who `signed` it and the moment it is by
+    /// the shard's clock.
     ///
     /// # Errors
     ///
@@ -72,7 +74,7 @@ pub trait Rules: fmt::Debug + Send + Sync {
     fn read(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        signed: (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>>;
 
@@ -112,7 +114,8 @@ pub trait Rules: fmt::Debug + Send + Sync {
 #[error("{why}")]
 pub struct Disallowed {
     why: Arc<str>,
-    barred: Barred,
+    /// What its sender is told became of the command.
+    abort: Abort,
 }
 
 impl Disallowed {
@@ -121,7 +124,7 @@ impl Disallowed {
     pub fn new(reason: impl fmt::Display) -> Self {
         Self {
             why: reason.to_string().into(),
-            barred: Barred::Unallowed,
+            abort: Abort::Barred(Barred::Unallowed),
         }
     }
 
@@ -129,7 +132,7 @@ impl Disallowed {
     /// shard for the second.
     pub(crate) fn spent(reason: impl fmt::Display) -> Self {
         Self {
-            barred: Barred::Spent,
+            abort: Abort::Barred(Barred::Spent),
             ..Self::new(reason)
         }
     }
@@ -137,7 +140,7 @@ impl Disallowed {
     /// Disallowed for `reason`, as its namespace holds as much as it may.
     pub(crate) fn full(reason: impl fmt::Display) -> Self {
         Self {
-            barred: Barred::Full,
+            abort: Abort::Barred(Barred::Full),
             ..Self::new(reason)
         }
     }
@@ -146,15 +149,23 @@ impl Disallowed {
     /// its namespace.
     pub(crate) fn unpaid(reason: impl fmt::Display) -> Self {
         Self {
-            barred: Barred::Unpaid,
+            abort: Abort::Barred(Barred::Unpaid),
+            ..Self::new(reason)
+        }
+    }
+
+    /// Disallowed for `reason`, as the time to take it passed.
+    pub(crate) fn expired(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Expired,
             ..Self::new(reason)
         }
     }
 
     /// What its sender is told became of the command.
     #[must_use]
-    pub const fn outcome(&self) -> Outcome {
-        Outcome::Aborted(Abort::Barred(self.barred))
+    pub fn outcome(&self) -> Outcome {
+        Outcome::Aborted(self.abort.clone())
     }
 }
 
@@ -257,12 +268,17 @@ impl Wanted {
     /// model, if it came with none and the shard's rules read it as one of
     /// keys alone out of `kv`, whatever the commands of keys do that came
     /// before it and are not in `kv` yet.
-    pub(crate) fn apart(self, kv: &FieldedState, sender: Principal, grounds: &Grounds) -> Self {
+    pub(crate) fn apart(
+        self,
+        kv: &FieldedState,
+        signed: (Principal, Deadline),
+        grounds: &Grounds,
+    ) -> Self {
         let Self::Ruled(rules, command) = self else {
             return self;
         };
         let read = match rules.sight(&command) {
-            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, sender, &command).ok(),
+            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, signed, &command).ok(),
             Sight::Apart | Sight::Whole => None,
         };
         let own = read.filter(Command::is_of_keys);
@@ -283,7 +299,7 @@ impl Wanted {
             Self::Garbled => return Err(Unread::Garbled),
             Self::Ruled(rules, command) => {
                 let read = if proofs.is_empty() {
-                    rules.read(kv, asker.principal(), &command)
+                    rules.read(kv, (asker.principal(), now), &command)
                 } else {
                     rules.shown(kv, proofs, &command)
                 };

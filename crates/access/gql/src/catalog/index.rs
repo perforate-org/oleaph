@@ -28,7 +28,7 @@ use self::entry::{Layout, Numbered, Place, Seen, Stretch, Unordered, Upkeep};
 use self::readable::Readable;
 use super::mark::Mark;
 use super::name::Name;
-use super::numbers::with_properties;
+use super::visible::Visible;
 
 /// The number of an index: none has it again, for the entries of one that
 /// is gone may still be there.
@@ -239,10 +239,10 @@ impl Index {
     /// The edge that its entry at `key`, which keeps `value`, tells of.
     #[must_use]
     pub fn edge(&self, key: &[u8], value: &[u8]) -> Option<Numbered> {
-        let label = with_properties(self.of.edges()?)?;
+        let label = self.of.edges()?;
         match self.layout() {
             Layout::Whole(sharing) => entry::edge(label, sharing, key, value),
-            Layout::At(end) => entry::near(label, end, key),
+            Layout::At(end) => entry::near(label, end, (key, value)),
         }
     }
 
@@ -250,6 +250,15 @@ impl Index {
     /// partition whose shard holds what it begins with.
     pub(super) fn stretches(&self, id: IndexId) -> Vec<(Vgp, Stretch)> {
         entry::stretches(id, self.layout())
+    }
+
+    /// Whether its entries tell of nothing but what is `visible`. Those of
+    /// edges would tell of the ones whose ends are hidden.
+    fn is_seen(&self, visible: &Visible) -> bool {
+        match self.carriers() {
+            Carriers::Nodes(label) => visible.node_shows(&[label], self.property),
+            Carriers::Edges(_) | Carriers::EdgesAt(..) => false,
+        }
     }
 
     /// How its entries lie.
@@ -351,6 +360,13 @@ impl Indexes {
             mark: self.mark.next(),
             ..self.clone()
         }
+    }
+
+    /// Those that tell of nothing but what is `visible`, by the same mark.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let mut seen = self.clone();
+        seen.held.retain(|_, index| index.is_seen(visible));
+        seen
     }
 
     /// Each index, by its number.

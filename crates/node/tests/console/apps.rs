@@ -186,6 +186,46 @@ fn an_app_that_stores_too_much_writes_no_more(console: &mut Console, addr: &str)
     ));
 }
 
+/// A call runs within the fuel and the memory its namespace gives it.
+fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str) {
+    // A namespace that gives each read little fuel fails the reads that
+    // burn more, on every shard once it switched, until it gives more.
+    drop(ask_for(console, "read-fuel default 100", 1, "ok"));
+    let starving = console.ask("apps", 1);
+    assert!(
+        starving.starts_with(
+            "default apps writes 1000000000 fuel 100 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+        ),
+        "{starving}"
+    );
+    let starved = http_until(
+        console,
+        (addr, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 422 ",
+    );
+    assert!(starved.contains("ran out of fuel"), "{starved}");
+    drop(ask_for(console, "read-fuel default 5000000000", 1, "ok"));
+    // And one that gives each call little memory fails the calls that ask
+    // for more.
+    drop(ask_for(console, "memory default 32MiB", 1, "ok"));
+    console.after("keep");
+    console.after("keep");
+    let cramped = console.ask("apps", 1);
+    assert!(
+        cramped
+            .starts_with("default apps writes 1000000000 fuel 5000000000 read-fuel 32MiB memory 2MiB 4MiB http calls "),
+        "{cramped}"
+    );
+    let grown = http(addr, "GET", "/default/shop/grow", "");
+    assert!(grown.contains("the procedure trapped"), "{grown}");
+    drop(ask_for(console, "memory default 128MiB", 1, "ok"));
+    // One that takes bodies of other sizes says so.
+    drop(ask_for(console, "http default 1MiB 3MiB", 1, "ok"));
+    let sized = console.ask("apps", 1);
+    assert!(sized.contains(" 1MiB 3MiB http calls "), "{sized}");
+    drop(ask_for(console, "http default 2MiB 4MiB", 1, "ok"));
+}
+
 #[test]
 fn an_app_the_operator_installs_answers_http_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -197,6 +237,8 @@ fn an_app_the_operator_installs_answers_http_requests() {
             "127.0.0.1:0",
             "--http",
             "127.0.0.1:0",
+            "--http-search",
+            "default",
             "--found",
         ],
         dir.path(),
@@ -233,7 +275,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     a_question_goes_to_the_procedure_that_answers_it(addr);
     let apps = console.ask("apps", 1);
     assert!(
-        apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),
+        apps.starts_with(
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+        ),
         "{apps}"
     );
     the_leader_reports_what_the_app_spent(&mut console);
@@ -242,7 +286,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = console.ask("apps", 1);
     assert!(
-        indexed.starts_with("default anyone writes 100000000 fuel calls none searches text shop "),
+        indexed.starts_with(
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches text shop "
+        ),
         "{indexed}"
     );
     drop(ask_for(&mut console, "searchable default none", 1, "ok"));
@@ -252,7 +298,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_for(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
     assert!(
-        guarding.starts_with("default apps writes 100000000 fuel calls none searches none shop "),
+        guarding.starts_with(
+            "default apps writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+        ),
         "{guarding}"
     );
     console.after("keep");
@@ -261,21 +309,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
         guarded.ends_with("\r\n\r\nx"),
         "apps still write: {guarded}"
     );
-    // A namespace that gives each call little fuel fails the calls that
-    // burn more, on every shard once it switched, until it gives more.
-    drop(ask_for(&mut console, "fuel default 100", 1, "ok"));
-    let starving = console.ask("apps", 1);
-    assert!(
-        starving.starts_with("default apps writes 100 fuel calls none searches none shop "),
-        "{starving}"
-    );
-    let starved = http_until(
-        &mut console,
-        (addr, "GET", "/default/shop/echo?arg=a"),
-        "HTTP/1.1 422 ",
-    );
-    assert!(starved.contains("ran out of fuel"), "{starved}");
-    drop(ask_for(&mut console, "fuel default 100000000", 1, "ok"));
+    an_app_runs_within_what_its_namespace_gives(&mut console, addr);
     drop(http_until(
         &mut console,
         (addr, "GET", "/default/shop/echo?arg=a"),
@@ -288,6 +322,79 @@ fn an_app_the_operator_installs_answers_http_requests() {
         (addr, "GET", "/default/shop/echo"),
         "HTTP/1.1 404 ",
     ));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (node_key, client_key) = (key_of(dir.path()), key_of(afar.path()));
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let web = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"));
+    // The meta shard elects its leader a moment after the node starts.
+    drop(ask_for(
+        &mut console,
+        "controllers default",
+        1,
+        "ok: ns0 cft's controllers are none",
+    ));
+    let members = console.ask("members", 4);
+    let addr = members
+        .lines()
+        .nth(1)
+        .and_then(|voter| voter.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("an address: {members}"));
+    let peer = format!("1={addr},{node_key}");
+    let afar = afar.path().to_str().unwrap();
+    let installs = |change: &[&str]| {
+        once(
+            "apps",
+            &[["--dir", afar, "--peer", &peer].as_slice(), change].concat(),
+        )
+    };
+    let install = ["install", "shop", GUEST];
+    let (early, stranger) = installs(&install);
+    assert!(!early, "no controller yet: {stranger}");
+    assert!(stranger.contains("no controller of default"), "{stranger}");
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        &format!("ok: ns0 cft's controllers are {client_key}"),
+    ));
+    let (installed, shown) = installs(&install);
+    assert!(installed, "{shown}");
+    assert!(
+        shown.starts_with("ok: default's shards install it"),
+        "{shown}"
+    );
+    let echoed = http_until(
+        &mut console,
+        (web, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(echoed.ends_with("\r\n\r\na"), "{echoed}");
+    let (told, reserved) = installs(&["fuel", "1"]);
+    assert!(!told, "the operator's to say: {reserved}");
+    assert!(
+        reserved.contains("only default's operator says that"),
+        "{reserved}"
+    );
+    drop(ask_for(&mut console, "controllers default none", 1, "ok"));
+    let (removed, past) = installs(&["uninstall", "shop"]);
+    assert!(!removed, "a controller no more: {past}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -355,7 +462,7 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
-            "default anyone writes 100000000 fuel calls 127.0.0.1:{port} searches none shop "
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls 127.0.0.1:{port} searches none shop "
         )),
         "{apps}"
     );
@@ -577,6 +684,60 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// The handler, with a custom section of `more` bytes after it, which
+/// changes nothing it does.
+fn padded(more: usize) -> Vec<u8> {
+    let named = [b"\x06images".as_slice(), &vec![7; more]].concat();
+    let mut left = u32::try_from(named.len()).unwrap();
+    let mut length = Vec::new();
+    while left >= 0x80 {
+        length.push(u8::try_from(left & 0x7f).unwrap() | 0x80);
+        left >>= 7;
+    }
+    length.push(u8::try_from(left).unwrap());
+    let handler = std::fs::read(WEB_GUEST).unwrap();
+    [handler, vec![0], length, named].concat()
+}
+
+#[test]
+fn an_app_larger_than_a_command_of_the_log_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+        "--found",
+    ];
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let large = dir.path().join("large.wasm");
+    std::fs::write(&large, padded(65 << 20)).unwrap();
+    let install = format!("install default site {}", large.display());
+    let refused = ask_for(&mut console, &install, 1, "error: ");
+    assert!(refused.ends_with("more than 67108864"), "{refused}");
+    drop(ask_for(
+        &mut console,
+        "sizes default body 104857600 code 12582912 functions 50000 globals 1000",
+        1,
+        "ok: ",
+    ));
+    drop(ask_for(&mut console, &install, 1, "ok: "));
+    let hello = http_until(
+        &mut console,
+        (addr.as_str(), "GET", "/default/site/"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(hello.ends_with("\r\n\r\nhello"), "{hello}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -629,6 +790,71 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     );
     let added = http(addr, "POST", "/default/site/count", "");
     assert!(added.ends_with("\r\n\r\n1"), "calls are not moved: {added}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Answers, until the test ends, whoever asks for a `TXT` record at the
+/// address it returns: that `_oleaph.site.example` says `site.default`, and
+/// that there is no other name.
+fn name_server() -> std::net::SocketAddr {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(std::thread::spawn(move || {
+        let mut asked = [0; 512];
+        while let Ok((_, from)) = socket.recv_from(&mut asked) {
+            let (id, rest) = asked.split_first_chunk::<2>().unwrap();
+            // Past the counts, the name asked for ends with the root's label.
+            let (_, rest) = rest.split_first_chunk::<10>().unwrap();
+            let name = rest.split(|byte| *byte == 0).next().unwrap();
+            let is_known = name.eq_ignore_ascii_case(b"\x07_oleaph\x04site\x07example");
+            let mut answer = id.to_vec();
+            // An answer to a recursive question, of one record or `NXDOMAIN`.
+            answer.extend([0x81, if is_known { 0x80 } else { 0x83 }]);
+            answer.extend([0, 1, 0, u8::from(is_known), 0, 0, 0, 0]);
+            answer.extend([name, b"\0\0\x10\0\x01"].concat());
+            if is_known {
+                answer.extend(b"\xc0\x0c\0\x10\0\x01\0\0\0\x3c\0\x0d\x0csite.default");
+            }
+            let _sent = socket.send_to(&answer, from).unwrap();
+        }
+    }));
+    addr
+}
+
+#[test]
+fn an_app_answers_at_a_domain_that_names_it_and_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = name_server().to_string();
+    let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    args.extend(["--http", "127.0.0.1:0", "--http-apps", "http://apps.test"]);
+    args.extend(["--http-domains", &names]);
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let mut origin = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            origin = http_to(addr, "site.default.apps.test", ("GET", "/domain"), "");
+            origin.ends_with("\r\n\r\nnone")
+        }),
+        "{origin}"
+    );
+    let own = http_to(addr, "Site.example", ("GET", "/domain"), "");
+    assert!(own.ends_with("\r\n\r\nsite.example"), "{own}");
+    let served = http(addr, "GET", "/_domains?domain=site.example", "");
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+    let unserved = http(addr, "GET", "/_domains?domain=else.example", "");
+    assert!(unserved.starts_with("HTTP/1.1 404 "), "{unserved}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

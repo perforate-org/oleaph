@@ -1,30 +1,37 @@
 //! A query as its text says it, before its names mean anything.
 
 pub(crate) mod defining;
+pub(crate) mod granting;
 pub(crate) mod indexing;
 mod kept;
 mod returned;
+mod said;
 mod tables;
 pub(crate) mod text;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::iter;
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use leaph_gql::ast::{
-    ResultStatement, Statement, StatementBlock, TransactionAccessMode, TransactionActivity,
-    TransactionEnd,
+    MergeBy, ResultStatement, SimpleQueryStatement, Statement, StatementBlock,
+    TransactionAccessMode, TransactionActivity, TransactionEnd,
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, SqlError};
+use leaph_sql::{Effect, Shape, SqlError, Verb};
 
 use self::defining::Defining;
+use self::granting::Granting;
 use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::plan::column::ResultColumn;
+use crate::plan::given::NOW;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -51,7 +58,14 @@ pub enum Unfit {
     /// [index](Self::Indexing) is made or dropped.
     #[error("a text that changes a table goes by itself, from one who may write")]
     Defining(Defining),
+    /// It is no query: it says who sees what of the graph from now on, which
+    /// is for one who may write to say, as of an [index](Self::Indexing).
+    #[error("a text that grants or revokes goes by itself, from one who may write")]
+    Granting(Granting),
 }
+
+/// What is refused where a transaction is declared `READ ONLY`.
+const READ_ONLY: &str = "a change in a READ ONLY transaction";
 
 /// The queries that were asked last. A panic leaves it whole.
 static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
@@ -72,6 +86,10 @@ struct Read {
 enum Body {
     /// GQL, which is planned without knowing the names, and how it ends.
     Planned(Box<Planned>),
+    /// GQL that says what comes of what is there already by a unique property,
+    /// and how it ends. Which properties are unique is for a catalog to say,
+    /// and only then is there a plan. It changes the graph.
+    Keyed(Box<StatementBlock>, Ending),
     /// SQL. Whether a table's rows are vertices or edges is for a catalog
     /// to say, and only then is there a plan.
     Sql(Box<leaph_sql::Parsed>),
@@ -139,9 +157,49 @@ impl Parsed {
     /// and no [`Query`](crate::Query).
     #[must_use]
     pub fn is_edit(&self) -> bool {
+        self.0.body.is_edit()
+    }
+
+    /// What kind of statement it is, in SQL.
+    #[must_use]
+    pub fn verb(&self) -> Option<Verb> {
         match &self.0.body {
-            Body::Planned(gql) => gql.plan.has_dml(),
-            Body::Sql(sql) => sql.effect() == Effect::Writes,
+            Body::Planned(..) | Body::Keyed(..) => None,
+            Body::Sql(sql) => Some(sql.verb()),
+        }
+    }
+
+    /// Whether it may ask what time it is, also by the default of a column.
+    fn may_ask_the_time(&self) -> bool {
+        self.is_edit() || said::asks_the_time(self.0.text.as_str())
+    }
+
+    /// `parameters`, and [what time it is](crate::NOW) if it may ask, also by
+    /// the default of a column: `now` says that, since the Unix epoch.
+    #[must_use]
+    pub fn timed<'a>(
+        &self,
+        parameters: &'a BTreeMap<String, Value>,
+        now: impl FnOnce() -> Duration,
+    ) -> Cow<'a, BTreeMap<String, Value>> {
+        if !self.may_ask_the_time() {
+            return Cow::Borrowed(parameters);
+        }
+        let mut timed = parameters.clone();
+        let _own = timed.insert(NOW.to_owned(), time(now()));
+        Cow::Owned(timed)
+    }
+
+    /// What it takes and gives, by what `catalog` declares: nothing is known
+    /// of a query in GQL.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`], for SQL that means nothing over the tables there are.
+    pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => Ok(Shape::default()),
+            Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
         }
     }
 
@@ -149,8 +207,10 @@ impl Parsed {
     pub(crate) fn ending(&self) -> Ending {
         match &self.0.body {
             Body::Planned(gql) => gql.ending,
-            Body::Sql(_) if self.is_edit() => Ending::Silent,
-            Body::Sql(_) => Ending::Result,
+            Body::Keyed(_, ending) => *ending,
+            Body::Sql(sql) if sql.returns() => Ending::Result,
+            Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
+            Body::Sql(_) => Ending::Silent,
         }
     }
 
@@ -164,9 +224,13 @@ impl Parsed {
     ) -> Result<Lowered, Unfit> {
         Ok(match &self.0.body {
             Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
+            Body::Keyed(block, _) => {
+                let plan = tables::keyed(block, catalog)?;
+                lower::lower(&plan, purpose, catalog, parameters)?
+            }
             Body::Sql(sql) => {
                 let sql = tables::plan(sql, catalog)?;
-                lower::lower(&sql.plan, purpose, catalog, parameters)?
+                enlisted(&sql.plan, purpose, catalog, parameters)?
             }
         })
     }
@@ -179,17 +243,23 @@ impl Parsed {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
-        let lower = |plan| lower::lower(plan, purpose, catalog, parameters);
         Ok(match &self.0.body {
             Body::Planned(gql) => {
-                let lowered = lower(&gql.plan)?;
+                let lowered = lower::lower(&gql.plan, purpose, catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan);
+                (lowered, columns)
+            }
+            Body::Keyed(block, _) => {
+                let plan = tables::keyed(block, catalog)?;
+                let lowered = lower::lower(&plan, purpose, catalog, parameters)?;
+                let scales = Scales::of(block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Sql(sql) => {
                 let sql = tables::plan(sql, catalog)?;
-                let lowered = lower(&sql.plan)?;
+                let lowered = enlisted(&sql.plan, purpose, catalog, parameters)?;
                 let scales = Scales::of(&sql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan).into_iter();
                 let columns = columns.zip(sql.columns);
@@ -206,12 +276,21 @@ impl Read {
         let body = match text.language() {
             Language::Gql => Body::gql(text.as_str())?,
             Language::Sql => Body::sql(text.as_str())?,
+            Language::Counted => Body::sql(text.as_str())?.by_row(),
         };
         Ok(Self { text, body })
     }
 }
 
 impl Body {
+    /// It, where a change in SQL ends in a row for each that it changed.
+    fn by_row(self) -> Self {
+        match self {
+            Self::Sql(sql) => Self::Sql(Box::new(sql.by_row())),
+            body @ (Self::Planned(..) | Self::Keyed(..)) => body,
+        }
+    }
+
     /// `text`, which is SQL.
     fn sql(text: &str) -> Result<Self, Unfit> {
         let parsed = leaph_sql::Parsed::of(text)?;
@@ -256,15 +335,36 @@ impl Body {
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
-        let plan = build_block_plan(&block, None)?;
-        if is_read_only && plan.has_dml() {
-            return Err(refuse("a change in a READ ONLY transaction").into());
+        let granting = granting::granting(&block).transpose()?;
+        if is_read_only && granting.is_some() {
+            return Err(refuse(READ_ONLY).into());
         }
-        Ok(Self::Planned(Box::new(Planned {
-            ending: ending(&block),
-            block,
-            plan,
-        })))
+        if let Some(granting) = granting {
+            return Err(Unfit::Granting(granting));
+        }
+        let ending = ending(&block);
+        let planned = if is_keyed(&block) {
+            Self::Keyed(Box::new(block), ending)
+        } else {
+            Self::Planned(Box::new(Planned {
+                ending,
+                plan: build_block_plan(&block, None)?,
+                block,
+            }))
+        };
+        if is_read_only && planned.is_edit() {
+            return Err(refuse(READ_ONLY).into());
+        }
+        Ok(planned)
+    }
+
+    /// Whether it changes the graph.
+    fn is_edit(&self) -> bool {
+        match self {
+            Self::Planned(gql) => gql.plan.has_dml(),
+            Self::Keyed(..) => true,
+            Self::Sql(sql) => sql.effect() == Effect::Writes,
+        }
     }
 }
 
@@ -282,6 +382,30 @@ fn ending(block: &StatementBlock) -> Ending {
     }
 }
 
+/// Whether any statement of `block` is an `INSERT … ON CONFLICT`. One within a
+/// `CALL` is for nobody: nothing changes the graph there.
+fn is_keyed(block: &StatementBlock) -> bool {
+    let next = block.next.iter().map(|next| &next.statement);
+    let mut parts = iter::once(&block.first).chain(next).flat_map(|statement| {
+        if let Statement::Query(query) = statement {
+            query.left.parts.as_slice()
+        } else {
+            &[]
+        }
+    });
+    parts.any(|part| {
+        let mut part = part;
+        while let SimpleQueryStatement::Focused {
+            body: Some(body), ..
+        } = part
+        {
+            part = body;
+        }
+        matches!(part, SimpleQueryStatement::Merge(merge)
+            if matches!(merge.by, MergeBy::Conflict(_)))
+    })
+}
+
 /// Whether `block` puts results together after a `NEXT`: the planner does
 /// not say which rows the second of them begins with.
 fn is_set_after_next(block: &StatementBlock) -> bool {
@@ -289,4 +413,22 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .next
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
+}
+
+/// The moment that is `since` the Unix epoch, as a query is told of it: in
+/// UTC.
+fn time(since: Duration) -> Value {
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
+}
+/// The plan of SQL as [`lower::lower`] has it, which is to list what it finds.
+fn enlisted(
+    plan: &PhysicalPlan,
+    purpose: Purpose,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Lowered, Unfit> {
+    let mut lowered = lower::lower(plan, purpose, catalog, parameters)?;
+    lowered.plan = lowered.plan.enlisting();
+    Ok(lowered)
 }

@@ -1,9 +1,10 @@
 //! `oleaph`: run a replica, make a node key, run a client, serve Redis clients, or run a resident program. See [`oleaph_node::args`].
 
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use oleaph_node::args::{self, Invocation};
+use oleaph_node::{NodeError, client};
 
 /// The allocator. glibc's spent about a sixth of a leader's CPU under
 /// load (`malloc_consolidate` among it); with mimalloc a pipelined client
@@ -14,108 +15,71 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[tokio::main]
 async fn main() -> ExitCode {
     let outcome = match args::parse(std::env::args().skip(1)) {
-        Ok(Invocation::Key(dir, purpose)) => oleaph_node::key(&dir, purpose)
-            .map(|key| Some(key.to_string()))
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Vote(dir, seating)) => oleaph_node::vote(&dir, seating)
-            .map(|key| Some(key.to_string()))
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Caller(dir)) => oleaph_node::caller(&dir)
-            .map(|principal| Some(principal.to_string()))
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Operator(path)) => oleaph_node::operator_key(&path)
-            .map(|key| Some(format!("{key}\n{}", key.principal())))
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::OperatorSign(path, statement)) => {
-            oleaph_node::operator_sign(&path, &statement)
-                .map(Some)
-                .map_err(|error| error.to_string())
-        }
-        Ok(Invocation::Archive(place)) => place
-            .open()
-            .map_err(Into::into)
-            .and_then(oleaph_node::restore::covered)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Seal(path)) => args::archival::key::add(&path)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Recovery(making)) => {
-            making.make().map(Some).map_err(|error| error.to_string())
-        }
-        Ok(Invocation::Recover(recovering)) => recovering
-            .recover()
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Reseal(place)) => place
-            .reseal()
-            .map(|resealed| Some(resealed.to_string()))
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Rewind(rewinding)) => oleaph_node::charter::rewind::rewind(&rewinding)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Run(settings)) => oleaph_node::run(*settings)
-            .await
-            .map(|()| None)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Client(session)) => oleaph_node::client::session(&session)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Redis(gateway)) => oleaph_node::client::redis(&gateway)
-            .await
-            .map(|()| None)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Apps(installing)) => oleaph_node::client::install(installing)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Namespace(lodger)) => oleaph_node::client::lodge(&lodger)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Mcp(joining)) => oleaph_node::client::mcp(&joining)
-            .await
-            .map(|()| None)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Daemon(resident)) => oleaph_node::client::daemon::run(&resident)
-            .await
-            .map(|()| None)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Keep(told)) => oleaph_node::client::keeping::keep(&told)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Keeper(told)) => oleaph_node::client::keeping::keeper(&told)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Kept(told)) => oleaph_node::client::keeping::kept(&told)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(Invocation::Bring(told)) => oleaph_node::client::keeping::bring(&told)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        Ok(_) => Err("unsupported command".to_owned()),
+        Ok(invocation) => done(invocation).await.map_err(|error| error.to_string()),
         Err(usage) => Err(usage.to_string()),
     };
     report(outcome).unwrap_or(ExitCode::FAILURE)
 }
 
+/// Does what `invocation` asks: what to show of it, if anything.
+async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
+    let shown = match invocation {
+        Invocation::Key(dir, purpose) => oleaph_node::key(&dir, purpose)?.to_string(),
+        Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
+        Invocation::Caller(dir) => oleaph_node::caller(&dir)?.to_string(),
+        Invocation::Operator(path) => {
+            let key = oleaph_node::operator_key(&path)?;
+            format!("{key}\n{}", key.principal())
+        }
+        Invocation::OperatorSign(path, statement) => oleaph_node::operator_sign(&path, &statement)?,
+        Invocation::Archive(place) => oleaph_node::restore::covered(place.open()?)?,
+        Invocation::Seal(path) => args::archival::key::add(&path)?,
+        Invocation::Recovery(making) => making.make()?,
+        Invocation::Recover(recovering) => recovering.recover()?,
+        Invocation::Reseal(place) => place.reseal()?.to_string(),
+        Invocation::Rewind(rewinding) => oleaph_node::charter::rewind::rewind(&rewinding).await?,
+        Invocation::Run(settings) => {
+            oleaph_node::run(*settings).await?;
+            return Ok(None);
+        }
+        Invocation::Client(session) => client::session(&session).await?,
+        Invocation::Redis(gateway) => {
+            client::redis(&gateway).await?;
+            return Ok(None);
+        }
+        Invocation::Apps(installing) => client::install(installing).await?,
+        Invocation::Namespace(lodger) => client::lodge(&lodger).await?,
+        Invocation::Mcp(joining) => {
+            client::mcp(&joining).await?;
+            return Ok(None);
+        }
+        Invocation::Daemon(resident) => {
+            client::daemon::run(&resident).await?;
+            return Ok(None);
+        }
+        Invocation::Keep(told) => client::keeping::keep(&told).await?,
+        Invocation::Keeper(told) => client::keeping::keeper(&told).await?,
+        Invocation::Kept(told) => client::keeping::kept(&told).await?,
+        Invocation::Bring(told) => client::keeping::bring(&told).await?,
+        Invocation::Carry(told) => client::tending::carry(&told).await?,
+        Invocation::Check(told) => client::tending::check(&told).await?,
+        Invocation::Prune(told) => client::tending::prune(&told).await?,
+        _ => return Err(io::Error::other("unsupported command").into()),
+    };
+    Ok(Some(shown))
+}
+
 /// Shows the outcome: what to show on stdout, if anything, or the error on
 /// stderr.
-fn report(outcome: Result<Option<String>, String>) -> std::io::Result<ExitCode> {
+fn report(outcome: Result<Option<String>, String>) -> io::Result<ExitCode> {
     match outcome {
         Ok(None) => Ok(ExitCode::SUCCESS),
         Ok(Some(shown)) => {
-            writeln!(std::io::stdout(), "{shown}")?;
+            writeln!(io::stdout(), "{shown}")?;
             Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
-            writeln!(std::io::stderr(), "oleaph: {error}")?;
+            writeln!(io::stderr(), "oleaph: {error}")?;
             Ok(ExitCode::FAILURE)
         }
     }

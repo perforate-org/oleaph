@@ -51,7 +51,7 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS,
+    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS,
     MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
     Window, WriteBatch,
 };
@@ -70,8 +70,8 @@ mod swept;
 
 pub use self::answering::answer;
 use self::answering::query;
-pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
+pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
@@ -250,6 +250,15 @@ pub enum Request {
     /// node holds a replica of any shard of it: one whose replica left may
     /// be the only one that has it still. Answered with [`Reply::Chunk`].
     Kept(NamespaceId, ChunkName),
+}
+
+/// How long a call takes where it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    /// As long as a read of a few keys, or a write.
+    Moments,
+    /// As long as an app runs that only reads: until its fuel is burned.
+    Long,
 }
 
 /// A call on a replica of one shard, which its leader answers.
@@ -530,7 +539,7 @@ pub enum Reply {
     /// The answer to [`Request::Map`].
     Map {
         /// The shards and their replicas.
-        registry: Registry,
+        registry: Box<Registry>,
         /// How to reach each node.
         peers: BTreeMap<NodeId, Peer>,
     },
@@ -606,7 +615,7 @@ pub enum Reply {
     /// The answer to [`Call::Procedures`].
     Procedures(Vec<Procedure>),
     /// The answer to [`Call::Face`]: the digest of the app's body, too.
-    Face(Digest, Face),
+    Face(Digest, Faced),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -823,6 +832,18 @@ impl Call {
             command.is_repeatable()
         } else {
             !matches!(self, Self::Run(_))
+        }
+    }
+
+    /// How long the call may take where it runs.
+    pub(crate) fn takes(&self) -> Takes {
+        let reads = |command: &Command| matches!(command, Command::Call(call) if call.access() == Access::Read);
+        if matches!(self, Self::Query(_))
+            || matches!(self, Self::Propose(command) if reads(command))
+        {
+            Takes::Long
+        } else {
+            Takes::Moments
         }
     }
 
@@ -1257,7 +1278,7 @@ impl Reply {
         let mut reader = Reader::new(bytes);
         let reply = match reader.read::<u8>()? {
             MAPPED => Self::Map {
-                registry: Registry::decode(&mut reader)?,
+                registry: Box::new(Registry::decode(&mut reader)?),
                 peers: read_peers(&mut reader)?,
             },
             BEGUN => Self::Begun {

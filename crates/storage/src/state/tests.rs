@@ -529,9 +529,15 @@ fn malformed_states_are_rejected() {
         }
         // No transactions across shards: no fence, none forgotten, none
         // prepared, none decided, no span held
-        // still; no procedures, no apps, anyone writes, and a call burns at most a hundred million fuel.
+        // still; no procedures, no apps, anyone writes, and a
+        // call burns at most a billion fuel, or five where it only reads,
+        // and holds 128 MiB.
         out.extend_from_slice(&[0; 34]);
-        out.extend_from_slice(&100_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&1_000_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&5_000_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&128_u16.to_le_bytes());
+        // Requests hold 2 MiB, responses 4.
+        out.extend_from_slice(&[2, 0, 4, 0]);
         // No destinations an app may call, not searchable, no outcalls
         // awaited, no grants, no messages taken, nothing spent, and no app
         // curbed.
@@ -1211,7 +1217,7 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
         state
             .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(3), Deadline::ZERO)),
+        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
         "prepared"
     );
     assert!(!state.is_new(&prepare), "held");

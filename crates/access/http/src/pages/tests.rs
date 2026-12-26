@@ -9,6 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 use oleaph_client::{Answered, Error, Hit, Quality, Search};
+use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
@@ -25,7 +26,7 @@ use super::{Address, Pages};
 use crate::answer::Answer;
 use crate::asked::Visit;
 use crate::tests::Kept;
-use crate::{Apps, Standing, Witness};
+use crate::{Apps, Door, Standing, Witness};
 
 const GAMES: NamespaceId = NamespaceId::new(7);
 
@@ -206,13 +207,14 @@ impl Apps for Shop {
         Err(Error::Unanswered)
     }
 
-    fn is_open(&self, _namespace: NamespaceId) -> bool {
+    fn is_open(&self, _namespace: NamespaceId, _door: Door) -> bool {
         false
     }
 
     async fn query(
         &self,
         _namespace: NamespaceId,
+        _caller: Option<&Principal>,
         _query: Query,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Err(oleaph_query::Error::Client(Error::Unanswered).into())

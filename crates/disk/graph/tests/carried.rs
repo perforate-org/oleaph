@@ -230,3 +230,42 @@ proptest! {
         }
     }
 }
+
+/// An edge that is to have no like is refused where there is one, whatever
+/// the partitions of its ends, unless its part takes that one away; and it is
+/// in the way of its like until it is decided.
+#[test]
+fn an_edge_that_is_to_have_no_like_finds_one_there() {
+    for to in 1..3 {
+        let (mut partitions, [a, b]) = vertices([1, to]);
+        let ends = Ends::new(a, WEIGHT, b);
+        let link = |number: u32| EdgeIntent::link_with_value(ends, value(&number));
+        let unlink = |number: u32| EdgeIntent::unlink_with_value(ends, value(&number));
+        for number in [3, 5] {
+            assert_eq!(partitions.check(&link(number).alone()), Ok(()), "none yet");
+            let _linked = partitions.carry_out(&link(number).alone()).unwrap();
+        }
+        let check =
+            |part: &[EdgeIntent]| partitions.check_part(&part.iter().copied().collect(), []);
+        for number in [3, 5] {
+            assert_eq!(
+                check(&[link(number).alone()]),
+                Err(Error::Present),
+                "{number}"
+            );
+            assert_eq!(check(&[link(number)]), Ok(()), "beside it");
+        }
+        assert_eq!(check(&[link(4).alone()]), Ok(()), "another value");
+        assert_eq!(check(&[link(3).alone(), unlink(3)]), Ok(()), "in its place");
+        assert_eq!(check(&[link(3).alone(), unlink(5)]), Err(Error::Present));
+        assert_eq!(
+            check(&[link(4), link(4).alone()]),
+            Err(Error::Present),
+            "both added"
+        );
+        let [leaving, entering] = link(3).alone().halves();
+        for half in [leaving, entering] {
+            assert_eq!(check(&[half]), Err(Error::Present), "at either end");
+        }
+    }
+}

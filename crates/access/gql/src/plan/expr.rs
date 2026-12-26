@@ -5,8 +5,10 @@ use std::sync::Arc;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, CmpOp, StringPredicateKind, TrimSpec, TruthValue, UnaryOp, ValueType,
+    AggregateFunc, BinaryOp, CmpOp, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue,
+    UnaryOp, ValueType,
 };
+use leaph_gql::json::JsonFunction;
 use oleaph_data::PropertyId;
 
 use super::Slot;
@@ -100,6 +102,8 @@ pub(crate) enum Function {
     List,
     /// `||`.
     Concat,
+    /// One of JSON documents.
+    Json(JsonFunction),
     /// `UPPER`.
     Upper,
     /// `LOWER`.
@@ -198,6 +202,9 @@ pub(crate) enum Expr {
     Record(Vec<(String, Self)>),
     /// The third, where the variable is the second.
     Let(Slot, Box<[Self; 2]>),
+    /// Whether so many entries of the first, a list, are such that the second
+    /// is true where the variable is the entry.
+    Each(ListQuantifier, Slot, Box<[Self; 2]>),
 }
 
 impl Expr {
@@ -206,7 +213,9 @@ impl Expr {
         match self {
             Self::Constant(_) | Self::Bound(_) => Vec::new(),
             Self::Property(of, _) | Self::Labeled(of, _) | Self::Cast(of, _) => vec![of],
-            Self::And(both) | Self::Or(both) | Self::Let(_, both) => both.iter_mut().collect(),
+            Self::And(both) | Self::Or(both) | Self::Let(_, both) | Self::Each(_, _, both) => {
+                both.iter_mut().collect()
+            }
             Self::Apply(_, all) | Self::Coalesce(all) => all.iter_mut().collect(),
             Self::Case(cases, last) => {
                 let cases = cases.iter_mut().flat_map(|(when, then)| [when, then]);

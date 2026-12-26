@@ -15,8 +15,8 @@ use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
-use crate::command::call::{Call, Kept};
-use crate::command::install::{AppName, Fuel, Grants, Writers};
+use crate::command::call::{Call, Kept, Ran};
+use crate::command::install::{Allowance, AppName, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
@@ -274,10 +274,10 @@ impl<M> KvStateOn<M> {
         self.procedures.curbs()
     }
 
-    /// How much fuel a call may burn here.
+    /// What a call may use here.
     #[must_use]
-    pub const fn fuel(&self) -> Fuel {
-        self.procedures.fuel()
+    pub const fn allowance(&self) -> Allowance {
+        self.procedures.allowance()
     }
 
     /// Where the apps here may call out to.
@@ -480,6 +480,17 @@ impl<M: Medium> KvStateOn<M> {
             at: Stamp::new(version, self.clock.now()),
             reply,
         })
+    }
+
+    /// What is in the way of `call`, which only read, `ran` so, and `touched`
+    /// the graph so: a transaction prepared here changes what it read, and
+    /// whether it commits is not known here yet.
+    #[must_use]
+    pub fn contends(&self, call: &Call, ran: &Ran, touched: &Touched) -> Option<Abort> {
+        let mut reads = call.reads();
+        ran.add_reads(&mut reads);
+        let conflict = self.locks.conflict(&reads, &WriteBatch::new());
+        conflict.or_else(|| self.locks.holds_touched(touched))
     }
 
     /// Hands `outcalled` to the procedure that awaits it, at `version`. A

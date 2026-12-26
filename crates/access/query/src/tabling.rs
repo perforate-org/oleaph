@@ -7,19 +7,21 @@
 //! it is as the table says does the table count as such. Each step may be
 //! taken again, as for an [index](crate::indexing).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
 use oleaph_client::{Moment, Shards, Snapshot, Tries};
 use oleaph_gql::{
-    BadName, Catalog, Column, Defining, Mark, Otherwise, Part, Refused, Rows, Sharing, Table,
-    TableChange, Undeclared, Unfit, adapt, ends_from,
+    BadName, Catalog, Column, Defining, Mark, Otherwise, Part, Refused, Rows, Sequence, Sharing,
+    Table, TableChange, Undeclared, Unfit, adapt, ends_from,
 };
 use oleaph_graph::{Ends, GlobalVertexId};
 use oleaph_shard::NamespaceId;
 
 use crate::catalogs::{Catalogs, Error};
 use crate::indexing::{AT_ONCE, EACH, Indexing, Work};
+use crate::numbers;
 use crate::unanswered::{Broken, Unanswered};
 
 /// The tables of a namespace, as they are made, changed and dropped.
@@ -138,11 +140,15 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         self.indexing.mark(&catalog).await?;
         // Nothing is written yet, so that nothing is when something there is
         // not as declared.
-        self.each(rows, &catalog, Pass::Look).await?;
+        let greatest = self.each(rows, &catalog, Pass::Look).await?;
+        for (sequence, number) in greatest {
+            let of = (self.shards, self.namespace);
+            numbers::pass(of, sequence, number).await?;
+        }
         for column in columns {
             self.index(rows, column, &catalog).await?;
         }
-        self.each(rows, &catalog, Pass::Adapt).await?;
+        let _greatest = self.each(rows, &catalog, Pass::Adapt).await?;
         let _settled = self.with(|held| held.settle(rows, since)).await?;
         Ok(())
     }
@@ -170,7 +176,16 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
     /// what the rows have there stays theirs, as a property like any other.
     async fn narrow(&self, rows: Rows, column: &Column) -> Result<(), Unanswered> {
         self.without(rows, |held| held.narrow(rows, column.property()))
-            .await
+            .await?;
+        self.forget(rows, std::slice::from_ref(column)).await
+    }
+
+    /// Lets go of what is kept of the numbers of `columns`, which the table
+    /// of `rows` had.
+    async fn forget(&self, rows: Rows, columns: &[Column]) -> Result<(), Unanswered> {
+        let sequences = columns.iter().filter_map(|column| column.sequence(rows));
+        let keys: Vec<_> = sequences.map(numbers::key).collect();
+        self.indexing.remove(&keys).await
     }
 
     /// Drops the table of `rows`, unless it has any.
@@ -188,7 +203,10 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
             let _stays = self.with(|held| held.settle(rows, begun)).await?;
             return Err(Undeclared::Occupied(catalog.called(rows)).into());
         }
-        self.without(rows, |held| held.undeclare(rows, begun)).await
+        self.without(rows, |held| held.undeclare(rows, begun))
+            .await?;
+        let columns = leaving.table(rows).map(Table::columns);
+        self.forget(rows, columns.unwrap_or_default()).await
     }
 
     /// Makes `change`, which leaves some indexes of the table of `rows` to
@@ -232,8 +250,16 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         Ok(false)
     }
 
-    /// Goes through all that is of the table of `rows` as `pass` says.
-    async fn each(&self, rows: Rows, catalog: &Arc<Catalog>, pass: Pass) -> Result<(), Unanswered> {
+    /// Goes through all that is of the table of `rows` as `pass` says: the
+    /// greatest number that is in a column which numbers them, as far as it
+    /// looked at that.
+    async fn each(
+        &self,
+        rows: Rows,
+        catalog: &Arc<Catalog>,
+        pass: Pass,
+    ) -> Result<Greatest, Unanswered> {
+        let mut greatest = Greatest::new();
         let mut left = vec![roster::<S>(rows)];
         while !left.is_empty() {
             let (pages, rest) = self.indexing.page(&left).await?;
@@ -253,26 +279,32 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
                     self.indexing
                         .carry_out(&work.collect::<Vec<_>>(), catalog)
                         .await
+                        .map(|()| Vec::new())
                 }
             };
-            done.map_err(|error| error.told(catalog))?;
+            for (sequence, number) in done.map_err(|error| error.told(catalog))? {
+                let most = greatest.entry(sequence).or_insert(number);
+                *most = number.max(*most);
+            }
             left = rest;
         }
-        Ok(())
+        Ok(greatest)
     }
 
-    /// Nothing, unless something in `parts` cannot keep to the table of `rows`.
+    /// The greatest numbers in each of `parts`, all of which can keep to the
+    /// table of `rows`.
     async fn look(
         &self,
         rows: Rows,
         catalog: &Catalog,
         parts: &[Part<'_>],
-    ) -> Result<(), Unanswered> {
+    ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
+        let mut greatest = Vec::new();
         for some in parts.chunks(AT_ONCE) {
             let looked = some.iter().map(|part| self.look_at(rows, catalog, *part));
-            let _looked: Vec<()> = try_join_all(looked).await?;
+            greatest.extend(try_join_all(looked).await?.into_iter().flatten());
         }
-        Ok(())
+        Ok(greatest)
     }
 
     /// As [`Self::look`], of one part.
@@ -281,12 +313,12 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         rows: Rows,
         catalog: &Catalog,
         part: Part<'_>,
-    ) -> Result<(), Unanswered> {
+    ) -> Result<Greatest, Unanswered> {
         let mut tries = Tries::default();
         loop {
             let graph = Moment::now(self.shards, self.namespace);
             match adapt(&graph, (catalog, rows), part).await {
-                Ok(_changes) => return Ok(()),
+                Ok(adapted) => return Ok(adapted.greatest().clone()),
                 Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
                 Err(other) => return Err(other.into()),
             }
@@ -309,6 +341,9 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         }
     }
 }
+
+/// The greatest number that a row has already, by where new ones come from.
+type Greatest = BTreeMap<Sequence, i64>;
 
 /// What is done with each row of a table that is new.
 #[derive(Debug, Clone, Copy)]

@@ -16,11 +16,14 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use oleaph_gql::{Granting, Permit, Right, Selected, Whom};
+use oleaph_grants::Grants;
+use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Access, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest, Face, Fuel,
-    Header, Incoming, Install, Interpreted, KEPT_WHILE, KvState, Language, Method, Noted,
-    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version,
+    Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
+    Face, Header, Incoming, Install, Interpreted, KEPT_WHILE, KvState, Language, Method, Noted,
+    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -506,7 +509,7 @@ fn a_procedure_that_throws_fails_with_what_it_threw() {
 fn a_js_app_meets_the_web_as_one_and_says_its_cards() {
     interpreting();
     let bytes = js_guest();
-    let body = Body::new(Digest::component(&bytes), &bytes, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(&bytes), &bytes, Allowance::DEFAULT);
     assert_eq!(oleaph_storage::face(Language::Wasm, body), Face::Handler);
     let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
     let names: Vec<_> = cards.iter().map(oleaph_storage::Card::name).collect();
@@ -732,9 +735,14 @@ fn replied(state: &mut ShardState, version: u64, access: Access, call: Call) -> 
 
 /// A shard whose JS app may change its graph.
 fn granted() -> ShardState {
+    granted_to("write-graph")
+}
+
+/// A shard whose JS app is granted `grants`.
+fn granted_to(grants: &str) -> ShardState {
     interpreting();
     let mut state = ShardState::default();
-    let grants = "write-graph".parse().unwrap();
+    let grants = grants.parse().unwrap();
     for (version, install) in [
         (
             1,
@@ -828,4 +836,69 @@ fn a_js_app_asks_gql_of_the_engine_it_carries() {
     let ann = told(r#"{"columns":["name"],"rows":[{"name":"ann"}]}"#);
     assert_eq!(asked(&mut state, 6, (Access::Write, insert)), ann);
     assert_eq!(asked(&mut state, 7, (Access::Read, people)), ann);
+}
+
+#[test]
+fn a_js_app_keeps_objects_and_vouches_for_them() {
+    let mut state = granted_to("write:objects/");
+    let id = Secret::from_bytes(&[7; 16]).unwrap().id();
+    let shared = vec![
+        b"objects/_/pictures".to_vec(),
+        b"objects/pictures/".to_vec(),
+    ];
+    let args = vec![id.as_bytes().to_vec()];
+    let call = Call::app(js(), "objects".into(), Vec::new(), args).with_shared(shared);
+    let Interpreted::Replied(said) = replied(&mut state, 3, Access::Write, call) else {
+        panic!("no reply")
+    };
+    let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+    let expected = serde_json::json!({
+        "none": "no-such-bucket",
+        "put": {
+            "size": "5n", "contentType": "text/plain", "etag": 34,
+            "metadata": {"by": "ann"}, "created": "1000n",
+        },
+        "head": "application/octet-stream",
+        "get": "hello",
+        "missing": [null, null],
+        "again": "exists",
+        "listed": [["a", "b"], ["b"], ["b"], ["a"]],
+        "short": "unvouchable",
+    });
+    assert_eq!(said, expected);
+    let opened = |key: &str| VoucherId::opening(&key.parse().unwrap());
+    let revoked = VoucherId::from_bytes(&[0; 32]).unwrap();
+    let recorded = [id, opened("a"), opened("b"), revoked].map(|id| {
+        let key = format!("objects/pictures/g/{id}");
+        state.kv().get(key.as_bytes()).unwrap().is_some()
+    });
+    assert_eq!(recorded, [true, true, false, false]);
+}
+
+#[test]
+fn a_js_app_tells_its_caller_what_they_may_see() {
+    let mut state = granted();
+    let insert = "INSERT (:Person {name: $name}), (:Person {name: 'bob'})";
+    let _inserted = asked(&mut state, 3, (Access::Write, insert));
+    let seen = |state: &mut ShardState, version| {
+        let text = "MATCH (p:Person WHERE p.name = $name) RETURN count(*) AS n";
+        let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
+        let call = Call::app(js(), "seen".into(), Vec::new(), args);
+        replied(state, version, Access::Read, call)
+    };
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let all = told(r#"{"rows":[{"n":"1n"}],"count":[{"n":"2n"}]}"#);
+    assert_eq!(seen(&mut state, 4), all, "nobody said who sees what");
+
+    let people = Selected::Nodes("Person".parse().unwrap());
+    let grant = Granting::Grant {
+        to: Whom::Everyone,
+        permits: vec![Permit::new(people, Right::See)],
+    };
+    let grants = Grants::default().after(&grant).unwrap();
+    let kept = grants.encode().unwrap().unwrap();
+    let batch = WriteBatch::new().put(group::grants(), kept);
+    let _granted = done(&mut state, 5, Command::Kv(batch));
+    let none = told(r#"{"rows":[{"n":"0n"}],"count":[{"n":"2n"}]}"#);
+    assert_eq!(seen(&mut state, 6), none, "but not what they are called");
 }

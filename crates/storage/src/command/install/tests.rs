@@ -3,8 +3,8 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Install, Limits,
-    Searchable, Sizes, Writers, is_label,
+    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Fuel, Grant, Grants, Heap,
+    Install, Limits, ReadFuel, Searchable, Sizes, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -18,6 +18,12 @@ fn installs() -> impl Strategy<Value = Install> {
         names().prop_map(Install::Removal),
         prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
         any::<u64>().prop_map(|fuel| Install::Fuel(Fuel::new(fuel))),
+        (0..=Fuel::MOST.get())
+            .prop_map(|fuel| Install::ReadFuel(ReadFuel::new(Fuel::new(fuel)).unwrap())),
+        (1..=512_u16).prop_map(|heap| Install::Heap(Heap::new(heap).unwrap())),
+        (1..=32_u16, 1..=32_u16).prop_map(|(request, response)| {
+            Install::Bodies(Bodies::new(request, response).unwrap())
+        }),
         prop_oneof![
             Just(Searchable::Not),
             Just(Searchable::Text),
@@ -75,6 +81,10 @@ fn installs() -> impl Strategy<Value = Install> {
         }),
         prop::collection::vec(any::<[u8; 20]>(), 0..4)
             .prop_map(|parts| Install::Preparation(parts.into_iter().map(Digest::new).collect())),
+        (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Version {
+            app,
+            digest: Digest::new(digest),
+        }),
     ]
 }
 
@@ -160,7 +170,31 @@ fn fuel_reads_and_shows() {
     assert_eq!("lots".parse::<Fuel>(), Err(BadFuel));
     assert_eq!("-1".parse::<Fuel>(), Err(BadFuel));
     assert_eq!(Fuel::default(), Fuel::DEFAULT);
-    assert_eq!(Fuel::DEFAULT.get(), 100_000_000, "a hundred million");
+    assert_eq!(Fuel::DEFAULT.get(), 1_000_000_000, "a billion");
+    assert_eq!("10000000000".parse(), Ok(Fuel::MOST));
+    assert_eq!("10000000001".parse::<Fuel>(), Err(BadFuel), "too much");
+}
+
+#[test]
+fn the_fuel_of_reads_is_the_most_of_any_at_most() {
+    let fuel: ReadFuel = "1000".parse().unwrap();
+    assert_eq!(
+        (fuel.fuel(), fuel.to_string()),
+        (Fuel::new(1000), "1000".to_owned())
+    );
+    assert_eq!(ReadFuel::default().fuel().get(), 5_000_000_000);
+    assert_eq!("10000000000".parse(), Ok(ReadFuel::MOST));
+    assert_eq!("10000000001".parse::<ReadFuel>(), Err(BadFuel), "too much");
+    let beyond = Fuel::new(Fuel::MOST.get() + 1);
+    assert_eq!(ReadFuel::new(beyond), Err(BadFuel));
+    let mut encoded = Vec::new();
+    Install::ReadFuel(ReadFuel::MOST)
+        .encode(&mut encoded)
+        .unwrap();
+    encoded.truncate(1);
+    encoded.extend_from_slice(&beyond.get().to_le_bytes());
+    let decoded = Install::decode(&mut Reader::new(&encoded));
+    assert_eq!(decoded, Err(DecodeError::Invalid), "from a writer");
 }
 
 #[test]

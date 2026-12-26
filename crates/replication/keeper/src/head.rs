@@ -1,12 +1,14 @@
 //! The latest page of a copy, with those it follows.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
 use oleaph_client::ChunkName;
-use oleaph_objects::{BucketName, Moment, ObjectKey};
+use oleaph_objects::{Moment, ObjectKey};
 
 use crate::name::PageName;
+use crate::page::Identity;
 use crate::page::{Object, Page, Placement};
 use crate::place::Shelf;
 use crate::state::State;
@@ -15,19 +17,20 @@ use crate::state::State;
 /// day, in milliseconds.
 const QUIET: u64 = 86_400_000;
 
+/// How long pages follow one that says it all: 30 days, in milliseconds. While
+/// one does, all that they go back to stays at the place, whatever the bucket
+/// holds.
+const FOLLOWED: u64 = 30 * QUIET;
+
 /// How many pages follow one that says it all, at most.
-const FOLLOWING: u32 = 1000;
+const FOLLOWING: usize = 1000;
 
 /// What a copy holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Holds {
-    /// The namespace of the bucket it is of.
-    pub namespace: String,
-    /// The bucket.
-    pub bucket: BucketName,
-    /// When the bucket was made: another of the same name is another bucket.
-    pub created: Moment,
+    /// What it is of.
+    pub of: Identity,
     /// The moment it is of.
     pub through: Moment,
     /// How many objects it holds.
@@ -47,8 +50,8 @@ pub(crate) struct Head {
     /// it.
     whole: u64,
     since: u64,
-    /// How many follow it.
-    following: u32,
+    /// The pages it follows, from the one that says it all on.
+    chain: Vec<PageName>,
 }
 
 impl Head {
@@ -57,19 +60,22 @@ impl Head {
     pub(crate) fn after(before: Option<Self>, name: PageName, page: Page) -> Self {
         let len = name.file().len();
         let before = before.filter(|_| page.parent.is_some());
-        let (whole, since, following) = before.as_ref().map_or((len, 0, 0), |before| {
-            (
-                before.whole,
-                before.since.saturating_add(len),
-                before.following.saturating_add(1),
-            )
-        });
+        let Some(mut before) = before else {
+            return Self {
+                name,
+                state: State::after(None, page),
+                whole: len,
+                since: 0,
+                chain: Vec::new(),
+            };
+        };
+        before.chain.push(before.name);
         Self {
             name,
-            state: State::after(before.map(|before| before.state), page),
-            whole,
-            since,
-            following,
+            state: State::after(Some(before.state), page),
+            whole: before.whole,
+            since: before.since.saturating_add(len),
+            chain: before.chain,
         }
     }
 
@@ -108,9 +114,7 @@ impl Head {
     pub(crate) fn holds(&self) -> Holds {
         let state = &self.state;
         Holds {
-            namespace: state.of.namespace.clone(),
-            bucket: state.of.bucket.clone(),
-            created: state.of.created,
+            of: state.of.clone(),
             through: state.through,
             objects: u64::try_from(state.objects.len()).unwrap_or(u64::MAX),
             bytes: state.bytes(),
@@ -134,26 +138,40 @@ impl Head {
             && state.lacking == before.state.lacking;
         if is_same && state.through.millis().saturating_sub(then) < QUIET {
             None
-        } else if before.is_long() {
+        } else if before.ends(state.through) {
             Some(state.whole())
         } else {
             Some(page)
         }
     }
 
-    /// Whether the next page is to say it all: those that follow take more
-    /// than it would, or are many to read one after the other.
-    const fn is_long(&self) -> bool {
-        self.since > self.whole || self.following >= FOLLOWING
+    /// Whether a page put at `now` is to say it all: those that follow take
+    /// more than it would, are many to read one after the other, or have
+    /// followed for long.
+    pub(crate) fn ends(&self, now: Moment) -> bool {
+        let first = self.chain.first().unwrap_or(&self.name).through();
+        self.since > self.whole
+            || self.chain.len() >= FOLLOWING
+            || now.millis().saturating_sub(first.millis()) >= FOLLOWED
+    }
+
+    /// Where each chunk that an object needs lies.
+    pub(crate) fn needed(&self) -> impl Iterator<Item = Placement> {
+        let objects = self.state.objects.values();
+        let chunks: BTreeSet<_> = objects.flat_map(|object| object.chunks()).collect();
+        chunks.into_iter().filter_map(|chunk| self.placed(&chunk))
     }
 
     /// The latest at `shelf` that is of `until` or before, if there is one.
-    /// `known` is one read there before.
+    /// `known` is one read there before, which counts while all it goes back to
+    /// is there.
     pub(crate) fn find(
         shelf: &Shelf,
         known: Option<&Arc<Self>>,
         until: Option<Moment>,
     ) -> io::Result<Option<Arc<Self>>> {
+        let is_there = |name: &PageName| shelf.pages.contains(name);
+        let known = known.filter(|known| known.chain.iter().all(is_there));
         let of_then = |name: &&PageName| until.is_none_or(|until| name.through() <= until);
         for name in shelf.pages.iter().rev().filter(of_then) {
             if let Some(known) = known.filter(|known| known.name == *name) {
@@ -203,9 +221,10 @@ mod tests {
     use oleaph_objects::{ETag, Moment};
     use proptest::prelude::*;
 
-    use super::{FOLLOWING, Head, QUIET};
+    use super::{FOLLOWED, FOLLOWING, Head, QUIET};
     use crate::name::{FileName, PageName};
-    use crate::page::{Identity, Laid, Object, Page, Placement};
+    use crate::page::Identity;
+    use crate::page::{Laid, Object, Page, Placement};
     use crate::state::State;
 
     /// Objects by key, each of a chunk that `chunk` tells from others.
@@ -227,7 +246,7 @@ mod tests {
             len: 1,
         };
         State {
-            of: Identity {
+            of: Identity::Bucket {
                 namespace: "app".to_owned(),
                 bucket: "photos".parse().unwrap(),
                 created: Moment::from_millis(0),
@@ -322,7 +341,7 @@ mod tests {
         let page = next(&head, 6);
         assert_eq!((page.parent, page.objects.len()), (None, 1));
         let mut head = put(Some(head), page, 100);
-        assert_eq!((head.since, head.following), (0, 0));
+        assert_eq!((head.since, head.chain.len()), (0, 0));
 
         for count in 0..FOLLOWING {
             let short = next(&head, u8::from(count % 2 == 0));
@@ -330,6 +349,38 @@ mod tests {
             head = put(Some(head), short, 0);
         }
         assert_eq!(next(&head, 9).parent, None);
+    }
+
+    #[test]
+    fn pages_follow_one_for_30_days() {
+        let objects = BTreeMap::from([(1, 1)]);
+        let day = |day: u64| state(1000 + day * QUIET, &objects, &[]);
+        let mut head = start(&objects);
+        for now in 1..30 {
+            let page = Head::next(Some(&head), day(now)).unwrap();
+            assert!(page.parent.is_some(), "{now}");
+            head = put(Some(head), page, 0);
+        }
+        let ends = 1000 + FOLLOWED;
+        assert!(!head.ends(Moment::from_millis(ends - 1)));
+        assert!(head.ends(Moment::from_millis(ends)));
+        assert_eq!(Head::next(Some(&head), day(30)).unwrap().parent, None);
+    }
+
+    #[test]
+    fn a_chunk_that_no_object_needs_is_not_needed() {
+        let mut state = state(1000, &[(1, 1), (2, 2), (3, 2)].into(), &[]);
+        let needed: BTreeSet<_> = state.placed.values().map(|placed| placed.at).collect();
+        let unneeded = Placement {
+            bundle: FileName::of([0; 16], &[]),
+            at: 7,
+            len: 1,
+        };
+        state.placed.extend([(ChunkName::of(&[7]), unneeded)]);
+        let head = put(None, state.whole(), 100);
+        let found: Vec<_> = head.needed().map(|placed| placed.at).collect();
+        assert_eq!(found.len(), 2, "each once");
+        assert_eq!(BTreeSet::from_iter(found), needed);
     }
 
     #[test]

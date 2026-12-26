@@ -15,7 +15,7 @@ exclude_re = [
     # Wasm component has: natively they are unreachable stubs. The guest
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
     # so a mutant of their source never reaches it.
-    "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
+    "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
     # And for its queries, and the engine that an app carries: the tests of
@@ -326,6 +326,9 @@ exclude_re = [
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
     # So does a trail that says it dropped a height and still holds it.
     "replace Trail::drop_first -> bool with true",
+    # Parts merged whose least term is never the last are merged forever: a
+    # timeout, not a failure.
+    "replace Merging<'a>::least -> Result<Option<Posted>, IndexError> with Ok\\(Some",
     # A mark is its key alone: the value it packs is all zeros and nothing,
     # as the default is, and there is but one mark to unpack.
     "replace <impl Pack for Mark>::(pack|unpack) -> .* with .*Default::default\\(\\)",
@@ -335,6 +338,9 @@ exclude_re = [
     # through every member of every replica; going through them finds the
     # same node, slower.
     "replace match guard self.memberships.lists\\(id, key\\) with false in Roster::identify_again",
+    # Nothing is told of the columns of tables where only their keys are asked
+    # for: Vec::new() and vec![] are the same empty list.
+    "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.

@@ -23,6 +23,7 @@ use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{Holding, Judges, Routing, Running, Searching, Unsearched, ran};
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster};
+use crate::socket::{self, Cramped};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
@@ -62,12 +63,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 /// tried anew. A path that is longer only has the first packets sent twice.
 const FIRST_RTT: Duration = Duration::from_millis(100);
 
-/// The socket buffers a replica asks the system for, each way. The usual
-/// default, about 200 KiB, overflows when a committee is busy: datagrams
-/// dropped there wait for the connection to find them lost. The system
-/// grants at most its own ceiling (`net.core.rmem_max` and
-/// `net.core.wmem_max` on Linux).
-const SOCKET_BUFFER: usize = 8 << 20;
+/// How much a connection sends at first before it hears back. The usual, ten
+/// packets, grows only while more waits to be sent: a member's blocks, one a
+/// round, would each take several round trips while the connection is young.
+/// This lets a round's blocks go at once; a path without the room loses some
+/// and the connection slows down, as after any loss.
+const FIRST_WINDOW: u64 = 1_048_576;
 
 /// A replica's QUIC endpoint: it connects to peers from the moment it is
 /// bound, and listens once it serves a replica, authenticated by the
@@ -79,6 +80,7 @@ pub struct Endpoint {
     bootstrap: BTreeMap<NodeId, VerifyingKey>,
     clients: Vec<VerifyingKey>,
     transport: Arc<quinn::TransportConfig>,
+    cramped: Option<Cramped>,
     #[cfg(feature = "bft")]
     committees: Replicas,
 }
@@ -96,8 +98,12 @@ impl Endpoint {
         bootstrap: BTreeMap<NodeId, VerifyingKey>,
     ) -> Result<Self, NetError> {
         let identity = Identity::new(secret)?;
+        let (socket, cramped) = socket::bound(addr)?;
+        let mut window = quinn::congestion::CubicConfig::default();
+        let _first = window.initial_window(FIRST_WINDOW);
         let mut transport = quinn::TransportConfig::default();
         let _tuned = transport
+            .congestion_controller_factory(Arc::new(window))
             .keep_alive_interval(Some(KEEP_ALIVE))
             .initial_rtt(FIRST_RTT)
             .max_idle_timeout(Some(
@@ -107,16 +113,23 @@ impl Endpoint {
             socket: quinn::Endpoint::new(
                 quinn::EndpointConfig::default(),
                 None,
-                socket(addr)?,
+                socket,
                 quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime"))?,
             )?,
             identity,
             bootstrap,
             clients: Vec::new(),
             transport: Arc::new(transport),
+            cramped,
             #[cfg(feature = "bft")]
             committees: Replicas::default(),
         })
+    }
+
+    /// Whether the system gives its socket less room than it asks for.
+    #[must_use]
+    pub const fn cramped(&self) -> Option<Cramped> {
+        self.cramped
     }
 
     /// Serves the clients that hold `clients` too, as clients: they may
@@ -351,7 +364,7 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
     let Ok(connection) = incoming.await else {
         return;
     };
-    let Some(key) = peer_key(&connection) else {
+    let Some(key) = peer_key(&connection).map(Arc::new) else {
         connection.close(quinn::VarInt::from_u32(1), b"no key");
         return;
     };
@@ -369,13 +382,14 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
         };
         match accepted {
             Accepted::Asked((send, recv)) => {
-                drop(tokio::spawn(stream(caller, send, recv, serving.clone())));
+                let asking = (caller, Arc::clone(&key));
+                drop(tokio::spawn(stream(asking, send, recv, serving.clone())));
             }
             Accepted::Posted(recv) => {
                 let posting = Posting {
                     connection: connection.clone(),
                     roster: Arc::clone(&roster),
-                    key: key.clone(),
+                    key: Arc::clone(&key),
                     caller,
                 };
                 drop(tokio::spawn(posted(posting, recv, serving.clone())));
@@ -396,7 +410,7 @@ enum Accepted {
 struct Posting {
     connection: quinn::Connection,
     roster: Arc<Roster>,
-    key: VerifyingKey,
+    key: Arc<VerifyingKey>,
     /// Whom the key identified last.
     caller: Caller,
 }
@@ -512,10 +526,11 @@ fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
 }
 
 /// Reads one request, handles it and writes the answer. A client may use
-/// the client channel only, and a member of a BFT committee the BFT
-/// channel as well.
+/// the client channel only, but for what a controller of a namespace asks
+/// of the meta shard, and a member of a BFT committee the BFT channel as
+/// well.
 async fn stream(
-    caller: Caller,
+    (caller, key): (Caller, Arc<VerifyingKey>),
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     serving: Serving,
@@ -530,10 +545,12 @@ async fn stream(
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
-        (
-            Some((Channel::Raft | Channel::Meta | Channel::Steer, _)),
-            Caller::Client | Caller::Member(_),
-        ) => Response::Refused(Refusal::Forged).encode(),
+        (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
+            controlled(call, &key, &serving.inbox).await
+        }
+        (Some((Channel::Raft | Channel::Steer, _)), Caller::Client | Caller::Member(_)) => {
+            Response::Refused(Refusal::Forged).encode()
+        }
         // Published and BFT messages are posted, never asked.
         (Some((Channel::Publish | Channel::Bft, _)) | None, _) => {
             Response::Refused(Refusal::Malformed).encode()
@@ -564,10 +581,30 @@ fn handled(sender: NodeId, message: Result<Message, DecodeError>, inbox: &Inbox)
 async fn meta(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
     let answer = match (Call::decode(bytes), inbox.replica(ShardId::META)) {
         (Ok(call), Some(replica)) => oleaph_meta::answer(&replica, &call).await,
-        (Ok(_), None) => Answer::Failed("no replica of the meta shard here".to_owned()),
+        (Ok(_), None) => unheld(),
         (Err(error), _) => Answer::Failed(format!("the call does not decode: {error}")),
     };
     answer.encode().unwrap_or_default()
+}
+
+/// Runs the call on the meta shard `bytes` for whoever holds `key`, which
+/// is no node's, as [`meta`] does for a node: refused when it is not a
+/// client's to make.
+async fn controlled(bytes: &[u8], key: &VerifyingKey, inbox: &Inbox) -> Vec<u8> {
+    let refused = || Response::Refused(Refusal::Forged).encode();
+    let Ok(call) = Call::decode(bytes) else {
+        return refused();
+    };
+    let Some(replica) = inbox.replica(ShardId::META) else {
+        return unheld().encode().unwrap_or_default();
+    };
+    let answer = oleaph_meta::answer_client(&replica, &call, key).await;
+    answer.map_or_else(refused, |answer| answer.encode().unwrap_or_default())
+}
+
+/// The answer of a node that holds no replica of the meta shard.
+fn unheld() -> Answer {
+    Answer::Failed("no replica of the meta shard here".to_owned())
 }
 
 /// Does the [`Steer`] `bytes` asks of the shards this node leads, and
@@ -806,26 +843,9 @@ async fn map(serving: &Serving) -> Reply {
     };
     match Meta::new(&replica, &serving.quic).registry().await {
         Ok(registry) => Reply::Map {
-            registry,
+            registry: Box::new(registry),
             peers: serving.inbox.memberships().nodes(),
         },
         Err(error) => Reply::Failed(error.to_string()),
     }
-}
-
-/// A UDP socket bound to `addr`, with buffers as large as the system
-/// grants up to [`SOCKET_BUFFER`]. An IPv6 one takes IPv4 too, where the
-/// system lets it.
-fn socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-    if addr.is_ipv6() {
-        // Only an IPv6 peer reaches a socket the system keeps to IPv6.
-        let _either = socket.set_only_v6(false);
-    }
-    // The system caps each at its ceiling rather than refuse it.
-    socket.set_recv_buffer_size(SOCKET_BUFFER)?;
-    socket.set_send_buffer_size(SOCKET_BUFFER)?;
-    socket.bind(&addr.into())?;
-    Ok(socket.into())
 }

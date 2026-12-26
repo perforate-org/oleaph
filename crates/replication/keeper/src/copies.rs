@@ -3,21 +3,25 @@
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use oleaph_client::ChunkName;
-use oleaph_objects::{
-    BucketName, Catalog, Copying, Entry, Filling, Moment, ObjectKey, PlaceName, Refused, Store,
-    Upload, Uploads, When,
-};
+use oleaph_objects::{BucketName, Catalog, Moment, ObjectKey, PlaceName, Refused, Store};
+use oleaph_vault::Vault;
 
-use crate::bundle::Stretch;
+use crate::copies::filing::Filing;
+use crate::copies::shelving::Shelving;
 use crate::head::{Head, Holds};
 use crate::name::PageName;
-use crate::page::{COPIES, Laid, Object, Placement, folder_of};
+use crate::page::{COPIES, Identity, folder_of};
+use crate::page::{Object, Placement};
 use crate::place::{Place, Shelf, aside};
+use crate::sealed::bundle::Stretch;
 use crate::trouble::Trouble;
+
+mod filing;
+mod shelving;
 
 /// How many objects are put back at once.
 const ABREAST: usize = 8;
@@ -34,7 +38,7 @@ pub struct Copies {
 pub struct Kept {
     /// The place.
     pub place: PlaceName,
-    /// What the copy is called, at every place that has one of the bucket.
+    /// What the copy is called, at every place that has one of the same.
     pub copy: String,
     /// What it holds, unless none of its pages can be read.
     pub holds: io::Result<Holds>,
@@ -106,50 +110,104 @@ impl Copies {
         (catalog, bucket): (&Catalog<S>, &BucketName),
         now: SystemTime,
     ) -> Result<Brought, Trouble> {
-        let (places, folder) = (self.places.clone(), folder_of(copy));
-        let source = aside(move || Source::open(places, &folder, until)).await??;
-        let (place, head) = source.latest().ok_or(Trouble::NoCopy)?;
-        let mut brought = Brought {
-            place: place.clone(),
-            through: head.name().through(),
-            put: 0,
-            there: 0,
-            differing: Vec::new(),
-            lacking: head.lacking().cloned().collect(),
-        };
-        let source = Arc::new(source);
+        let (source, latest) = self.source(copy, until).await?;
         match catalog.create(bucket, now).await {
             Ok(()) | Err(Refused::BucketExists) => {}
             Err(refused) => return Err(refused.into()),
         }
-        let bringing = Bringing {
+        let shelving = Shelving {
             catalog,
             bucket,
             source,
             now,
         };
-        let mut fates = stream::iter(head.objects())
-            .map(async |(key, object)| {
-                let fate = bringing.object(key, object).await?;
-                Ok::<_, Trouble>((key, fate))
-            })
-            .buffered(ABREAST);
-        while let Some((key, fate)) = fates.try_next().await? {
-            match fate {
-                Fate::Put => brought.put = brought.put.saturating_add(1),
-                Fate::There => brought.there = brought.there.saturating_add(1),
-                Fate::Differs => brought.differing.push(key.clone()),
-                Fate::Lacks => brought.lacking.push(key.clone()),
-            }
-        }
-        Ok(brought)
+        bring(latest, &shelving).await
     }
+
+    /// Puts the files of the archive that the copy called `copy` held at
+    /// `until`, or last, in `vault`, which is an archive with them: the latest
+    /// that a place has, like [`bring`](Self::bring).
+    ///
+    /// A file that is there stays as it is, so what was cut short can be done
+    /// again. Another archive's give none that can be read with these: `vault`
+    /// is better empty.
+    ///
+    /// # Errors
+    ///
+    /// [`Trouble::NoCopy`], [`Trouble::Unlike`] when it is a copy of something
+    /// else, or a place cannot be read, or `vault` not written.
+    pub async fn bring_archive(
+        &self,
+        (copy, until): (&str, Option<Moment>),
+        vault: Arc<dyn Vault>,
+    ) -> Result<Brought, Trouble> {
+        let (source, latest) = self.source(copy, until).await?;
+        match latest.1.holds().of {
+            Identity::Archive { .. } => {}
+            other @ Identity::Bucket { .. } => return Err(Trouble::Unlike(other)),
+        }
+        bring(latest, &Filing { vault, source }).await
+    }
+
+    /// What the places have of the copy called `copy` as of `until`, and the
+    /// latest of it.
+    async fn source(
+        &self,
+        copy: &str,
+        until: Option<Moment>,
+    ) -> Result<(Arc<Source>, Latest), Trouble> {
+        let (places, folder) = (self.places.clone(), folder_of(copy));
+        let open = move || Source::open(places, &folder, until);
+        let source = aside(open).await??;
+        let latest = source.latest().ok_or(Trouble::NoCopy)?;
+        Ok((Arc::new(source), latest))
+    }
+}
+
+/// Where a copy is brought back to.
+trait Target: Sync {
+    /// Puts `object` at `key`, unless one is there.
+    fn object(
+        &self,
+        key: &ObjectKey,
+        object: &Object,
+    ) -> impl Future<Output = Result<Fate, Trouble>> + Send;
+}
+
+/// The latest pages of a copy, and the place that has them.
+type Latest = (PlaceName, Arc<Head>);
+
+/// Puts what `head`, the latest of a copy, holds in `target`.
+async fn bring((place, head): Latest, target: &impl Target) -> Result<Brought, Trouble> {
+    let mut brought = Brought {
+        place,
+        through: head.name().through(),
+        put: 0,
+        there: 0,
+        differing: Vec::new(),
+        lacking: head.lacking().cloned().collect(),
+    };
+    let mut fates = stream::iter(head.objects())
+        .map(async |(key, object)| {
+            let fate = target.object(key, object).await?;
+            Ok::<_, Trouble>((key, fate))
+        })
+        .buffered(ABREAST);
+    while let Some((key, fate)) = fates.try_next().await? {
+        match fate {
+            Fate::Put => brought.put = brought.put.saturating_add(1),
+            Fate::There => brought.there = brought.there.saturating_add(1),
+            Fate::Differs => brought.differing.push(key.clone()),
+            Fate::Lacks => brought.lacking.push(key.clone()),
+        }
+    }
+    Ok(brought)
 }
 
 /// The copies at `place`, each as it was last until `until`.
 fn kept(place: &Place, until: Option<Moment>) -> io::Result<Vec<Kept>> {
     let mut kept = Vec::new();
-    for copy in place.vault().names(COPIES)? {
+    for copy in place.files().vault().names(COPIES)? {
         let there = Shelf::list(place.clone(), folder_of(&copy))?;
         if let Some(holds) = holds(&there, until).transpose() {
             let place = place.name().clone();
@@ -202,7 +260,7 @@ impl Source {
     }
 
     /// The latest there is.
-    fn latest(&self) -> Option<(PlaceName, Arc<Head>)> {
+    fn latest(&self) -> Option<Latest> {
         let (latest, head) = self.shelves.first()?;
         Some((latest.place.name().clone(), Arc::clone(head)))
     }
@@ -265,107 +323,4 @@ impl Source {
         }
         all
     }
-}
-
-/// A copy being put in a bucket.
-#[derive(Debug)]
-struct Bringing<'c, S> {
-    catalog: &'c Catalog<S>,
-    bucket: &'c BucketName,
-    source: Arc<Source>,
-    now: SystemTime,
-}
-
-/// A chunk that no place holds whole.
-#[derive(Debug, Clone, Copy)]
-struct Lost;
-
-impl<S: Store> Bringing<'_, S> {
-    /// Puts `object` at `key`, unless one is there.
-    async fn object(&self, key: &ObjectKey, object: &Object) -> Result<Fate, Trouble> {
-        let copying = Copying::of(self.catalog);
-        if let Some(entry) = copying.object(self.bucket, key).await? {
-            return Ok(if object.is_of(&entry) {
-                Fate::There
-            } else {
-                Fate::Differs
-            });
-        }
-        let upload = Upload::of(Vec::new()).typed(object.content_type.clone());
-        let noting = |on: Upload, (name, value): &(String, String)| on.noting(name, value);
-        let upload = object.metadata.iter().fold(upload, noting);
-        let put = match &object.laid {
-            Laid::Whole(chunks) => {
-                let mut filling = self.catalog.filling((self.bucket, key)).await?;
-                match self.fill(&mut filling, chunks).await? {
-                    Ok(()) => {
-                        let at = moment(object.created);
-                        let finish = self.catalog.finish(filling, upload, When::Absent, at);
-                        Ok(finish.await)
-                    }
-                    Err(lost) => Err(lost),
-                }
-            }
-            Laid::Parts(parts) => self.parts((key, object.created), upload, parts).await?,
-        };
-        match put {
-            Ok(Ok(_)) => Ok(Fate::Put),
-            // Another was put there since.
-            Ok(Err(Refused::Precondition)) => Ok(Fate::Differs),
-            Ok(Err(refused)) => Err(refused.into()),
-            Err(Lost) => Ok(Fate::Lacks),
-        }
-    }
-
-    /// Puts an object of `parts` made at `created`, unless one is there.
-    async fn parts(
-        &self,
-        (key, created): (&ObjectKey, Moment),
-        upload: Upload,
-        parts: &[(std::num::NonZeroU16, Vec<ChunkName>)],
-    ) -> Result<Result<Result<Entry, Refused>, Lost>, Trouble> {
-        let uploads = Uploads::of(self.catalog);
-        let id = uploads.begin((self.bucket, key), upload, self.now).await?;
-        let at = (self.bucket, key, id);
-        let mut put = Vec::new();
-        for (number, chunks) in parts {
-            let mut filling = uploads.part(at, *number).await?;
-            if let Err(lost) = self.fill(&mut filling, chunks).await? {
-                uploads.abort(at).await?;
-                return Ok(Err(lost));
-            }
-            let tag = uploads.finish_part(filling, (id, *number), self.now);
-            put.push((*number, tag.await?));
-        }
-        let created = moment(created);
-        let done = uploads.complete(at, &put, When::Absent, created).await;
-        if done.is_err() {
-            uploads.abort(at).await?;
-        }
-        Ok(Ok(done))
-    }
-
-    /// Gives `filling` the bytes of `chunks`.
-    async fn fill(
-        &self,
-        filling: &mut Filling,
-        chunks: &[ChunkName],
-    ) -> Result<Result<(), Lost>, Trouble> {
-        for name in chunks {
-            let (source, name) = (Arc::clone(&self.source), *name);
-            let Some(bytes) = aside(move || source.chunk(&name)).await?? else {
-                return Ok(Err(Lost));
-            };
-            self.catalog.fill(filling, &bytes).await?;
-        }
-        Ok(Ok(()))
-    }
-}
-
-/// `moment` as a time of the system's clock.
-fn moment(moment: Moment) -> SystemTime {
-    let since = Duration::from_millis(moment.millis());
-    SystemTime::UNIX_EPOCH
-        .checked_add(since)
-        .unwrap_or(SystemTime::UNIX_EPOCH)
 }

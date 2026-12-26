@@ -11,9 +11,11 @@ use oleaph_graph::{
 
 use super::{Placed, Stage, Standing, Unmoved, Way};
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::layout::Layouts;
 use crate::plan::{Along, Hop, Landing, Reach, Slot, Step, Taken};
 use crate::row::Row;
 use crate::row::element::Element;
+use crate::run::Run;
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::Apart;
 
@@ -158,7 +160,8 @@ fn begun(starts: &[GlobalVertexId], unmoved: Unmoved) -> Way {
 
 /// Takes `way` on for `most`.
 fn go(way: &mut Way, near: &Near, steps: &[Step], most: usize) -> Stage {
-    let Ok(stage) = way.go(near, steps, most).now_or_never().unwrap();
+    let run = Run::new(near, Layouts::default());
+    let Ok(stage) = way.go(run, steps, most).now_or_never().unwrap();
     stage
 }
 

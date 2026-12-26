@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{ListQuantifier, ValueType};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
@@ -58,11 +58,17 @@ impl<'f> Sight<'f> {
     /// The vertex whose id is `id`, if there is one; none while that is not
     /// known.
     pub(super) fn vertex(&self, id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
-        let vertex = function::vertex(id)?;
+        let vertex = function::vertex(id)?.map(|id| self.facts.vertex(id));
         Ok(vertex.filter(|vertex| {
             let has = self.or_miss(self.facts.has(*vertex), Want::Vertex(*vertex));
             has.unwrap_or_default()
         }))
+    }
+
+    /// The id of `vertex`, which stands for itself while it has none.
+    pub(crate) fn id(&self, vertex: GlobalVertexId) -> Value {
+        let id = self.facts.id(vertex).map(|id| Value::Uint64(id.to_bits()));
+        id.unwrap_or_else(|| Element::Id(vertex).into_value())
     }
 
     /// What is known.
@@ -146,6 +152,7 @@ impl<'f> Sight<'f> {
             Expr::Coalesce(of) => self.first(of, row),
             Expr::Record(fields) => self.fields(fields, row),
             Expr::Let(slot, parts) => self.within(*slot, parts, row),
+            Expr::Each(quantifier, slot, parts) => self.so_many(*quantifier, *slot, parts, row),
         }
     }
 
@@ -160,7 +167,14 @@ impl<'f> Sight<'f> {
 
     /// `function` of `arguments`.
     fn applied(&self, function: Function, arguments: &[Expr], row: &Row) -> Result<Value, Fault> {
-        function::apply(function, self.each(arguments, row)?)
+        let value = function::apply(function, self.each(arguments, row)?)?;
+        Ok(match (function, Element::of(&value)) {
+            (Function::ElementId, Some(Element::Id(vertex))) => self.id(*vertex),
+            (Function::VertexOf, Some(Element::Node(id))) => {
+                Element::Node(self.facts.vertex(*id)).into_value()
+            }
+            _ => value,
+        })
     }
 
     /// `of` as a `target`.
@@ -205,6 +219,28 @@ impl<'f> Sight<'f> {
         self.eval(body, &row.with([(slot, self.eval(value, row)?)]))
     }
 
+    /// Whether the second of `parts` is true of so many entries of the first,
+    /// where `slot` is the entry.
+    fn so_many(
+        &self,
+        quantifier: ListQuantifier,
+        slot: Slot,
+        parts: &[Expr; 2],
+        row: &Row,
+    ) -> Result<Value, Fault> {
+        let [list, holds] = parts;
+        let list = self.eval(list, row)?;
+        if list == Value::Null {
+            return Ok(list);
+        }
+        let Value::List(entries) = list else {
+            return Err(Fault::NotAList);
+        };
+        let each = entries.into_iter();
+        let each = each.map(|entry| self.holds(holds, &row.with([(slot, entry)])));
+        function::so_many(quantifier, each)
+    }
+
     /// What `join`, an `AND` or an `OR`, makes of `parts`. The second is
     /// not looked at when the first settles it: when it comes to the same
     /// with a NULL.
@@ -225,6 +261,10 @@ impl<'f> Sight<'f> {
             (Value::Record(fields), _) => {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
                 Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
+            }
+            (Value::Json(whole), _) => {
+                let field = whole.root().field(&property.name);
+                Ok(field.map_or(Value::Null, |field| Value::Json(field.to_json())))
             }
             (_, Some(owner)) => self.kept(owner, property),
             _ => Err(Fault::NoProperties),

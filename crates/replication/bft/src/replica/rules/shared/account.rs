@@ -29,6 +29,11 @@ const GIB: u128 = 1 << 30;
 /// The seconds of a day.
 const DAY: u64 = 24 * 60 * 60;
 
+/// The seconds of so many days.
+fn seconds(days: u16) -> u64 {
+    u64::from(days).saturating_mul(DAY)
+}
+
 /// What a [`Deposit`] starts with. No command of the key-value model does.
 const PAY: &[u8] = b"pay";
 
@@ -120,8 +125,7 @@ impl Prices {
     /// What one that holds `bytes` keeps aside.
     #[must_use]
     pub fn reserve(self, bytes: u64) -> Credits {
-        let seconds = u64::from(self.days).saturating_mul(DAY);
-        self.holding(u128::from(bytes).saturating_mul(seconds.into()))
+        self.holding(u128::from(bytes).saturating_mul(seconds(self.days).into()))
     }
 
     /// For how many seconds `spare` pays to hold `bytes`; `None` when that
@@ -138,13 +142,36 @@ impl Prices {
 pub struct Till {
     cashier: Principal,
     prices: Prices,
+    grace: Option<u16>,
 }
 
 impl Till {
     /// At `prices`, where `cashier` alone says how much was paid.
     #[must_use]
     pub const fn new(cashier: Principal, prices: Prices) -> Self {
-        Self { cashier, prices }
+        Self {
+            cashier,
+            prices,
+            grace: None,
+        }
+    }
+
+    /// The same, where one that holds what nobody pays for is erased, once it
+    /// does for `days` after the shard wrote that down
+    /// ([`Standing`](super::Standing)). Without, none ever is.
+    #[must_use]
+    pub const fn erasing_after(self, days: u16) -> Self {
+        Self {
+            grace: Some(days),
+            ..self
+        }
+    }
+
+    /// For how many seconds one may owe before it is erased; `None` when that
+    /// is for ever.
+    #[must_use]
+    pub fn grace(self) -> Option<u64> {
+        self.grace.map(seconds)
     }
 
     /// Who says how much was paid.
@@ -304,7 +331,7 @@ mod tests {
     /// One for which `paid` was paid, and that holds `bytes` since second 10.
     fn tenancy(paid: u128, bytes: u64) -> Tenancy {
         let tenancy = Tenancy::default().having_used(holding(bytes), Account::default());
-        tenancy.having_paid(credits(paid)).unwrap()
+        tenancy.having_paid(credits(paid), (PRICES, 10)).unwrap()
     }
 
     #[test]

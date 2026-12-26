@@ -25,12 +25,13 @@ use std::num::NonZeroUsize;
 use std::slice;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Order, Reader};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
-use crate::catalog::index::entry::Stretch;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark;
 use crate::parsed::Unfit;
+use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
 use crate::plan::{Slot, Step};
 use crate::row::element::Element;
@@ -260,12 +261,17 @@ impl Way {
     /// Takes the rows through `steps` as far as `graph` leads, and pauses
     /// once it took `most` steps and made as many rows, both counted
     /// together.
-    async fn go<E, G>(&mut self, graph: &G, steps: &[Step], mut most: usize) -> Result<Stage, E>
+    async fn go<E, G>(
+        &mut self,
+        mut run: Run<'_, G>,
+        steps: &[Step],
+        mut most: usize,
+    ) -> Result<Stage, E>
     where
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let mut run = Run::new(graph);
+        let graph = run.graph();
         while is_within_bounds(self.held()) {
             if most == 0 {
                 return Ok(Stage::Paused);
@@ -498,9 +504,9 @@ impl Way {
     }
 }
 
-/// Where `rows` come to in `steps`, as far as `graph` leads.
+/// Where `rows` come to in `steps`, as far as the graph of `run` leads.
 pub(crate) async fn advance<E, G>(
-    graph: &G,
+    run: Run<'_, G>,
     steps: &[Step],
     rows: Vec<Placed>,
 ) -> Result<Carried, E>
@@ -510,7 +516,7 @@ where
 {
     let rows = rows.into_iter().map(|placed| placed.among(steps)).collect();
     let mut way = Way::new(rows, Unmoved::Sent);
-    let _over = way.go(graph, steps, usize::MAX).await?;
+    let _over = way.go(run, steps, usize::MAX).await?;
     Ok(way.finish(steps))
 }
 
@@ -589,13 +595,16 @@ impl Fragment {
     /// [`Unfit`] when its query cannot be asked.
     pub fn begin(self) -> Result<Going, Unfit> {
         let first = self.partitions().next();
-        let mut plan = self.asked.lowered()?.plan;
+        let Lowered {
+            mut plan, layouts, ..
+        } = self.asked.lowered()?;
         let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
         let returned = self.list.returned(&mut plan.steps, columns);
         let rows = self.rows.into_iter().map(|(_, placed)| placed).collect();
         Ok(Going {
             unmarked: first,
             indexes: None,
+            layouts,
             steps: self.list.of(plan.steps),
             returned,
             details: None,
@@ -645,6 +654,8 @@ pub struct Going {
     unmarked: Option<Vgp>,
     /// What it says of the indexes.
     indexes: Option<mark::Mark>,
+    /// How the edges that it meets have their properties with them.
+    layouts: Layouts,
     steps: Vec<Step>,
     /// The places after them whose elements may be in the answer.
     returned: BTreeSet<Slot>,
@@ -675,7 +686,8 @@ impl Going {
         if let Some(partition) = self.unmarked.take() {
             self.indexes = marked(graph, partition).await?;
         }
-        let stage = self.way.go(graph, &self.steps, most).await?;
+        let run = Run::new(graph, self.layouts.clone());
+        let stage = self.way.go(run, &self.steps, most).await?;
         if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
@@ -703,13 +715,7 @@ where
     E: Error + Send,
     G: Graph<Error = Apart<E>>,
 {
-    let nothing = Page {
-        partition,
-        stretch: Stretch::default(),
-        order: Order::Ascending,
-        most: 0,
-    };
-    match graph.paged(&[nothing]).await {
+    match graph.paged(&[Page::nothing(partition)]).await {
         Ok(found) => Ok(found.first().map(|page| page.mark)),
         Err(Apart::Elsewhere(_) | Apart::Everywhere) => Ok(None),
         Err(Apart::Unread(error)) => Err(error),
@@ -856,10 +862,12 @@ mod tests {
 
     use super::{Carried, Placed, Standing, Unmoved, Way, advance};
     use crate::Graph as _;
+    use crate::catalog::layout::Layouts;
     use crate::catalog::mark::Mark;
     use crate::plan::expr::Expr;
     use crate::plan::{Repeats, Slot, Step};
     use crate::row::Row;
+    use crate::run::Run;
     use crate::spread::{Apart, Nowhere};
 
     fn placed(held: i64) -> Placed {
@@ -927,7 +935,8 @@ mod tests {
         let standing = |rows: usize| {
             let nowhere = Nowhere::<Infallible>(PhantomData);
             let rows = vec![placed(1); rows];
-            let Ok(carried) = advance(&nowhere, &[], rows).now_or_never().unwrap();
+            let run = Run::new(&nowhere, Layouts::default());
+            let Ok(carried) = advance(run, &[], rows).now_or_never().unwrap();
             carried.rows.first().map(|(standing, _)| *standing)
         };
         assert_eq!(standing(1 << 20), Some(Standing::Done));

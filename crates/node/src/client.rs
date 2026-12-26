@@ -6,9 +6,15 @@
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 pub mod chunks;
+pub mod copies;
 pub mod daemon;
 mod faces;
 pub mod keeping;
+mod names;
+mod sql;
+pub mod tending;
+
+pub use sql::Sql;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -19,16 +25,17 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use oleaph_bft::{Credits, Posted, Prices, Tenancy, Till};
+use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Shards as _, Time as _, Transacted,
+    Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_http::Channels;
+use oleaph_crypto::Principal;
+use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
-use oleaph_meta::{Assurance, NamespaceName};
+use oleaph_meta::{Assurance, NamespaceName, Outside};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -39,14 +46,18 @@ use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Body, Deadline, Digest, Face, Install, Language, Published};
+use oleaph_storage::{
+    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Install, Language, Published,
+};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use self::faces::{Faces, Named};
+use self::names::Names;
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::chores::install::told;
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -84,14 +95,16 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
-/// Has a BFT namespace install what `installing` names, as one of its
-/// controllers, and says so.
+/// Has a namespace install what `installing` names, as one of its
+/// controllers, and says so: each shard of a BFT one is told, and the meta
+/// shard of a CFT one records it.
 ///
 /// # Errors
 ///
 /// When it cannot join the cluster, the cluster has no such namespace,
 /// the file of an app cannot be read or holds none, or a shard refuses
-/// it, as one does whose terms name this client no controller.
+/// it, as one does whose terms name this client no controller, or the
+/// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, installation) = installing.into_parts();
     let install = installation.read()?;
@@ -99,8 +112,16 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    let (_endpoint, client) = joining.entry().join().await?;
+    let (endpoint, client) = joining.entry().join().await?;
     let namespace = resolve(&client, joining.namespace()).await?;
+    if client.assurance(namespace) == Some(Assurance::Cft) {
+        let name = joining.namespace();
+        let (nodes, ask) = (client.peers(), endpoint.transport());
+        let recorded = Outside::new(&nodes, &ask)
+            .install(name.clone(), install)
+            .await?;
+        return Ok(told(name, recorded)?);
+    }
     Controller::new(&client)
         .install(namespace, &install)
         .await?;
@@ -133,10 +154,9 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
         }
         Lodges::Balance => {
             let (shard, tenancy) = client.tenancy(name).await?;
-            let prices = prices(joining.entry().charters(), shard)?;
-            let now = Deadline::of(SystemTime::now()).millis();
-            let second = Duration::from_millis(now).as_secs();
-            Ok(balance(prices, &tenancy, second))
+            let till = till(joining.entry().charters(), shard)?;
+            let second = second_of(Deadline::of(SystemTime::now()));
+            Ok(balance(till, &tenancy, second))
         }
         Lodges::Erase => {
             client.erase(name).await?;
@@ -145,33 +165,51 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     }
 }
 
-/// What the namespaces of `shard` pay there, as the one of `charters` that
+/// The seconds of a day.
+const DAY: u64 = 24 * 60 * 60;
+
+/// Where the namespaces of `shard` pay for it, as the one of `charters` that
 /// charters it says; `None` when it says nothing.
-fn prices(charters: &[PathBuf], shard: ShardId) -> Result<Option<Prices>, NodeError> {
+fn till(charters: &[PathBuf], shard: ShardId) -> Result<Option<Till>, NodeError> {
     for path in charters {
         let charter = Charter::read(path)?;
         if let Keeps::Shared(shared) = charter.keeps()
             && charter.shard() == shard
         {
-            return Ok(shared.till().map(Till::prices));
+            return Ok(shared.till());
         }
     }
     Ok(None)
 }
 
-/// What a namespace of `tenancy` has left in `second`, at `prices`, and for
-/// how long it may write; or that it pays nothing.
-fn balance(prices: Option<Prices>, tenancy: &Tenancy, second: u64) -> String {
+/// What a namespace of `tenancy` has left in `second`, where it pays at
+/// `till`, and for how long it may write, or until when it is kept; or that it
+/// pays nothing.
+fn balance(till: Option<Till>, tenancy: &Tenancy, second: u64) -> String {
     let bytes = tenancy.usage().stored().bytes();
-    let Some(prices) = prices else {
+    let Some(till) = till else {
         return format!("holds {bytes} bytes, for free");
     };
+    let prices = till.prices();
     let paid = tenancy.account().paid();
     let (left, kept) = (tenancy.left(prices, second), prices.reserve(bytes));
     let writes = writes((left, kept), tenancy.lasts(prices, second));
+    let outlook = outlook(writes, (tenancy.standing(), till), second);
     format!(
-        "{left} credits left of {paid} paid, {kept} of them kept to hold its {bytes} bytes: {writes}"
+        "{left} credits left of {paid} paid, {kept} of them kept to hold its {bytes} bytes: {outlook}"
     )
+}
+
+/// What `writes` says of a namespace, or that it was erased or will be, as it
+/// stands so in `second` and pays at `till`.
+fn outlook(writes: String, (standing, till): (Standing, Till), second: u64) -> String {
+    let over = match (standing, till.grace()) {
+        (Standing::Ended, _) => return "was not paid for, and is being erased".to_owned(),
+        (Standing::Owing(since), Some(grace)) => since.saturating_add(grace),
+        _ => return writes,
+    };
+    let days = over.saturating_sub(second).div_euclid(DAY);
+    format!("{writes}, and is erased in {days} days if it still owes then")
 }
 
 /// Whether a namespace takes writes that has so many credits `left` and keeps
@@ -183,7 +221,7 @@ fn writes((left, kept): (Credits, Credits), lasts: Option<Duration>) -> String {
     lasts.map_or_else(
         || "takes writes until it used the rest".to_owned(),
         |lasts| {
-            let days = lasts.as_secs().div_euclid(24 * 60 * 60);
+            let days = lasts.as_secs().div_euclid(DAY);
             format!("takes writes for {days} days if it makes none")
         },
     )
@@ -415,25 +453,32 @@ pub struct Serving {
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
-    /// The namespaces that anyone who reaches it may query.
-    open: BTreeSet<NamespaceName>,
+    /// What tells which app a domain is of, if it serves any.
+    names: Option<Names>,
+    /// The namespaces that anyone who reaches it may read, and how.
+    open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
-    /// own origins under `hosting` if given, and answers the queries of
-    /// anyone over the namespaces `open`.
-    #[must_use]
-    pub const fn new(
+    /// own origins under `hosting` if given, and at the domains that the name
+    /// server at `domains` says are theirs, if given, and lets anyone read the
+    /// namespaces `open` as it says.
+    ///
+    /// # Errors
+    ///
+    /// When what asks the name server cannot be made.
+    pub fn new(
         trust: oleaph_crypto::Trust,
-        hosting: Option<oleaph_http::Hosting>,
-        open: BTreeSet<NamespaceName>,
-    ) -> Self {
-        Self {
+        (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
+        open: BTreeSet<(Door, NamespaceName)>,
+    ) -> std::io::Result<Self> {
+        Ok(Self {
             trust,
             hosting,
+            names: domains.map(Names::told_by).transpose()?,
             open,
-        }
+        })
     }
 }
 
@@ -462,7 +507,7 @@ pub(crate) struct Runs {
 impl Runs {
     /// Runs those sent to `server` as `client`, for as long as it is kept.
     pub(crate) fn on(server: &oleaph_net::Server, client: Client<Near, Wall>) -> Arc<Self> {
-        let known = Arc::default();
+        let known = Arc::new(Known::nothing());
         let runs = Arc::new(Self { client, known });
         server.run_with(Arc::<Self>::downgrade(&runs));
         runs
@@ -485,19 +530,52 @@ impl Apps {
         Self {
             client: Arc::new(client),
             serving,
-            known: Arc::default(),
+            known: Arc::new(Known::nothing()),
             faces: Mutex::new(BTreeMap::new()),
             told: Faces::default(),
         }
     }
 
-    /// The face of `app`, which its shards tell of.
-    async fn ask_face(&self, app: Named) -> Option<Face> {
+    /// How `app` meets the web, which its shards tell of.
+    async fn ask_face(&self, app: Named) -> Option<Faced> {
         let now = Wall::default().now();
         let told = Direct::new(&self.client).face(app.0, &app.1).await;
-        let (_digest, face) = told.ok()?;
-        self.told.tell(app, face, now);
-        Some(face)
+        let (_digest, faced) = told.ok()?;
+        self.told.tell(app, faced, now);
+        Some(faced)
+    }
+
+    /// How the body of `digest` meets the web, read with `allowance`: by its
+    /// procedures while the body is not to be had.
+    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Face {
+        let known = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&digest)
+            .copied();
+        if let Some(face) = known {
+            return face;
+        }
+        // Fetching the body, and compiling it, may take a while.
+        let read = tokio::task::spawn_blocking(move || {
+            let body = oleaph_storage::module(digest)?;
+            Some(oleaph_storage::face(
+                Language::Wasm,
+                Body::new(digest, &body, allowance),
+            ))
+        })
+        .await;
+        // A body not to be had yet is read again by the next request.
+        let Ok(Some(face)) = read else {
+            return Face::Procedures;
+        };
+        let _first = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(digest, face);
+        face
     }
 
     /// Asks the shards of the apps requests come for how they meet the web
@@ -554,44 +632,26 @@ impl oleaph_http::Apps for Apps {
         named(&self.client, name).await
     }
 
-    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
-        let Some((digest, fuel)) = self.client.installed(namespace, app) else {
+    async fn texts(&self, name: &str) -> Result<Vec<String>, oleaph_http::Untold> {
+        match &self.serving.names {
+            Some(names) => names.texts(name).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
+        let Some((digest, allowance)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
             let app = (namespace, app.clone());
-            if let Some(face) = self.told.get(&app, Wall::default().now()) {
-                return face;
+            if let Some(faced) = self.told.get(&app, Wall::default().now()) {
+                return faced;
             }
-            return self.ask_face(app).await.unwrap_or(Face::Procedures);
+            let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
+            return self.ask_face(app).await.unwrap_or(unknown);
         };
-        let known = self
-            .faces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&digest)
-            .copied();
-        if let Some(face) = known {
-            return face;
-        }
-        // Fetching the body, and compiling it, may take a while.
-        let read = tokio::task::spawn_blocking(move || {
-            let body = oleaph_storage::module(digest)?;
-            Some(oleaph_storage::face(
-                Language::Wasm,
-                Body::new(digest, &body, fuel),
-            ))
-        })
-        .await;
-        // A body not to be had yet is read again by the next request.
-        let Ok(Some(face)) = read else {
-            return Face::Procedures;
-        };
-        let _first = self
-            .faces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(digest, face);
-        face
+        let face = self.read_face(digest, allowance).await;
+        Faced::new(face, allowance.bodies())
     }
 
     fn witness(&self, namespace: NamespaceId) -> oleaph_http::Witness {
@@ -645,18 +705,19 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
         let mut open = self.serving.open.iter();
-        open.any(|name| self.client.namespace(name) == Some(namespace))
+        open.any(|(opened, name)| *opened == door && self.client.namespace(name) == Some(namespace))
     }
 
     async fn query(
         &self,
         namespace: NamespaceId,
+        caller: Option<&Principal>,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .read(namespace, query.text().clone(), query.parameters())
+            .read_as(namespace, caller, query.text().clone(), query.parameters())
             .await
     }
 }
@@ -1162,6 +1223,7 @@ async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Spreadin
 mod tests {
     use std::net::SocketAddr;
 
+    use oleaph_bft::Prices;
     use oleaph_consensus::NodeId;
     use oleaph_meta::Gateway;
     use oleaph_resp::Cluster;
@@ -1171,7 +1233,7 @@ mod tests {
 
     use super::{
         Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
-        Published, Spread, Web, mpsc, seen, stays, writes,
+        Published, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
     };
 
     #[test]
@@ -1189,6 +1251,24 @@ mod tests {
             let wanted = format!("takes writes for {days} days if it makes none");
             assert_eq!(says(6, Some(seconds)), wanted);
         }
+    }
+
+    #[test]
+    fn a_balance_says_when_what_nobody_pays_for_is_erased() {
+        let cashier = oleaph_crypto::Principal::from_bytes(b"cat").unwrap();
+        let till = Till::new(cashier, Prices::new(1, 1, 1));
+        let erases = till.erasing_after(3);
+        let says = |stands, second| outlook("waits".to_owned(), stands, second);
+        let day = 86_400;
+        let owing = Standing::Owing(day);
+        for (second, days) in [(day, 3), (day + 1, 2), (4 * day, 0), (9 * day, 0)] {
+            let wanted = format!("waits, and is erased in {days} days if it still owes then");
+            assert_eq!(says((owing, erases), second), wanted, "{second}");
+        }
+        assert_eq!(says((Standing::Good, erases), day), "waits");
+        assert_eq!(says((owing, till), day), "waits", "it is kept");
+        let ended = says((Standing::Ended, till), day);
+        assert_eq!(ended, "was not paid for, and is being erased");
     }
 
     #[test]

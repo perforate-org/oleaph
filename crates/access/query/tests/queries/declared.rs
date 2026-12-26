@@ -1,15 +1,18 @@
 //! Tables that are declared, of a graph on two shards: whoever writes keeps
 //! to them, in either language, and what was there before is made to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join3;
+use leaph_gql::value::uuid::Uuid;
+use oleaph_client::Direct;
 use oleaph_query::{Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
+use oleaph_storage::{End, Span, group};
 use openraft_rt_sim::SimRuntime;
 
-use crate::graph::{HERE, cluster};
+use crate::graph::{HERE, MIDDLE, cluster, slot};
 
 /// The two languages, asked by one who knows nothing yet of the names.
 struct Asked<'c>(&'c Cluster);
@@ -464,6 +467,232 @@ fn a_table_that_cannot_be_leaves_nothing_behind_while_others_write() {
     }
 }
 
+#[test]
+fn a_node_that_is_there_becomes_a_row_of_another_table() {
+    over(311, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE person (no INTEGER PRIMARY KEY)")
+            .await;
+        asked
+            .does("CREATE TABLE worker (pay INTEGER NOT NULL)")
+            .await;
+        asked.does("INSERT INTO person VALUES (1)").await;
+        let ids = asked.sql("SELECT _id FROM person").await;
+        let Some([Value::Uint64(id)]) = ids.first().map(Vec::as_slice) else {
+            panic!("{ids:?}");
+        };
+        let hired = format!("INSERT INTO worker (_id, pay) VALUES ({id}, 5)");
+        asked.does(&hired).await;
+        let both = "MATCH (n:person&worker) RETURN n.no AS no, n.pay AS pay";
+        assert_eq!(asked.gql(both).await, [[Value::Int32(1), Value::Int32(5)]]);
+        for none in [
+            hired.as_str(),
+            "INSERT INTO worker (_id, pay) VALUES (5, 5)",
+            "INSERT INTO worker (_id, pay) VALUES (NULL, 5)",
+        ] {
+            asked.sql_fails(none, "no node outside the table").await;
+        }
+        asked.writes("OPTIONAL MATCH (n:nobody) SET n:worker").await;
+    });
+}
+
+/// The one integer in each of `rows`.
+fn numbers(rows: &[Vec<Value>]) -> Vec<i64> {
+    let numbers = rows.iter().map(|row| match row.as_slice() {
+        [Value::Int64(number)] => *number,
+        [Value::Int32(number)] => i64::from(*number),
+        [Value::Int16(number)] => i64::from(*number),
+        other => panic!("{other:?}"),
+    });
+    numbers.collect()
+}
+
+#[test]
+fn a_column_numbers_the_rows_that_say_nothing_of_it() {
+    over(121, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE item (no SERIAL PRIMARY KEY, name TEXT)")
+            .await;
+        // Whoever goes on asking has some numbers left from before.
+        let queries = Queries::new(cluster);
+        let none = BTreeMap::new();
+        for name in ["a", "b", "c", "d"] {
+            let text = format!("INSERT INTO item (name) VALUES ('{name}')");
+            let made = queries.ask(HERE, Text::sql(&text), &none).await;
+            assert!(made.is_ok(), "{made:?}");
+        }
+        let all = asked.sql("SELECT no FROM item ORDER BY name").await;
+        assert_eq!(numbers(&all), [1, 2, 3, 4]);
+        // Those that were taken ahead are left out by others.
+        let more = "INSERT INTO item (name) VALUES ('e'), ('f'), ('g') RETURNING no";
+        assert_eq!(numbers(&asked.sql(more).await), [8, 9, 10]);
+        asked.writes("INSERT (:item {name: 'h'})").await;
+        let last = asked.sql("SELECT no FROM item WHERE name = 'h'").await;
+        assert_eq!(numbers(&last), [11]);
+        // One that says a number has that, and the count does not mind.
+        asked
+            .does("INSERT INTO item (no, name) VALUES (12, 'i')")
+            .await;
+        let taken = "INSERT INTO item (name) VALUES ('j')";
+        asked.sql_fails(taken, "only one may").await;
+        asked.does(taken).await;
+        let next = asked.sql("SELECT no FROM item WHERE name = 'j'").await;
+        assert_eq!(numbers(&next), [13]);
+    });
+}
+
+#[test]
+fn a_column_that_always_numbers_takes_no_other_number() {
+    over(122, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does(
+                "CREATE TABLE item (no SMALLINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+                 name TEXT)",
+            )
+            .await;
+        let refused = "INSERT INTO item (no, name) VALUES (1, 'a')";
+        asked.sql_fails(refused, "takes no value but its own").await;
+        asked
+            .does("INSERT INTO item (no, name) VALUES (DEFAULT, 'a')")
+            .await;
+        asked.does("INSERT INTO item DEFAULT VALUES").await;
+        asked.does("UPDATE item SET name = 'b' WHERE no = 1").await;
+        let changed = "UPDATE item SET no = 7 WHERE no = 1";
+        asked.sql_fails(changed, "for good").await;
+        let all = asked.sql("SELECT no FROM item ORDER BY no").await;
+        assert_eq!(numbers(&all), [1, 2]);
+    });
+}
+
+#[test]
+fn a_new_column_numbers_what_is_there_and_counts_anew_each_time() {
+    over(123, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .writes("INSERT (:Item {name: 'a'}), (:Item {name: 'b'})")
+            .await;
+        asked.does("CREATE TABLE item (name TEXT)").await;
+        for _ in 0..2 {
+            asked.does("ALTER TABLE item ADD COLUMN no BIGSERIAL").await;
+            let all = asked.sql("SELECT no FROM item ORDER BY no").await;
+            assert_eq!(numbers(&all), [1, 2]);
+            let made = asked
+                .sql("INSERT INTO item (name) VALUES ('c') RETURNING no")
+                .await;
+            assert_eq!(numbers(&made), [3]);
+            asked.does("DELETE FROM item WHERE name = 'c'").await;
+            asked.does("ALTER TABLE item DROP COLUMN no").await;
+            asked.writes("MATCH (i:Item) REMOVE i.no").await;
+        }
+        // What is there already is not given again.
+        asked
+            .writes("MATCH (i:Item {name: 'a'}) SET i.no = 40")
+            .await;
+        asked
+            .does("ALTER TABLE item ADD COLUMN no INTEGER GENERATED BY DEFAULT AS IDENTITY UNIQUE")
+            .await;
+        let all = numbers(&asked.sql("SELECT no FROM item ORDER BY no").await);
+        assert!(matches!(*all, [40, next] if next > 40), "{all:?}");
+    });
+}
+
+#[test]
+fn each_column_that_numbers_rows_counts_by_itself_until_it_goes() {
+    over(126, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE item (no SERIAL, name TEXT, also SERIAL)")
+            .await;
+        asked
+            .does("INSERT INTO item (name) VALUES ('a'), ('b')")
+            .await;
+        for column in ["no", "also"] {
+            let all = format!("SELECT {column} FROM item ORDER BY {column}");
+            assert_eq!(numbers(&asked.sql(&all).await), [1, 2], "{column}");
+        }
+        let kept = async || {
+            // They lie apart, by the first three bytes of each.
+            let called = group::numbers(&[]).split_off(3);
+            let is_count = |(key, _): &(Vec<u8>, _)| {
+                let own = key.get(3..);
+                own.is_some_and(|own| own.starts_with(&called))
+            };
+            let mut counts = 0;
+            for (from, to) in [
+                (Vec::new(), End::Before(slot(MIDDLE))),
+                (slot(MIDDLE), End::Unbounded),
+            ] {
+                let half = Span::new(from, to).unwrap();
+                let half = Direct::new(cluster).range(HERE, &half).await.unwrap();
+                counts += half.iter().filter(|held| is_count(held)).count();
+            }
+            counts
+        };
+        assert_eq!(kept().await, 2);
+        asked.does("ALTER TABLE item DROP COLUMN also").await;
+        assert_eq!(kept().await, 1);
+        asked.does("DELETE FROM item").await;
+        asked.does("DROP TABLE item").await;
+        assert_eq!(kept().await, 0, "nothing is left of them");
+    });
+}
+
+/// The one UUID in each of `rows`.
+fn uuids(rows: &[Vec<Value>]) -> Vec<Uuid> {
+    let uuids = rows.iter().map(|row| match row.as_slice() {
+        [Value::Uuid(uuid)] => *uuid,
+        other => panic!("{other:?}"),
+    });
+    uuids.collect()
+}
+
+#[test]
+fn each_row_has_a_uuid_of_its_own() {
+    over(124, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .writes("INSERT (:Item {no: 1}), (:Item {no: 2}), (:Item {no: 3})")
+            .await;
+        asked.does("CREATE TABLE item (no INTEGER)").await;
+        for column in [
+            "a UUID DEFAULT gen_random_uuid()",
+            "b UUID DEFAULT uuidv7()",
+        ] {
+            let added = format!("ALTER TABLE item ADD COLUMN {column}");
+            asked.does(&added).await;
+        }
+        asked
+            .does("INSERT INTO item (no) VALUES (4), (5), (6), (7), (8)")
+            .await;
+        asked.does("INSERT INTO item (no) VALUES (9)").await;
+        for (column, version) in [("a", 4), ("b", 7)] {
+            let all = format!("SELECT {column} FROM item ORDER BY no");
+            let all = uuids(&asked.sql(&all).await);
+            let apart: BTreeSet<_> = all.iter().collect();
+            assert_eq!((all.len(), apart.len()), (9, 9), "{all:?}");
+            for uuid in &all {
+                assert_eq!(uuid.into_bytes()[6] >> 4, version, "{uuid}");
+            }
+            // What was there before is in no order.
+            let made = &all[3..];
+            assert_eq!(made.is_sorted(), version == 7, "{made:?}");
+        }
+        asked
+            .does("CREATE TABLE user (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), no INTEGER)")
+            .await;
+        let made = "INSERT INTO user (no) VALUES (1), (2), (3) RETURNING id";
+        for uuid in uuids(&asked.sql(made).await) {
+            let one = format!("SELECT id FROM user WHERE id = '{uuid}'");
+            assert_eq!(uuids(&asked.sql(&one).await), [uuid]);
+            let twice = format!("INSERT INTO user (id) VALUES ('{uuid}')");
+            asked.sql_fails(&twice, "only one may").await;
+        }
+    });
+}
+
 /// Beside a name that nothing has, before and after.
 #[test]
 fn whoever_knew_a_label_before_reads_it_as_it_is_declared_now() {
@@ -489,5 +718,39 @@ fn whoever_knew_a_label_before_reads_it_as_it_is_declared_now() {
             .does("CREATE EDGE TABLE near (FROM item TO item)")
             .await;
         assert_eq!(read().await, [[Value::Int32(5), Value::Null]]);
+    });
+}
+
+/// Of a statement whose names were all there before.
+#[test]
+fn whoever_finds_by_an_index_reads_a_table_as_it_is_declared_now() {
+    over(126, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(PERSON).await;
+        asked
+            .does("INSERT INTO person (no, name) VALUES (1, 'Ann')")
+            .await;
+        let queries = Queries::new(cluster);
+        let none = BTreeMap::new();
+        let read = async || {
+            let text = Text::sql("SELECT * FROM person WHERE no = 1");
+            let answer = queries.ask(HERE, text, &none).await.unwrap();
+            // What comes first is what the database calls the row.
+            let rows = answer
+                .rows()
+                .iter()
+                .map(|row| row.iter().skip(1).cloned().collect::<Vec<_>>());
+            rows.collect::<Vec<_>>()
+        };
+        let known = [Value::Int32(1), text("Ann"), Value::Int16(18)];
+        assert_eq!(read().await, [&known[..]]);
+        asked
+            .does("ALTER TABLE person ADD COLUMN level BIGINT NOT NULL DEFAULT 7")
+            .await;
+        asked
+            .does("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+            .await;
+        let now = [&known[..], &[Value::Int64(7)]].concat();
+        assert_eq!(read().await, [now]);
     });
 }

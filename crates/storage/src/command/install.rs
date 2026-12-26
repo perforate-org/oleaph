@@ -18,6 +18,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
 
+mod allowance;
+mod bodies;
 mod caller;
 mod curb;
 mod destinations;
@@ -27,6 +29,8 @@ mod searchable;
 mod settings;
 mod sizes;
 
+pub use allowance::{Allowance, BadHeap, Heap};
+pub use bodies::{BadBodies, Bodies};
 pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
@@ -211,19 +215,25 @@ impl Writers {
     }
 }
 
-/// How many instructions a call of a script or an app may run on a
-/// shard.
+/// How many instructions a call of a script or an app that may write may
+/// run on a shard: one that only reads has its own, [`ReadFuel`].
 ///
-/// A unit is about one Wasm instruction or one Lua instruction. A call
-/// that runs out fails, and writes nothing. Every replica runs a call
-/// with the same fuel, its shard's, so all come to the same end.
+/// A unit is about one Wasm instruction, and a Lua instruction burns
+/// several, for as long as it takes. A call that runs out fails, and
+/// writes nothing. Every replica runs a call with the same fuel, its
+/// shard's, so all come to the same end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fuel(u64);
 
 impl Fuel {
-    /// A hundred million, a shard's fuel until its namespace says
-    /// another.
-    pub const DEFAULT: Self = Self(100_000_000);
+    /// A billion, a shard's fuel until its namespace says another: some
+    /// quarter of a second of a processor. An Express app burned 370
+    /// million to read 1 MiB of JSON, and 680 to read 2 MiB.
+    pub const DEFAULT: Self = Self(1_000_000_000);
+
+    /// The most an operator may let a call burn, ten billion: some seconds,
+    /// for which the other writes of its shard wait.
+    pub const MOST: Self = Self(10_000_000_000);
 
     /// `instructions` instructions.
     #[must_use]
@@ -254,17 +264,22 @@ impl Default for Fuel {
     }
 }
 
-/// Text that is not a [`Fuel`]: a whole number of instructions.
+/// Text that is not a [`Fuel`]: a whole number of instructions, up to
+/// [`Fuel::MOST`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("fuel is a whole number of instructions")]
+#[error("fuel is a whole number of instructions, at most {}", Fuel::MOST)]
 pub struct BadFuel;
 
 impl FromStr for Fuel {
     type Err = BadFuel;
 
     fn from_str(text: &str) -> Result<Self, BadFuel> {
-        text.parse().map(Self).map_err(|_| BadFuel)
+        text.parse()
+            .map(Self)
+            .ok()
+            .filter(|fuel| *fuel <= Self::MOST)
+            .ok_or(BadFuel)
     }
 }
 
@@ -275,8 +290,77 @@ impl fmt::Display for Fuel {
     }
 }
 
+/// How many instructions a call that only reads may run, where the replicas
+/// asked answer it and no log orders it.
+///
+/// No write of the shard waits for it, and only those asked run it, so it
+/// may be more than the [`Fuel`] of a call that every replica runs as it
+/// applies it. A call that only reads and yet goes through the log runs
+/// within that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReadFuel(Fuel);
+
+impl ReadFuel {
+    /// Five billion, until a shard's namespace says another: a second and a
+    /// quarter of a processor, as the queries of an ICP canister may take.
+    pub const DEFAULT: Self = Self(Fuel::new(5_000_000_000));
+
+    /// The most a namespace may say, [`Fuel::MOST`].
+    pub const MOST: Self = Self(Fuel::MOST);
+
+    /// `fuel`, if a call that only reads may be let burn as much.
+    ///
+    /// # Errors
+    ///
+    /// When it is more than [`ReadFuel::MOST`].
+    pub fn new(fuel: Fuel) -> Result<Self, BadFuel> {
+        if fuel <= Fuel::MOST {
+            Ok(Self(fuel))
+        } else {
+            Err(BadFuel)
+        }
+    }
+
+    /// The fuel.
+    #[must_use]
+    pub const fn fuel(self) -> Fuel {
+        self.0
+    }
+
+    /// Appends it, as [`Fuel::encode`] does.
+    fn encode(self, out: &mut Vec<u8>) {
+        self.0.encode(out);
+    }
+
+    /// Reads what [`ReadFuel::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::new(Fuel::decode(reader)?).map_err(|_| DecodeError::Invalid)
+    }
+}
+
+impl Default for ReadFuel {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl FromStr for ReadFuel {
+    type Err = BadFuel;
+
+    fn from_str(text: &str) -> Result<Self, BadFuel> {
+        text.parse().map(Self)
+    }
+}
+
+/// The number of instructions.
+impl fmt::Display for ReadFuel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A change to the apps a shard has installed, to who may write it, or
-/// to how much a call may run.
+/// to what a call may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Install {
@@ -293,8 +377,15 @@ pub enum Install {
     Removal(AppName),
     /// Who may write the shard's keys from now on.
     Writers(Writers),
-    /// How many instructions each call may run from now on.
+    /// How many instructions each call that may write may run from now on.
     Fuel(Fuel),
+    /// How many instructions each call that only reads may run from now on.
+    ReadFuel(ReadFuel),
+    /// How much memory each call of an app may hold from now on.
+    Heap(Heap),
+    /// How large the bodies of the requests and responses of each app may be
+    /// from now on.
+    Bodies(Bodies),
     /// Where the shard's apps may call out to from now on.
     Destinations(Destinations),
     /// Whether the shard's replicas index its values for search from now
@@ -350,6 +441,19 @@ pub enum Install {
     /// switches to a body that runs at once. It changes no app. Any other
     /// shard takes no notice.
     Preparation(Vec<Digest>),
+    /// The app is, from now on, the Wasm component of this digest, which
+    /// every replica's process finds for itself where it fetches the
+    /// bodies it lacks ([`fetch_modules_with`](crate::fetch_modules_with)):
+    /// the log carries no body. It is for a crash fault tolerant shard,
+    /// proposed once the meta shard records the body; a Byzantine fault
+    /// tolerant one, whose members trust no such record, takes it from no
+    /// one.
+    Version {
+        /// Its name.
+        app: AppName,
+        /// The digest of its body.
+        digest: Digest,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -378,6 +482,14 @@ const PART: u8 = 10;
 const ASSEMBLY: u8 = 11;
 /// The tag of [`Install::Preparation`].
 const PREPARATION: u8 = 12;
+/// The tag of [`Install::Heap`].
+const HEAP: u8 = 13;
+/// The tag of [`Install::Bodies`].
+const BODIES: u8 = 14;
+/// The tag of [`Install::Version`].
+const VERSION: u8 = 15;
+/// The tag of [`Install::ReadFuel`].
+const READ_FUEL: u8 = 16;
 
 impl Install {
     /// The most bytes an [`Install::Part`] holds.
@@ -406,9 +518,13 @@ impl Install {
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body,
-    /// `11 | name | count u32 | digest*` for a body put together, or
-    /// `12 | count u32 | digest*` for one to make ready,
-    /// the name and the body length prefixed.
+    /// `11 | name | count u32 | digest*` for a body put together,
+    /// `12 | count u32 | digest*` for one to make ready, `13 | MiB u16`
+    /// for how much memory a call may hold, `14 | bodies` for how large the
+    /// bodies of requests and responses may be, `15 | name | digest` for
+    /// an app whose body the log does not carry, or `16 | fuel u64` for how
+    /// much a call that only reads may run, the name and the body length
+    /// prefixed.
     ///
     /// # Errors
     ///
@@ -431,6 +547,18 @@ impl Install {
             Self::Fuel(fuel) => {
                 out.push(FUEL);
                 fuel.encode(out);
+            }
+            Self::ReadFuel(fuel) => {
+                out.push(READ_FUEL);
+                fuel.encode(out);
+            }
+            Self::Heap(heap) => {
+                out.push(HEAP);
+                heap.encode(out);
+            }
+            Self::Bodies(bodies) => {
+                out.push(BODIES);
+                bodies.encode(out);
             }
             Self::Destinations(destinations) => {
                 out.push(DESTINATIONS);
@@ -472,6 +600,11 @@ impl Install {
                 out.push(PREPARATION);
                 put_parts(out, parts)?;
             }
+            Self::Version { app, digest } => {
+                out.push(VERSION);
+                app.encode(out)?;
+                digest.encode(out);
+            }
         }
         Ok(())
     }
@@ -490,6 +623,9 @@ impl Install {
             REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
+            READ_FUEL => Ok(Self::ReadFuel(ReadFuel::decode(reader)?)),
+            HEAP => Ok(Self::Heap(Heap::decode(reader)?)),
+            BODIES => Ok(Self::Bodies(Bodies::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             GRANTS => Ok(Self::Grants {
@@ -511,6 +647,10 @@ impl Install {
                 parts: read_parts(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(read_parts(reader)?)),
+            VERSION => Ok(Self::Version {
+                app: AppName::decode(reader)?,
+                digest: Digest::decode(reader)?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }

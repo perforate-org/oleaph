@@ -220,6 +220,37 @@ fn what_queries_at_once_merge_is_made_once_with_a_constraint_too() {
     }
 }
 
+/// Some queries at once add to one row what is there of it, or add the row.
+fn upsert_at_once(seed: u64) {
+    SimRuntime::with_seed(seed).block_on(async {
+        let cluster = cluster(seed).await;
+        change(
+            &cluster,
+            "CREATE CONSTRAINT words FOR (w:Word) REQUIRE w.n IS UNIQUE",
+        )
+        .await;
+        let adding = |_: usize| async {
+            for n in 0..4 {
+                let text = format!(
+                    "INSERT (w:Word {{n: {n}, times: 1}}) \
+                     ON CONFLICT (n) DO UPDATE SET w.times = w.times + 1"
+                );
+                change(&cluster, &text).await;
+                let new = format!("INSERT (:Word {{n: {}}}) ON CONFLICT DO NOTHING", n + 10);
+                change(&cluster, &new).await;
+            }
+        };
+        let _done = join_all((0..3).map(adding)).await;
+        let words = "MATCH (w:Word) RETURN count(*) AS all, sum(w.times) AS times";
+        assert_eq!(ask(&cluster, words).await, numbers([8, 12]), "seed {seed}");
+    });
+}
+
+#[test]
+fn what_queries_at_once_insert_conflicts_with_what_the_others_did() {
+    (51..54).for_each(upsert_at_once);
+}
+
 #[test]
 fn several_queries_are_one_transaction() {
     SimRuntime::with_seed(45).block_on(async {

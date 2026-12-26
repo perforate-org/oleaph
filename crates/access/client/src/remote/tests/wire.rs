@@ -390,11 +390,22 @@ fn lock(id: u64) -> oleaph_storage::Lock {
     )
 }
 
+fn faced() -> impl Strategy<Value = crate::Faced> {
+    let face = prop_oneof![
+        Just(oleaph_storage::Face::Procedures),
+        Just(oleaph_storage::Face::Handler)
+    ];
+    (face, 1..=32_u16, 1..=32_u16).prop_map(|(face, request, response)| {
+        let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
+        crate::Faced::new(face, bodies)
+    })
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
         any::<u8>().prop_map(|seed| Reply::Map {
-            registry: Registry::read(&KvState::default()).unwrap(),
+            registry: Box::new(Registry::read(&KvState::default()).unwrap()),
             peers: BTreeMap::from([(NodeId::new(1), peer(seed))]),
         }),
         any::<u64>().prop_map(|at| Reply::Begun {
@@ -453,14 +464,8 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        (
-            any::<[u8; 20]>().prop_map(oleaph_storage::Digest::new),
-            prop_oneof![
-                Just(oleaph_storage::Face::Procedures),
-                Just(oleaph_storage::Face::Handler)
-            ]
-        )
-            .prop_map(|(digest, face)| Reply::Face(digest, face)),
+        (any::<[u8; 20]>(), faced())
+            .prop_map(|(digest, faced)| Reply::Face(oleaph_storage::Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![
             Just(oleaph_storage::Readiness::Ready),
             Just(oleaph_storage::Readiness::Preparing),

@@ -5,11 +5,13 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
-use leaph_gql::ast::{StatementBlock, ValueType};
+use leaph_gql::ast::{Keyword, StatementBlock, ValueType};
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
-use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
-use leaph_sql::{Lowered, Source, SqlError};
+use leaph_gql_planner::{
+    PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
+};
+use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
@@ -51,6 +53,20 @@ pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned
         plan,
         columns,
     })
+}
+
+/// The plan of `block`, which is GQL, where `catalog` says what is unique. As
+/// for any GQL, nothing else that it declares is told to the planner.
+pub(super) fn keyed(
+    block: &StatementBlock,
+    catalog: &Catalog,
+) -> Result<PhysicalPlan, PlannerError> {
+    build_block_plan_with_schema(block, None, &Keyed(Named(catalog)))
+}
+
+/// What `sql` takes and gives over the tables that `catalog` names.
+pub(super) fn shape(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Shape, SqlError> {
+    sql.shape(&Named(catalog))
 }
 
 /// The tables that a catalog names, with the columns that it declares.
@@ -123,10 +139,44 @@ impl PropertySchema for Named<'_> {
         ends.map(|(from, to)| (name(*from), name(*to))).collect()
     }
 
+    /// An id leaves the upper 16 of its 64 bits, so that a signed integer has
+    /// room for it, which is all that SQL has.
+    fn element_id_type(&self) -> ValueType {
+        ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        }
+    }
+
     fn node_key(&self, label: &str) -> Option<String> {
         let table = self.0.table(self.nodes(label)?)?;
         let key = table.key().filter(|_| table.is_settled())?;
         self.0.property_name(key).map(ToString::to_string)
+    }
+
+    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+        let Some(rows) = self.nodes(label) else {
+            return Vec::new();
+        };
+        let unique = self.0.unique(rows.carriers());
+        let names = unique.filter_map(|property| self.0.property_name(property));
+        names.map(ToString::to_string).collect()
+    }
+}
+
+/// The same tables, of which no more is told than what is unique.
+struct Keyed<'catalog>(Named<'catalog>);
+
+impl PropertySchema for Keyed<'_> {
+    fn node_property_types(&self, _: &[String]) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn edge_property_types(&self, _: &str) -> Vec<(String, ValueType, bool)> {
+        Vec::new()
+    }
+
+    fn node_unique_properties(&self, label: &str) -> Vec<String> {
+        self.0.node_unique_properties(label)
     }
 }
 
@@ -137,6 +187,8 @@ mod tests {
     use super::{Named, PropertySchema};
     use crate::catalog::Catalog;
     use crate::catalog::table::tests::done;
+    use crate::parsed::Parsed;
+    use crate::{Text, Verb};
 
     #[test]
     fn sql_is_told_what_is_declared() {
@@ -163,5 +215,22 @@ mod tests {
         assert_eq!(named.edge_endpoint_types("knows"), [ends]);
         assert_eq!(named.node_key("person").as_deref(), Some("id"));
         assert_eq!(named.node_key("knows"), None);
+    }
+
+    #[test]
+    fn a_statement_tells_what_it_is() {
+        let (catalog, _) = done(&Catalog::default(), "CREATE TABLE person (id INTEGER)");
+        for (sql, verb, is_edit) in [
+            ("SELECT id FROM person", Verb::Select, false),
+            ("DELETE FROM person", Verb::Delete, true),
+        ] {
+            let parsed = Parsed::of(Text::sql(sql)).unwrap();
+            assert_eq!(parsed.verb(), Some(verb), "{sql}");
+            assert_eq!(parsed.is_edit(), is_edit, "{sql}");
+            let shape = parsed.shape(&catalog).unwrap();
+            assert_eq!(shape.columns.is_empty(), is_edit, "{sql}");
+        }
+        let gql = Parsed::of(Text::gql("MATCH (p:person) RETURN p.id")).unwrap();
+        assert_eq!((gql.verb(), gql.is_edit()), (None, false));
     }
 }

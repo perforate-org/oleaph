@@ -6,6 +6,8 @@
 //! directory frees the name of an erased one on a proof that the shard
 //! erased it. It moves one by an errand to each of two shards: the one that
 //! is to hold it takes what the other gave on proofs too, a chunk at a time.
+//! It has one erased, too, on a proof that its shard was not paid for it for
+//! too long, which the shard finds when it is told to look ([`Overdue`]).
 //! Anyone may bring any of these: a client that opens a namespace does
 //! not wait for this. The members of each committee bring what no one did,
 //! from the other's proofs ([`carry`]).
@@ -14,14 +16,17 @@
 //! what a second one brings only costs the shard a refusal. A member that
 //! does not when it should leaves it to the next.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::{Awaited, Entries, Errand, Grounds, Residence, Strain, Tenant, Time};
+use oleaph_bft::{
+    Awaited, Burden, Entries, Errand, Grounds, Overdue, Residence, Roll, Shared, Tenant, Time,
+};
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
-use oleaph_meta::tenants::{Ask, Tenants, Unlistable};
+use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable};
 use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
@@ -38,6 +43,10 @@ pub const EVERY: Duration = Duration::from_secs(10);
 /// The most steps of errands, chunks of a namespace, or proofs for the
 /// directory that a member brings in one round: the node's other chores wait for it.
 const MOST: usize = 64;
+
+/// At how many namespaces of a shard a member looks in one round, for whether
+/// they are paid for.
+const LOOKS: u32 = 64;
 
 /// Why a member did not bring what it should.
 #[derive(Debug, thiserror::Error)]
@@ -77,9 +86,10 @@ pub enum Unbrought {
 /// how many it brought.
 ///
 /// The next errands of a shard many namespaces share, from their directory,
-/// and what is on its way there, from the shards that gave it; to a
-/// directory, what it waits for of its namespaces, from their shards, and
-/// that one of those is busy and another is not.
+/// what is on its way there, from the shards that gave it, and that some there
+/// are not paid for; to a directory, what it waits for of its namespaces, from
+/// their shards, that some ended there, that one of those became busy or full,
+/// and that one is busy, or about to be full, and another is not.
 /// To any other shard, nothing.
 ///
 /// # Errors
@@ -104,11 +114,19 @@ pub async fn carry(
     match keeps {
         Keeps::Shared(rules) => {
             let ran = bringing.errands(rules.directory()).await?;
-            Ok(ran.saturating_add(bringing.landings().await?))
+            let landed = bringing.landings().await?;
+            let owe = bringing.overdue(*rules, now).await?;
+            Ok(ran.saturating_add(landed).saturating_add(owe))
         }
         Keeps::Directory(_) => {
             let learnt = bringing.learnt().await?;
-            Ok(learnt.saturating_add(bringing.relief().await?))
+            let seen = bringing.seen().await?;
+            let lapsed = bringing.lapsed(&seen).await?;
+            let weighed = bringing.weighed(&seen).await?;
+            let relieved = bringing.relief(&seen).await?;
+            let unloaded = bringing.unloading(&seen, now).await?;
+            let brought = [learnt, lapsed, weighed, relieved, unloaded];
+            Ok(brought.into_iter().fold(0, usize::saturating_add))
         }
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
@@ -119,15 +137,19 @@ fn unread(undone: impl fmt::Debug) -> Unbrought {
     Unbrought::Unread(format!("{undone:?}"))
 }
 
+/// Which turn it is at `now`, of members that take turns of [`EVERY`].
+fn turn(now: Deadline) -> Option<u64> {
+    let every = EVERY.as_millis().try_into().unwrap_or(u64::MAX);
+    now.millis().checked_div(every)
+}
+
 /// Whether it is the turn of `node` among `members`, which take turns of
 /// [`EVERY`], at `now`.
 fn on_turn(members: impl IntoIterator<Item = NodeId>, node: NodeId, now: Deadline) -> bool {
     let members: Vec<_> = members.into_iter().collect();
-    let turn = now
-        .millis()
-        .checked_div(EVERY.as_millis().try_into().unwrap_or(u64::MAX));
     let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
-    turn.and_then(|turn| turn.checked_rem(count))
+    turn(now)
+        .and_then(|turn| turn.checked_rem(count))
         .and_then(|turn| members.get(usize::try_from(turn).ok()?))
         .is_some_and(|on| *on == node)
 }
@@ -136,6 +158,23 @@ fn on_turn(members: impl IntoIterator<Item = NodeId>, node: NodeId, now: Deadlin
 fn alone(key: &[u8], shard: ShardId) -> Result<Window, Unbrought> {
     let span = Span::new(key, End::Before([key, &[0]].concat()));
     span.map(Window::from).ok_or(Unbrought::Unproved(shard))
+}
+
+/// What a shard of a directory says of the namespaces it holds.
+struct Seen {
+    shard: ShardId,
+    /// What it carries, as of late.
+    burden: Option<Burden>,
+    /// Those that ended there.
+    ended: BTreeSet<Tenant>,
+}
+
+/// What each of the shards of `seen` carries, of those that say so.
+fn burdens(seen: &[Seen]) -> Vec<(ShardId, Burden)> {
+    let burdens = seen
+        .iter()
+        .filter_map(|seen| Some((seen.shard, seen.burden?)));
+    burdens.collect()
 }
 
 /// A member that brings its shard what others prove.
@@ -193,7 +232,7 @@ impl Bringing<'_> {
         let Some(window) = awaited.chunk(tenant) else {
             return Ok(None);
         };
-        let (grounds, _entries) = self.proven(giver, window, Deadline::ZERO).await?;
+        let (grounds, _entries) = self.proven(giver, &[window], Deadline::ZERO).await?;
         Ok(self.bring(tenant.landing(), &grounds).await.ok())
     }
 
@@ -219,34 +258,122 @@ impl Bringing<'_> {
         Ok(brought)
     }
 
+    /// Has the shard, whose rules are `rules`, see to those of its namespaces
+    /// that hold what nobody pays for: how many it does anything about at
+    /// `now`. It looks at some each turn.
+    async fn overdue(&self, rules: Shared, now: Deadline) -> Result<usize, Unbrought> {
+        let slice = (turn(now).unwrap_or(0), LOOKS);
+        let read = self
+            .replica
+            .read(move |state| rules.overdue(state.kv(), now, slice));
+        let mut brought: usize = 0;
+        for tenant in read.await?.map_err(unread)? {
+            let said = Overdue::new(tenant).to_bytes();
+            // Its clock may not be there yet: then it is for a later turn.
+            if self.bring(said, &Grounds::default()).await.is_ok() {
+                brought = brought.saturating_add(1);
+            }
+        }
+        Ok(brought)
+    }
+
+    /// What the shards of the directory say of what they hold, as far as they
+    /// prove it: what they said last, which may be old for one that rests, as
+    /// no one writes to it.
+    async fn seen(&self) -> Result<Vec<Seen>, Unbrought> {
+        let now = Time::of(SystemTime::now());
+        let read = self.replica.read(|state| Tenants::sharers(state.kv()));
+        let mut seen = Vec::new();
+        for shard in read.await??.into_iter().take(MOST) {
+            let windows = [alone(Burden::KEY, shard)?, alone(Roll::ENDED.key(), shard)?];
+            let Ok((_, held)) = self.proven(shard, &windows, Deadline::ZERO).await else {
+                continue;
+            };
+            let value = |key: &[u8]| {
+                let entry = held.iter().find(|(held, _)| held == key);
+                entry.map(|(_, value)| value.as_slice())
+            };
+            seen.push(Seen {
+                shard,
+                burden: Burden::read(value(Burden::KEY), now),
+                ended: Roll::read(value(Roll::ENDED.key())).unwrap_or_default(),
+            });
+        }
+        Ok(seen)
+    }
+
+    /// Has the directory erase the namespaces that ended where they are, as
+    /// `seen` tells: how many.
+    async fn lapsed(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
+        let ended = seen
+            .iter()
+            .flat_map(|seen| seen.ended.iter().map(|tenant| (*tenant, seen.shard)));
+        let mut brought: usize = 0;
+        for (tenant, shard) in ended.take(MOST) {
+            let read = self
+                .replica
+                .read(move |state| Tenants::listed(state.kv(), tenant));
+            // One that is being erased is listed there until it is.
+            let stays = read
+                .await??
+                .is_some_and(|listed| listed.phase() == Phase::Open);
+            if !stays {
+                continue;
+            }
+            let Ok(Some(grounds)) = self.grounds(shard, &tenant.record()).await else {
+                continue;
+            };
+            let ask = Ask::Lapse(tenant).to_bytes()?;
+            if self.bring(ask, &grounds).await.is_ok() {
+                brought = brought.saturating_add(1);
+            }
+        }
+        Ok(brought)
+    }
+
+    /// Has the directory take note of the shards that became busy or full, or
+    /// are so no more, as `seen` tells: how many. Each of those is to say so
+    /// anew: what it said last may be of long ago.
+    async fn weighed(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
+        let now = Time::of(SystemTime::now());
+        let mut brought: usize = 0;
+        for (shard, burden) in burdens(seen) {
+            let read = self
+                .replica
+                .read(move |state| Tenants::is_news(state.kv(), shard, burden));
+            if !read.await?? {
+                continue;
+            }
+            let Ok(grounds) = self.said(shard, now).await else {
+                continue;
+            };
+            let ask = Ask::Weigh(shard).to_bytes()?;
+            if self.bring(ask, &grounds).await.is_ok() {
+                brought = brought.saturating_add(1);
+            }
+        }
+        Ok(brought)
+    }
+
+    /// What proves what `shard` carries in the minute of `now`.
+    async fn said(&self, shard: ShardId, now: Time) -> Result<Grounds, Unbrought> {
+        let window = alone(Burden::KEY, shard)?;
+        let said = self.proven(shard, &[window], Burden::since(now)).await;
+        said.map(|(grounds, _)| grounds)
+    }
+
     /// Has the directory move a namespace from the busiest of its shards to
     /// the idlest, if that relieves it, on proofs of how busy each is: how
     /// many it moves. The directory refuses while an earlier one settles.
     ///
-    /// A shard no one writes to rests, and what it said last may be old. So
-    /// this looks first, and has only the two that it is about say anew.
-    async fn relief(&self) -> Result<usize, Unbrought> {
+    /// This goes by what was `seen` first, and has only the two shards that it
+    /// is about say anew.
+    async fn relief(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
         let now = Time::of(SystemTime::now());
-        let read = self.replica.read(|state| Tenants::sharers(state.kv()));
-        let mut strains = Vec::new();
-        for shard in read.await??.into_iter().take(MOST) {
-            let window = alone(Strain::KEY, shard)?;
-            let Ok((_, held)) = self.proven(shard, window, Deadline::ZERO).await else {
-                continue;
-            };
-            let held = held.first().map(|(_, value)| value.as_slice());
-            if let Some((_, strain, allowed)) = Strain::read(held, now) {
-                strains.push((shard, strain, allowed));
-            }
-        }
-        let Some((from, to)) = Tenants::relief(&strains) else {
+        let Some((from, to)) = Tenants::relief(&burdens(seen)) else {
             return Ok(0);
         };
-        let said = |shard| async move {
-            let window = alone(Strain::KEY, shard)?;
-            let said = self.proven(shard, window, Strain::since(now)).await;
-            said.map(|(grounds, _)| grounds)
-        };
+        let said = |shard| self.said(shard, now);
         let Some(grounds) = said(from).await?.and(said(to).await?) else {
             return Ok(0);
         };
@@ -254,25 +381,62 @@ impl Bringing<'_> {
         Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
     }
 
+    /// Has the directory move a namespace from the fullest of its shards, if
+    /// that is about to be full, to the one that holds the least, on proofs of
+    /// what both carry and of what that one holds: how many it moves. It looks
+    /// for the one to move among some of them each turn.
+    ///
+    /// As [`Bringing::relief`], this goes by what was `seen` first.
+    async fn unloading(&self, seen: &[Seen], now: Deadline) -> Result<usize, Unbrought> {
+        let Some(((from, laden), (to, roomy))) = Tenants::unloading(&burdens(seen)) else {
+            return Ok(0);
+        };
+        let slice = (turn(now).unwrap_or(0), MOST);
+        let read = self
+            .replica
+            .read(move |state| Tenants::staying(state.kv(), from, slice));
+        let staying = read.await??;
+        let records = staying.iter().map(|tenant| alone(&tenant.record(), from));
+        let records: Vec<_> = records.collect::<Result<_, _>>()?;
+        let (_, entries) = self.proven(from, &records, Deadline::ZERO).await?;
+        let holding = |tenant: &Tenant| {
+            let key = tenant.record();
+            let (_, record) = entries.iter().find(|(held, _)| *held == key)?;
+            Some((*tenant, Residence::holding(record)?.bytes()))
+        };
+        let held: Vec<_> = staying.iter().filter_map(holding).collect();
+        let Some(tenant) = Tenants::lightest((laden, roomy), &held) else {
+            return Ok(0);
+        };
+        let time = Time::of(SystemTime::now());
+        let windows = [alone(Burden::KEY, from)?, alone(&tenant.record(), from)?];
+        let (own, _) = self.proven(from, &windows, Burden::since(time)).await?;
+        let Some(grounds) = own.and(self.said(to, time).await?) else {
+            return Ok(0);
+        };
+        let ask = Ask::Unload(tenant, to).to_bytes()?;
+        Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
+    }
+
     /// What proves the value `shard` holds under `key`; `None` when it is
     /// proved to hold none.
     async fn grounds(&self, shard: ShardId, key: &[u8]) -> Result<Option<Grounds>, Unbrought> {
         let (grounds, entries) = self
-            .proven(shard, alone(key, shard)?, Deadline::ZERO)
+            .proven(shard, &[alone(key, shard)?], Deadline::ZERO)
             .await?;
         Ok((!entries.is_empty()).then_some(grounds))
     }
 
-    /// What proves what `shard` held of `window` at `since` or later, and
+    /// What proves what `shard` held of `windows` at `since` or later, and
     /// that.
     async fn proven(
         &self,
         shard: ShardId,
-        window: Window,
+        windows: &[Window],
         since: Deadline,
     ) -> Result<(Grounds, Entries), Unbrought> {
         let from = (self.replica, shard);
-        let proven = prove(self.committees, &self.client, from, (&[window], since)).await;
+        let proven = prove(self.committees, &self.client, from, (windows, since)).await;
         let proven = proven.and_then(|(proofs, entries)| Some((proofs.into_grounds()?, entries)));
         proven.ok_or(Unbrought::Unproved(shard))
     }

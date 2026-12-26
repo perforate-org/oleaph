@@ -2,7 +2,8 @@
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Language, face};
+use oleaph_storage::{Call, Deadline, Face, FieldedState, Forged, Kept, Language, face};
+use oleaph_web::Unproven;
 
 use super::Disallowed;
 use super::apps::Apps;
@@ -90,17 +91,19 @@ impl<'ledger> Credence<'ledger> {
             .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;
         let (to, when) = ((name, met(kv, call)), (now, self.trust));
         let by_user = self.asked.is_by_user(call, to, when);
-        by_user.map_err(Disallowed::new)
+        by_user.map_err(|unproven| match unproven {
+            Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),
+            Unproven::Forged(_) | Unproven::Unsigned | Unproven::Another | _ => {
+                Disallowed::new(unproven)
+            }
+        })
     }
 }
 
 /// How the app `call` runs in `kv` meets the web.
 fn met(kv: &FieldedState, call: &Call) -> Face {
     let kept = kv.resolve(call).ok();
-    let installed = kept
-        .as_ref()
-        .and_then(|kept| Some(Body::new(kept.digest()?, kept.body()?, kept.fuel())));
-    match installed {
+    match kept.as_ref().and_then(Kept::running) {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes
         // to why it cannot, whoever made it.

@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_keeper::{Files, Place};
 use oleaph_objects::{BucketName, PlaceName};
 
-use crate::args::archival::{self, key};
+use crate::args::archival::{self, Opening, key};
 use crate::args::moment::Moment;
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
@@ -70,18 +71,56 @@ impl Assigning {
     }
 }
 
-/// The file that says where the places are, and that of the keys that seal
-/// what is put there.
+/// The file that says where the places are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed(PathBuf);
+
+impl Listed {
+    /// The one at `path`.
+    pub(super) const fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    /// The files of each place, as it says them: what is sealed there stays
+    /// so.
+    ///
+    /// # Errors
+    ///
+    /// When it does not read.
+    pub fn open(&self) -> io::Result<Vec<Files>> {
+        let unread =
+            |error: String| io::Error::other(format!("places {}: {error}", self.0.display()));
+        let text = fs::read_to_string(&self.0).map_err(|error| unread(error.to_string()))?;
+        let mut places: Vec<Files> = Vec::new();
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let files = place(line).map_err(|error| unread(format!("{line:?}: {error}")))?;
+            if places.iter().any(|place| place.name() == files.name()) {
+                return Err(unread(format!("it names {} twice", files.name())));
+            }
+            places.push(files);
+        }
+        if places.is_empty() {
+            return Err(unread("it names no place".to_owned()));
+        }
+        Ok(places)
+    }
+}
+
+/// The places a file says, and the file of the keys that seal what is put
+/// there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Places {
-    list: PathBuf,
+    list: Listed,
     seal: PathBuf,
 }
 
 impl Places {
-    fn new(list: Option<PathBuf>, seal: Option<PathBuf>) -> Result<Self, UsageError> {
+    pub(super) fn new(list: Option<PathBuf>, seal: Option<PathBuf>) -> Result<Self, UsageError> {
         Ok(Self {
-            list: list.ok_or(UsageError::Missing("<places>"))?,
+            list: Listed::new(list.ok_or(UsageError::Missing("<places>"))?),
             seal: seal.ok_or(UsageError::Missing("--seal"))?,
         })
     }
@@ -91,42 +130,41 @@ impl Places {
     /// # Errors
     ///
     /// When a file does not read.
-    pub fn open(&self) -> io::Result<Vec<oleaph_keeper::Place>> {
+    pub fn open(&self) -> io::Result<Vec<Place>> {
         let ring = Arc::new(key::read(&self.seal)?);
-        let unread =
-            |error: String| io::Error::other(format!("places {}: {error}", self.list.display()));
-        let text = fs::read_to_string(&self.list).map_err(|error| unread(error.to_string()))?;
-        let mut places: Vec<oleaph_keeper::Place> = Vec::new();
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (name, files) =
-                place(line).map_err(|error| unread(format!("{line:?}: {error}")))?;
-            if places.iter().any(|place| *place.name() == name) {
-                return Err(unread(format!("it names {name} twice")));
-            }
-            places.push(oleaph_keeper::Place::new(name, files, Arc::clone(&ring)));
-        }
-        if places.is_empty() {
-            return Err(unread("it names no place".to_owned()));
-        }
-        Ok(places)
+        let places = self.list.open()?.into_iter();
+        Ok(places
+            .map(|files| Place::new(files, Arc::clone(&ring)))
+            .collect())
     }
 }
 
-/// The place that `line` says: its name, and its files.
-fn place(line: &str) -> io::Result<(PlaceName, Arc<dyn oleaph_vault::Ranged>)> {
-    let mut words = line.split_whitespace();
-    let (Some(name), Some(address), keys, None) =
-        (words.next(), words.next(), words.next(), words.next())
-    else {
-        return Err(io::Error::other(
-            "a place is its name, its address and the file of its access key",
-        ));
+/// The files of the place that `line` says.
+fn place(line: &str) -> io::Result<Files> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let (place, period) = match words.as_slice() {
+        [place @ .., "every", minutes] => {
+            let minutes: NonZeroU32 = minutes
+                .parse()
+                .map_err(|_| io::Error::other(format!("{minutes:?} is no number of minutes")))?;
+            (place, Some(lasting(minutes)))
+        }
+        place => (place, None),
     };
-    let name = name.parse().map_err(io::Error::other)?;
-    Ok((name, archival::files(address, keys.map(Path::new))?))
+    let (name, address, keys) = match place {
+        [name, address] => (name, address, None),
+        [name, address, keys] => (name, address, Some(Path::new(keys))),
+        _ => {
+            return Err(io::Error::other(
+                "a place is its name, its address and the file of its access key",
+            ));
+        }
+    };
+    let files = archival::files(name.parse().map_err(io::Error::other)?, address, keys)?;
+    Ok(match period {
+        Some(period) => files.every(period),
+        None => files,
+    })
 }
 
 /// The options that a copy is read with, one at a time.
@@ -137,10 +175,60 @@ struct Given {
     at: Option<Moment>,
 }
 
-/// A keeper of the buckets of a namespace.
+/// An archive on a command line that may name a cluster instead, one option at
+/// a time.
+#[derive(Debug, Default)]
+struct Archived {
+    place: Option<String>,
+    opening: Opening,
+}
+
+impl Archived {
+    /// Takes `arg`, with its value from `args`, if it is one of the options.
+    fn take(
+        &mut self,
+        arg: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<Taken, UsageError> {
+        let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
+        match arg {
+            "--archive" => self.place = Some(value("--archive")?),
+            "--archive-keys" | "--archive-seal" => self.opening.note(arg, value)?,
+            _ => return Ok(Taken::Other),
+        }
+        Ok(Taken::Taken)
+    }
+
+    /// The archive, if one is named, which then `joins` joins no cluster.
+    fn place(self, joins: &Joins) -> Result<Option<archival::Place>, UsageError> {
+        let place = self
+            .place
+            .map(|place| archival::Place::of("--archive", place, &self.opening))
+            .transpose()?;
+        match (&place, joins.named()) {
+            (Some(_), Some(option)) => Err(UsageError::Both("--archive", option)),
+            (None, _) => self.opening.unused().map_or(Ok(None), |option| {
+                Err(UsageError::Without(option, "--archive"))
+            }),
+            (Some(_), None) => Ok(place),
+        }
+    }
+}
+
+/// What a keeper copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Copied {
+    /// The buckets of a namespace, of the cluster it joins like this.
+    Buckets(Joining),
+    /// An archive, called by a name.
+    Archive(archival::Place, String),
+}
+
+/// A keeper of the buckets of a namespace, or of an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rounds {
-    joining: Joining,
+    copied: Copied,
     places: Places,
     pace: Pace,
 }
@@ -155,22 +243,27 @@ pub enum Pace {
     Every(Duration),
 }
 
-/// How many minutes lie between two rounds of a keeper unless told.
+/// How many minutes lie between two rounds of a keeper unless told: an hour,
+/// and a day for an archive, which keeps the moments between by itself.
 const EVERY: NonZeroU32 = NonZeroU32::MIN.saturating_add(59);
+const EVERY_DAY: NonZeroU32 = NonZeroU32::MIN.saturating_add(24 * 60 - 1);
 
 impl Rounds {
     /// Reads the arguments after `keeper`.
     pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
         let list = args.next().map(PathBuf::from);
-        let mut joins = Joins::default();
-        let (mut seal, mut pace) = (None, None);
+        let (mut joins, mut archived) = (Joins::default(), Archived::default());
+        let (mut seal, mut pace, mut called) = (None, None, None);
         while let Some(arg) = args.next() {
-            if joins.take(&arg, &mut args)? == Taken::Taken {
+            if joins.take(&arg, &mut args)? == Taken::Taken
+                || archived.take(&arg, &mut args)? == Taken::Taken
+            {
                 continue;
             }
             let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
             match arg.as_str() {
                 "--seal" => seal = Some(value("--seal")?.into()),
+                "--as" => called = Some(value("--as")?),
                 "--once" if pace.is_none() => pace = Some(Pace::Once),
                 "--every" if pace.is_none() => {
                     let minutes = read("--every", &value("--every")?, |text| text.parse().ok())?;
@@ -179,17 +272,24 @@ impl Rounds {
                 _ => return Err(UsageError::Option(arg)),
             }
         }
+        let places = Places::new(list, seal)?;
+        let (copied, usual) = match (archived.place(&joins)?, called) {
+            (Some(archive), Some(name)) => (Copied::Archive(archive, name), EVERY_DAY),
+            (Some(_), None) => return Err(UsageError::Missing("--as")),
+            (None, Some(_)) => return Err(UsageError::Without("--as", "--archive")),
+            (None, None) => (Copied::Buckets(joins.joining()?), EVERY),
+        };
         Ok(Self {
-            places: Places::new(list, seal)?,
-            joining: joins.joining()?,
-            pace: pace.unwrap_or_else(|| every(EVERY)),
+            copied,
+            places,
+            pace: pace.unwrap_or_else(|| every(usual)),
         })
     }
 
-    /// How it joins its cluster, and the namespace whose buckets it copies.
+    /// What it copies.
     #[must_use]
-    pub const fn joining(&self) -> &Joining {
-        &self.joining
+    pub const fn copied(&self) -> &Copied {
+        &self.copied
     }
 
     /// The places it knows.
@@ -205,10 +305,13 @@ impl Rounds {
     }
 }
 
+/// How long `minutes` last.
+fn lasting(minutes: NonZeroU32) -> Duration {
+    Duration::from_secs(u64::from(minutes.get()).saturating_mul(60))
+}
+
 fn every(minutes: NonZeroU32) -> Pace {
-    Pace::Every(Duration::from_secs(
-        u64::from(minutes.get()).saturating_mul(60),
-    ))
+    Pace::Every(lasting(minutes))
 }
 
 /// The copies to show.
@@ -270,23 +373,33 @@ impl Showing {
     }
 }
 
+/// Where a copy is brought back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Target {
+    /// A bucket of the namespace, and of the cluster, it joins like this.
+    Bucket(Joining, BucketName),
+    /// An archive.
+    Archive(archival::Place),
+}
+
 /// A copy to bring back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bringing {
-    joining: Joining,
     from: Showing,
     copy: String,
-    to: BucketName,
+    to: Target,
 }
 
 impl Bringing {
     /// Reads the arguments after `bring`.
     pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
         let copy = args.next().ok_or(UsageError::Missing("bring"))?;
-        let mut joins = Joins::default();
+        let (mut joins, mut archived) = (Joins::default(), Archived::default());
         let (mut given, mut to) = (Given::default(), None);
         while let Some(arg) = args.next() {
             if joins.take(&arg, &mut args)? == Taken::Taken
+                || archived.take(&arg, &mut args)? == Taken::Taken
                 || given.take(&arg, &mut args)? == Taken::Taken
             {
                 continue;
@@ -298,18 +411,14 @@ impl Bringing {
                 _ => return Err(UsageError::Option(arg)),
             }
         }
-        Ok(Self {
-            joining: joins.joining()?,
-            from: given.showing()?,
-            copy,
-            to: to.ok_or(UsageError::Missing("to"))?,
-        })
-    }
-
-    /// How it joins its cluster, and the namespace of the new bucket.
-    #[must_use]
-    pub const fn joining(&self) -> &Joining {
-        &self.joining
+        let from = given.showing()?;
+        let to = match (archived.place(&joins)?, to) {
+            (Some(place), None) => Target::Archive(place),
+            (Some(_), Some(_)) => return Err(UsageError::Both("--archive", "to")),
+            (None, Some(bucket)) => Target::Bucket(joins.joining()?, bucket),
+            (None, None) => return Err(UsageError::Missing("to")),
+        };
+        Ok(Self { from, copy, to })
     }
 
     /// Where the copy is, and the moment it is brought back as of.
@@ -324,9 +433,9 @@ impl Bringing {
         &self.copy
     }
 
-    /// The bucket it goes to.
+    /// Where it goes to.
     #[must_use]
-    pub const fn to(&self) -> &BucketName {
+    pub const fn to(&self) -> &Target {
         &self.to
     }
 }
@@ -336,8 +445,13 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
-    use super::{Assigning, Bringing, Pace, Places, Rounds, Showing};
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
+
+    use super::{
+        Assigning, Bringing, Copied, Listed, Pace, Places, Rounds, Showing, Target, place,
+    };
     use crate::args::UsageError;
+    use crate::args::archival;
 
     /// What a client names to join.
     const JOINS: &str = " --dir d --charter c --namespace app";
@@ -378,7 +492,10 @@ mod tests {
     fn a_keeper_copies_hourly_unless_told() {
         let pace = |line: &str| {
             let rounds = Rounds::parse(words(&[line, JOINS].concat()))?;
-            assert_eq!(rounds.joining().namespace().to_string(), "app");
+            let Copied::Buckets(joining) = rounds.copied() else {
+                panic!("it copies buckets: {rounds:?}");
+            };
+            assert_eq!(joining.namespace().to_string(), "app");
             Ok::<_, UsageError>(rounds.pace())
         };
         let every = |minutes: u64| Ok(Pace::Every(Duration::from_secs(60 * minutes)));
@@ -410,11 +527,11 @@ mod tests {
         let bring = format!("0a from places --seal keys --at {at} to photos{JOINS}");
         let bringing = Bringing::parse(words(&bring)).unwrap();
         assert_eq!(*bringing.from(), showing);
-        assert_eq!(
-            (bringing.copy(), &*bringing.to().to_string()),
-            ("0a", "photos")
-        );
-        assert_eq!(bringing.joining().namespace().to_string(), "app");
+        let Target::Bucket(joining, bucket) = bringing.to() else {
+            panic!("it goes to a bucket: {bringing:?}");
+        };
+        assert_eq!((bringing.copy(), &*bucket.to_string()), ("0a", "photos"));
+        assert_eq!(joining.namespace().to_string(), "app");
         for missing in [
             "0a from places --seal keys",
             "0a --seal keys to photos",
@@ -426,13 +543,51 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_is_copied_daily_and_brought_back() {
+        let sealed = |place: &str| {
+            let bare = Box::new(archival::Place::Directory(place.into()));
+            archival::Place::Sealed(bare, "shut".into())
+        };
+        let copy = "places --seal keys --archive db --archive-seal shut --as tokyo";
+        let rounds = Rounds::parse(words(copy)).unwrap();
+        let copied = Copied::Archive(sealed("db"), "tokyo".to_owned());
+        assert_eq!(rounds.copied(), &copied);
+        let day = Duration::from_secs(24 * 60 * 60);
+        assert_eq!(rounds.pace(), Pace::Every(day));
+        let bring = "0a from places --seal keys --archive db --archive-seal shut";
+        let bringing = Bringing::parse(words(bring)).unwrap();
+        assert_eq!(bringing.to(), &Target::Archive(sealed("db")));
+
+        let both = |other| UsageError::Both("--archive", other);
+        let without = |option| UsageError::Without(option, "--archive");
+        let places = |more: &str| Rounds::parse(words(&format!("places --seal keys {more}")));
+        assert_eq!(places("--archive db"), Err(UsageError::Missing("--as")));
+        assert_eq!(places("--archive db --as a --dir d"), Err(both("--dir")));
+        assert_eq!(places("--as a --dir d"), Err(without("--as")));
+        for option in ["--archive-seal", "--archive-keys"] {
+            assert_eq!(places(&format!("{option} x")), Err(without(option)));
+        }
+        let to = Bringing::parse(words(&format!("{bring} to photos")));
+        assert_eq!(to, Err(both("to")));
+        let key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+        for option in ["--peer", "--charter", "--namespace"] {
+            let value = match option {
+                "--peer" => &*format!("1=127.0.0.1:1,{key}"),
+                _ => "app",
+            };
+            let joined = Bringing::parse(words(&format!("{bring} {option} {value}")));
+            assert_eq!(joined, Err(both(option)));
+        }
+    }
+
+    #[test]
     fn places_are_lines_of_a_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
         fs::write(path("seal"), "01".repeat(32)).unwrap();
         fs::write(path("key"), "ME hush").unwrap();
         let places = Places {
-            list: path("places"),
+            list: Listed::new(path("places")),
             seal: path("seal"),
         };
         let read = |text: &str| {
@@ -444,6 +599,12 @@ mod tests {
         let key = path("key").display().to_string();
         let text = format!("# ours\n\nb2 https://b2.example/bucket/oleaph {key}\n nas /mnt/nas\n");
         assert_eq!(read(&text), Ok(vec!["b2".to_owned(), "nas".to_owned()]));
+        assert_eq!(read("nas /a every 5"), Ok(vec!["nas".to_owned()]));
+        assert_eq!(
+            place("nas /a every 5").unwrap().period(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(place("nas /a").unwrap().period(), Duration::ZERO);
         for (wrong, why) in [
             ("# none", "no place"),
             ("nas /a\nnas /b", "nas twice"),
@@ -453,6 +614,13 @@ mod tests {
             ("b2 https://b2.example/bucket", "needs the file"),
             ("nas /a key", "takes no access key"),
             ("b2 ftp://b2.example", "no URL"),
+            ("fil filecoin://mainnet/4 key", "no URL"),
+            ("fil filecoin://mainnet/4/db", "account that pays"),
+            (&format!("fil filecoin://mainnet/4/db {key}"), "address of"),
+            ("nas /a every", "a directory takes"),
+            ("nas /a every day", "\"day\" is no number"),
+            ("nas /a every 0", "\"0\" is no number"),
+            ("nas every 5", "a place is"),
         ] {
             let error = read(wrong).unwrap_err();
             assert!(error.contains(why), "{wrong}: {error}");

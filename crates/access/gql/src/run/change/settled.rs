@@ -12,16 +12,34 @@ use oleaph_graph::{Change, EdgeIntents, EdgeValue, Ends, GlobalVertexId, Removal
 
 pub use self::indexed::{Held, Indexed, Unkept};
 pub use self::newcomers::Newcomers;
+use crate::catalog::bond::Bond;
 use crate::catalog::index::entry::{Numbered, Place};
+use crate::catalog::mark::Mark;
 use crate::run::changed::{Changes, Shift, is_new};
 use crate::run::graph::RecordOf;
 
 /// The numbers that new vertices get, by what they went by before.
 pub type Numbers = BTreeMap<GlobalVertexId, GlobalVertexId>;
 
+/// What the edges that a query adds carry, where there is a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Carrying {
+    /// Their properties. A graph that has one like it does not take it.
+    Properties,
+    /// A number, by which the graph keeps their properties beside them.
+    Number,
+}
+
 /// The number of `vertex` in the graph, which is in `numbers` if it is new.
 fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVertexId {
     numbers.get(&vertex).copied().unwrap_or(vertex)
+}
+
+/// The mark of the partition of `vertex`, which has none before it has a
+/// number.
+fn mark(vertex: GlobalVertexId) -> Option<Vec<u8>> {
+    (!is_new(vertex)).then(|| Mark::key(vertex.vgp()))
 }
 
 /// [`Changes`], and the numbers of the vertices and the edges they add.
@@ -35,46 +53,48 @@ pub struct Settled<'c> {
 /// An edge that a query adds, as the graph is to have it.
 #[derive(Debug, PartialEq, Eq)]
 struct Link<'c> {
-    ends: Ends,
-    /// The number it is to carry and its properties, if it has any.
-    kept: Option<(u64, &'c Record)>,
+    edge: Bond,
+    record: &'c Record,
     /// Where indexes are to have an entry of it.
     gained: &'c [Place],
 }
 
 impl Link<'_> {
-    /// It and where its entries go, if it has properties.
-    fn gains(&self) -> Option<(Numbered, &[Place])> {
-        let (number, _) = self.kept?;
-        let ends = self.ends;
-        Some((Numbered { ends, number }, self.gained))
+    /// The marks of the partitions of the vertices that it is between.
+    fn marks(&self) -> impl Iterator<Item = Vec<u8>> + use<> {
+        let ends = self.edge.ends();
+        [ends.from(), ends.to()].into_iter().filter_map(mark)
     }
 
-    /// The change that adds it.
-    fn change(&self) -> Option<Change> {
-        let ends = self.ends;
-        let Some((number, _)) = self.kept else {
-            return Some(Change::AddEdge(ends));
-        };
-        let value = carried(number)?;
-        Some(Change::AddEdgeWithValue { ends, value })
+    /// It and where its entries go, if it has properties.
+    fn gains(&self) -> Option<(Numbered, &[Place])> {
+        Some((self.edge.numbered()?, self.gained))
     }
 }
 
 impl<'c> Settled<'c> {
-    /// `changes`, whose vertices are numbered as in `numbers`. Their edges
-    /// with properties are numbered from one that `seed` draws, which no
-    /// other changes may have.
+    /// `changes`, whose vertices are numbered as in `numbers` and whose edges
+    /// carry what `carrying` says. Those that carry a number have one that
+    /// `seed` draws, which no other changes may have.
     #[must_use]
-    pub fn new(changes: &'c Changes, numbers: &'c Numbers, seed: &[u8]) -> Self {
+    pub fn new(
+        changes: &'c Changes,
+        (numbers, carrying): (&'c Numbers, Carrying),
+        seed: &[u8],
+    ) -> Self {
         let mut drawn = drawn(seed);
         let links = changes.linked.iter().map(|linked| {
             let ends = linked.ends;
-            let [from, to] = [ends.from(), ends.to()].map(|end| numbered(end, numbers));
-            let record = (!linked.record.is_empty()).then_some(&linked.record);
+            let between = [ends.from(), ends.to()].map(|end| numbered(end, numbers));
+            let packed = match carrying {
+                Carrying::Properties => linked.packed(between),
+                Carrying::Number => None,
+            };
+            let edge = packed.or_else(|| linked.numbered(between, drawn.next()?));
+            let [from, to] = between;
             Link {
-                ends: Ends::new(from, ends.label(), to),
-                kept: record.and_then(|record| Some((drawn.next()?, record))),
+                edge: edge.unwrap_or_else(|| Bond::Bare(Ends::new(from, ends.label(), to))),
+                record: &linked.record,
                 gained: &linked.gained,
             }
         });
@@ -89,7 +109,10 @@ impl<'c> Settled<'c> {
     /// it can be done in; `None` when an edge has a number that none may.
     #[must_use]
     pub fn graph(&self) -> Option<Vec<Change>> {
-        let (edges, removals) = self.edges()?;
+        let (alone, removals) = self.unlinked();
+        let unlinked = alone.iter().map(Bond::removed);
+        let linked = self.links.iter().map(|link| link.edge.added());
+        let edges = unlinked.chain(linked).collect::<Option<Vec<_>>>()?;
         let removals = removals
             .iter()
             .map(|gone| Change::RemoveNode(gone.vertex()));
@@ -111,8 +134,10 @@ impl<'c> Settled<'c> {
         for change in self.relabelings() {
             intents = intents.owning(&change)?;
         }
-        let (edges, removals) = self.edges()?;
-        let edges: Option<EdgeIntents> = edges.iter().map(Change::intent).collect();
+        let (alone, removals) = self.unlinked();
+        let unlinked = alone.iter().map(Bond::unlink);
+        let linked = self.links.iter().map(|link| link.edge.link());
+        let edges: Option<EdgeIntents> = unlinked.chain(linked).collect();
         let intents = intents.and(edges?)?;
         let mut removals = removals.into_iter();
         removals.try_fold(intents, EdgeIntents::removing)
@@ -127,28 +152,19 @@ impl<'c> Settled<'c> {
         })
     }
 
-    /// The changes to edges, and the vertices that go, each with the edges
-    /// that go with it.
-    fn edges(&self) -> Option<(Vec<Change>, Vec<Removal>)> {
+    /// The edges that go by themselves, and the vertices that go, each with
+    /// the edges that go with it.
+    fn unlinked(&self) -> (Vec<Bond>, Vec<Removal>) {
         let gone = self.changes.removed.iter();
         let gone = gone.map(|vertex| (*vertex, Vec::new()));
         let mut gone: BTreeMap<GlobalVertexId, Vec<Vgp>> = gone.collect();
         // One of a vertex that goes is taken with the vertex.
-        let alone = self.changes.unlinked.iter();
-        let alone = alone.filter(|edge| reach(&mut gone, edge.ends) == Taken::Alone);
-        let alone = alone.map(|edge| {
-            let ends = edge.ends;
-            let Some(number) = edge.number else {
-                return Some(Change::RemoveEdge(ends));
-            };
-            let value = carried(number)?;
-            Some(Change::RemoveEdgeWithValue { ends, value })
-        });
-        let edges = alone.chain(self.links.iter().map(Link::change));
-        let edges = edges.collect::<Option<_>>()?;
+        let alone = self.changes.unlinked.iter().map(|unlinked| unlinked.edge);
+        let alone = alone.filter(|edge| reach(&mut gone, edge.ends()) == Taken::Alone);
+        let alone = alone.collect();
         let removals = gone.into_iter();
         let removals = removals.map(|(vertex, reach)| Removal::new(vertex, reach));
-        Some((edges, removals.collect()))
+        (alone, removals.collect())
     }
 
     /// What the records of vertices and edges become: one without properties
@@ -167,16 +183,16 @@ impl<'c> Settled<'c> {
         });
         let removed = changes.removed.iter();
         let removed = removed.map(|vertex| (RecordOf::vertex(*vertex), None));
-        let linked = self.links.iter().filter_map(|link| {
-            let (number, record) = link.kept?;
-            Some((RecordOf::edge(link.ends.from(), number), kept(record)))
-        });
+        let linked = self
+            .links
+            .iter()
+            .filter_map(|link| Some((RecordOf::of(&link.edge)?, kept(link.record))));
         let revised = changes.revised.iter();
         let revised = revised.map(|revised| (revised.place(), kept(&revised.record.to)));
         let unlinked = changes
             .unlinked
             .iter()
-            .filter_map(|edge| Some((RecordOf::edge(edge.ends.from(), edge.number?), None)));
+            .filter_map(|unlinked| Some((RecordOf::of(&unlinked.edge)?, None)));
         let vertices = added.chain(rewritten).chain(removed);
         vertices
             .chain(linked)
@@ -189,12 +205,22 @@ impl<'c> Settled<'c> {
     /// lie, whose numbers another edge may have.
     #[must_use]
     pub fn numbered(&self) -> Vec<RecordOf> {
-        let kept = self.links.iter().filter_map(|link| {
-            let (number, _) = link.kept?;
-            let from = link.ends.from();
-            (!is_new(from)).then(|| RecordOf::edge(from, number))
-        });
-        kept.collect()
+        let of_old = |link: &&Link<'_>| !is_new(link.edge.ends().from());
+        let old = self.links.iter().filter(of_old);
+        old.filter_map(|link| RecordOf::of(&link.edge)).collect()
+    }
+
+    /// The edges that they add between vertices of the graph and that carry
+    /// their properties, of which it may have one alike.
+    pub fn packed(&self) -> impl Iterator<Item = (Ends, EdgeValue)> {
+        let edges = self.links.iter().map(|link| link.edge);
+        edges.filter_map(|edge| {
+            let Bond::Packed(ends, value) = edge else {
+                return None;
+            };
+            let is_old = !is_new(ends.from()) && !is_new(ends.to());
+            is_old.then_some((ends, value))
+        })
     }
 
     /// What they do to indexes.
@@ -215,11 +241,6 @@ fn drawn(seed: &[u8]) -> impl Iterator<Item = u64> + use<> {
         drawn.fill(&mut number);
         u64::from_le_bytes(number) >> 1
     })
-}
-
-/// What an edge carries that goes by `number`.
-fn carried(number: u64) -> Option<EdgeValue> {
-    EdgeValue::of(&number).ok()
 }
 
 /// What takes an edge.
@@ -261,9 +282,14 @@ mod tests {
     use std::collections::BTreeSet;
 
     use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends, GlobalVertexId, Vgp};
+    use oleaph_graph::{EdgeIntent, EdgeValue, Ends, GlobalVertexId, Vgp};
 
-    use super::{BTreeMap, Change, NodeLabel, Shift, Taken, drawn, reach, relabeling};
+    use super::{
+        BTreeMap, Bond, Carrying, Change, NodeLabel, Numbers, Record, Settled, Shift, Taken, drawn,
+        reach, relabeling,
+    };
+    use crate::catalog::mark::Mark;
+    use crate::run::changed::{Changes, Linked, new_vertex};
 
     fn vertex(vgp: u16) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4))
@@ -287,6 +313,49 @@ mod tests {
             label: gained,
         };
         assert_eq!(changes, [lost, gained]);
+    }
+
+    #[test]
+    fn an_edge_marks_the_partitions_of_both_its_ends() {
+        let changes = Changes {
+            linked: vec![Linked {
+                ends: Ends::new(vertex(3), EdgeLabel::new(2), vertex(9)),
+                record: Record::default(),
+                packed: None,
+                gained: Vec::new(),
+            }],
+            ..Changes::default()
+        };
+        let numbers = Numbers::new();
+        let settled = Settled::new(&changes, (&numbers, Carrying::Properties), &[]);
+        let marked = [3, 9].map(|vgp| Mark::key(Vgp::new(vgp)));
+        assert_eq!(settled.indexed().doubted(), marked);
+    }
+
+    #[test]
+    fn an_edge_of_a_new_vertex_is_like_no_other() {
+        let new = new_vertex(1).unwrap();
+        let value = EdgeValue::of(&7_u64).unwrap();
+        let linked = [(vertex(3), vertex(9)), (new, vertex(9)), (vertex(3), new)];
+        let linked = linked.map(|(from, to)| Linked {
+            ends: Ends::new(from, EdgeLabel::new(0x8000), to),
+            record: Record::default(),
+            packed: Some(value),
+            gained: Vec::new(),
+        });
+        let changes = Changes {
+            linked: linked.to_vec(),
+            ..Changes::default()
+        };
+        let numbers = Numbers::new();
+        let settled = Settled::new(&changes, (&numbers, Carrying::Properties), &[]);
+        let packed: Vec<_> = settled.packed().collect();
+        let between = [vertex(3), vertex(9)];
+        let old = changes.linked.first().and_then(|old| old.packed(between));
+        let [(ends, with)] = *packed else {
+            panic!("{packed:?} is not one");
+        };
+        assert_eq!(old, Some(Bond::Packed(ends, with)));
     }
 
     #[test]

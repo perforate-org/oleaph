@@ -21,6 +21,7 @@ oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-gql.workspace = true
+oleaph-grants.workspace = true
 oleaph-graph.workspace = true
 oleaph-objects.workspace = true
 oleaph-storage.workspace = true
@@ -43,6 +44,7 @@ js-guest = []
 base64.workspace = true
 tempfile.workspace = true
 oleaph-shard.workspace = true
+serde_json.workspace = true
 oleaph-data.workspace = true
 criterion.workspace = true
 

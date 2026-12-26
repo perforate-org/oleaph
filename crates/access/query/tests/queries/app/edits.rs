@@ -267,3 +267,80 @@ fn an_app_keeps_to_the_tables() {
         assert_eq!(rows.await.unwrap().rows(), [[Value::Int64(4)]]);
     });
 }
+
+#[test]
+fn an_app_is_told_what_time_it_is() {
+    SimRuntime::with_seed(88).block_on(async {
+        let cluster = cluster(88, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        let made = "CREATE TABLE log (note TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())";
+        let _made = queries.sql(HERE, made, &[]).await.unwrap();
+        for engine in ENGINES {
+            let noted = format!("INSERT (:log {{note: '{engine}'}})");
+            let noted = edit(&cluster, engine, &[&noted]).await;
+            assert!(matches!(noted, Ok(Interpreted::Replied(_))), "{noted:?}");
+        }
+        let query =
+            "SELECT count(*) FROM log WHERE at <= now() AND at > now() - INTERVAL '1 minute'";
+        let rows = queries.sql(HERE, query, &[]).await.unwrap();
+        assert_eq!(rows.rows(), [[Value::Int64(2)]]);
+    });
+}
+
+#[test]
+fn the_rows_an_app_adds_get_numbers_and_uuids_of_their_own() {
+    SimRuntime::with_seed(89).block_on(async {
+        let cluster = cluster(89, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        let made = "CREATE TABLE item (n BIGSERIAL PRIMARY KEY, u UUID DEFAULT gen_random_uuid(), v UUID DEFAULT uuidv7())";
+        let _made = queries.sql(HERE, made, &[]).await.unwrap();
+        let _before = queries.sql(HERE, "INSERT INTO item DEFAULT VALUES", &[]).await.unwrap();
+        for engine in ENGINES {
+            let two = ["INSERT (:item), (:item)", "INSERT (:item)"];
+            let added = edit(&cluster, engine, &two).await;
+            assert!(matches!(added, Ok(Interpreted::Replied(_))), "{added:?}");
+        }
+        let _after = queries.sql(HERE, "INSERT INTO item DEFAULT VALUES", &[]).await.unwrap();
+        let query = "SELECT count(*), count(DISTINCT n), count(DISTINCT u), count(DISTINCT v), min(n) FROM item";
+        let rows = queries.sql(HERE, query, &[]).await.unwrap();
+        let [each @ .., least] = [8, 8, 8, 8, 1].map(Value::Int64);
+        assert_eq!(rows.rows(), [[&each[..], &[least]].concat()]);
+    });
+}
+
+#[test]
+fn an_app_adds_edges_that_carry_their_properties() {
+    SimRuntime::with_seed(90).block_on(async {
+        let cluster = cluster(90, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        for text in [
+            "CREATE TABLE stop (no INTEGER PRIMARY KEY)",
+            "CREATE EDGE TABLE line (FROM stop TO stop, fare INTEGER STORAGE INLINE)",
+            "INSERT INTO stop (no) VALUES (1), (2)",
+        ] {
+            let _done = queries.sql(HERE, text, &[]).await.unwrap();
+        }
+        let add = "MATCH (a:stop {no: 1}), (b:stop {no: 2}) INSERT (a)-[:line {fare: 3}]->(b)";
+        let fares = "SELECT fare FROM line ORDER BY fare";
+        let mut all = Vec::new();
+        for engine in ENGINES {
+            // Alike in one call and in another.
+            for texts in [&[add, add][..], &[add]] {
+                let added = edit(&cluster, engine, texts).await;
+                assert!(matches!(added, Ok(Interpreted::Replied(_))), "{added:?}");
+                all.extend(texts.iter().map(|_| vec![Value::Int32(3)]));
+                assert_eq!(queries.sql(HERE, fares, &[]).await.unwrap().rows(), all);
+            }
+            let raise = "MATCH ()-[e:line]->() SET e.fare = 4";
+            let gone = "MATCH ()-[e:line]->() DELETE e";
+            let raised = edit(&cluster, engine, &[raise]).await;
+            assert!(matches!(raised, Ok(Interpreted::Replied(_))), "{raised:?}");
+            let four = vec![vec![Value::Int32(4)]; all.len()];
+            assert_eq!(queries.sql(HERE, fares, &[]).await.unwrap().rows(), four);
+            let taken = edit(&cluster, engine, &[gone]).await;
+            assert!(matches!(taken, Ok(Interpreted::Replied(_))), "{taken:?}");
+            all.clear();
+            assert_eq!(queries.sql(HERE, fares, &[]).await.unwrap().rows(), all);
+        }
+    });
+}

@@ -1,0 +1,270 @@
+//! Why something was not done, as `PostgreSQL` says it: a state of five
+//! letters that programs go by, and words for people.
+
+use leaph_sql::SqlError;
+use oleaph_gql::Unfit;
+use oleaph_query::Unanswered;
+
+mod states;
+
+/// What came of something, by its `SQLSTATE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    /// Bytes that are no message, or a message out of place.
+    Protocol,
+    /// What there is not, or not yet.
+    Unsupported,
+    Syntax,
+    UndefinedTable,
+    UndefinedColumn,
+    AmbiguousColumn,
+    Ungrouped,
+    DuplicateTable,
+    /// Two tables of one query with one name.
+    DuplicateAlias,
+    DuplicateColumn,
+    /// A table of another kind than is wanted.
+    WrongObject,
+    /// A column that the database keeps by itself.
+    Generated,
+    /// A place in the select list that it does not have, or columns that are
+    /// not what is asked of them where they are named.
+    BadPosition,
+    /// Something else needs it.
+    Depended,
+    /// More than one query may take.
+    TooLarge,
+    /// Written deeper than is followed.
+    TooDeep,
+    /// A value of another type than is wanted.
+    Mistyped,
+    /// A text that says no value of its type.
+    Unreadable,
+    OutOfRange,
+    TooLong,
+    DivisionByZero,
+    NullValue,
+    /// An edge whose ends it may not go between, or that would lose one.
+    ForeignKey,
+    Unique,
+    /// More rows than one where there may be one.
+    Twice,
+    /// Others came first: the transaction is to be tried again.
+    Contended,
+    /// What was asked for may have been done.
+    Unknown,
+    /// The transaction failed before.
+    Failed,
+    ReadOnly,
+    NoTransaction,
+    /// It is too late in the transaction, or there is one already.
+    Within,
+    NoSavepoint,
+    NoStatement,
+    DuplicateStatement,
+    NoPortal,
+    NoDatabase,
+    NoSetting,
+    BadSetting,
+    Canceled,
+    /// Something is in the way that is to go.
+    Busy,
+    Unavailable,
+    /// A thing that ought not to happen.
+    Internal,
+}
+
+impl State {
+    /// Its five letters.
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Protocol => "08P01",
+            Self::Unsupported => "0A000",
+            Self::Syntax => "42601",
+            Self::UndefinedTable => "42P01",
+            Self::UndefinedColumn => "42703",
+            Self::AmbiguousColumn => "42702",
+            Self::Ungrouped => "42803",
+            Self::DuplicateTable => "42P07",
+            Self::DuplicateAlias => "42712",
+            Self::DuplicateColumn => "42701",
+            Self::WrongObject => "42809",
+            Self::Generated => "428C9",
+            Self::BadPosition => "42P10",
+            Self::Depended => "2BP01",
+            Self::TooLarge => "54000",
+            Self::TooDeep => "54001",
+            Self::Mistyped => "42804",
+            Self::Unreadable => "22P02",
+            Self::OutOfRange => "22003",
+            Self::TooLong => "22001",
+            Self::DivisionByZero => "22012",
+            Self::NullValue => "23502",
+            Self::ForeignKey => "23503",
+            Self::Unique => "23505",
+            Self::Twice => "21000",
+            Self::Contended => "40001",
+            Self::Unknown => "40003",
+            Self::Failed => "25P02",
+            Self::ReadOnly => "25006",
+            Self::NoTransaction => "25P01",
+            Self::Within => "25001",
+            Self::NoSavepoint => "3B001",
+            Self::NoStatement => "26000",
+            Self::DuplicateStatement => "42P05",
+            Self::NoPortal => "34000",
+            Self::NoDatabase => "3D000",
+            Self::NoSetting => "42704",
+            Self::BadSetting => "22023",
+            Self::Canceled => "57014",
+            Self::Busy => "55006",
+            Self::Unavailable => "57P03",
+            Self::Internal => "XX000",
+        }
+    }
+}
+
+/// How bad it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Severity {
+    /// The statement was not run.
+    Error,
+    /// The connection ends.
+    Fatal,
+    /// It was run, though it may not do what is wanted.
+    Warning,
+    /// The same, and nothing to worry about.
+    Notice,
+}
+
+/// Why something was not done, or what there is to say of what was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    severity: Severity,
+    state: State,
+    said: String,
+}
+
+impl Refusal {
+    /// It was not done, and `state` and `said` say why.
+    pub(crate) fn new(state: State, said: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            state,
+            said: said.into(),
+        }
+    }
+
+    /// It, where the connection ends with it.
+    pub(crate) fn fatal(self) -> Self {
+        Self {
+            severity: Severity::Fatal,
+            ..self
+        }
+    }
+
+    /// It, where something else goes on without what was not done.
+    pub(crate) fn into_warning(self) -> Self {
+        Self {
+            severity: Severity::Warning,
+            ..self
+        }
+    }
+
+    /// What there is to say of something that was done.
+    pub(crate) fn notice(said: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Notice,
+            ..Self::new(State::Unsupported, said)
+        }
+    }
+
+    /// The same of what does nothing, by `state`.
+    pub(crate) fn warning(state: State, said: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            ..Self::new(state, said)
+        }
+    }
+
+    /// Its fields, each by the letter that a client knows it by.
+    pub(crate) fn fields(&self) -> Vec<(u8, String)> {
+        let severity = match self.severity {
+            Severity::Error => "ERROR",
+            Severity::Fatal => "FATAL",
+            Severity::Warning => "WARNING",
+            Severity::Notice => "NOTICE",
+        };
+        let code = match self.severity {
+            // One of success.
+            Severity::Notice => "00000",
+            Severity::Error | Severity::Fatal | Severity::Warning => self.state.code(),
+        };
+        vec![
+            (b'S', severity.to_owned()),
+            (b'V', severity.to_owned()),
+            (b'C', code.to_owned()),
+            (b'M', self.said.clone()),
+        ]
+    }
+}
+
+impl From<Unanswered> for Refusal {
+    fn from(why: Unanswered) -> Self {
+        Self::new(State::from(&why), why.to_string())
+    }
+}
+
+impl From<SqlError> for Refusal {
+    fn from(why: SqlError) -> Self {
+        Self::new(State::from(&why), why.to_string())
+    }
+}
+
+impl From<Unfit> for Refusal {
+    fn from(why: Unfit) -> Self {
+        Self::new(State::from(&why), why.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use oleaph_client::Error as Failure;
+    use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Unindexed};
+    use oleaph_shard::NamespaceId;
+
+    use super::{Refusal, State};
+
+    #[test]
+    fn what_no_statement_comes_to_has_a_state_too() {
+        let index = Unanswered::Catalog(Uncataloged::Unindexed(Unindexed::Full));
+        assert_eq!(State::from(&index), State::Unsupported);
+        let bytes = Value::from_binary_bytes(&[]).unwrap_err();
+        let fault = Unanswered::Broken(Broken::Fault(Fault::Malformed(bytes)));
+        assert_eq!(State::from(&fault), State::Internal);
+        let nowhere = Unanswered::from(Broken::Unread(Failure::Unmapped(NamespaceId::DEFAULT)));
+        assert_eq!(State::from(&nowhere), State::NoDatabase);
+    }
+
+    #[test]
+    fn a_client_is_told_how_bad_it_is() {
+        let error = Refusal::new(State::Within, "said");
+        for (refusal, severity, code) in [
+            (error.clone(), "ERROR", "25001"),
+            (error.clone().fatal(), "FATAL", "25001"),
+            (error.into_warning(), "WARNING", "25001"),
+            (Refusal::warning(State::Within, "said"), "WARNING", "25001"),
+            (Refusal::notice("said"), "NOTICE", "00000"),
+        ] {
+            let fields = [
+                (b'S', severity),
+                (b'V', severity),
+                (b'C', code),
+                (b'M', "said"),
+            ];
+            let fields = fields.map(|(letter, said)| (letter, said.to_owned()));
+            assert_eq!(refusal.fields(), fields);
+        }
+    }
+}

@@ -8,6 +8,7 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
+use super::preset::Giving;
 use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
@@ -34,6 +35,9 @@ pub enum Why {
     Undeclared(PropertyId),
     /// It is an edge between vertices that it may not go between.
     Ends,
+    /// It has another value than before in a column that numbers rows for
+    /// good.
+    Fixed(PropertyId),
     /// The table is on its way out.
     Leaving,
 }
@@ -74,6 +78,12 @@ impl Breach {
             }
             Why::Undeclared(property) => {
                 format!("the table {table} has no column {}", column(property))
+            }
+            Why::Fixed(property) => {
+                format!(
+                    "{} of the table {table} is the number of a row for good",
+                    column(property)
+                )
             }
             Why::Ends => format!("an edge of the table {table} may not go between these nodes"),
             Why::Leaving => format!("the table {table} is being dropped"),
@@ -196,6 +206,9 @@ pub(crate) fn check(
         if let Some(property) = missing(table, now).find(|property| is_new(*property)) {
             return refuse(Why::Null(property));
         }
+        if let Some(property) = was.and_then(|was| renumbered(table, was, now)) {
+            return refuse(Why::Fixed(property));
+        }
         if table.openness == Openness::Open {
             continue;
         }
@@ -268,6 +281,20 @@ fn declared(tables: &Tables, seen: Seen<'_>) -> BTreeSet<PropertyId> {
     let all = rows_of(tables, None, seen);
     let columns = all.flat_map(|(_, table, ..)| &table.columns);
     columns.map(|column| column.property).collect()
+}
+
+/// A column of `table` that numbers its rows for good, where a row had
+/// another number `before` than it has `now`.
+fn renumbered(table: &Table, before: &Record, now: &Record) -> Option<PropertyId> {
+    let columns = table
+        .columns
+        .iter()
+        .filter(|column| column.giving() == Giving::Refused);
+    let mut fixed = columns.map(|column| column.property);
+    fixed.find(|property| {
+        let was = before.get(*property);
+        was.is_some() && was != now.get(*property)
+    })
 }
 
 /// The columns of `table` that `record` has nothing for and has to.

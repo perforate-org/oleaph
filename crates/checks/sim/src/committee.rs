@@ -22,7 +22,7 @@ use oleaph_bft::{
     Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
 use oleaph_client::{
-    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft, patience,
+    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
 };
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
@@ -370,9 +370,9 @@ impl Committee {
         // is lost.
         let (again, echoed) = (call.clone(), Arc::clone(replica));
         self.network.echo(CLIENT, id, move || async move {
-            let _lost: Reply = answer_bft(&echoed, again).await;
+            let _lost: Reply = answer_bft(&echoed, again, &SimClock).await;
         });
-        let reply = in_time(replica, call).await;
+        let reply = answer_bft(replica, call, &SimClock).await;
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
             Some(Lie::Results) => self.misreport(reply),
@@ -477,17 +477,6 @@ impl Committee {
     }
 }
 
-/// What `replica` answers `call`, in the time a node gives it: a member that
-/// waits for what is asked of says so before its client gives up on it.
-async fn in_time(replica: &SimReplica, call: Call) -> Reply {
-    let Some((within, late)) = patience(&call) else {
-        return answer_bft(replica, call).await;
-    };
-    SimRuntime::timeout(within, answer_bft(replica, call))
-        .await
-        .unwrap_or(late)
-}
-
 /// `bytes` with one bit of one byte, which `rng` picks, flipped: a proof
 /// or a committee that no member signed.
 fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
@@ -524,7 +513,7 @@ impl Reach for &Committee {
         }
         let reply = match request {
             Request::Map => Reply::Map {
-                registry: self.registry.clone(),
+                registry: Box::new(self.registry.clone()),
                 peers: self.peers.clone(),
             },
             Request::Shard(shard, call) => self.answer(node, *shard, call.clone()).await?,

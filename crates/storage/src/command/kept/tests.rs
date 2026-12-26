@@ -6,7 +6,9 @@ use super::Procedures;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
-use crate::command::install::{AppName, Curb, Fuel, Install, Searchable};
+use crate::command::install::{
+    Allowance, AppName, Bodies, Curb, Fuel, Heap, Install, ReadFuel, Searchable,
+};
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::{Abort, Interpreted};
@@ -95,6 +97,23 @@ fn a_shard_keeps_an_apps_digest_and_not_its_body() {
 }
 
 #[test]
+fn a_version_installs_its_app_as_its_body_would() {
+    let shop: AppName = "shop".parse().unwrap();
+    let body = b"a body the log carried".to_vec();
+    let mut carried = Procedures::default();
+    carried.install(Install::App {
+        app: shop.clone(),
+        body: body.clone(),
+    });
+    let mut named = Procedures::default();
+    named.install(Install::Version {
+        app: shop,
+        digest: Digest::component(&body),
+    });
+    assert_eq!(named, carried);
+}
+
+#[test]
 fn apps_out_of_order_do_not_decode() {
     let mut procedures = Procedures::default();
     for app in ["b", "a"] {
@@ -145,11 +164,16 @@ fn a_shard_is_searchable_as_installed_last() {
 }
 
 #[test]
-fn a_shard_burns_the_fuel_installed_last() {
+fn a_shard_allows_what_was_installed_last() {
     let mut procedures = Procedures::default();
-    assert_eq!(procedures.fuel(), Fuel::DEFAULT);
+    assert_eq!(procedures.allowance(), Allowance::DEFAULT);
     procedures.install(Install::Fuel(Fuel::new(7)));
-    assert_eq!(procedures.fuel(), Fuel::new(7));
+    procedures.install(Install::ReadFuel(ReadFuel::MOST));
+    let heap = Heap::new(9).unwrap();
+    procedures.install(Install::Heap(heap));
+    procedures.install(Install::Bodies(Bodies::MOST));
+    let allowance = Allowance::new(Fuel::new(7), ReadFuel::MOST, heap, Bodies::MOST);
+    assert_eq!(procedures.allowance(), allowance);
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();
     let mut reader = Reader::new(&out);
@@ -162,7 +186,7 @@ fn a_shard_burns_the_fuel_installed_last() {
         Vec::new(),
     );
     let kept = procedures.resolve(&call).unwrap();
-    assert_eq!((kept.fuel(), kept.body()), (Fuel::new(7), None));
+    assert_eq!((kept.allowance(), kept.body()), (allowance, None));
 }
 
 #[test]

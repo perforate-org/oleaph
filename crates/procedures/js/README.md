@@ -128,6 +128,19 @@ app.get("/following/:name", (c) => {
   const { rows } = db.sql("SELECT name FROM person WHERE age > $1", [30]);
   ```
 
+- `db.forCaller.gql` and `db.forCaller.sql` read the same graph as whoever made
+  the call may see it, by what `GRANT` gave them. They are answered as if there
+  were nothing else, so an app need not ask who may see what:
+
+  ```ts
+  const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
+  ```
+
+  One who proved nothing sees what is granted to `PUBLIC`, and so does a page
+  that is `cached`: it is drawn for nobody, and a `REVOKE` does not have it drawn
+  again until its tags are invalidated. All of the graph is seen while the
+  namespace never granted anything, and `db.gql` sees all of it for the app.
+
 - `db.graph` does one thing at a time without a query, to the same graph by the
   same names, with the methods that `@oleaph/client`'s graph has:
 
@@ -144,6 +157,43 @@ app.get("/following/:name", (c) => {
 - The app carries the engine that answers it, 3 MB, only if it uses
   `db.gql`, `db.sql` or `db.graph`. So every replica runs the same one, and what it does counts
   against the call's fuel.
+
+## Objects
+
+`db.bucket` names a bucket of the namespace's objects (Oleaph Storage),
+where pictures and other files lie. The namespace grants an app its
+objects with `write:objects/`, and a bucket the app makes is its own.
+
+```ts
+const pictures = db.bucket("pictures");
+pictures.create(); // once
+pictures.put("hello.txt", new TextEncoder().encode("hello"), { contentType: "text/plain" });
+```
+
+An app holds no body longer than 16 KiB. A page puts a longer one itself, by a
+voucher, whose secret it makes (`newVoucher` of `@oleaph/signer`) and whose id
+the app records:
+
+```ts
+// The app says who may put what, and until when.
+const { id, key } = await c.req.json();
+const caller = db.caller();
+if (caller.kind !== "principal" || !mayPut(caller.principal, key)) return c.text("no", 403);
+const until = db.now() + 600_000n;
+pictures.vouch(Uint8Array.from(id), { prefix: key, access: "write", until, holder: caller.principal });
+
+// The page puts it.
+const { id, secret } = newVoucher();
+await signer.fetch("/pictures", { method: "POST", body: JSON.stringify({ id: [...id], key }) });
+await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT", body: file });
+```
+
+- `pictures.open(key, until)` lets anyone read an object at
+  `/_objects/pictures/<key>`, until then or until `close`.
+- `head` and `get` answer nothing for an object that is not there; what else
+  the namespace refuses is thrown as a `Refused`, whose `refusal` names it.
+- A holder of a voucher to write may put any type and size its node takes, and
+  put again while it lasts. Look at `head` before showing an object to others.
 
 ## Pages kept until they change
 
@@ -333,4 +383,5 @@ are, so a call that only reads (a `GET`, a query) fails to write with
 `EROFS`. Each call reads and writes these records through `oleaph:db`;
 a file is one value, read whole. `fs` answers in callback, promise and
 `Sync` forms; there are no descriptors (`open`, `read`), links or `cp`.
-A response is at most 1 MiB, and so is a file served whole.
+A response is at most 4 MiB unless the namespace says otherwise, and so is a
+file served whole.

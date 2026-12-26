@@ -1,8 +1,10 @@
 //! Namespaces that share a shard, opened and erased from the console.
 
 use std::path::Path;
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
 
-use super::{Console, alone, awaited, client, key_of, once, principal_of};
+use super::{Console, SLOW_ROUNDS, alone, awaited, client, key_of, once, principal_of};
 
 /// The arguments `args` of a client with the keys in `who`, which is given
 /// `charters`.
@@ -190,6 +192,25 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// A credit lasts a byte for a second, and nobody is given time to pay.
+#[test]
+fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
+    let node = tempfile::tempdir().unwrap();
+    let quota = "100 0\nprepaid OWN 1 1073741824 0 0";
+    let (mut console, charters) = letting(node.path(), &[], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
+    assert!(lodge(&["open", "shop"]).0, "opened");
+    assert!(lodge(&["pay", "shop", "100"]).0, "paid");
+    let put = ask(node.path(), &charters, ("shop", &["put", "a", "apple"])).1;
+    assert!(put.starts_with("committed at"), "{put}");
+    let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn the_nodes_carry_what_opens_and_erases_a_namespace() {
     let dir = tempfile::tempdir().unwrap();
@@ -283,8 +304,11 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// What makes a shard busy is counted a minute at a time, so this takes one
-/// or two.
+/// How many rounds of errands, of ten seconds, a node may take to see that a
+/// shard is busy, which it counts a minute at a time: one that never does fails
+/// the test well before a mutation test's clock runs out.
+const SEES_BUSY: usize = 30;
+
 #[test]
 fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -298,14 +322,23 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
 
     // Both write as much as the shard lets them, and more.
     let busy = |shown: &str| shown.matches("s91 open").count() == names.len();
-    for _ in 0..10_000 {
-        if !busy(&console.ask("tenants 90", names.len())) {
-            break;
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (who, told) = (ann.path(), &charters);
+    let write = move || {
+        while stopped.try_recv() == Err(TryRecvError::Empty) {
+            for name in names {
+                let _busy = ask(who, told, (name, &["put", "a", "apple"]));
+            }
         }
-        for name in names {
-            let _busy = ask(ann.path(), &charters, (name, &["put", "a", "apple"]));
-        }
-    }
+    };
+    let relieved = |asked: &mut Console| !busy(&asked.ask("tenants 90", names.len()));
+    let is_relieved = thread::scope(|writers| {
+        let _writer = writers.spawn(write);
+        // Dropped once it is, or fails, which stops the writer.
+        let _stop = stop;
+        console.rounds_within("errand", SEES_BUSY, relieved)
+    });
+    assert!(is_relieved, "nobody moves either");
     let moved = awaited(
         &mut console,
         "errand",
@@ -317,6 +350,76 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
         let shown = ask(ann.path(), &charters, (name, &["get", "a"])).1;
         assert_eq!(shown.lines().next(), Some("a = apple"), "{name}");
     }
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The directory places a namespace where the fewest are, but on no shard that
+/// is nearly full, as its member finds.
+#[test]
+fn a_node_opens_no_namespace_on_a_shard_that_is_nearly_full() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    let mut opened = 0..;
+    let mut open = || {
+        lodge(
+            node.path(),
+            &charters,
+            &["open", &format!("n{}", opened.next().unwrap())],
+        )
+        .0
+    };
+    assert!(open(), "opened");
+    let apples = "apple".repeat(200);
+    let put = ask(node.path(), &charters, ("n0", &["put", "a", &apples])).1;
+    assert!(put.starts_with("committed at"), "{put}");
+
+    // One more a round: as many on each, until the first is known to be full.
+    let mut shown = String::new();
+    let mut count = 1;
+    let is_avoided = console.rounds_within("errand", SLOW_ROUNDS, |asked| {
+        assert!(open(), "opened");
+        count += 1;
+        shown = asked.ask("tenants 90", count);
+        let [east, west] = ["s91", "s92"].map(|shard| shown.matches(shard).count());
+        west > east + 1
+    });
+    assert!(is_avoided, "{shown}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_moves_a_namespace_off_a_shard_that_is_about_to_be_full() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = letting(node.path(), &[], (None, "100 0 32MiB 1KiB"));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = [("shop", 400), ("game", 580)];
+    for (name, _) in names {
+        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    for (name, bytes) in names {
+        let put = ask(
+            node.path(),
+            &charters,
+            (name, &["put", "a", &"v".repeat(bytes)]),
+        )
+        .1;
+        assert!(put.starts_with("committed at"), "{put}");
+    }
+
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+        shown = asked.ask("tenants 90", names.len());
+        shown.contains("shop s92 open")
+    });
+    assert!(is_moved, "the least that makes room: {shown}");
+    assert!(shown.contains("game s91 open"), "{shown}");
+    let held = ask(node.path(), &charters, ("shop", &["get", "a"])).1;
+    assert!(held.starts_with("a = vvv"), "{held}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

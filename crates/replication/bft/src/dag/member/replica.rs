@@ -7,6 +7,7 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -104,6 +105,19 @@ pub trait Host: Send + Sync {
     /// ([`Replica::collect`]).
     fn applying(&self) -> Applying {
         Applying::AtOnce
+    }
+
+    /// Does `work`, which may take long, where it holds up nothing else the
+    /// node does, if there is such a place.
+    ///
+    /// # Errors
+    ///
+    /// When the node shuts down first.
+    fn aside<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> impl Future<Output = Result<T>> + Send {
+        ready(Ok(work()))
     }
 
     /// The time on the node's clock, by which the member dates the
@@ -1359,6 +1373,17 @@ impl<H: Host> Replicated for Replica<H> {
         Ok(self.holding.read(read))
     }
 
+    /// Runs `read` on a copy of the state, where the host has such work done.
+    async fn read_apart<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
+    ) -> Result<R> {
+        let copy = self.holding.copy();
+        self.host
+            .aside(move || read(Reading::from(&copy).copied()))
+            .await
+    }
+
     /// Waits until the ledger's clock is past `moment`: every height to come
     /// is later than the last. Meanwhile each block the member makes has the
     /// committee make a height, whatever else there is to decide
@@ -1389,6 +1414,9 @@ impl<H: Host> Replicated for Replica<H> {
         | Settled::Repeated(Receipt::Misrouted(to)) = settled
         {
             return Err(misrouted(to));
+        }
+        if let Settled::Disallowed(why) = settled {
+            return Ok(why.outcome());
         }
         Err(Error::Failed(
             format!("the command settled as {settled:?}").into(),

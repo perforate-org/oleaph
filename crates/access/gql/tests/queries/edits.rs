@@ -8,7 +8,7 @@ use oleaph_gql::{
 use oleaph_graph::Refusal;
 
 use crate::graph::{Failed, Held};
-use crate::sought;
+use crate::lookups::sought;
 use crate::written::{people, shown};
 
 /// Edits with what they answer, and a query of the graph after each with
@@ -908,6 +908,6 @@ fn an_edit_says_whether_it_returns_anything() {
     ] {
         let parsed = Parsed::gql(text).unwrap();
         let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
-        assert_eq!(edit.returns(), returns, "{text}");
+        assert_eq!(edit.tells(), returns, "{text}");
     }
 }

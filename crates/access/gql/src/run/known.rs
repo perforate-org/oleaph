@@ -1,5 +1,6 @@
 //! The graph as a query knows it.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
@@ -11,6 +12,7 @@ use super::eval::Sight;
 use super::facts::{Facts, Read, Want};
 use super::fault::Fault;
 use super::graph::Graph;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::Expr;
 use crate::row::Row;
@@ -25,9 +27,10 @@ pub(crate) struct Known<'run, G> {
 }
 
 impl<'run, G: Graph> Known<'run, G> {
-    /// `graph`, of which nothing is known.
-    pub(super) fn new(graph: &'run G) -> Self {
-        Self::with(graph, Facts::default())
+    /// `graph`, of which nothing is known, whose edges have their properties
+    /// with them as `layouts` say.
+    pub(super) fn new(graph: &'run G, layouts: Layouts) -> Self {
+        Self::with(graph, Facts::laid(layouts))
     }
 
     /// `graph`, of which `facts` are known.
@@ -38,6 +41,11 @@ impl<'run, G: Graph> Known<'run, G> {
     /// What is known.
     pub(super) const fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    /// What is known, without where it is from.
+    pub(super) fn into_facts(self) -> Facts {
+        self.facts
     }
 
     /// What is known, to change it.
@@ -89,6 +97,33 @@ impl<'run, G: Graph> Known<'run, G> {
             asked.extend(missing.iter().copied());
             self.facts.learn(Read::of(self.graph, missing).await?)?;
         }
+    }
+
+    /// Those of `rows` for which each of `conditions` is true.
+    pub(crate) async fn filter(
+        &mut self,
+        conditions: &[Expr],
+        rows: Cow<'_, [Row]>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let are_so = self
+            .settle(|sight| {
+                rows.iter()
+                    .map(|row| sight.all(conditions, row))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        Ok(kept(rows, are_so))
+    }
+}
+
+/// Those of `rows` of which `are_kept` says so, copied only where others keep
+/// them too.
+pub(super) fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row> {
+    let mut are_kept = are_kept.into_iter();
+    let mut is_kept = |_: &Row| are_kept.next().unwrap_or_default();
+    match rows {
+        Cow::Borrowed(rows) => rows.iter().filter(|row| is_kept(row)).cloned().collect(),
+        Cow::Owned(rows) => rows.into_iter().filter(is_kept).collect(),
     }
 }
 

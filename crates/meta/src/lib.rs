@@ -21,6 +21,11 @@
 //!                   where the node serves Redis clients: an address
 //! judge/<node u64 BE>
 //!                   that the node runs a judge: its model's SHA-256
+//! keeper/<node u64 BE>
+//!                   that the node keeps pieces of chunks: how much, and
+//!                   where it stands
+//! layouts           the Layouts: which node keeps which piece of which
+//!                   chunk, and before that
 //! signed/<namespace u32 BE>
 //!                   that the namespace's replicas sign their logs, with no
 //!                   value; the others checksum them
@@ -57,24 +62,23 @@
 //! Every operation runs on the meta shard's leader, as a transaction or a
 //! linearizable read of its replica.
 
-mod announcement;
+#[cfg(test)]
+mod alone;
 mod apps;
 mod client;
 #[cfg(feature = "bft")]
 pub mod global;
 mod moving;
 mod namespace;
-mod placement;
+mod nodes;
 mod registry;
 mod remote;
-mod signing;
 
-pub use announcement::Announcement;
-pub use announcement::{Gateway, JudgeNode, Model};
+pub use apps::controllers::{BadControllers, Controllers};
 pub use apps::{Day, Installing, Spending, module};
 pub use client::{
-    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
-    protect, registry, report, spend,
+    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
+    controllers, create, install, keep, mix, protect, registry, report, seat, spend,
 };
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
@@ -87,10 +91,13 @@ pub use namespace::mix::Mix;
 #[cfg(feature = "bft")]
 pub use namespace::tenants;
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
+pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
+pub use nodes::keepers;
+pub use nodes::place::{BadLabel, BadPlace, Label, Place};
+pub use nodes::placement::{Placement, Reported};
 pub use oleaph_wal::Protection;
-pub use placement::{Placement, Reported};
 pub use registry::Registry;
-pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
+pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 
 use oleaph_codec::DecodeError;
 

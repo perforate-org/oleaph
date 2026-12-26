@@ -1,0 +1,370 @@
+use leaph_gql::value::json::Json;
+use leaph_gql::value::uuid::Uuid;
+use proptest::prelude::*;
+
+use super::{Filled, Format, Kind, Value, read, store, write};
+use crate::kind::Scalar;
+
+/// `value` as `kind` in `format`, and back.
+fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
+    let mut bytes = Vec::new();
+    let filled = write(kind, format, (value, 0), &mut bytes).unwrap();
+    assert_eq!(filled, Filled::Value);
+    read(kind, format, &bytes, None).unwrap()
+}
+
+/// `value` as `kind`, as a text.
+fn shown(kind: Kind, value: &Value) -> String {
+    let mut bytes = Vec::new();
+    let _filled = write(kind, Format::Text, (value, 0), &mut bytes).unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// What `spelt` is as `kind`.
+fn meant(kind: Scalar, spelt: &str) -> Option<Value> {
+    let kind = Kind::One(kind);
+    read(kind, Format::Text, spelt.as_bytes(), None).ok()
+}
+
+#[test]
+fn values_are_laid_out_as_postgresql_does() {
+    for (kind, value, spelt, bytes) in [
+        (Scalar::Bool, Value::Bool(true), "t", vec![1]),
+        (
+            Scalar::Int4,
+            Value::Int64(-2),
+            "-2",
+            vec![0xFF, 0xFF, 0xFF, 0xFE],
+        ),
+        (
+            Scalar::Float8,
+            Value::Float64(1.5),
+            "1.5",
+            vec![0x3F, 0xF8, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            Scalar::Bytes,
+            Value::Bytes(vec![0, 171]),
+            "\\x00ab",
+            vec![0, 171],
+        ),
+        // 2000-01-02, the second day that PostgreSQL counts.
+        (
+            Scalar::Date,
+            Value::Date(10_958),
+            "2000-01-02",
+            vec![0, 0, 0, 1],
+        ),
+        (
+            Scalar::Timestamp,
+            Value::LocalDateTime(946_684_801, 500_000_000),
+            "2000-01-01 00:00:01.5",
+            vec![0, 0, 0, 0, 0, 0x16, 0xE3, 0x60],
+        ),
+        (
+            Scalar::TimestampTz,
+            Value::DateTime(946_684_799, 0),
+            "1999-12-31 23:59:59+00",
+            (-1_000_000_i64).to_be_bytes().to_vec(),
+        ),
+        (
+            Scalar::TimeTz,
+            Value::ZonedTime(0, 19_800),
+            "00:00:00+05:30",
+            [&[0; 8][..], &(-19_800_i32).to_be_bytes()].concat(),
+        ),
+        (
+            Scalar::Jsonb,
+            Value::Json("[1,{}]".parse().unwrap()),
+            "[1, {}]",
+            b"\x01[1, {}]".to_vec(),
+        ),
+    ] {
+        let kind = Kind::One(kind);
+        assert_eq!(shown(kind, &value), spelt);
+        let mut written = Vec::new();
+        let _filled = write(kind, Format::Binary, (&value, 0), &mut written).unwrap();
+        assert_eq!(written, bytes, "{spelt}");
+    }
+}
+
+#[test]
+fn numbers_far_from_one_are_shown_with_an_exponent() {
+    let float = |number| shown(Kind::One(Scalar::Float8), &Value::Float64(number));
+    assert_eq!(float(1e15), "1e+15");
+    assert_eq!(float(-1.5e-7), "-1.5e-07");
+    assert_eq!(float(1e300), "1e+300");
+    assert_eq!(float(123_456.0), "123456");
+    assert_eq!(float(0.0001), "0.0001");
+    assert_eq!(float(0.0), "0");
+    assert_eq!(float(f64::NAN), "NaN");
+    assert_eq!(float(f64::INFINITY), "Infinity");
+    assert_eq!(float(f64::NEG_INFINITY), "-Infinity");
+}
+
+#[test]
+fn an_array_is_read_as_it_is_written() {
+    let array = |spelt: &str| {
+        let kind = Kind::Many(Scalar::Text);
+        read(kind, Format::Text, spelt.as_bytes(), None).ok()
+    };
+    let text = |text: &str| Value::Text(text.to_owned());
+    let entries = Value::List(vec![
+        text("a b"),
+        Value::Null,
+        text("null"),
+        text("\"\\,{}"),
+    ]);
+    let spelt = r#"{"a b",NULL,"null","\"\\,{}"}"#;
+    assert_eq!(shown(Kind::Many(Scalar::Text), &entries), spelt);
+    assert_eq!(array(spelt), Some(entries));
+    assert_eq!(
+        array("{ a , b }"),
+        Some(Value::List(vec![text("a"), text("b")]))
+    );
+    assert_eq!(array(" { } "), Some(Value::List(Vec::new())));
+    for other in [
+        "", "{", "a", "{a", "{a,}", "{,a}", "{{a}}", "{\"a}", "{\"a\"b}",
+    ] {
+        assert_eq!(array(other), None, "{other}");
+    }
+}
+
+#[test]
+fn bytes_are_read_in_both_ways_to_write_them() {
+    let bytes = |spelt| meant(Scalar::Bytes, spelt);
+    assert_eq!(bytes("\\x00Ab"), Some(Value::Bytes(vec![0, 171])));
+    assert_eq!(
+        bytes("a\\\\b\\001"),
+        Some(Value::Bytes(b"a\\b\x01".to_vec()))
+    );
+    assert_eq!(bytes(""), Some(Value::Bytes(Vec::new())));
+    for other in ["\\x0", "\\xgg", "\\9", "\\400"] {
+        assert_eq!(bytes(other), None, "{other}");
+    }
+}
+
+#[test]
+fn an_instant_may_say_more_than_is_wanted() {
+    let instant = "2000-01-02T03:04:05.5+09:00";
+    assert_eq!(meant(Scalar::Date, instant), Some(Value::Date(10_958)));
+    assert_eq!(meant(Scalar::Date, "2000-01-02"), Some(Value::Date(10_958)));
+    let of_day = 11_045_500_000_000;
+    assert_eq!(meant(Scalar::Time, instant), Some(Value::LocalTime(of_day)));
+    let bare = Value::LocalDateTime(946_782_245, 500_000_000);
+    assert_eq!(meant(Scalar::Timestamp, instant), Some(bare));
+    let utc = Value::DateTime(946_782_245 - 9 * 3600, 500_000_000);
+    assert_eq!(meant(Scalar::TimestampTz, instant), Some(utc));
+    for word in ["t", "true", "1", "on"] {
+        assert_eq!(meant(Scalar::Bool, word), Some(Value::Bool(true)), "{word}");
+    }
+}
+
+#[test]
+fn a_value_is_brought_to_the_type_it_is_used_as() {
+    let brought = |wanted, spelt: &str| {
+        let wanted = Some(Kind::One(wanted));
+        read(Kind::TEXT, Format::Text, spelt.as_bytes(), wanted).unwrap()
+    };
+    assert_eq!(brought(Scalar::Int8, "7"), Value::Int64(7));
+    assert_eq!(
+        brought(Scalar::Int8, "seven"),
+        Value::Text("seven".to_owned())
+    );
+}
+
+#[test]
+fn json_is_a_document_but_where_a_list_or_a_record_is_wanted() {
+    let spelt = br#"["a", {"b": 1.0}]"#;
+    let read = |kind, wanted: Option<Scalar>| {
+        read(Kind::One(kind), Format::Text, spelt, wanted.map(Kind::One)).unwrap()
+    };
+    let whole = Value::Json("[\"a\",{\"b\":1}]".parse().unwrap());
+    for wanted in [None, Some(Scalar::Jsonb), Some(Scalar::Int4)] {
+        assert_eq!(read(Scalar::Json, wanted), whole);
+        assert_eq!(read(Scalar::Jsonb, wanted), whole);
+        let is_text = wanted != Some(Scalar::Jsonb);
+        assert_eq!(read(Scalar::Text, wanted) != whole, is_text);
+    }
+    let parts = Value::List(vec![
+        Value::Text("a".to_owned()),
+        Value::Record(vec![("b".to_owned(), Value::Int64(1))]),
+    ]);
+    assert_eq!(read(Scalar::Json, Some(Scalar::Json)), parts);
+    assert!(meant(Scalar::Jsonb, "{").is_none(), "it is none");
+}
+
+#[test]
+fn what_has_no_type_of_its_own_is_json() {
+    let list = Value::List(vec![Value::Int64(1), Value::Text("a".to_owned())]);
+    for kind in [Kind::One(Scalar::Json), Kind::TEXT] {
+        assert_eq!(shown(kind, &list), r#"[1,"a"]"#);
+    }
+}
+
+#[test]
+fn a_column_of_text_holds_any_value() {
+    let large = Value::Int64(1);
+    let text = Value::Text(String::new());
+    let mut bytes = Vec::new();
+    let filled = write(Kind::TEXT, Format::Binary, (&large, 0), &mut bytes);
+    assert_eq!((filled, bytes), (Ok(Filled::Value), b"1".to_vec()));
+    let refused = write(
+        Kind::One(Scalar::Int8),
+        Format::Binary,
+        (&text, 0),
+        &mut Vec::new(),
+    );
+    assert!(refused.is_err());
+    let null = write(
+        Kind::TEXT,
+        Format::Binary,
+        (&Value::Null, 0),
+        &mut Vec::new(),
+    );
+    assert_eq!(null, Ok(Filled::Null));
+}
+
+/// The numbers of the types that are no arrays.
+const ONES: [u32; 19] = [
+    16, 17, 20, 21, 23, 25, 114, 700, 701, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
+    3802,
+];
+
+/// A type, and a value of it.
+fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
+    let day = 86_400_000_000_u64;
+    // No type has less than a microsecond.
+    let of_day = move || (0..day).prop_map(|micros| micros.saturating_mul(1000));
+    let below = (0..1_000_000_u32).prop_map(|micros| micros.saturating_mul(1000));
+    let instant = move || (-60_000_000_000_i64..200_000_000_000, below.clone());
+    prop_oneof![
+        any::<bool>().prop_map(|is| (Scalar::Bool, Value::Bool(is))),
+        any::<Vec<u8>>().prop_map(|bytes| (Scalar::Bytes, Value::Bytes(bytes))),
+        any::<i16>().prop_map(|number| (Scalar::Int2, Value::Int16(number))),
+        any::<i32>().prop_map(|number| (Scalar::Int4, Value::Int32(number))),
+        any::<i64>().prop_map(|number| (Scalar::Int8, Value::Int64(number))),
+        any::<f32>().prop_map(|number| (Scalar::Float4, Value::Float32(number))),
+        any::<f64>().prop_map(|number| (Scalar::Float8, Value::Float64(number))),
+        any::<String>().prop_map(|text| (Scalar::Text, Value::Text(text))),
+        (-700_000..2_900_000).prop_map(|days| (Scalar::Date, Value::Date(days))),
+        of_day().prop_map(|nanos| (Scalar::Time, Value::LocalTime(nanos))),
+        (of_day(), -840_i32..840).prop_map(|(nanos, minutes)| {
+            (
+                Scalar::TimeTz,
+                Value::ZonedTime(nanos, minutes.saturating_mul(60)),
+            )
+        }),
+        instant().prop_map(|(seconds, nanos)| {
+            (Scalar::Timestamp, Value::LocalDateTime(seconds, nanos))
+        }),
+        instant().prop_map(|(seconds, nanos)| {
+            (Scalar::TimestampTz, Value::DateTime(seconds, nanos))
+        }),
+        (
+            -9999..9999,
+            -9_000_000_000_000_000..9_000_000_000_000_000_i64
+        )
+            .prop_map(|(months, micros)| (
+                Scalar::Interval,
+                Value::Duration(months, micros.saturating_mul(1000))
+            )),
+        any::<(i64, String, f64)>().prop_map(|(number, text, float)| {
+            let all = [Value::Int64(number), Value::Text(text), Value::Null];
+            let float = Json::number(&float.to_string()).unwrap_or_else(Json::null);
+            let whole = Json::of(&Value::List([&all[..], &[Value::Json(float)]].concat()));
+            (Scalar::Jsonb, Value::Json(whole.unwrap()))
+        }),
+        any::<[u8; 16]>().prop_map(|bytes| (Scalar::Uuid, Value::Uuid(Uuid::from_bytes(bytes)))),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn a_value_comes_back_as_it_was_written((scalar, value) in of_a_type()) {
+        for format in [Format::Text, Format::Binary] {
+            prop_assert_eq!(&there_and_back(Kind::One(scalar), format, &value), &value);
+            let list = Value::List(vec![value.clone(), Value::Null, value.clone()]);
+            prop_assert_eq!(&there_and_back(Kind::Many(scalar), format, &list), &list);
+        }
+    }
+
+    #[test]
+    fn no_bytes_stop_the_server(
+        bytes: Vec<u8>, oid in prop::sample::select(&ONES[..]), is_array: bool, is_text: bool,
+    ) {
+        let kind = match Kind::of_oid(oid) {
+            Some(Kind::One(scalar)) if is_array => Kind::Many(scalar),
+            kind => kind.unwrap(),
+        };
+        let format = if is_text { Format::Text } else { Format::Binary };
+        let _read = read(kind, format, &bytes, None);
+    }
+}
+
+#[test]
+fn a_decimal_has_the_digits_of_its_column() {
+    let kind = Kind::One(Scalar::Numeric);
+    let half = store(Value::Text("2.5".to_owned()), &Scalar::Numeric.declared()).unwrap();
+    let as_told = |format, scale| {
+        let mut bytes = Vec::new();
+        let _filled = write(kind, format, (&half, scale), &mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(as_told(Format::Text, 0), b"2.5");
+    assert_eq!(as_told(Format::Text, 2), b"2.50");
+    // Two groups of digits, the first that of the ones, and two digits shown.
+    let digits = [0, 2, 0, 0, 0, 0, 0, 2, 0, 2, 0x13, 0x88];
+    assert_eq!(as_told(Format::Binary, 2), digits);
+}
+
+#[test]
+fn an_array_is_laid_out_as_postgresql_does() {
+    let texts = Kind::Many(Scalar::Text);
+    let list = |entries: &[&str]| {
+        let entries = entries.iter().map(|entry| Value::Text((*entry).to_owned()));
+        Value::List(entries.collect())
+    };
+    let entries = list(&["a", "", "two words", "Null"]);
+    assert_eq!(shown(texts, &entries), r#"{a,"","two words","Null"}"#);
+    let laid = |kind, value: &Value| {
+        let mut bytes = Vec::new();
+        let _filled = write(kind, Format::Binary, (value, 0), &mut bytes).unwrap();
+        bytes
+    };
+    let none = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25];
+    assert_eq!(laid(texts, &list(&[])), none);
+    let mut one = laid(texts, &list(&["a"]));
+    let read = |bytes: &[u8]| read(texts, Format::Binary, bytes, None).ok();
+    assert_eq!(read(&one), Some(list(&["a"])));
+    one.push(0);
+    assert_eq!(read(&one), None, "there is more than it says");
+    let _more = one.pop();
+    one[3] = 2;
+    assert_eq!(read(&one), None, "it has two dimensions");
+    let half = store(Value::Text("2.5".to_owned()), &Scalar::Numeric.declared()).unwrap();
+    let halves = laid(Kind::Many(Scalar::Numeric), &Value::List(vec![half]));
+    let digits = [0, 0, 0, 12, 0, 2, 0, 0, 0, 0, 0, 1, 0, 2, 0x13, 0x88];
+    assert!(halves.ends_with(&digits), "{halves:?}");
+}
+
+#[test]
+fn a_zone_at_no_offset_is_east_of_greenwich() {
+    let at = |offset| shown(Kind::One(Scalar::TimeTz), &Value::ZonedTime(0, offset));
+    assert_eq!(at(0), "00:00:00+00");
+    assert_eq!(at(-19_800), "00:00:00-05:30");
+}
+
+#[test]
+fn a_value_becomes_what_it_is_used_as() {
+    let used = |kind, spelt: &str, wanted| {
+        let (kind, wanted) = (Kind::One(kind), Some(Kind::One(wanted)));
+        read(kind, Format::Text, spelt.as_bytes(), wanted).unwrap()
+    };
+    let day = Value::Date(10_958);
+    assert_eq!(used(Scalar::Text, "2000-01-02", Scalar::Date), day);
+    let two = Value::List(vec![Value::Int64(1), Value::Int64(2)]);
+    assert_eq!(used(Scalar::Jsonb, "[1, 2]", Scalar::Json), two);
+    // What may be anything stays what it is.
+    assert_eq!(used(Scalar::Date, "2000-01-02", Scalar::Json), day);
+}

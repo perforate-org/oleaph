@@ -2,16 +2,21 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
+use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
+use oleaph_crypto::Principal;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
-use oleaph_query::{Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Value};
+use oleaph_query::{
+    Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Ungranted, Value,
+};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
+use oleaph_storage::{
+    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, Standing, serve};
+use super::{Apps, Door, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -24,6 +29,8 @@ struct Echo {
     /// Whom the namespace believes, once a test says: the server until
     /// then.
     witness: std::sync::OnceLock<super::Witness>,
+    /// The `TXT` records of domain names, and how often each was asked for.
+    names: domains::Names,
 }
 
 /// Keys in memory, as a namespace holds them, reached by `app`'s calls
@@ -100,6 +107,9 @@ fn site() -> AppName {
 /// into the Unix epoch.
 const NOW: u64 = 1_800_000_000_000;
 
+/// The namespace of `games`, the one that anyone may search.
+const GAMES: NamespaceId = NamespaceId::new(7);
+
 /// The namespace of `open`, the one that anyone may query.
 const OPEN: NamespaceId = NamespaceId::new(8);
 
@@ -124,19 +134,25 @@ impl Apps for Echo {
             .unwrap()
     }
 
+    async fn texts(&self, name: &str) -> Result<Vec<String>, super::Untold> {
+        // Others may ask before a name server answers.
+        tokio::task::yield_now().await;
+        self.names.texts(name)
+    }
+
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         match name {
-            "games" => Some(NamespaceId::new(7)),
+            "games" => Some(GAMES),
             "open" => Some(OPEN),
             _ => None,
         }
     }
 
-    async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Face {
+    async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Faced {
         if *app == site() || *app == socket::chat() {
-            Face::Handler
+            Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
-            Face::Procedures
+            Faced::new(Face::Procedures, Bodies::DEFAULT)
         }
     }
 
@@ -161,6 +177,9 @@ impl Apps for Echo {
         if call.home() == b"app/site/" {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
+            }
+            if let Some(response) = domains::listing(&args).or_else(|| objects::pointing(&args)) {
+                return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
             }
             let headers = vec![
                 ("x-handled".into(), b"yes".to_vec()),
@@ -218,23 +237,35 @@ impl Apps for Echo {
         Ok(Answered::Passages(hits))
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
-        namespace == OPEN
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
+        namespace
+            == match door {
+                Door::Queries => OPEN,
+                Door::Searches => GAMES,
+            }
     }
 
-    /// The query and its parameters, or why there is no answer.
-    async fn query(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
+    /// The query, its parameters and who signed it, or why there is no answer.
+    async fn query(
+        &self,
+        _namespace: NamespaceId,
+        caller: Option<&Principal>,
+        query: Query,
+    ) -> Result<Answer, Unanswered> {
         match query.text().as_str() {
             "down" => Err(Broken::Unread(Error::Unanswered).into()),
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
             "fault" => Err(Broken::Fault(Fault::NotAList).into()),
             "large" => Err(Broken::TooMany.into()),
+            "ungranted" => Err(Ungranted::Client(Error::Unanswered).into()),
             "refused" => Err(Unfit::from(Refused::Unsupported("a change".to_owned())).into()),
             text => {
                 let (names, mut values): (Vec<_>, Vec<_>) =
                     query.parameters().clone().into_iter().unzip();
                 values.push(Value::Text(text.to_owned()));
+                values.extend(caller.map(|caller| Value::Text(caller.to_string())));
                 let names = names.into_iter().chain(["query".to_owned()]);
+                let names = names.chain(caller.map(|_| "caller".to_owned()));
                 let columns = names.map(ResultColumn::new).collect();
                 Ok(Answer::new(columns, vec![values]))
             }
@@ -319,6 +350,7 @@ async fn a_get_of_search_answers_what_it_found() {
     for (target, status) in [
         ("/games/_search?q=down", "503"),
         ("/other/_search?q=tea", "404"),
+        ("/open/_search?q=tea", "403"),
     ] {
         let failed = exchange(&apps, &request("GET", target, "")).await;
         assert!(
@@ -349,6 +381,7 @@ async fn a_post_to_ask_answers_the_question() {
         ("down", "/games/_ask", "503"),
         ("tea?", "/games/_ask?quality=best", "400"),
         ("tea?", "/other/_ask", "404"),
+        ("tea?", "/open/_ask", "403"),
         ("", "/games/_ask", "400"),
     ] {
         let failed = exchange(&apps, &request("POST", target, body)).await;
@@ -384,6 +417,7 @@ async fn a_post_answers_the_query_of_an_open_namespace() {
     for (method, target, query, status) in [
         ("POST", "/open/_gql", "down", "503"),
         ("POST", "/open/_gql", "lost", "503"),
+        ("POST", "/open/_gql", "ungranted", "503"),
         ("POST", "/open/_gql", "fault", "422"),
         ("POST", "/open/_gql", "large", "422"),
         ("POST", "/open/_gql", "refused", "400"),
@@ -408,7 +442,7 @@ async fn a_post_answers_the_query_of_an_open_namespace() {
 #[tokio::test]
 async fn what_cannot_be_called_answers_why() {
     let apps = Arc::new(Echo::default());
-    let too_long = "x".repeat(MOST_BODY + 1);
+    let too_long = "x".repeat(Bodies::DEFAULT.request() + 1);
     for (request, status) in [
         (request("POST", "/games/shop/buy", "fail"), "422"),
         (request("POST", "/games/shop/buy", "down"), "503"),
@@ -424,6 +458,23 @@ async fn what_cannot_be_called_answers_why() {
             "{status}: {response}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_request_is_as_large_as_its_app_takes() {
+    let apps = Arc::new(Echo::default());
+    let ask = async |target: &str, bytes: usize| {
+        let answer = exchange(&apps, &request("POST", target, &"x".repeat(bytes))).await;
+        answer.lines().next().unwrap().to_owned()
+    };
+    let most = Bodies::DEFAULT.request();
+    assert_eq!(ask("/games/shop/buy", most).await, "HTTP/1.1 200 OK");
+    assert_eq!(ask("/games/site/", 3 << 20).await, "HTTP/1.1 201 Created");
+    let too_long = "HTTP/1.1 413 Payload Too Large";
+    assert_eq!(ask("/games/shop/buy", most + 1).await, too_long);
+    assert_eq!(ask("/games/site/", (3 << 20) + 1).await, too_long);
+    // What names no app takes the default.
+    assert_eq!(ask("/games/_ask", most + 1).await, too_long);
 }
 
 #[tokio::test]
@@ -528,8 +579,8 @@ async fn a_handler_that_gives_no_response_answers_why() {
 
 /// A signer whose key speaks for itself, of an algorithm that stands
 /// against a quantum computer, and the principal it signs as.
-fn signer_of(seed: u8) -> (Signer, oleaph_crypto::Principal) {
-    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+fn signer_of(seed: u8) -> (Signer, Principal) {
+    use oleaph_crypto::{Algorithm, Chain, SigningKey};
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
     let principal = Principal::of(&key.verifying_key());
     (
@@ -609,6 +660,20 @@ async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     assert_eq!(by_them.caller(), Caller::Principal(principal));
     assert_eq!(by_them.delivery(), None);
     assert_eq!(by_no_one.caller(), Caller::Anonymous);
+}
+
+#[tokio::test]
+async fn a_query_of_the_graph_is_its_signers() {
+    use hyper::Method;
+    let apps = Arc::new(Echo::default());
+    let (signer, principal) = signer_of(1);
+    let (target, body) = ("/open/_gql", r#"{"query": "RETURN 1"}"#);
+    let headers = signer
+        .headers((&Method::POST, "x", target), body.as_bytes(), soon())
+        .unwrap();
+    let told = exchange(&apps, &request_with("POST", target, body, &headers)).await;
+    let rows = format!(r#"{{"columns":["query","caller"],"rows":[["RETURN 1","{principal}"]]}}"#);
+    assert!(told.ends_with(&rows), "{told}");
 }
 
 #[tokio::test]
@@ -739,6 +804,7 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
     );
 }
 
+mod domains;
 mod hosted;
 mod objects;
 mod proven;

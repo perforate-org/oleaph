@@ -9,15 +9,17 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
+use futures_util::FutureExt as _;
 use futures_util::task::noop_waker_ref;
 use oleaph_codec::Reader;
 use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
 };
 use oleaph_crypto::SigningKey;
-use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Source, Split};
 use oleaph_storage::{
-    Command as Write, Deadline, End, KvState, NamespaceId, Span, Version, WriteBatch,
+    Abort, Barred, Collect, Command as Write, Deadline, End, KvState, NamespaceId, Outcome, Span,
+    Version, WriteBatch,
 };
 use oleaph_wal::Options;
 use parking_lot::Mutex;
@@ -40,6 +42,7 @@ use crate::dag::{
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
 };
+use crate::order::Gist;
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
@@ -435,6 +438,12 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
         for node in 1..=4 {
             let replica = cluster.replica(node);
             assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
+            let apart = replica.read_apart(|state| {
+                let value = state.kv().get(b"a").unwrap().map(|value| value.to_vec());
+                (state.source(), value)
+            });
+            let read = apart.now_or_never().unwrap().unwrap();
+            assert_eq!(read, (Source::Copy, Some(b"1".to_vec())), "{node}");
             assert!(matches!(replica.status(id, expiry), Lookup::Settled(_)));
             assert_eq!(replica.height(), cluster.replica(1).height());
             assert_eq!(replica.epoch(), Epoch::FIRST);
@@ -778,7 +787,7 @@ fn a_number_that_stands_for_no_keys_makes_no_order() {
     cluster.run(1, put(1, "a", b"1"));
     let order = put(2, "b", b"1");
     let bytes = Order::Command(order.clone()).encode();
-    let short = Docket::abridged(Order::Command(order), bytes, &cluster.callers(1));
+    let short = Docket::abridged(Gist::of(Order::Command(order)), bytes, &cluster.callers(1));
     let mut short = short.as_bytes().to_vec();
     // The number follows the tag, the count and the place.
     short[9] = 9;
@@ -1674,6 +1683,15 @@ fn a_replica_takes_commands_and_transactions_as_any_shard_does() {
     let dir = tempfile::tempdir().unwrap();
     let fifth = open(&dir, 5, &cluster.net, PLAIN);
     assert_eq!(fifth.duty(), Duty::Others);
+}
+
+#[test]
+fn a_command_the_shard_does_not_allow_is_told_as_any_that_aborts() {
+    let cluster = Cluster::new();
+    let forget = Write::Collect(Collect::Forget(Deadline::from_nanos(u64::MAX)));
+    let told = cluster.finish(cluster.replica(1).propose(forget));
+    let barred = Outcome::Aborted(Abort::Barred(Barred::Unallowed));
+    assert_eq!(told.unwrap(), barred);
 }
 
 #[test]

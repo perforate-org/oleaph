@@ -10,6 +10,7 @@
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use oleaph_crypto::{Algorithm, Assertion, Chain, Delegation, Principal, SigningKey};
 use oleaph_http::{Signer, Speaking};
+use oleaph_objects::Secret;
 use oleaph_storage::{Deadline, Said, connection_of};
 use serde_json::{Value as Json, json};
 use sha2::{Digest as _, Sha256};
@@ -57,6 +58,14 @@ fn a_key_names_its_caller_and_a_passkey_lets_it_speak() {
     let until = text(&delegated["expiration"]).parse().unwrap();
     let challenge = Assertion::challenge(&Delegation::new(public, until));
     assert_eq!(hex(&challenge), delegated["challenge"]);
+}
+
+#[test]
+fn a_vouchers_id_is_the_hash_of_its_secret() {
+    let signed = signed();
+    let voucher = &signed["voucher"];
+    let secret: Secret = text(&voucher["secret"]).parse().unwrap();
+    assert_eq!(secret.id().to_string(), voucher["id"]);
 }
 
 #[test]

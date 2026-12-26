@@ -32,12 +32,16 @@
 //! each, and so many more for all of them together, where a write is a unit,
 //! and one more for each KiB it is long. It may then say how much each
 //! holds at most, as `32MiB`. Without, it is
-//! [`Quota::DEFAULT`]. A write past that changes nothing.
+//! [`Quota::DEFAULT`]. A write past that changes nothing. And then how much
+//! all of them may hold together, as `128MiB`: from some way before that, the
+//! directory opens the next elsewhere.
 //! With a line `prepaid <principal> <credits> <credits> <days>` they pay for
 //! the shard ahead, and that principal signs how much each paid
 //! ([`oleaph_bft::Till`]): so many credits for each unit, and so many for
 //! each GiB held for a second. What it pays to hold what it holds for so
-//! many days, each keeps aside, and only removes once it has no more.
+//! many days, each keeps aside, and only removes once it has no more. With
+//! another `<days>` after that, one that used that up as well is erased, once
+//! nobody pays for what it holds for that many days more; without, none is.
 //! One with `steward` lines charters such a directory: anyone opens
 //! namespaces in it, on the shards those principals name
 //! ([`oleaph_meta::tenants::Tenants`]). Neither takes `writer` lines, and
@@ -305,7 +309,7 @@ impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Charter => {
-                "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more>]`, \
+                "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more> [<size each> [<size>]]]`, \
                  `steward <principal>`, \
                  `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
@@ -449,22 +453,32 @@ impl Draft {
                 let directory = directory.parse().map_err(|_| Problem::Unreadable)?;
                 self.keep(Keeps::Shared(Shared::new(ShardId::new(directory))))
             }
-            ["shared", directory, each, more, holds @ ..] if holds.len() < 2 => {
+            ["shared", directory, each, more, holds @ ..] if holds.len() < 3 => {
                 let number = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
                 let shared = Shared::new(ShardId::new(number(directory)?));
                 let used = Quota::new(number(each)?, number(more)?);
-                let quota = holds.iter().try_fold(used, |quota, most| {
-                    let most: Ceiling = most.parse().map_err(|_| Problem::Unreadable)?;
-                    Ok(quota.holding(most.bytes().get()))
-                })?;
+                let bytes = |word: &str| {
+                    let bytes = word.parse::<Ceiling>().map_err(|_| Problem::Unreadable)?;
+                    Ok(bytes.bytes().get())
+                };
+                let quota = match holds {
+                    [] => used,
+                    [most] => used.holding(bytes(most)?),
+                    [most, all, ..] => used.holding(bytes(most)?).holding_in_all(bytes(all)?),
+                };
                 self.keep(Keeps::Shared(shared.on(quota)))
             }
-            ["prepaid", cashier, unit, held, days] => {
+            ["prepaid", cashier, unit, held, days, grace @ ..] if grace.len() < 2 => {
                 let cashier = cashier.parse().map_err(|_| Problem::Unreadable)?;
                 let price = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
                 let days = days.parse().map_err(|_| Problem::Unreadable)?;
                 let prices = Prices::new(price(unit)?, price(held)?, days);
-                match self.till.replace(Till::new(cashier, prices)) {
+                let till = Till::new(cashier, prices);
+                let till = grace.iter().try_fold(till, |till, grace| {
+                    let grace = grace.parse().map_err(|_| Problem::Unreadable)?;
+                    Ok(till.erasing_after(grace))
+                })?;
+                match self.till.replace(till) {
                     Some(_) => Err(Problem::SecondTill),
                     None => Ok(()),
                 }
@@ -814,6 +828,8 @@ mod tests {
         let line = format!("prepaid {ann} 270 54 43");
         assert_eq!(keeps(&format!("shared 90\n{line}")), paid);
         assert_eq!(keeps(&format!("{line}\nshared 90")), paid, "either first");
+        let erases = Keeps::Shared(shared.paid_at(till.erasing_after(90)));
+        assert_eq!(keeps(&format!("shared 90\n{line} 90")), erases);
         for kept in ["", "registry", &format!("steward {ann}")] {
             let refused = parse(&format!("{kept}\n{line}"));
             assert_eq!(refused, Err(CharterError::Unshared), "{kept}");
@@ -822,6 +838,11 @@ mod tests {
         assert_eq!(keeps("shared 90 5 60"), Keeps::Shared(limited));
         let held = shared.on(Quota::new(5, 60).holding(7 << 20));
         assert_eq!(keeps("shared 90 5 60 7MiB"), Keeps::Shared(held));
+        let quota = Quota::new(5, 60).holding(7 << 20).holding_in_all(1 << 30);
+        assert_eq!(
+            keeps("shared 90 5 60 7MiB 1GiB"),
+            Keeps::Shared(shared.on(quota))
+        );
         assert_eq!(
             keeps(&format!("steward {ann}\nsteward {bob}")),
             Keeps::Directory(BTreeSet::from([ann, bob]))
@@ -843,6 +864,11 @@ mod tests {
                 Problem::Unknown(Form::Charter),
             ),
             (format!("\nprepaid {ann} 270 x 43"), Problem::Unreadable),
+            (format!("\nprepaid {ann} 270 54 43 x"), Problem::Unreadable),
+            (
+                format!("\nprepaid {ann} 270 54 43 90 90"),
+                Problem::Unknown(Form::Charter),
+            ),
             (format!("\nprepaid {ann} 270 54 -1"), Problem::Unreadable),
             ("\nprepaid ann 270 54 43".to_owned(), Problem::Unreadable),
             ("\nshared s90".to_owned(), Problem::Unreadable),
@@ -850,9 +876,10 @@ mod tests {
             ("\nshared 90 5 many".to_owned(), Problem::Unreadable),
             ("\nshared 90 5 60 7".to_owned(), Problem::Unreadable),
             (
-                "\nshared 90 5 60 7MiB 8MiB".to_owned(),
+                "\nshared 90 5 60 7MiB 8MiB 9MiB".to_owned(),
                 Problem::Unknown(Form::Charter),
             ),
+            ("\nshared 90 5 60 7MiB 8".to_owned(), Problem::Unreadable),
         ] {
             assert_eq!(parse(&lines), twice(problem), "{lines}");
         }

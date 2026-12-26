@@ -7,11 +7,11 @@ use futures_util::FutureExt as _;
 use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Linked, Mark, Named, Outline, Parsed, RecordOf,
-    Refused, Settled, Text, Unfit, Unlinked, Value,
+    Answer, Answered, Carrying, Changes, Draft, Edit, Linked, Mark, Named, Outline, Parsed,
+    RecordOf, Refused, Settled, Text, Unfit, Unlinked, Value,
 };
 use oleaph_graph::{
-    Applied, Ask as _, Change, EdgeIntents, Ends, GlobalVertexId, Incident, Partitions,
+    Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, Incident, Partitions,
     SharedMemory, Vgp,
 };
 
@@ -118,7 +118,8 @@ fn in_turn(changes: &Changes) -> Changes {
     }
     let added = |linked: &Linked| (linked.ends, linked.record.to_bytes());
     changes.linked.sort_by_key(added);
-    let gone = |unlinked: &Unlinked| (unlinked.ends, unlinked.number);
+    let number = |unlinked: &Unlinked| unlinked.edge.numbered().map(|edge| edge.number);
+    let gone = |unlinked: &Unlinked| (unlinked.edge.ends(), number(unlinked));
     changes.unlinked.sort_by_key(gone);
     changes
 }
@@ -140,9 +141,12 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     }
     after.edits += 1;
     let seed = after.edits.to_le_bytes();
-    let settled = Settled::new(changes, &placed, &seed);
+    let carrying = carrying(held, &Settled::new(changes, (&placed, PACKED), &seed));
+    let settled = Settled::new(changes, (&placed, carrying), &seed);
     let made = settled.graph().unwrap();
-    doubts_new_numbers(held, &Settled::new(changes, &Placed::new(), &seed), &made);
+    let unplaced = Placed::new();
+    let unplaced = Settled::new(changes, (&unplaced, carrying), &seed);
+    doubts_new_numbers(held, &unplaced, &made);
     for revised in &changes.revised {
         // One left without properties keeps its number, but no record.
         let from = &revised.record.from;
@@ -152,7 +156,10 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     }
     for vertex in &changes.removed {
         let of_it = |ends: Ends| [ends.from(), ends.to()].contains(vertex);
-        let named = changes.unlinked.iter().filter(|edge| of_it(edge.ends));
+        let named = changes
+            .unlinked
+            .iter()
+            .filter(|unlinked| of_it(unlinked.edge.ends()));
         let there = held
             .partitions
             .read(&Incident::new(*vertex, u32::MAX).read());
@@ -205,6 +212,23 @@ fn add(
     vertex
 }
 
+/// What new edges carry whose properties would be with them.
+const PACKED: Carrying = Carrying::Properties;
+
+/// What the new edges of `packed` are to carry, for `held` to have no two alike
+/// that carry their properties.
+fn carrying(held: &Held, packed: &Settled<'_>) -> Carrying {
+    let is_there = packed.packed().any(|(ends, value)| {
+        let alone = EdgeIntent::link_with_value(ends, value).alone();
+        match held.partitions.check(&alone) {
+            Ok(()) => false,
+            Err(oleaph_graph::Error::Present) => true,
+            Err(other) => panic!("{other}"),
+        }
+    });
+    if is_there { Carrying::Number } else { PACKED }
+}
+
 /// Checks that whoever makes the changes `made` looks for another edge under
 /// each number they give one of a vertex of `held`: `unplaced` are the same
 /// before the new vertices have their numbers.
@@ -213,6 +237,10 @@ fn doubts_new_numbers(held: &Held, unplaced: &Settled<'_>, made: &[Change]) {
         let Change::AddEdgeWithValue { ends, value } = change else {
             return None;
         };
+        // The others carry their properties.
+        if ends.label().id() & 3 != 1 {
+            return None;
+        }
         let from = ends.from();
         let given = held.nodes.contains(&from);
         given.then(|| RecordOf::edge(from, value.read().unwrap()))

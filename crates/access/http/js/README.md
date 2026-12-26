@@ -40,6 +40,11 @@ room.send("hello");
 The page and the app share an origin. A node answers no cross-origin
 preflight, which signed requests to another origin need.
 
+At a domain of the app's own, a request is signed for the app's origin,
+`<app>.<namespace>.<base>`, as the shard's members know the app by no other
+host. The signer asks the node for that host once a page, at
+`/.well-known/oleaph-host`.
+
 ## Passkeys
 
 A key made in one browser is one caller, lost with the browser's data. A
@@ -96,6 +101,22 @@ Computer from the first day on: it has to list the app's origins, at most a
 hundred, at `/.well-known/ii-alternative-origins`, and the app can then move
 between them. An app on Oleaph alone cannot serve that file itself, as
 Internet Identity takes it only from a canister.
+
+## Vouchers
+
+A page puts or reads an app's objects in Oleaph Storage without the app
+carrying them, by a voucher the app records:
+
+```ts
+import { newVoucher } from "@oleaph/signer";
+
+const { id, secret } = newVoucher();
+// Ask the app to record `id`, then:
+await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT", body: file });
+```
+
+`@oleaph/app`'s `db.bucket` records one (`vouch`), for the page's principal
+alone or for whoever knows the secret.
 
 ## Accounts
 

@@ -4,6 +4,8 @@ use std::io;
 
 use oleaph_objects::Refused;
 
+use crate::page::Identity;
+
 /// Why a bucket is not copied to a place this time, or not brought back.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -29,7 +31,24 @@ pub enum Trouble {
     /// copied anew next time.
     #[error("no place has the bundle {0} any more")]
     Gone(String),
+    /// A page that says which files are needed still cannot be read, so none is
+    /// removed.
+    #[error("the page {0}, which says what is needed still, is damaged or gone: none is removed")]
+    Unread(String),
     /// No place has such a copy, of that moment or before.
     #[error("no place has a copy of it from then")]
     NoCopy,
+    /// The archive gives no moment back that is copied, or not right now.
+    #[error("the archive holds no moment to copy yet: it does a few rounds later")]
+    NotYet,
+    /// The copy is not one of an archive.
+    #[error("it is a copy of {0}, not of an archive")]
+    Unlike(Identity),
+}
+
+impl Trouble {
+    /// The same for another place, where what is copied is what fails.
+    pub(crate) fn for_another(&self) -> Self {
+        io::Error::other(self.to_string()).into()
+    }
 }

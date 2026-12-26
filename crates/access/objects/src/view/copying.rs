@@ -1,5 +1,5 @@
 //! Copying buckets to places outside the cluster: which are to be copied
-//! where, what a copy reads of them, and what it did last.
+//! where, and what the last copy there held.
 //!
 //! | Key | Holds |
 //! |-----|-------|
@@ -11,18 +11,15 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::num::NonZeroU16;
+use std::ops::Bound;
 
-use oleaph_client::{Chunk, ChunkName};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_storage::OBJECTS;
 
-use crate::catalog::{Catalog, Refused, copied_of, keys_of, next_key, past, places_of};
-use crate::entry::{Body, Bucket, Entry, Moment};
-use crate::name::{BucketName, ObjectKey, PlaceName};
-use crate::store::{Put, Store, When};
-
-/// The most keys a scan of the catalog returns at once.
-const PAGE: usize = 1000;
+use crate::catalog::{COPIED, Catalog, PLACES, Refused, copied_of, next_key, past, places_of};
+use crate::entry::Moment;
+use crate::name::{BucketName, PlaceName};
+use crate::store::{PAGE, Put, Store, When};
 
 /// The byte a [`Copied`]'s encoding starts with: the version of its format.
 const FORMAT: u8 = 1;
@@ -193,109 +190,67 @@ impl<'c, S: Store> Copying<'c, S> {
         let copied = Copied::decode(&record).map_err(|_| Refused::Corrupt)?;
         Ok(Some(copied).filter(|copied| copied.bucket == made))
     }
+}
 
-    /// The record of `bucket`, whoever owns it.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::NoSuchBucket`], [`Refused::Corrupt`], or the store failed.
-    pub async fn bucket(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
-        self.catalog.recorded(bucket).await
-    }
+/// What a key says of the copy of a bucket at a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Standing {
+    /// There is to be one.
+    Asked,
+    /// There is one, of this moment.
+    Copied(Moment),
+}
 
-    /// The first objects of `bucket` past `after`, or from the first on, in
-    /// order: none once there are no more.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::Corrupt`], or the store failed.
-    pub async fn objects(
-        &self,
-        bucket: &BucketName,
-        after: Option<&ObjectKey>,
-    ) -> Result<Vec<(ObjectKey, Entry)>, Refused> {
-        let start = keys_of(bucket, "");
-        let from = after.map_or_else(
-            || start.clone(),
-            |key| next_key(&keys_of(bucket, key.as_str())),
-        );
-        let found = self
-            .catalog
-            .store()
-            .scan(&from, &past(&start), PAGE)
-            .await?;
-        found
-            .iter()
-            .map(|(key, value)| {
-                let name = key.strip_prefix(start.as_slice()).ok_or(Refused::Corrupt)?;
-                let name = ObjectKey::of_bytes(name).map_err(|_| Refused::Corrupt)?;
-                Ok((name, Entry::decode(value).map_err(|_| Refused::Corrupt)?))
-            })
-            .collect()
-    }
-
-    /// The entry of `key` in `bucket`, if it holds an object.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::Corrupt`], or the store failed.
-    pub async fn object(
-        &self,
-        bucket: &BucketName,
-        key: &ObjectKey,
-    ) -> Result<Option<Entry>, Refused> {
-        let held = self
-            .catalog
-            .store()
-            .get(&keys_of(bucket, key.as_str()))
-            .await?;
-        held.map(|held| Entry::decode(&held).map_err(|_| Refused::Corrupt))
-            .transpose()
-    }
-
-    /// Where the body of `entry`, of an object of `bucket`, lies: the bodies
-    /// of its parts, each with its number, or the one body of an object put
-    /// whole. None is a [`Body::Parts`].
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::InvalidPart`] for a part that is gone, as those of an
-    /// object put over since may be, [`Refused::Corrupt`], or the store
-    /// failed.
-    pub async fn bodies(
-        &self,
-        bucket: &BucketName,
-        entry: &Entry,
-    ) -> Result<Vec<(Option<NonZeroU16>, Body)>, Refused> {
-        let Body::Parts(parts) = entry.body() else {
-            return Ok(vec![(None, entry.body().clone())]);
+/// What the keys of a shard say of the copies of its buckets, where `first`
+/// gives the first key from the one it is given on, and what that holds.
+///
+/// Whoever watches a node asks this of the shards it leads. That a bucket is to
+/// be copied, and what its last copy holds, may lie in two shards, so each is
+/// told apart.
+///
+/// It looks at a few keys for each bucket, however many objects that has. What
+/// does not decode is passed over.
+///
+/// # Errors
+///
+/// When `first` fails.
+pub fn standings<E>(
+    first: impl Fn(&[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>, E>,
+) -> Result<Vec<(BucketName, PlaceName, Standing)>, E> {
+    let mut standings = Vec::new();
+    let mut from = OBJECTS.to_vec();
+    while let Some((key, value)) = first(&from)? {
+        let Some(under) = key.strip_prefix(OBJECTS) else {
+            break;
         };
-        let mut bodies = Vec::new();
-        for (number, _) in parts.parts() {
-            let part = self
-                .catalog
-                .part_entry(bucket, parts.upload(), *number)
-                .await?;
-            if matches!(part.body(), Body::Parts(_)) {
-                return Err(Refused::Corrupt);
-            }
-            bodies.push((Some(*number), part.body().clone()));
-        }
-        Ok(bodies)
+        let name = under.split(|byte| *byte == b'/').next().unwrap_or(under);
+        let rest = under.strip_prefix(name).unwrap_or_default();
+        let whole = past(&[OBJECTS, name, b"/"].concat());
+        let Ok(bucket) = BucketName::of_bytes(name) else {
+            from = whole;
+            continue;
+        };
+        let asked = rest.strip_prefix(PLACES).map(|place| (place, None));
+        let copied = || rest.strip_prefix(COPIED).map(|place| (place, Some(&value)));
+        from = if let Some((place, record)) = asked.or_else(copied) {
+            standings.extend(standing(place, record).map(|(place, told)| (bucket, place, told)));
+            next_key(&key)
+        } else {
+            let parts = BTreeSet::from([places_of(&bucket, ""), copied_of(&bucket, "")]);
+            let mut after = parts.range::<Vec<u8>, _>((Bound::Excluded(&key), Bound::Unbounded));
+            after.next().cloned().unwrap_or(whole)
+        };
     }
+    Ok(standings)
+}
 
-    /// The chunk `name` of the body of the object at `key` in `bucket`, if
-    /// it is held.
-    ///
-    /// # Errors
-    ///
-    /// The store failed.
-    pub async fn chunk(
-        &self,
-        (bucket, key): (&BucketName, &ObjectKey),
-        name: ChunkName,
-    ) -> Result<Option<Chunk>, Refused> {
-        let at = keys_of(bucket, key.as_str());
-        Ok(self.catalog.store().chunk(&at, name).await?)
-    }
+/// What the key of `place` says, which holds `record` if that is of a copy.
+fn standing(place: &[u8], record: Option<&Vec<u8>>) -> Option<(PlaceName, Standing)> {
+    let place = std::str::from_utf8(place).ok()?.parse().ok()?;
+    let standing = match record {
+        Some(record) => Standing::Copied(Copied::decode(record).ok()?.through),
+        None => Standing::Asked,
+    };
+    Some((place, standing))
 }

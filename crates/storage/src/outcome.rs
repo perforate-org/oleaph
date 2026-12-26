@@ -125,9 +125,9 @@ pub enum Outcome {
     /// Its writes applied at this version.
     Committed(Version),
     /// The shard prepared its part of a transaction across shards, and
-    /// holds its writes back until it is decided: the version this
-    /// applied at, and the moment the part was first prepared at, which
-    /// the transaction commits past.
+    /// holds its writes back until it is decided: the newest version the
+    /// shard then had, and the moment the part was first prepared at,
+    /// which the transaction commits past.
     Prepared(Stamp),
     /// A transaction across shards committed here: the version its writes
     /// applied at, and the moment it committed at, the same on every
@@ -149,8 +149,9 @@ pub enum Outcome {
     ///
     /// [`Command::Call`]: crate::Command::Call
     Called {
-        /// The version its writes applied at, and what the shard's clock
-        /// showed as it answered.
+        /// The version its writes applied at, or the newest the shard had
+        /// when it wrote none, and what the shard's clock showed as it
+        /// answered.
         at: Stamp,
         /// Whether it ended well, and what it replied, in the form its
         /// interpreter writes.
@@ -169,6 +170,23 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// The same outcome, of a command that left the shard at `newest`. One
+    /// that wrote nothing made no version, so it names the newest there is
+    /// instead of its own: a client that reads no older a state than it was
+    /// told of would else wait for one that may never come.
+    pub(crate) fn within(mut self, newest: Version) -> Self {
+        match &mut self {
+            Self::Committed(at) | Self::Ran { at, .. } | Self::Graphed { at, .. } => {
+                *at = newest.min(*at);
+            }
+            Self::Prepared(at) | Self::Decided(at) | Self::Called { at, .. } => {
+                *at = Stamp::new(newest.min(at.version()), at.moment());
+            }
+            Self::Aborted(_) => {}
+        }
+        self
+    }
+
     /// Appends the encoding in the module docs.
     ///
     /// # Errors
@@ -937,9 +955,10 @@ pub enum Barred {
     /// succeed.
     #[error("the namespace used its share of the shard for this second")]
     Spent,
-    /// Its namespace holds as much as the shard lets it. Sending it again
-    /// fails the same way until the namespace removes some of that, which it
-    /// still may.
+    /// Its namespace holds as much as the shard lets it, which is less where
+    /// the shard is about to be full. Sending it again fails the same way until
+    /// the namespace removes some of that, which it still may, or the shard has
+    /// more room.
     #[error("the namespace holds as much as the shard lets it")]
     Full,
     /// Too little is left of what was paid for its namespace: it only
@@ -1259,6 +1278,17 @@ mod tests {
             let mut reader = Reader::new(&out);
             prop_assert_eq!(Outcome::decode(&mut reader), Ok(outcome));
             prop_assert_eq!(reader.finish(), Ok(()));
+        }
+
+        #[test]
+        fn an_outcome_names_no_version_there_is_not(outcome in outcome(), newest in any::<u64>()) {
+            let newest = Version::new(newest);
+            let named = outcome.clone().into_result();
+            let within = outcome.clone().within(newest);
+            prop_assert_eq!(within.clone().into_result(), named.clone().map(|at| at.min(newest)));
+            // Nothing else of it changes.
+            let stays = named.is_ok_and(|at| at > newest) || within == outcome;
+            prop_assert!(stays, "{:?}", within);
         }
 
         #[test]

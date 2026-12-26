@@ -3,11 +3,15 @@
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
+use oleaph_crypto::Principal;
 use oleaph_data::edge_index_partition;
-use oleaph_gql::{Mark, RecordOf};
+use oleaph_gql::{Allowed, Extent, Granting, Mark, Permit, RecordOf, Right, Selected, Whom};
+use oleaph_grants::Grants;
 use oleaph_graph::{Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Vgp, found};
 use oleaph_shard::ShardState;
-use oleaph_storage::{Call, Command, Digest, Outcome, Sizes, Version, WriteBatch, group};
+use oleaph_storage::{
+    AppName, Call, Caller, Command, Digest, Install, Outcome, Sizes, Version, WriteBatch, group,
+};
 use wasm_encoder::{ComponentSection as _, CustomSection};
 
 use super::graph::{FRIEND, command, text};
@@ -108,6 +112,15 @@ fn a_call_asks_one_instance_of_the_engine_its_app_carries() {
     let again = command(&mut state, 2, Command::Call(asking(&[b"one".to_vec()])));
     assert_eq!(text(&again), "1 one", "another call has another");
     assert_eq!(told(&mut state, 3, Vec::new()), b"nothing asked");
+}
+
+#[test]
+fn the_engine_is_told_the_time_of_the_call() {
+    let mut state = ShardState::default();
+    for (version, nanos) in [(3, "3000000"), (4, "4000000")] {
+        let told = told(&mut state, version, b"w".to_vec());
+        assert_eq!(told, nanos.as_bytes());
+    }
 }
 
 #[test]
@@ -305,4 +318,74 @@ fn an_engine_reads_the_entries_of_indexes_and_nothing_else() {
     let nothing: [&[u8]; 2] = [b"\xFF\xFFX3", past];
     assert_ne!(told(&mut state, 8, entries(&[nothing; 16])), b"crowded");
     assert_eq!(told(&mut state, 9, entries(&[nothing; 17])), b"crowded");
+}
+
+#[test]
+fn an_engine_is_told_what_the_caller_may_see_and_of_nobody_else() {
+    let mut state = ShardState::default();
+    let asking: AppName = "asking".parse().unwrap();
+    for (version, install) in [
+        (
+            1,
+            Install::App {
+                app: asking.clone(),
+                body: app(),
+            },
+        ),
+        (
+            2,
+            Install::Grants {
+                app: asking.clone(),
+                grants: "read-graph".parse().unwrap(),
+            },
+        ),
+    ] {
+        let _installed = command(&mut state, version, Command::Install(install));
+    }
+    let told_to = |on: &mut ShardState, version, caller| {
+        let asked = vec![b"g".to_vec()];
+        let call = Call::app(asking.clone(), "".into(), Vec::new(), asked).by(caller);
+        text(&command(on, version, Command::Call(call)))
+    };
+    let ann = Principal::from_bytes(&[1]).unwrap();
+    assert_eq!(
+        told_to(&mut state, 3, Caller::Principal(ann)),
+        "None",
+        "all there is"
+    );
+
+    let permits = |right| vec![Permit::new(Selected::AllNodes, right)];
+    let granted = [
+        (Whom::Everyone, Right::See),
+        (Whom::Principal(ann.to_string()), Right::Read(Extent::All)),
+    ];
+    let granted = granted.into_iter().map(|(to, right)| Granting::Grant {
+        to,
+        permits: permits(right),
+    });
+    let grants = granted.fold(Grants::default(), |grants, grant| {
+        grants.after(&grant).unwrap()
+    });
+    let kept = grants.encode().unwrap().unwrap();
+    let keep = |on: &mut ShardState, version, record: &[u8]| {
+        let batch = WriteBatch::new().put(group::grants(), record);
+        let _put = command(on, version, Command::Kv(batch));
+    };
+    keep(&mut state, 4, &kept);
+    let allowed = |rights: &[Right]| {
+        let permits = rights.iter().cloned().flat_map(permits);
+        let mut out = Vec::new();
+        permits.collect::<Allowed>().encode(&mut out).unwrap();
+        format!("{:?}", Some(out))
+    };
+    let everyone = allowed(&[Right::See]);
+    let own = allowed(&[Right::See, Right::Read(Extent::All)]);
+    let other = Principal::from_bytes(&[2]).unwrap();
+    assert_eq!(told_to(&mut state, 5, Caller::Principal(ann)), own);
+    assert_eq!(told_to(&mut state, 6, Caller::Principal(other)), everyone);
+    assert_eq!(told_to(&mut state, 7, Caller::Anonymous), everyone);
+    assert_eq!(told_to(&mut state, 8, Caller::Shard), everyone);
+
+    keep(&mut state, 9, b"none");
+    assert_eq!(told_to(&mut state, 10, Caller::Anonymous), "declined");
 }

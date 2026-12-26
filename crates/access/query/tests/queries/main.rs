@@ -13,11 +13,14 @@
 mod app;
 mod declared;
 mod edits;
+mod granted;
 mod graph;
 mod indexes;
+mod inline;
 mod late;
 mod led;
 mod moved;
 mod sought;
 mod statements;
 mod tables;
+mod transaction;

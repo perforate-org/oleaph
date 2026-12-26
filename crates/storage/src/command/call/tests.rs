@@ -6,8 +6,8 @@ use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Declared, Digest, Fuel, Incoming, Interpret, Interpreted, Kept,
-    Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
+    Allowance, Body, Call, Callee, Calling, Declared, Digest, Incoming, Interpret, Interpreted,
+    Kept, Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
@@ -101,6 +101,11 @@ impl Interpret for Lines {
                 reply.extend(format!("{:p}", body.bytes()).into_bytes());
                 continue;
             }
+            // What it is given to run with.
+            if line == b"given" {
+                reply.extend(format!("{} {:?}", body.fuel(), body.awaited()).into_bytes());
+                continue;
+            }
             if line == b"later" && call.args().len() > 1 {
                 continue;
             }
@@ -187,7 +192,7 @@ impl Interpret for Lines {
         match body.bytes() {
             b"fail" => return Err(b"failed".to_vec()),
             b"lines" => {
-                let lines = Body::new(body.digest(), &sent, body.fuel());
+                let lines = Body::new(body.digest(), &sent, body.allowance);
                 return match self.interpret(lines, call, session) {
                     Interpreted::Replied(reply) => Ok(Response::new(200, Vec::new(), reply)),
                     Interpreted::Failed(failure) => Err(failure),
@@ -268,7 +273,7 @@ fn a_failed_call_writes_its_body_and_nothing_else() {
     assert_eq!(apply(&mut state, 1, failing), failed(1, "failed"));
     assert_eq!(
         apply(&mut state, 2, call(&["k"], None)),
-        failed(2, "failed"),
+        failed(1, "failed"),
         "the body stayed"
     );
     let reading =
@@ -582,7 +587,7 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
         Outcome::Aborted(Abort::Unscripted),
         "no body yet"
     );
-    assert_eq!(apply(&mut state, 2, call), called(2, "karg"));
+    assert_eq!(apply(&mut state, 2, call), called(0, "karg"));
     assert_eq!(
         state.procedure(component()).as_deref(),
         Some(b"echo".as_slice())
@@ -593,7 +598,7 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
     );
     assert_eq!(
         apply(&mut state, 3, procedure(None)),
-        called(3, "karg"),
+        called(0, "karg"),
         "the kept body runs"
     );
 }
@@ -790,7 +795,7 @@ mod web;
 #[test]
 fn a_body_of_up_to_its_namespaces_size_is_admitted() {
     interpreting();
-    let most = 32 << 20;
+    let most = 64 << 20;
     let sizes = Sizes::DEFAULT;
     assert_eq!(
         admit(Language::Wasm, &vec![0; most], &sizes),
@@ -830,7 +835,7 @@ fn why_a_body_is_unadmitted_round_trips() {
 /// one that may do nothing there.
 #[test]
 fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
-    let none = Kept::new(None, Fuel::DEFAULT);
+    let none = Kept::new(None, Allowance::DEFAULT);
     let reads = none.clone().reaching(Some(Access::Read));
     let writes = none.clone().reaching(Some(Access::Write));
     assert_ne!(none, reads);
@@ -885,7 +890,8 @@ fn a_call_away_that_fails_changes_no_graph() {
     let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
     let changes = |lines: &str| {
         let body = Some(Arc::from(lines.as_bytes()));
-        let kept = Kept::installed(body, Fuel::DEFAULT, digest(7)).reaching(Some(Access::Write));
+        let kept =
+            Kept::installed(body, Allowance::DEFAULT, digest(7)).reaching(Some(Access::Write));
         let near = &mut |read: &GraphRead| {
             let has_room = matches!(read, GraphRead::Room(_));
             let empty = has_room.then_some(Ok(Found::Room { next: 0, bytes: 0 }));
@@ -897,4 +903,36 @@ fn a_call_away_that_fails_changes_no_graph() {
     };
     assert_eq!(changes("node"), (true, 1));
     assert_eq!(changes("node\nnonsense"), (false, 0));
+}
+
+/// A call that only reads burns more than one that writes where its caller
+/// alone waits for it.
+#[test]
+fn what_a_call_is_given_goes_by_its_access_and_by_who_waits_for_it() {
+    interpreting();
+    let given = |access: Access, awaited: fn(Kept, Access) -> Kept| {
+        let shop = "shop".parse().unwrap();
+        let call = Call::app(shop, Vec::new(), Vec::new(), Vec::new()).with_access(access);
+        let body = Some(Arc::from(b"given".as_slice()));
+        let kept = Kept::installed(body, Allowance::DEFAULT, digest(7));
+        let kept = awaited(kept, access);
+        let running = kept.running().unwrap();
+        assert_eq!(
+            (running.digest(), running.bytes()),
+            (digest(7), b"given".as_slice())
+        );
+        let near = &mut |_: &GraphRead| Err(Abort::Ungraphed);
+        let ran = run_apart(&call, Deadline::ZERO, (&mut Scout::default(), near), &kept);
+        let (reply, ..) = ran.unwrap().unwrap().0.into_parts();
+        let Interpreted::Replied(reply) = reply else {
+            panic!("{reply:?}")
+        };
+        String::from_utf8(reply).unwrap()
+    };
+    let by_shard = |kept, _| kept;
+    let by_caller = |kept: Kept, _| kept.aside();
+    assert_eq!(given(Access::Read, by_shard), "1000000000 ByShard");
+    assert_eq!(given(Access::Read, by_caller), "1000000000 ByCaller");
+    assert_eq!(given(Access::Read, Kept::answering), "5000000000 ByCaller");
+    assert_eq!(given(Access::Write, Kept::answering), "1000000000 ByCaller");
 }

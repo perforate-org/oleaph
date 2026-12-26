@@ -17,6 +17,7 @@ bft = ["dep:oleaph-bft", "oleaph-client/bft"]
 
 [dependencies]
 oleaph-bft = { workspace = true, optional = true }
+oleaph-aside.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-meta.workspace = true
@@ -32,6 +33,9 @@ rustls.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["net"] }
 
 [dev-dependencies]
 # Itself, so that the tests of this crate alone are those of its `bft` too.

@@ -12,10 +12,12 @@
 //! It is no part of the state replicas agree on: a replica that starts
 //! from a snapshot knows nothing older than it.
 
-use std::collections::btree_map::{Entry, OccupiedEntry};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use lara_graph::{Direction, NodeLabel};
+use oleaph_cow::{Id, Sharing};
 
 use crate::change::Change;
 use crate::found::{Finding, Found};
@@ -34,14 +36,78 @@ const MOST_KEPT: usize = 1 << 20;
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
+///
+/// A clone costs the same however much it holds: a call that takes long
+/// reads a copy of the state, and so a copy of this.
 #[derive(Debug, Clone)]
 pub struct Past {
     /// It holds every change past this version.
     since: u64,
     /// What was done at each vertex, oldest first, with the version.
-    done: BTreeMap<GlobalVertexId, VecDeque<(u64, Done)>>,
-    /// The vertex of each of those, in the order they were done.
-    order: VecDeque<(u64, GlobalVertexId)>,
+    done: Sharing<Place, (u64, Done)>,
+    /// The vertex of each of those, by their turns, with the version.
+    order: Sharing<Turn, (u64, GlobalVertexId)>,
+    /// The turn of the next thing done: those it holds have the ones right
+    /// before it.
+    next: Turn,
+}
+
+/// The place in the order of all things done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Turn(u64);
+
+impl Id for Turn {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.0.to_be_bytes()
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self(u64::from_be_bytes(key.try_into().ok()?)))
+    }
+}
+
+/// Where a thing done is kept: with the others of its vertex, by its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    vertex: GlobalVertexId,
+    turn: Turn,
+}
+
+impl Place {
+    /// Those of all that was done at `vertices`.
+    const fn at(vertices: &RangeInclusive<GlobalVertexId>) -> RangeInclusive<Self> {
+        let first = Self {
+            vertex: *vertices.start(),
+            turn: Turn(0),
+        };
+        let last = Self {
+            vertex: *vertices.end(),
+            turn: Turn(u64::MAX),
+        };
+        first..=last
+    }
+}
+
+impl Id for Place {
+    fn key(&self) -> impl AsRef<[u8]> {
+        let vertex = self.vertex.to_bits().to_be_bytes();
+        let mut key = [0; 16];
+        for (at, byte) in key
+            .iter_mut()
+            .zip(vertex.into_iter().chain(self.turn.0.to_be_bytes()))
+        {
+            *at = byte;
+        }
+        key
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        let (vertex, turn) = key.split_first_chunk()?;
+        Some(Self {
+            vertex: GlobalVertexId::from_bits(u64::from_be_bytes(*vertex))?,
+            turn: Turn::of(turn)?,
+        })
+    }
 }
 
 /// What a change did at a vertex.
@@ -100,11 +166,12 @@ impl Past {
     /// The past of a graph as it is at `version`, before which it knows
     /// nothing.
     #[must_use]
-    pub const fn since(version: u64) -> Self {
+    pub fn since(version: u64) -> Self {
         Self {
             since: version,
-            done: BTreeMap::new(),
-            order: VecDeque::new(),
+            done: Sharing::default(),
+            order: Sharing::default(),
+            next: Turn(0),
         }
     }
 
@@ -174,7 +241,7 @@ impl Past {
     /// newest.
     pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: &Effect) {
         let (done, value): (fn(Side) -> Done, _) = match (intent.act(), effect.applied()) {
-            (Act::Link(value), Applied::Linked) => (Done::Added, value),
+            (Act::Link(value, _), Applied::Linked) => (Done::Added, value),
             (Act::Unlink(_), Applied::Unlinked(Removed::Gone)) => (Done::Removed, effect.took()),
             _ => return,
         };
@@ -184,11 +251,16 @@ impl Past {
     }
 
     fn push(&mut self, version: u64, vertex: GlobalVertexId, done: Done) {
-        self.done
-            .entry(vertex)
-            .or_default()
-            .push_back((version, done));
-        self.order.push_back((version, vertex));
+        let turn = self.next;
+        self.next = Turn(turn.0.saturating_add(1));
+        let _new = self.done.insert(&Place { vertex, turn }, (version, done));
+        let _newest = self.order.insert(&turn, (version, vertex));
+    }
+
+    /// The turn of the oldest thing done that it holds, or the next.
+    fn first_turn(&self) -> u64 {
+        let held = u64::try_from(self.order.len()).unwrap_or(u64::MAX);
+        self.next.0.saturating_sub(held)
     }
 
     /// Forgets how the graph was before `horizon`, and more, a whole version
@@ -200,17 +272,21 @@ impl Past {
 
     /// As [`Self::forget`], keeping no more than `most`.
     fn forget_past(&mut self, horizon: u64, most: usize) {
-        let newest = self.order.len().checked_sub(1);
-        let beyond = newest.and_then(|newest| self.order.get(newest.checked_sub(most)?));
+        let most = u64::try_from(most).unwrap_or(u64::MAX);
+        let newest = self.next.0.checked_sub(1);
+        let beyond = newest.and_then(|newest| newest.checked_sub(most));
+        let beyond = beyond.and_then(|turn| self.order.get(&Turn(turn)));
         let horizon = beyond.map_or(horizon, |(version, _)| horizon.max(*version));
         self.since = self.since.max(horizon);
-        let stale = self
-            .order
-            .partition_point(|(version, _)| *version <= horizon);
-        for (_, vertex) in self.order.drain(..stale) {
-            if let Entry::Occupied(done) = self.done.entry(vertex) {
-                forget_first(done);
+        for turn in (self.first_turn()..self.next.0).map(Turn) {
+            let Some((version, vertex)) = self.order.get(&turn).copied() else {
+                break;
+            };
+            if version > horizon {
+                break;
             }
+            let _oldest = self.order.remove(&turn);
+            let _done = self.done.remove(&Place { vertex, turn });
         }
     }
 
@@ -218,15 +294,24 @@ impl Past {
     /// returned past holds; this keeps that of those before it.
     #[must_use]
     pub fn split_off(&mut self, at: Vgp) -> Self {
-        let (right, left) = std::mem::take(&mut self.order)
-            .into_iter()
-            .partition(|(_, vertex)| vertex.vgp() >= at);
-        self.order = left;
-        Self {
-            since: self.since,
-            done: self.done.split_off(&at.first()),
-            order: right,
+        let mut left = Self::since(self.since);
+        let mut right = left.clone();
+        for (turn, (version, vertex)) in self.order.iter() {
+            let half = if vertex.vgp() >= at {
+                &mut right
+            } else {
+                &mut left
+            };
+            let place = Place {
+                vertex: *vertex,
+                turn,
+            };
+            if let Some((_, done)) = self.done.get(&place) {
+                half.push(*version, *vertex, *done);
+            }
         }
+        *self = left;
+        right
     }
 
     /// Runs `read` in `graph`, whose past this is, as it was once the changes
@@ -291,15 +376,17 @@ impl Past {
         roster: &Roster,
         sees: impl Fn(u64) -> bool,
     ) -> Vec<GlobalVertexId> {
-        let differs: BTreeMap<GlobalVertexId, Standing> = self
-            .done
-            .range(roster.vertices())
-            .filter_map(|(vertex, all)| {
-                let unseen = all.iter().filter(|(version, _)| !sees(*version));
-                let standing = stood(unseen.map(|(_, done)| done), roster.label())?;
-                Some((*vertex, standing))
-            })
-            .collect();
+        let mut differs: BTreeMap<GlobalVertexId, Standing> = BTreeMap::new();
+        for (place, (version, done)) in self.done.range(&Place::at(&roster.vertices())) {
+            // The first that tells says what the vertex was before it,
+            // whatever came after.
+            if let Entry::Vacant(untold) = differs.entry(place.vertex)
+                && !sees(*version)
+                && let Some(standing) = stood(done, roster.label())
+            {
+                let _told = untold.insert(standing);
+            }
+        }
         let mut listed = graph.list(roster, |vertex| !differs.contains_key(&vertex));
         let then = |(vertex, standing)| (standing == Standing::Listed).then_some(vertex);
         listed.extend(differs.into_iter().filter_map(then));
@@ -319,10 +406,10 @@ impl Past {
         vertex: GlobalVertexId,
         sees: impl Fn(u64) -> bool,
     ) -> Result<impl DoubleEndedIterator<Item = &Done> + Clone, Refusal> {
-        let since = self.done.get(&vertex).into_iter().flatten();
+        let since = self.done.range(&Place::at(&(vertex..=vertex)));
         let unseen: Vec<&Done> = since
-            .filter(|(version, _)| !sees(*version))
-            .map(|(_, done)| done)
+            .filter(|(_, (version, _))| !sees(*version))
+            .map(|(_, (_, done))| done)
             .collect();
         if matches!(unseen.first(), Some(Done::Vertex)) {
             return Err(Refusal::Failed {
@@ -397,14 +484,10 @@ enum Standing {
 }
 
 /// Whether a roster of the vertices with `label`, or of all, found a vertex
-/// before the changes `unseen` of it, oldest first; `None` when they do not
-/// tell, and it is found then if it is now.
-///
-/// The first that tells says what the vertex was before it, whatever
-/// came after.
-fn stood<'a>(unseen: impl Iterator<Item = &'a Done>, label: Option<NodeLabel>) -> Option<Standing> {
-    let mut unseen = unseen;
-    unseen.find_map(|done| match done {
+/// before it was `done`; `None` when that does not tell, and it is found then
+/// if it is now, unless what was done later tells.
+fn stood(done: &Done, label: Option<NodeLabel>) -> Option<Standing> {
+    match done {
         // Nothing is done at a vertex before it is added.
         Done::Vertex => Some(Standing::Unlisted),
         Done::Labeled(of) if label == Some(*of) => Some(Standing::Unlisted),
@@ -417,7 +500,7 @@ fn stood<'a>(unseen: impl Iterator<Item = &'a Done>, label: Option<NodeLabel>) -
         | Done::Labeled(_)
         | Done::Unlabeled(_)
         | Done::Gone => None,
-    })
+    }
 }
 
 /// Whether `neighbors` follows the edge `side` is of.
@@ -478,15 +561,6 @@ fn undo_labels<'a>(unseen: impl DoubleEndedIterator<Item = &'a Done>, labels: &m
         }
     }
     *labels = was.into_iter().collect();
-}
-
-/// Forgets the first thing `done` at a vertex, and the vertex with the
-/// last.
-fn forget_first(mut done: OccupiedEntry<'_, GlobalVertexId, VecDeque<(u64, Done)>>) {
-    let _forgot = done.get_mut().pop_front();
-    if done.get().is_empty() {
-        let _empty = done.remove();
-    }
 }
 
 #[cfg(test)]

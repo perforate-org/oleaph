@@ -3,21 +3,22 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = (0 procedures | 1 handler) digest
+//! face  = (0 procedures | 1 handler) digest bodies
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! ```
 
 use std::io;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
-use oleaph_shard::Look;
+use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Body, Caller, Command, Deadline, Digest, Face, KvStateOn, Language,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
     Medium, Outcome, Readiness, Stamp, Unreadable, Version,
 };
 
-use super::held;
+use super::{answering, held_apart};
 use crate::remote::procedure::utf8;
 use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
 
@@ -28,6 +29,34 @@ const UNTOLD: u8 = 0;
 const PREPARING: u8 = 1;
 const READY: u8 = 2;
 const UNFIT: u8 = 3;
+
+/// How an app meets the web where it is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Faced {
+    face: Face,
+    bodies: Bodies,
+}
+
+impl Faced {
+    /// An app that meets it by `face`, its requests and responses as large
+    /// as `bodies` lets them be.
+    #[must_use]
+    pub const fn new(face: Face, bodies: Bodies) -> Self {
+        Self { face, bodies }
+    }
+
+    /// Whether it has an HTTP handler, or procedures alone.
+    #[must_use]
+    pub const fn face(self) -> Face {
+        self.face
+    }
+
+    /// How large the bodies of its requests and responses may be.
+    #[must_use]
+    pub const fn bodies(self) -> Bodies {
+        self.bodies
+    }
+}
 
 /// A call of an app that only reads, at a version and a moment its client
 /// names: so every member that has the version comes to the same reply.
@@ -97,41 +126,43 @@ impl Query {
     /// The answer of `replica`: what the call comes to on its state as of
     /// the version, as a call it applied would have, unless the client's
     /// moment is far from `clock`, the replica's.
-    pub(crate) async fn answer(&self, replica: &impl Replicated, clock: Deadline) -> Reply {
+    pub(crate) async fn answer(self, replica: &impl Replicated, clock: Deadline) -> Reply {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        held(
+        let query = Arc::new(self);
+        let asked = Arc::clone(&query);
+        held_apart(
             replica,
-            |held| self.call.fits(held),
+            move |held| asked.call.fits(held),
             |outcome: Option<Outcome>| {
                 outcome.map_or_else(
                     || Reply::Failed("a call that only reads asks for nothing".to_owned()),
                     Reply::Applied,
                 )
             },
-            |state| {
-                let kv = state.kv();
-                let look = state.look(self.at);
-                self.run((kv, look), &kv.opened(&self.call, state.shard().keys()))
+            move |state| {
+                let opened = state.kv().opened(&query.call, state.shard().keys());
+                query.run(state, &opened)
             },
         )
         .await
     }
 
-    /// What `call` comes to on `kv` as of the version: `None` when it asks
+    /// What `call` comes to on `state` as of the version: `None` when it asks
     /// for outcalls or publishes, which only a command does.
     fn run<M: Medium>(
         &self,
-        (kv, mut look): (&KvStateOn<M>, Look<'_>),
+        state: Reading<'_, M>,
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
+        let (kv, mut look) = (state.kv(), state.look(self.at));
         let mut view = match kv.view(self.at) {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
         let kept = match kv.resolve(call) {
-            Ok(kept) => kept,
+            Ok(kept) => answering(state, kept, call),
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
@@ -164,13 +195,14 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
         .read(|state| {
             let kv = state.kv();
             let digest = kv.apps().find(|(name, _)| *name == app)?.1;
-            Some((digest, kv.procedure(digest), kv.fuel()))
+            Some((digest, kv.procedure(digest), kv.allowance()))
         })
         .await;
     match installed {
-        Ok(Some((digest, Some(body), fuel))) => {
-            let body = Body::new(digest, &body, fuel);
-            Reply::Face(digest, oleaph_storage::face(Language::Wasm, body))
+        Ok(Some((digest, Some(body), allowance))) => {
+            let body = Body::new(digest, &body, allowance);
+            let face = oleaph_storage::face(Language::Wasm, body);
+            Reply::Face(digest, Faced::new(face, allowance.bodies()))
         }
         Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
@@ -183,16 +215,17 @@ pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, De
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
-/// Appends the `digest` of an app's body and its `face`, tagged.
-pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, face: Face) {
+/// Appends the `digest` of an app's body and how it is `faced`, tagged.
+pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Faced) {
     out.extend_from_slice(&[
         FACED,
-        match face {
+        match faced.face {
             Face::Handler => HANDLER,
             Face::Procedures | _ => PROCEDURES,
         },
     ]);
     digest.encode(out);
+    faced.bodies.encode(out);
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -228,13 +261,16 @@ pub(in crate::remote) fn read_readiness(
 }
 
 /// Reads what [`put_face`] wrote past its tag.
-pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<(Digest, Face), DecodeError> {
+pub(in crate::remote) fn read_face(
+    reader: &mut Reader<'_>,
+) -> Result<(Digest, Faced), DecodeError> {
     let face = match reader.read::<u8>()? {
         PROCEDURES => Face::Procedures,
         HANDLER => Face::Handler,
         other => return Err(DecodeError::Tag(other)),
     };
-    Ok((Digest::decode(reader)?, face))
+    let digest = Digest::decode(reader)?;
+    Ok((digest, Faced::new(face, Bodies::decode(reader)?)))
 }
 
 #[cfg(test)]

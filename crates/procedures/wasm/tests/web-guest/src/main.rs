@@ -3,7 +3,7 @@
 //! takes the firing of the timers it sets.
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -130,6 +130,18 @@ oleaph_procedure::procedures!(Replies);
 fn main() -> Router {
     Router::new()
         .route("/", get(|| async { "hello" }))
+        .route(
+            "/.well-known/oleaph-domains",
+            get(|| async { "site.example\n" }),
+        )
+        .route(
+            "/domain",
+            get(|told: HeaderMap| async move {
+                let named = told.get("x-forwarded-host");
+                let named = named.and_then(|named| named.to_str().ok());
+                named.unwrap_or("none").to_owned()
+            }),
+        )
         .route(
             "/count",
             get(|| async { count().map(|count| count.to_string()) }).post(|| async { counted() }),

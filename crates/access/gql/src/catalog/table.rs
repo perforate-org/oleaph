@@ -6,6 +6,7 @@
 //! [marked](super::mark::Mark) (`specs/tables`); what was there before is
 //! looked through before the table is settled.
 
+pub(crate) mod preset;
 pub(crate) mod rules;
 pub(crate) mod source;
 
@@ -18,10 +19,13 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
+use self::preset::{Giving, Mint, Preset, Sequence};
 use self::source::Source;
 use super::index::{Carriers, Sharing};
+use super::layout::{Fixed, Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
+use super::visible::Visible;
 
 /// What the rows of a table are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -41,6 +45,14 @@ impl Rows {
             Self::Nodes(label) => Carriers::Nodes(label),
             Self::Edges(label) => Carriers::Edges(label),
         }
+    }
+
+    /// Whether `carriers` are these, or they as an end tells them.
+    pub(super) fn are(self, carriers: Carriers) -> bool {
+        carriers.edges().map_or_else(
+            || carriers == self.carriers(),
+            |label| self == Self::Edges(label),
+        )
     }
 
     pub(super) const fn number(self) -> u16 {
@@ -64,6 +76,22 @@ impl Rows {
             _ => None,
         }
     }
+
+    /// Whether they are `visible`.
+    fn are_seen(self, visible: &Visible) -> bool {
+        match self {
+            Self::Nodes(label) => visible.has_nodes(label),
+            Self::Edges(label) => visible.has_edges(label),
+        }
+    }
+
+    /// Whether what they have under `property` is `visible`.
+    fn are_shown(self, visible: &Visible, property: PropertyId) -> bool {
+        match self {
+            Self::Nodes(label) => visible.node_shows(&[label], property),
+            Self::Edges(label) => visible.edge_shows(label, property),
+        }
+    }
 }
 
 /// Whether there has to be a value.
@@ -74,6 +102,16 @@ pub enum Need {
     Optional,
     /// There is one in each row.
     Required,
+}
+
+/// Where a graph keeps the values of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Storage {
+    /// In the record of the row, with its other properties.
+    Record,
+    /// With the edge itself, where all that it has fits in there.
+    Inline,
 }
 
 /// What a table does about a property that it has no column for.
@@ -107,8 +145,9 @@ pub struct Column {
     /// Whether two rows may have the same: if not there is an index that
     /// sees to it.
     sharing: Sharing,
+    storage: Storage,
     /// What a row has that says nothing of it.
-    preset: Option<Source<Expr>>,
+    preset: Option<Preset>,
 }
 
 impl Column {
@@ -119,6 +158,7 @@ impl Column {
             kind,
             need: Need::Optional,
             sharing: Sharing::Many,
+            storage: Storage::Record,
             preset: None,
         }
     }
@@ -133,8 +173,18 @@ impl Column {
         Self { sharing, ..self }
     }
 
+    /// It, whose values are kept as `storage` says.
+    pub(crate) fn stored_in(self, storage: Storage) -> Self {
+        Self { storage, ..self }
+    }
+
+    /// Where its values are kept.
+    pub(crate) const fn storage(&self) -> Storage {
+        self.storage
+    }
+
     /// It, where a row has `preset` that says nothing of it.
-    pub(crate) fn preset_to(self, preset: Option<Source<Expr>>) -> Self {
+    pub(crate) fn preset_to(self, preset: Option<Preset>) -> Self {
         Self { preset, ..self }
     }
 
@@ -149,6 +199,12 @@ impl Column {
         self.kind.says()
     }
 
+    /// How its values would lie with an edge; `None` for those that take more
+    /// bytes or fewer by what they are.
+    pub(crate) fn lies(&self) -> Option<(PropertyId, Fixed)> {
+        Some((self.property, self.kind.fixed()?))
+    }
+
     /// What it keeps where `value` is written.
     fn stored(&self, value: Value) -> Result<Value, NotStored> {
         self.kind.stored(value)
@@ -160,9 +216,62 @@ impl Column {
         self.sharing
     }
 
-    /// What a row has that says nothing of it.
-    pub(crate) fn preset(&self) -> Option<&Expr> {
-        self.preset.as_ref().map(Source::says)
+    /// What a row that says nothing of it computes for it, unless that is
+    /// [made](Self::mint) for the row.
+    pub(crate) const fn preset(&self) -> Option<&Expr> {
+        if let Some(Preset::Source(preset)) = &self.preset {
+            Some(preset.says())
+        } else {
+            None
+        }
+    }
+
+    /// What is made for a row of the table of `rows` that says nothing of it.
+    pub(crate) fn mint(&self, rows: Rows) -> Option<Mint> {
+        if let Some(Preset::Uuid(uuids)) = self.preset {
+            Some(Mint::Uuid(uuids))
+        } else {
+            self.sequence(rows).map(Mint::Number)
+        }
+    }
+
+    /// What numbers the rows of the table of `rows`, if this does.
+    #[must_use]
+    pub const fn sequence(&self, rows: Rows) -> Option<Sequence> {
+        if let Some(Preset::Number { since, .. }) = self.preset {
+            Some(Sequence::new((rows, self.property), &self.kind, since))
+        } else {
+            None
+        }
+    }
+
+    /// The whole number that it keeps where `value` is, if that is one.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "no other value is a whole number of a type that columns have"
+    )]
+    pub(crate) fn number(&self, value: &[u8]) -> Option<i64> {
+        match self.stored(Value::from_binary_bytes(value).ok()?).ok()? {
+            Value::Int16(number) => Some(number.into()),
+            Value::Int32(number) => Some(number.into()),
+            Value::Int64(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// Whether a row may say what is to be in it.
+    pub(crate) const fn giving(&self) -> Giving {
+        if let Some(Preset::Number { giving, .. }) = self.preset {
+            giving
+        } else {
+            Giving::Free
+        }
+    }
+
+    /// It, as it comes with the catalog of `mark`.
+    fn begun(self, mark: Mark) -> Self {
+        let preset = self.preset.map(|preset| preset.begun(mark));
+        Self { preset, ..self }
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
@@ -176,6 +285,10 @@ impl Column {
             Sharing::Many => 0,
             Sharing::One => 1,
         });
+        out.push(match self.storage {
+            Storage::Record => 0,
+            Storage::Inline => 1,
+        });
         out.push(u8::from(self.preset.is_some()));
         self.preset.iter().try_for_each(|preset| preset.encode(out))
     }
@@ -186,8 +299,9 @@ impl Column {
             kind: Source::decode(reader)?,
             need: choice(reader, [Need::Optional, Need::Required])?,
             sharing: choice(reader, [Sharing::Many, Sharing::One])?,
+            storage: choice(reader, [Storage::Record, Storage::Inline])?,
             preset: if choice(reader, [false, true])? {
-                Some(Source::decode(reader)?)
+                Some(Preset::decode(reader)?)
             } else {
                 None
             },
@@ -258,10 +372,29 @@ impl Table {
         }
     }
 
+    /// It, a table of `rows`, as it is to whoever sees what is `visible`.
+    fn seen(&self, rows: Rows, visible: &Visible) -> Self {
+        let mut seen = self.clone();
+        seen.columns
+            .retain(|column| rows.are_shown(visible, column.property));
+        seen.key = self.key.filter(|key| rows.are_shown(visible, *key));
+        seen.ends
+            .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
+        seen
+    }
+
     /// Its columns, in the order they were declared.
     #[must_use]
     pub fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// How what its edges have lies with them, by the columns that are to be
+    /// there; `None` when none is.
+    pub(crate) fn layout(&self) -> Result<Option<Layout>, Unlaid> {
+        let columns = self.columns.iter();
+        let columns = columns.filter(|column| column.storage == Storage::Inline);
+        Layout::of(columns.map(Column::lies))
     }
 
     /// The column that tells rows apart.
@@ -306,7 +439,7 @@ impl Table {
 
     /// Whether what it is at may still come to nothing, and leave what
     /// was there before as it was: all of it, or `property` alone.
-    pub(super) fn is_new(&self, property: PropertyId) -> bool {
+    pub(crate) fn is_new(&self, property: PropertyId) -> bool {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
     }
 
@@ -417,6 +550,13 @@ pub enum Undeclared {
     /// Something carries the label of a table that was to go.
     #[error("the table {0} is not empty")]
     Occupied(Name),
+    /// How the edges of the table have their properties with them stays as it
+    /// is from the first on.
+    #[error("the edges of the table {0} have other columns stored inline already")]
+    Laid(Name),
+    /// The columns that are to be with the edges do not go there.
+    #[error("{0}")]
+    Unlaid(#[from] Unlaid),
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any table.
     #[error("the label {0} is one that a program numbered: no table can be made of it")]
@@ -519,8 +659,10 @@ impl Tables {
         table: &Table,
         (name, since): (&Name, Mark),
     ) -> Result<Self, Undeclared> {
+        let columns = || table.columns.iter().cloned();
         let begun = |by| Table {
             since: by,
+            columns: columns().map(|column| column.begun(by)).collect(),
             ..table.clone()
         };
         match self.held.get(&rows) {
@@ -543,7 +685,8 @@ impl Tables {
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
         let property = column.property;
         let there = held.column(property);
-        if held.stage == Stage::Widened(property) && there == Some(column) {
+        let begun = |by| column.clone().begun(by);
+        if held.stage == Stage::Widened(property) && there == Some(&begun(held.since)) {
             return Ok(self.clone());
         }
         if !held.is_settled() {
@@ -553,7 +696,7 @@ impl Tables {
             return Err(Undeclared::ColumnExists(name.clone()));
         }
         let mut wider = held.clone();
-        wider.columns.push(column.clone());
+        wider.columns.push(begun(since));
         wider.stage = Stage::Widened(property);
         wider.since = since;
         Ok(self.having(rows, wider))
@@ -650,6 +793,16 @@ impl Tables {
         }
     }
 
+    /// These, as they are to whoever sees what is `visible`.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let held = self.iter().filter(|(rows, _)| rows.are_seen(visible));
+        Self {
+            held: held
+                .map(|(rows, table)| (rows, table.seen(rows, visible)))
+                .collect(),
+        }
+    }
+
     /// The numbers that they speak of: labels of vertices, and properties.
     pub(super) fn spoken(&self) -> (BTreeSet<NodeLabel>, BTreeSet<PropertyId>) {
         let anchors = self.held.values().flat_map(Table::anchors);
@@ -663,7 +816,7 @@ impl Tables {
     /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
     /// since u64 | openness u8 | orphan u8 | key u8 (property u16)? | ends u32
     /// (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
-    /// sharing u8 | preset u8 (expression)?)*)*`, the rows ascending.
+    /// sharing u8 | storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_len(out, self.held.len())?;
         for (rows, table) in self.iter() {
@@ -703,14 +856,18 @@ fn put_len(out: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeSet;
+
     use lara_graph::EdgeLabel;
+    use leaph_gql::Value;
     use oleaph_codec::Reader;
 
-    use super::{Orphan, Rows, Stage, Table, Tables, Undeclared};
+    use super::{Column, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
     use crate::catalog::Catalog;
     use crate::catalog::index::{IndexId, Phase, Sharing};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
+    use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::parsed::{Parsed, Unfit};
     use crate::{TableChange, Text};
 
@@ -758,6 +915,62 @@ pub(crate) mod tests {
         (begun.settle(rows, since(&begun, rows)).unwrap(), rows)
     }
 
+    /// The first column of the table of `rows` in `catalog`.
+    fn first(catalog: &Catalog, rows: Rows) -> &Column {
+        catalog.table(rows).unwrap().columns().first().unwrap()
+    }
+
+    #[test]
+    fn edges_have_the_columns_with_them_that_they_had_first() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        let met = "CREATE EDGE TABLE met (FROM person TO person, day DATE STORAGE INLINE)";
+        let (met, rows) = done(&people, met);
+        let more = "ALTER TABLE met ADD COLUMN no INTEGER STORAGE INLINE";
+        let refused = Undeclared::Laid(met.called(rows));
+        assert_eq!(begun(&met, more).0, Err(refused));
+        // They still have one that went, for it to come again.
+        let (gone, _) = begun(&met, "ALTER TABLE met DROP COLUMN day");
+        let again = "ALTER TABLE met ADD COLUMN day DATE STORAGE INLINE";
+        assert!(begun(&gone.unwrap(), again).0.is_ok());
+    }
+
+    #[test]
+    fn a_column_that_numbers_rows_has_numbers_of_its_own() {
+        let mut names = BTreeSet::new();
+        let mut catalog = Catalog::default();
+        for (table, kind, ahead) in [("a", "SMALLSERIAL", 1), ("b", "SERIAL", 1024)] {
+            let sql = format!("CREATE TABLE {table} (id {kind}, no BIGSERIAL)");
+            let (declared, rows) = done(&catalog, &sql);
+            catalog = declared;
+            let column = first(&catalog, rows);
+            let sequence = column.sequence(rows).unwrap();
+            assert_eq!(sequence.ahead(), ahead, "{kind}");
+            let of = (rows, column.property());
+            let own = Sequence::new(of, &column.kind, since(&catalog, rows));
+            assert_eq!(sequence, own, "it begins with its table");
+            assert!(catalog.has_sequence(&sequence.name()), "{kind}");
+            assert!(names.insert(sequence.name()), "{kind}");
+        }
+        assert!(!catalog.has_sequence(&[]), "none is called so");
+    }
+
+    #[test]
+    fn a_column_tells_which_number_is_the_greatest() {
+        for kind in ["SMALLINT", "INTEGER", "BIGINT"] {
+            let sql = format!("CREATE TABLE a (id {kind})");
+            let (catalog, rows) = done(&Catalog::default(), &sql);
+            let number = |value: Value| {
+                let bytes = value.to_binary_bytes().unwrap();
+                first(&catalog, rows).number(&bytes)
+            };
+            assert_eq!(number(Value::Int64(7)), Some(7), "{kind}");
+            assert_eq!(number(Value::Bool(true)), None, "{kind}");
+        }
+        let (catalog, rows) = done(&Catalog::default(), "CREATE TABLE a (id TEXT)");
+        let text = Value::Text("7".to_owned()).to_binary_bytes().unwrap();
+        assert_eq!(first(&catalog, rows).number(&text), None);
+    }
+
     /// `catalog` with an index that is ready, of the column `property` of
     /// `rows`.
     fn indexed(catalog: &Catalog, called: &str, rows: Rows, property: &str) -> (Catalog, IndexId) {
@@ -803,6 +1016,58 @@ pub(crate) mod tests {
             vec![1, 0, 0, 0, 0, 0, 0, 4],
         ] {
             assert!(Tables::decode(&mut Reader::new(&cut)).is_err(), "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_shows_the_columns_that_are_seen() {
+        let (first, nodes) = done(&Catalog::default(), PERSON);
+        let (both, edges) = done(&first, KNOWS);
+        let see = |of: &Selected| Permit::new(of.clone(), Right::See);
+        let read = |of: &Selected, property| {
+            let property = Extent::Property(name(property));
+            Permit::new(of.clone(), Right::Read(property))
+        };
+        let person = Selected::Nodes(name("person"));
+        let knows = Selected::Edges(name("knows"));
+        let columns = |permits: &[Permit]| {
+            let allowed: Allowed = permits.iter().cloned().collect();
+            let seen = both.seen(&both.visible(&allowed));
+            [nodes, edges].map(|rows| {
+                let columns = seen.table(rows)?.columns().iter();
+                let properties = columns.map(Column::property);
+                Some(properties.collect::<Vec<_>>())
+            })
+        };
+        let numbers = |names: &[&str]| {
+            let numbers = names.iter().map(|it| both.property(&name(it)).unwrap());
+            Some(numbers.collect::<Vec<_>>())
+        };
+        assert_eq!(columns(&[read(&person, "age")]), [None, None]);
+        let some = [see(&person), read(&person, "age")];
+        assert_eq!(columns(&some), [numbers(&["age"]), None]);
+        let of_edges = [see(&knows), read(&knows, "since")];
+        assert_eq!(columns(&of_edges), [None, numbers(&["since"])]);
+        assert_eq!(columns(&[see(&knows)]), [None, numbers(&[])]);
+    }
+
+    #[test]
+    fn the_edges_of_a_table_go_between_labels_that_are_seen() {
+        let (person, _) = done(&Catalog::default(), PERSON);
+        let (pet, _) = done(&person, "CREATE TABLE pet (name TEXT)");
+        let owns = "CREATE EDGE TABLE owns (FROM person TO pet)";
+        let (all, owns) = done(&pet, owns);
+        let nodes = |label| Selected::Nodes(name(label));
+        for (seen, count) in [
+            (vec!["person", "pet"], 1),
+            (vec!["person"], 0),
+            (vec!["pet"], 0),
+        ] {
+            let of = seen.iter().map(|label| nodes(label));
+            let of = of.chain([Selected::Edges(name("owns"))]);
+            let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
+            let shown = all.seen(&all.visible(&allowed));
+            assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
         }
     }
 
@@ -935,9 +1200,30 @@ pub(crate) mod tests {
         );
         assert_eq!(narrow.leaving(rows), [key]);
         assert_eq!(narrow.table(rows).unwrap().key(), None);
-        let leaving = two.leave(rows).unwrap();
+        // Those of another table stay.
+        let (both, others) = done(&two, "CREATE TABLE city (id INTEGER)");
+        let (both, theirs) = indexed(&both, "cities", others, "id");
+        let leaving = both.leave(rows).unwrap();
         let gone = leaving.undeclare(rows, since(&leaving, rows)).unwrap();
         assert_eq!(gone.leaving(rows), [key, mine]);
+        assert_eq!(gone.leaving(others), []);
+        assert_eq!(phase(&gone, theirs), Phase::Ready);
+    }
+
+    #[test]
+    fn the_indexes_of_edges_go_with_their_table() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        let (one, knows) = done(&people, KNOWS);
+        let (both, saw) = done(
+            &one,
+            "CREATE EDGE TABLE saw (FROM person TO person, at DATE)",
+        );
+        let (some, mine) = indexed(&both, "since", knows, "since");
+        let (all, theirs) = indexed(&some, "ats", saw, "at");
+        let leaving = all.leave(knows).unwrap();
+        let gone = leaving.undeclare(knows, since(&leaving, knows)).unwrap();
+        assert_eq!(gone.leaving(knows), [mine]);
+        assert_eq!(phase(&gone, theirs), Phase::Ready);
     }
 
     #[test]

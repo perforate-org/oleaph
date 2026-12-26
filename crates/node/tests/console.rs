@@ -18,10 +18,14 @@ mod archive;
 mod daemon;
 #[path = "console/kept.rs"]
 mod kept;
+#[path = "console/lasting.rs"]
+mod lasting;
 #[path = "console/ledger.rs"]
 mod ledger;
 #[path = "console/objects.rs"]
 mod objects;
+#[path = "console/postgres.rs"]
+mod postgres;
 #[path = "console/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]

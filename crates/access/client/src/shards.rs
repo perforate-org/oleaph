@@ -2,6 +2,7 @@
 //! is, and a way to the leader of each.
 
 pub(crate) mod pauses;
+pub(crate) mod time;
 pub(crate) mod untold;
 
 use std::collections::BTreeSet;
@@ -17,7 +18,8 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, AppName, Deadline, Digest, Fuel, Outcome, Searchable, Span, TxnId, Unsettled, Version,
+    Abort, Allowance, AppName, Deadline, Digest, Outcome, Searchable, Span, TxnId, Unsettled,
+    Version,
 };
 
 use self::untold::Untold;
@@ -165,9 +167,9 @@ pub trait Shards: Sync {
     }
 
     /// The digest of the version of `app` installed in `namespace`, and
-    /// the fuel a call may burn there, as far as this client knows: `None`
+    /// what a call may use there, as far as this client knows: `None`
     /// when it knows of no such app.
-    fn installed(&self, _namespace: NamespaceId, _app: &AppName) -> Option<(Digest, Fuel)> {
+    fn installed(&self, _namespace: NamespaceId, _app: &AppName) -> Option<(Digest, Allowance)> {
         None
     }
 
@@ -268,7 +270,7 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::searchable(self, namespace)
     }
 
-    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {
+    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Allowance)> {
         S::installed(self, namespace, app)
     }
 

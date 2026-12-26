@@ -7,6 +7,8 @@ use leaph_gql::{GqlError, Value, parser};
 use leaph_gql_eval::store::{NotStored, store};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use crate::catalog::layout::Fixed;
+
 /// What GQL can say.
 pub(crate) trait Spoken: Sized {
     /// Its text.
@@ -55,6 +57,17 @@ impl Source<ValueType> {
     pub(super) fn stored(&self, value: Value) -> Result<Value, NotStored> {
         store(value, &self.says)
     }
+
+    /// How many bytes its values take, if it is as many for each.
+    pub(super) fn fixed(&self) -> Option<Fixed> {
+        Fixed::of(&self.says)
+    }
+
+    /// Whether this is a type of numbers of which there are too few to leave
+    /// some out.
+    pub(super) const fn has_few(&self) -> bool {
+        matches!(self.says, ValueType::Int16 { .. })
+    }
 }
 
 impl<T: Spoken> Source<T> {
@@ -67,7 +80,7 @@ impl<T: Spoken> Source<T> {
     }
 
     /// What it says.
-    pub(crate) const fn says(&self) -> &T {
+    pub(super) const fn says(&self) -> &T {
         &self.says
     }
 

@@ -1,11 +1,14 @@
 //! How much memory a call may take, and the engine configuration that keeps
 //! every replica's run of it the same.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
+use oleaph_storage::Heap;
 use wasmtime::{Config, Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 
-/// How much memory each call may take, and how many may run at once.
+/// How many calls may run at once, and how much memory they may hold
+/// together. How much each may is its shard's to say
+/// ([`oleaph_storage::Heap`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     memory: usize,
@@ -55,16 +58,38 @@ impl Resetting {
 const TABLES_RESIDENT: usize = 262_144; // 256 KiB
 
 impl Limits {
-    /// Calls with up to `memory` bytes in each linear memory, `instances` of
-    /// them at once: one more waits for one to end. An app has one, and the
-    /// query engine it carries another. The fuel a call may
-    /// burn is its shard's, which [`oleaph_storage::Body::fuel`] gives.
+    /// Up to `instances` calls at once, as many of them as may hold `memory`
+    /// bytes together, each all its shard lets it: one more waits for others
+    /// to end. One that may hold more than `memory` runs alone.
     #[must_use]
     pub const fn new(memory: usize, instances: NonZeroU32) -> Self {
         Self { memory, instances }
     }
 
-    /// The bytes each linear memory of a call may hold.
+    /// What [`Limits::default`] gives a machine of `processors`.
+    fn on(processors: usize) -> Self {
+        let calls = processors.max(LEAST_CALLS);
+        let instances = u32::try_from(calls.max(LEAST_INSTANCES)).unwrap_or(u32::MAX);
+        Self::new(
+            calls.saturating_mul(Heap::DEFAULT.bytes()),
+            NonZeroU32::new(instances).unwrap_or(NonZeroU32::MIN),
+        )
+    }
+
+    /// What of it calls may take that only their callers wait for: three
+    /// quarters, so that a shard, which applies nothing while it waits for a
+    /// call, finds room at once, even for one of [`Heap::MOST`] in the memory
+    /// of [`Limits::default`].
+    pub(crate) fn for_callers(self) -> Self {
+        let instances = self.instances.get();
+        let rest = instances.saturating_sub(instances.div_ceil(4));
+        Self {
+            memory: self.memory.saturating_sub(self.memory.div_ceil(4)),
+            instances: NonZeroU32::new(rest).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+
+    /// The bytes the calls that run at once may hold together.
     #[must_use]
     pub const fn memory(&self) -> usize {
         self.memory
@@ -80,6 +105,9 @@ impl Limits {
     pub(crate) fn config(&self) -> Config {
         let instances = self.instances.get();
         let components = instances.saturating_mul(COMPONENTS_PER_CALL);
+        // A memory takes addresses for the most a shard may let a call hold,
+        // and the machine's memory only for the pages the call touched.
+        let most = Heap::MOST.bytes();
         let mut pool = PoolingAllocationConfig::default();
         let _pooled = pool
             .total_component_instances(components)
@@ -87,8 +115,8 @@ impl Limits {
             .total_memories(components.saturating_mul(MEMORIES_PER_COMPONENT))
             .total_tables(components.saturating_mul(TABLES_PER_COMPONENT))
             .total_stacks(components)
-            .max_memory_size(self.memory)
-            .linear_memory_keep_resident(Resetting::here().resident(self.memory))
+            .max_memory_size(most)
+            .linear_memory_keep_resident(Resetting::here().resident(most))
             .table_keep_resident(TABLES_RESIDENT)
             .pagemap_scan(Enabled::Auto);
         let mut config = Config::new();
@@ -98,11 +126,16 @@ impl Limits {
             .relaxed_simd_deterministic(true)
             .max_wasm_stack(WASM_STACK)
             .async_stack_size(FIBER_STACK)
-            .memory_reservation(u64::try_from(self.memory).unwrap_or(u64::MAX))
+            .memory_reservation(u64::try_from(most).unwrap_or(u64::MAX))
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         config
     }
 }
+
+/// The calls of [`Heap::DEFAULT`] that run at once on any machine.
+const LEAST_CALLS: usize = 16;
+/// The calls that run at once on any machine, however little each may hold.
+const LEAST_INSTANCES: usize = 64;
 
 /// The components one call runs at most, each on a stack of its own: its
 /// app's, and the engine the app carries.
@@ -116,10 +149,13 @@ const MEMORIES_PER_COMPONENT: u32 = 2;
 const TABLES_PER_COMPONENT: u32 = 4;
 
 impl Default for Limits {
-    /// 32 MiB of memory, 64 calls at once. An Express app starts with 16 or
-    /// 17 MiB in use, and its engine takes more a megabyte at a time.
+    /// 64 calls at once, in 2 GiB of memory: sixteen that may each hold
+    /// [`Heap::DEFAULT`]. A call holds a processor for as long as it runs,
+    /// so a machine of more processors than that gives each such a call's
+    /// memory.
     fn default() -> Self {
-        Self::new(32 << 20, NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN))
+        let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        Self::on(processors)
     }
 }
 
@@ -132,7 +168,7 @@ mod tests {
     };
     use wasmtime::{Engine, Instance, Module, Store};
 
-    use super::{Limits, Resetting};
+    use super::{Heap, Limits, Resetting};
 
     /// A page of a machine's memory.
     const PAGE: usize = 4096;
@@ -168,8 +204,19 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_runs_a_call_on_each_processor() {
+        let on = |processors| {
+            let limits = Limits::on(processors);
+            (limits.memory(), limits.instances().get())
+        };
+        assert_eq!(on(4), (2 << 30, 64), "2 GiB");
+        assert_eq!(on(16), (2 << 30, 64), "as many as fit it");
+        assert_eq!(on(96), (12 << 30, 96), "128 MiB each");
+    }
+
+    #[test]
     fn every_call_finds_the_memory_its_component_begins_with() {
-        let limits = Limits::new(32 << 20, NonZeroU32::MIN);
+        let limits = Limits::new(Heap::DEFAULT.bytes(), NonZeroU32::MIN);
         let engine = Engine::new(&limits.config()).unwrap();
         let module = Module::new(&engine, holding(5000, &[7; 3 * PAGE])).unwrap();
         let mut begun = Vec::new();

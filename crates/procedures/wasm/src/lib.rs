@@ -22,6 +22,7 @@
 mod admit;
 mod cards;
 mod components;
+mod heap;
 mod host;
 mod limits;
 mod mailbox;
@@ -82,7 +83,7 @@ impl Wasm {
         let engine = Engine::new(&limits.config()).map_err(Unmade)?;
         Ok(Self {
             components: Arc::new(Components::new(&engine).map_err(Unmade)?),
-            slots: Slots::new(limits.instances()),
+            slots: Slots::new(limits),
             engine,
             limits,
         })
@@ -105,13 +106,13 @@ impl Wasm {
         let Some(procedures) = linked.procedures() else {
             return Ok(Vec::new());
         };
-        let _slot = self.slots.take();
+        let _slot = self.slots.take(&body);
         // Its cards depend on no moment and no key: a body that asks the
         // host for one while it says them stalls.
         let host = Host::new(
             Mailbox::default(),
             (Deadline::ZERO, Caller::Anonymous),
-            &self.limits,
+            body.heap(),
         );
         let fuel = body.fuel().get();
         let (said, _burned) = match procedures {
@@ -136,13 +137,9 @@ impl Wasm {
         let Some(procedures) = linked.procedures() else {
             return Ran::Refused(Refused::NoProcedures);
         };
-        let _slot = self.slots.take();
+        let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(
-            mailbox.clone(),
-            (session.now(), call.caller()),
-            &self.limits,
-        );
+        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
         let fuel = body.fuel().get();
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
@@ -185,17 +182,13 @@ impl Wasm {
         let Some(request) = web::request(incoming) else {
             return Err(Ran::Refused(Refused::Unasked));
         };
-        let _slot = self.slots.take();
+        let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(
-            mailbox.clone(),
-            (session.now(), call.caller()),
-            &self.limits,
-        );
+        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
         let visitor = Visitor::new(host, call.args());
         let errands = (&mailbox, call, &mut *session);
         let (served, burned) = metered(self.store_visited(visitor), body.fuel().get(), |store| {
-            web::serve(store, handler, request, errands)
+            web::serve(store, handler, (request, body.bodies()), errands)
         })
         .map_err(Ran::Refused)?;
         // What ran burned, whatever it came to.
@@ -315,7 +308,10 @@ impl Interpret for Wasm {
         self.components
             .get(Digest::component(body), body)
             .map(drop)
-            .map_err(|_| Unadmitted::Unfit(Refused::NotAComponent.says().to_owned()))
+            .map_err(|why| {
+                let says = Refused::NotAComponent.says();
+                Unadmitted::Unfit(format!("{says}: {why:#}"))
+            })
     }
 
     fn prepare(&self, digest: Digest, body: Arc<[u8]>) -> Readiness {
@@ -376,7 +372,7 @@ enum Refused {
     /// The handler ended without a response, or with one it could not
     /// finish.
     Unanswered,
-    /// The response's body held more than [`web::MOST_BODY`] bytes.
+    /// The response's body held more than its shard lets it.
     TooLarge,
 }
 

@@ -85,7 +85,7 @@ fn within(states: &[KvState; 2], span: &Span) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// it.
 fn read(states: &[KvState; 2], body: &str) -> Scout {
     let digest = Digest::component(body.as_bytes());
-    let kept = Kept::installed(states[0].procedure(digest), states[0].fuel(), digest);
+    let kept = Kept::installed(states[0].procedure(digest), states[0].allowance(), digest);
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {
@@ -136,8 +136,9 @@ fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
     command(state, 3, Command::Ahead(Box::new(ahead)))
 }
 
+/// What a part told that it prepared comes to: it makes no version.
 fn prepared() -> Outcome {
-    Outcome::Prepared(Stamp::new(Version::new(3), Deadline::ZERO))
+    Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO))
 }
 
 /// The part the shard holds prepared.

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use futures_util::future::try_join;
 use leaph_gql::Value;
-use oleaph_codec::Order as Way;
+use oleaph_codec::{Order as Way, Reader};
 use oleaph_graph::GlobalVertexId;
 
 use super::near::{held, page};
@@ -37,6 +37,8 @@ struct Cursor {
     most: u32,
     /// The key of the last.
     key: Vec<u8>,
+    /// The value that it has.
+    value: Vec<u8>,
 }
 
 impl Cursor {
@@ -45,16 +47,21 @@ impl Cursor {
         let Value::Bytes(bytes) = value else {
             return None;
         };
-        let (most, key) = bytes.split_first_chunk()?;
+        let mut reader = Reader::new(bytes);
         Some(Self {
-            most: u32::from_le_bytes(*most),
-            key: key.to_vec(),
+            most: reader.read().ok()?,
+            key: reader.bytes().ok()?.to_vec(),
+            value: reader.bytes().ok()?.to_vec(),
         })
     }
 
     /// What a row keeps of it.
     fn into_value(self) -> Value {
-        Value::Bytes([&self.most.to_le_bytes(), self.key.as_slice()].concat())
+        let [key, value] = [self.key, self.value].map(|part| {
+            let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+            [&len.to_le_bytes(), part.as_slice()].concat()
+        });
+        Value::Bytes([&self.most.to_le_bytes(), key.as_slice(), &value].concat())
     }
 
     /// Whether a row that comes after it by its value may be before one of
@@ -71,8 +78,8 @@ impl Cursor {
             return true;
         };
         let ordering = match way {
-            Way::Ascending => value_near(&self.key).cmp(&last),
-            Way::Descending => last.as_slice().cmp(value_near(&self.key)),
+            Way::Ascending => self.value.cmp(&last),
+            Way::Descending => last.cmp(&self.value),
         };
         match ordering {
             Ordering::Less => true,
@@ -169,10 +176,11 @@ impl Turn {
     /// read, so that others may come.
     fn rest(&self, entries: &Entries) -> Option<Cursor> {
         let is_full = u32::try_from(entries.len()).is_ok_and(|read| read >= self.most);
-        let (key, _) = entries.last().filter(|_| is_full)?;
+        let (key, kept) = entries.last().filter(|_| is_full)?;
         Some(Cursor {
             most: self.most.saturating_mul(2).min(MOST),
             key: key.clone(),
+            value: value_near((key, kept)).to_vec(),
         })
     }
 
@@ -216,7 +224,7 @@ pub(in crate::run) async fn paged<G: Graph>(
             return Err(Broken::Lost);
         }
         let all: Vec<_> = turns.into_iter().map(|turn| turn.row).collect();
-        return walk::hop(known.parts(), hop, &all).await;
+        return walk::hop(known, hop, &all).await;
     };
     let read_of = |turn: &Turn| held.get(&turn.stretch, turn.most);
     let bare = turns.iter().filter(|turn| turn.has_nulls(read_of(turn)));

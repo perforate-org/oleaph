@@ -7,7 +7,6 @@ use std::mem;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_crypto::{Principal, Trust};
@@ -44,7 +43,7 @@ use super::rules::apps::{
     Unbrought,
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::{Grown, Meter, Quota};
+use super::rules::shared::{Grown, Meter, Quota, second_of};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -583,8 +582,8 @@ impl Ledger {
         let meter = match &mut self.meter {
             Some(meter) => meter,
             unopened @ None => {
-                let now = Duration::from_millis(moment(self.receipts.now()).millis());
-                unopened.insert(Meter::new(kv, now.as_secs(), quota)?)
+                let second = second_of(moment(self.receipts.now()));
+                unopened.insert(Meter::new(kv, second, quota)?)
             }
         };
         meter.charge(kv, command, bytes)
@@ -600,6 +599,25 @@ impl Ledger {
         };
         // A record that does not read is of no namespace that wrote.
         if let Ok(batch) = Undone::apart(meter.close(self.state.kv(), &grown))?
+            && !batch.is_empty()
+        {
+            let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
+        }
+        Ok(())
+    }
+
+    /// Writes down by how much what the shard holds for the namespaces that
+    /// share it grew by what was shown to it. That counts for none of them:
+    /// what it erased, no namespace holds any more, and what it brought counts
+    /// already where it came from.
+    fn record_moved(&mut self) -> Result<(), Fault> {
+        let grown = mem::take(&mut self.grown);
+        let Some(quota) = self.quota() else {
+            return Ok(());
+        };
+        let second = second_of(moment(self.receipts.now()));
+        let meter = Meter::new(self.state.kv(), second, quota);
+        if let Ok(batch) = Undone::apart(meter.and_then(|meter| meter.moved(&grown)))?
             && !batch.is_empty()
         {
             let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
@@ -1031,7 +1049,6 @@ impl Ledger {
     }
 
     /// The state it holds, its keys and its graph.
-    #[cfg(test)]
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
     }
@@ -1478,7 +1495,8 @@ impl Ledger {
         }
         let wanted = self.commands.wanted(ingress, asked);
         let metered = wanted.metered();
-        let wanted = wanted.apart(self.state.kv(), sender, grounds);
+        let signed = (sender, moment(self.receipts.now()));
+        let wanted = wanted.apart(self.state.kv(), signed, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
         match wanted {
@@ -1596,9 +1614,7 @@ impl Ledger {
             return Ok(Settled::Exhausted);
         };
         if is_shown {
-            // What it erased, no namespace holds any more, and what it
-            // brought counts already where it came from.
-            self.grown = Grown::default();
+            self.record_moved()?;
         }
         if installs {
             self.apps.installed(self.state.kv());
@@ -1852,6 +1868,9 @@ impl Ledger {
                 | _ => touched.note(change),
             })?;
         self.apps.burn(burned);
+        if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
+            self.apps.reply(reply.bytes().len());
+        }
         Ok(Some(applied))
     }
 

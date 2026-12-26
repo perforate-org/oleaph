@@ -1,8 +1,11 @@
 //! Functions of values alone.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{CmpOp, Keyword, StringPredicateKind, TrimSpec, TruthValue, ValueType};
+use leaph_gql::ast::{
+    CmpOp, Keyword, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue, ValueType,
+};
 use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::json::eval_json_function;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -27,6 +30,7 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
         _ => known(&arguments)?,
     }
     match function {
+        Function::Json(function) => return Ok(eval_json_function(function, arguments)?),
         Function::AllDifferent => return all_different(&arguments),
         Function::Same => return same(&arguments),
         Function::In => return is_in(arguments),
@@ -248,6 +252,39 @@ fn is_in(values: Vec<Value>) -> Result<Value, Fault> {
         }
     }
     Ok(answer)
+}
+
+/// Whether as many of `each` hold as `quantifier` wants, which may be unknown
+/// where one of them is. Those after the one that settles it are not looked
+/// at.
+pub(super) fn so_many(
+    quantifier: ListQuantifier,
+    each: impl Iterator<Item = Result<Option<bool>, Fault>>,
+) -> Result<Value, Fault> {
+    let (mut held, mut unknown) = (0_usize, 0_usize);
+    for holds in each {
+        match holds? {
+            Some(true) => held = held.saturating_add(1),
+            Some(false) if quantifier == ListQuantifier::All => return Ok(Value::Bool(false)),
+            Some(false) => {}
+            None => unknown = unknown.saturating_add(1),
+        }
+        match (quantifier, held) {
+            (ListQuantifier::Any, 1) => return Ok(Value::Bool(true)),
+            (ListQuantifier::None, 1) | (ListQuantifier::Single, 2) => {
+                return Ok(Value::Bool(false));
+            }
+            _ => {}
+        }
+    }
+    if unknown > 0 {
+        return Ok(Value::Null);
+    }
+    Ok(Value::Bool(match quantifier {
+        ListQuantifier::All | ListQuantifier::None => true,
+        ListQuantifier::Any => false,
+        ListQuantifier::Single => held == 1,
+    }))
 }
 
 /// Whether the first of `values` is like the second in the way of `kind`, the

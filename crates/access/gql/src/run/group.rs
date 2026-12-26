@@ -1,7 +1,7 @@
 //! Rows that are alike: groups of them, sets, and what is made of a group.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::iter::successors;
 use std::num::NonZeroU64;
@@ -61,6 +61,24 @@ pub(super) fn places(keys: Vec<Vec<Value>>) -> Vec<usize> {
             *known.entry(key).or_insert(next)
         })
         .collect()
+}
+
+/// The places of those of `rows`, each the values under some keys, that share
+/// no value of a key with one before that is here too. NULL is shared by none.
+pub(super) fn unlike(rows: Vec<Vec<Value>>) -> Vec<usize> {
+    let mut known = HashSet::new();
+    let rows = rows.into_iter().enumerate();
+    let unlike = rows.filter_map(|(place, row)| {
+        let held = row.into_iter().enumerate();
+        let held = held.filter(|(_, value)| *value != Value::Null);
+        let held: Vec<_> = held.map(|(key, value)| (key, Key(vec![value]))).collect();
+        let is_unlike = !held.iter().any(|value| known.contains(value));
+        if is_unlike {
+            known.extend(held);
+        }
+        is_unlike.then_some(place)
+    });
+    unlike.collect()
 }
 
 /// Rows by a key, the groups in the order that the first of each came.

@@ -29,11 +29,12 @@ use self::branch::Marked;
 use self::changed::Changes;
 use self::facts::Facts;
 use self::fault::Fault;
-use self::known::Known;
+use self::known::{Known, kept};
 use self::lookup::paged::Ahead;
 use self::lookup::{near, paged, walk};
 use self::wanted::{Wanted, last};
 use crate::catalog::Catalog;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Leading, Listed, Repeats, Slot, Step};
@@ -121,10 +122,18 @@ pub(crate) struct Run<'run, G> {
 }
 
 impl<'run, G: Graph> Run<'run, G> {
-    /// A query of `graph` that has read nothing.
-    pub(crate) fn new(graph: &'run G) -> Self {
+    /// A query of `graph` that has read nothing. Edges have their properties
+    /// with them as `layouts` say.
+    pub(crate) fn new(graph: &'run G, layouts: Layouts) -> Self {
         Self {
-            known: Known::new(graph),
+            known: Known::new(graph, layouts),
+        }
+    }
+
+    /// One of `part`, a part of the same graph, that has read nothing.
+    pub(crate) fn apart<'part, P: Graph>(&self, part: &'part P) -> Run<'part, P> {
+        Run {
+            known: Known::with(part, self.known.facts().apart()),
         }
     }
 
@@ -136,10 +145,27 @@ impl<'run, G: Graph> Run<'run, G> {
         }
     }
 
+    /// One of `graph` that goes on from `facts`.
+    pub(crate) const fn resumed(graph: &'run G, facts: Facts) -> Self {
+        Self {
+            known: Known::with(graph, facts),
+        }
+    }
+
+    /// What is known and was changed.
+    pub(crate) fn into_facts(self) -> Facts {
+        self.known.into_facts()
+    }
+
     /// Nothing, unless what was changed since the last time does not keep to
     /// the tables: edges go that are to go with an end that left its own.
     pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
         change::conform::conform(&mut self.known).await
+    }
+
+    /// The graph that it reads.
+    pub(crate) const fn graph(&self) -> &'run G {
+        self.known.parts().0
     }
 
     /// The graph as it knows it.
@@ -212,16 +238,16 @@ impl<'run, G: Graph> Run<'run, G> {
                 let (mut found, others) =
                     lookup::along(&mut self.known, hop, lookup, &rows).await?;
                 let others = self.scan(hop.from, Listed::Every, &others).await?;
-                found.extend(walk::hop(self.known.parts(), hop, &others).await?);
+                found.extend(walk::hop(&mut self.known, hop, &others).await?);
                 Ok(found)
             }
-            Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
+            Step::Hop(hop) => walk::hop(&mut self.known, hop, &rows).await,
             Step::Near(hop, lookup) => near::near(&mut self.known, hop, lookup, &rows).await,
             Step::Page(hop, lookup, paging) => {
                 paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
             }
             Step::Leading(leading) => self.leading(within, leading, rows.into_owned()).await,
-            Step::Filter(conditions) => self.filter(conditions, rows).await,
+            Step::Filter(conditions) => self.known.filter(conditions, rows).await,
             Step::Let(slot, value) => {
                 let values = self.each_value(value, &rows).await?;
                 let mut rows = rows.into_owned();
@@ -411,23 +437,6 @@ impl<'run, G: Graph> Run<'run, G> {
             .collect())
     }
 
-    /// Those of `rows` for which each of `conditions` is true.
-    async fn filter(
-        &mut self,
-        conditions: &[Expr],
-        rows: Cow<'_, [Row]>,
-    ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let are_so = self
-            .known
-            .settle(|sight| {
-                rows.iter()
-                    .map(|row| sight.all(conditions, row))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await?;
-        Ok(kept(rows, are_so))
-    }
-
     /// Rows of `columns` alone, for `rows`.
     async fn project(
         &mut self,
@@ -531,17 +540,6 @@ fn unnest<E>(
         }
     }
     Ok(out)
-}
-
-/// Those of `rows` of which `are_kept` says so, copied only where others keep
-/// them too.
-fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row> {
-    let mut are_kept = are_kept.into_iter();
-    let mut is_kept = |_: &Row| are_kept.next().unwrap_or_default();
-    match rows {
-        Cow::Borrowed(rows) => rows.iter().filter(|row| is_kept(row)).cloned().collect(),
-        Cow::Owned(rows) => rows.into_iter().filter(is_kept).collect(),
-    }
 }
 
 /// Those of `rows` that have no edge twice in `slots`.

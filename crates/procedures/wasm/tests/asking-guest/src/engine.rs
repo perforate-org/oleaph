@@ -1,16 +1,19 @@
 //! The engine: the first byte of a query says what it asks of the host, and
 //! its answer is what the host told, as it prints.
 //!
-//! `c` asks for the names, `r` makes the reads that follow, `v` asks for the
-//! record of the node, and of its edge if it is not all ones, in each 16
-//! bytes that follow, and `n` lists the nodes, of the label that follows if
-//! one does. `i` asks for the entries of indexes in each stretch that follows,
-//! the length of a key before it and then the key, twice. `p` asks for a page
-//! of partition 1 in each that follows, whose entries the first byte limits,
-//! from the last if its highest bit is set. `l` gives a number to the name of
-//! a label of nodes, or `e` to one of edges, that follows, and `m` makes the
-//! changes of the outline that follows. Anything else asks nothing: how many
-//! queries the instance was asked, this one included, and the query.
+//! `c` asks for the names, `g` for what the caller may see, `r` makes the
+//! reads that follow, `v` asks for the record of the node, and of its edge
+//! if it is not all ones, in each 16 bytes that follow, and `n` lists the
+//! nodes, of the label that follows if one does. `i` asks for the entries
+//! of indexes in each stretch that follows, the length of a key before it
+//! and then the key, twice. `p` asks for a page of partition 1 in each that
+//! follows, whose entries the first byte limits, from the last if its
+//! highest bit is set. `l` gives a number to the name of a label of nodes,
+//! or `e` to one of edges, that follows, and `m` makes the changes of the
+//! outline that follows. `w` asks what time it is, `d` for a drawn number,
+//! and `q` for as many numbers as the first byte says of the sequence that
+//! follows. Anything else asks nothing: how many queries the instance was
+//! asked, this one included, and the query.
 
 use std::cell::Cell;
 
@@ -20,7 +23,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-use exports::oleaph::db::gql::{Code, Failure, Guest};
+use exports::oleaph::db::gql::{Code, Eyes, Failure, Guest};
 use oleaph::db::engine as host;
 
 struct Engine;
@@ -47,11 +50,12 @@ fn failed(message: &str) -> Failure {
 }
 
 impl Guest for Engine {
-    fn query(asked: Vec<u8>) -> Result<Vec<u8>, Failure> {
+    fn query(asked: Vec<u8>, _: Eyes) -> Result<Vec<u8>, Failure> {
         ASKED.set(ASKED.get() + 1);
         let (kind, rest) = asked.split_first().ok_or_else(|| failed("nothing asked"))?;
         let told = match kind {
             b'c' => host::catalog().map(|held| format!("{held:?}")),
+            b'g' => host::allowed().map(|held| format!("{held:?}")),
             b'r' => return host::read(rest).map_err(|refusal| failed(refusal.name())),
             b'v' => {
                 let of = rest.chunks(16).map(|of| {
@@ -106,6 +110,12 @@ impl Guest for Engine {
                 };
                 host::learn(&[named]).map(|()| "learnt".to_owned())
             }
+            b'q' => {
+                let (count, sequence) = rest.split_first().expect("how many");
+                host::numbers(sequence, u32::from(*count)).map(|first| first.to_string())
+            }
+            b'd' => host::draw().map(|drawn| format!("{drawn:?}")),
+            b'w' => Ok(host::now().to_string()),
             b'm' => host::change(rest).map(|placed| format!("{placed:?}")),
             _ => Ok(format!("{} {}", ASKED.get(), String::from_utf8_lossy(&asked))),
         };

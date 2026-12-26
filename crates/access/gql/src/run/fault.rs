@@ -35,7 +35,7 @@ pub enum Fault {
     #[error("only a node or an edge has labels")]
     NoLabels,
     /// Entries of what is no list.
-    #[error("FOR wants a list")]
+    #[error("only a list has entries")]
     NotAList,
     /// A number of rows that is none.
     #[error("LIMIT and OFFSET want a number of rows")]
@@ -49,6 +49,9 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// Two rows for one vertex that is there, or would be.
+    #[error("ON CONFLICT DO UPDATE comes to one node twice")]
+    Twice,
     /// A pattern to match or make that has a property which is NULL.
     #[error("MERGE of a property that is NULL would match nothing")]
     NoMatch,
@@ -58,6 +61,10 @@ pub enum Fault {
     /// An edge from or to what is no vertex.
     #[error("an edge wants a node at each end")]
     NoEnd,
+    /// The id of a row for a table, by which no vertex is there, or one that
+    /// is in the table already.
+    #[error("no node outside the table has this id")]
+    NoRow,
     /// A vertex that would leave its edges behind.
     #[error("a node that has edges is only deleted by DETACH DELETE")]
     HasEdges,
@@ -73,6 +80,10 @@ pub enum Fault {
     /// A value that another vertex or edge has, where only one may.
     #[error("another has this value, and only one may")]
     Taken,
+    /// An edge that carries its properties in a way that is newer than the
+    /// catalog the query goes by.
+    #[error("an edge has its properties with it in a way that the catalog does not say")]
+    Unlaid,
     /// Something that does not keep to what is declared of its label.
     #[error("{0}")]
     Breach(Breach),

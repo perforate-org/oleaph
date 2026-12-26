@@ -33,4 +33,6 @@ export const Tag = {
   datetime: 35,
   localDatetime: 36,
   zonedDatetime: 37,
+  uuid: 38,
+  json: 39,
 } as const;

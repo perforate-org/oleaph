@@ -1,15 +1,23 @@
 //! What a request asks: the call of an app's procedure on a namespace,
 //! a search of its passages, a question, or a query.
 
+mod domains;
+mod hosted;
+
 use hyper::{HeaderMap, Method, Uri};
-use oleaph_client::{Error, Quality, Search};
+use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+pub use self::domains::LISTED;
+pub(crate) use self::domains::{Domain, Domains, FORWARDED};
+pub use self::hosted::{Hosting, NotHosting};
+use crate::answer::Answer;
+use crate::fetched::sent;
 use crate::signed::{Signing, Witness, target_of};
-use crate::{Apps, Hosting, Standing};
+use crate::{Apps, Standing};
 
 /// What a request asks of the namespace it names.
 #[derive(Debug, Clone, PartialEq)]
@@ -195,7 +203,7 @@ impl Visit {
     }
 
     /// The visit of a request to `uri` at the origin of the app `app` of
-    /// `namespace` ([`Hosting`](crate::Hosting)): the app is mounted at
+    /// `namespace` ([`Hosting`]): the app is mounted at
     /// `/`, and asked for the whole path.
     pub(crate) fn hosted(namespace: String, app: AppName, uri: &Uri) -> Self {
         Self {
@@ -223,6 +231,24 @@ impl Visit {
         apps.standing(namespace, &self.app, keys).await
     }
 
+    /// What `answer`, of the app's handler on `namespace` to a request of
+    /// `head`, comes to, once an object it points to stands in it
+    /// ([`POINTER`](crate::POINTER)).
+    pub(crate) async fn sent<A: Apps>(
+        &self,
+        apps: &A,
+        namespace: NamespaceId,
+        head: (&Method, &HeaderMap),
+        answer: Answer,
+    ) -> Answer {
+        sent(
+            (apps.objects(namespace), &self.app, apps.now()),
+            head,
+            answer,
+        )
+        .await
+    }
+
     /// What it asks the app's handler for: a path and a query.
     pub(crate) fn target(&self) -> &str {
         self.mounted.target()
@@ -241,11 +267,11 @@ impl Visit {
         format!("{origin}{}", self.mounted.target())
     }
 
-    /// The namespace it is to, as `apps` knows it, if its app answers
-    /// with an HTTP handler there.
-    pub(crate) async fn handled(&self, apps: &impl Apps) -> Option<NamespaceId> {
+    /// The namespace it is to, as `apps` knows it, and how its app meets
+    /// the web there.
+    pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(NamespaceId, Faced)> {
         let namespace = apps.namespace(&self.namespace).await?;
-        (apps.face(namespace, &self.app).await == Face::Handler).then_some(namespace)
+        Some((namespace, apps.face(namespace, &self.app).await))
     }
 
     /// The call of the app's handler with the request of `method`, with

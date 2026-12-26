@@ -7,6 +7,7 @@ use oleaph_graph::Refusal;
 use oleaph_storage::Abort;
 
 use crate::catalogs;
+use crate::grants::Ungranted;
 
 /// Why a query could not be carried out, the client's errors among it.
 pub type Broken = oleaph_gql::Broken<Error>;
@@ -21,6 +22,9 @@ pub enum Unanswered {
     /// The names of the namespace could not be read.
     #[error(transparent)]
     Catalog(#[from] catalogs::Error),
+    /// Who sees what could not be read, or did not change.
+    #[error(transparent)]
+    Ungranted(#[from] Ungranted),
     /// It came to nothing as it ran.
     #[error(transparent)]
     Broken(#[from] Broken),
@@ -33,6 +37,15 @@ pub enum Unanswered {
         /// It in words.
         told: String,
     },
+    /// It makes or drops indexes or tables, or says who sees what, which is
+    /// done by itself.
+    #[error(
+        "indexes, tables and who sees what are not changed in a transaction with other queries"
+    )]
+    Alone,
+    /// A query before it in the same transaction had no answer.
+    #[error("a query before it in the transaction failed: the transaction is to go back first")]
+    Undone,
     /// A node to change is not there.
     #[error(transparent)]
     Missing(#[from] Missing),
@@ -83,7 +96,7 @@ impl From<Unmade> for Unanswered {
     fn from(unmade: Unmade) -> Self {
         Self::Broken(match unmade {
             Unmade::Outrun(error) | Unmade::Failed(error) => Broken::Unread(error),
-            Unmade::Outdated => Broken::Unread(Contended),
+            Unmade::Outdated | Unmade::Alike => Broken::Unread(Contended),
             Unmade::Taken => Broken::Fault(Fault::Taken),
         })
     }

@@ -7,13 +7,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
-    Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline, Page,
-    Paged, Parsed, RecordOf, Stretch, Unnamed,
+    Allowed, Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline,
+    Page, Paged, Parsed, RecordOf, Sequence, Stretch, Unnamed, Uuid, Uuids, View, Viewed,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -118,8 +119,37 @@ pub fn write(statement: &Statement) -> Result<Answer, Error> {
     ask(statement, carry_out)
 }
 
+/// As [`read`], of what whoever made the call may see: what
+/// [`ForCaller::ask`](crate::ForCaller::ask) asks.
+///
+/// # Errors
+///
+/// As [`ForCaller::ask`](crate::ForCaller::ask).
+pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
+    ask(statement, |text, parameters| {
+        let Some(held) = host::allowed().map_err(Refusal::from)? else {
+            return find_out(text, parameters);
+        };
+        let mut reader = Reader::new(&held);
+        let allowed = Allowed::decode(&mut reader).map_err(|_malformed| Refusal::Declined)?;
+        let view = View::new(&allowed, &*names()?);
+        let beside = Viewed::new(&view, &Beside);
+        found(&Parsed::of(text)?, parameters, view.catalog(), &beside)
+    })
+}
+
 /// The values of a query's parameters, by their names.
 type Parameters = BTreeMap<String, Value>;
+
+/// `parameters` by their names.
+pub(crate) fn named<K: Into<String>>(
+    parameters: impl IntoIterator<Item = (K, Value)>,
+) -> Parameters {
+    let parameters = parameters.into_iter();
+    parameters
+        .map(|(name, value)| (name.into(), value))
+        .collect()
+}
 
 /// What `answer` answers to `statement`.
 fn ask(
@@ -133,14 +163,20 @@ fn ask(
 
 /// The answer to the query `text`, which only reads, for `parameters`.
 fn find_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
-    found(&Parsed::of(text)?, parameters)
+    found(&Parsed::of(text)?, parameters, &*names()?, &Beside)
 }
 
-/// What the query `parsed` finds, for `parameters`.
-fn found(parsed: &Parsed, parameters: &Parameters) -> Result<Answer, Error> {
-    let catalog = names()?;
-    let query = oleaph_gql::Query::new(parsed, &catalog, parameters)?;
-    let answered = async { query.run(&Beside).await?.answer(&catalog).await };
+/// What the query `parsed` finds in `graph`, whose names are those in
+/// `catalog`, for `parameters`.
+fn found<G: Graph<Error = Refusal>>(
+    parsed: &Parsed,
+    parameters: &Parameters,
+    catalog: &Catalog,
+    graph: &G,
+) -> Result<Answer, Error> {
+    let parameters = &*parsed.timed(parameters, now);
+    let query = oleaph_gql::Query::new(parsed, catalog, parameters)?;
+    let answered = async { query.run(graph).await?.answer(catalog).await };
     let answered = answered.now_or_never().ok_or(Refusal::Declined)??;
     // A label without a name is one that a program numbered.
     let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
@@ -154,9 +190,10 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     if !parsed.is_edit() {
         // It has better ways to read what none of its parts changes; the host
         // tells of what the call changed before.
-        return found(&parsed, parameters);
+        return found(&parsed, parameters, &*names()?, &Beside);
     }
     let mut catalog = names()?;
+    let parameters = &*parsed.timed(parameters, now);
     let edit = match Edit::new(&parsed, &catalog, parameters) {
         Err(Unfit::Refused(Refused::Unlearned(unlearned))) => {
             catalog = learn(&catalog, &unlearned)?;
@@ -173,6 +210,11 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     let (answered, changes) = edited.map_err(|broken| told(broken, &catalog))?;
     let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
     Ok(answer.placed(&change(&changes)?))
+}
+
+/// What time it is, for the whole of the call.
+fn now() -> Duration {
+    Duration::from_nanos(host::now())
 }
 
 /// `broken`, in the names of `catalog` where it knew numbers alone.
@@ -369,5 +411,17 @@ impl Graph for Beside {
             });
             each.collect()
         })
+    }
+
+    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, Refusal> {
+        let most = u32::try_from(count).map_err(|_too_many| Refusal::Crowded)?;
+        let first = host::numbers(&sequence.name(), most)?;
+        Ok((first..).take(count).collect())
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Refusal> {
+        let seed = host::draw()?.try_into();
+        let seed = seed.map_err(|_malformed| Refusal::Declined)?;
+        Ok(uuids.drawn(&seed, now(), count))
     }
 }

@@ -13,8 +13,9 @@ use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::column::ResultColumn;
-use crate::plan::lower::{Lowered, Purpose};
+use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::run::changed::Changes;
+use crate::run::facts::Facts;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
@@ -55,10 +56,20 @@ impl Edit {
         &self.lowered.unknown
     }
 
-    /// Whether it returns anything.
+    /// As [`Query::holds_by`](crate::Query::holds_by).
     #[must_use]
-    pub const fn returns(&self) -> bool {
-        !self.columns.is_empty()
+    pub fn holds_by(&self, newer: &Catalog) -> bool {
+        self.lowered.holds_by(newer)
+    }
+
+    /// Whether its answer tells anything: what it returns, or how many rows
+    /// it changed.
+    #[must_use]
+    pub const fn tells(&self) -> bool {
+        match self.lowered.plan.ending {
+            Ending::Result | Ending::Counted => true,
+            Ending::Silent => false,
+        }
     }
 
     /// The first vertex that it finds by its id, as far as that is known
@@ -76,10 +87,10 @@ impl Edit {
     /// [`Broken`], with [`Fault::Breach`] when it leaves something that does
     /// not keep to the tables of the catalog. The edits before it are of no use then either: all of
     /// them are made or none.
-    pub async fn run<'q, G: Graph>(
+    pub async fn run<'q, 'run, G: Graph>(
         &'q self,
-        draft: Draft<'q, G>,
-    ) -> Result<Edited<'q, G>, Broken<G::Error>> {
+        draft: Draft<'run, G>,
+    ) -> Result<Edited<'q, 'run, G>, Broken<G::Error>> {
         let mut found = Found::of(&self.lowered.plan, &self.columns, draft.run).await?;
         found.conform().await?;
         Ok(Edited { found })
@@ -103,15 +114,55 @@ impl<'q, G: Graph> Draft<'q, G> {
             run: Run::changing(graph, catalog),
         }
     }
+
+    /// `graph` as `written` left it, which is of the same graph.
+    #[must_use]
+    pub fn resumed(graph: &'q G, written: Written) -> Self {
+        Self {
+            run: Run::resumed(graph, written.facts),
+        }
+    }
+
+    /// What the edits so far read and would change, to go on from later.
+    #[must_use]
+    pub fn into_written(self) -> Written {
+        Written {
+            facts: self.run.into_facts(),
+        }
+    }
+}
+
+/// What edits read of a graph and would change of it, apart from the graph:
+/// it is kept while nobody asks anything.
+#[derive(Debug, Clone)]
+pub struct Written {
+    facts: Facts,
+}
+
+impl Written {
+    /// What is to be changed by all the edits so far.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edited::changes`].
+    pub fn changes(&self) -> Result<Changes, Fault> {
+        self.facts.changes()
+    }
+
+    /// Has the new vertices in `numbers` be known by the ids that they are
+    /// to get: the edits that follow show them, and find them by them.
+    pub fn number(&mut self, numbers: BTreeMap<GlobalVertexId, GlobalVertexId>) {
+        self.facts.number(numbers);
+    }
 }
 
 /// What an edit that ran found, and what it and those before it would change.
 #[derive(Debug)]
-pub struct Edited<'q, G> {
-    found: Found<'q, G>,
+pub struct Edited<'q, 'run, G> {
+    found: Found<'q, 'run, G>,
 }
 
-impl<'q, G: Graph> Edited<'q, G> {
+impl<'run, G: Graph> Edited<'_, 'run, G> {
     /// What is to be changed by all the edits so far.
     ///
     /// # Errors
@@ -144,7 +195,7 @@ impl<'q, G: Graph> Edited<'q, G> {
 
     /// The graph as it leaves it, for the next edit.
     #[must_use]
-    pub fn into_draft(self) -> Draft<'q, G> {
+    pub fn into_draft(self) -> Draft<'run, G> {
         Draft {
             run: self.found.into_run(),
         }

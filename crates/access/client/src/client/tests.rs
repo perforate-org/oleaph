@@ -13,16 +13,17 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
-    AppName, Command, Deadline, Digest, End, Fuel, Span, TxnId, Version, WriteBatch,
+    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, ReadFuel, Span,
+    TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use super::Unresolved;
-use super::{Client, ROUTE_TRIES, Time};
+use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, RUN_TIMEOUT, Time, once, whole};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, Reach, Reply, Request};
+use crate::remote::{Call, Query, Reach, Reply, Request};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
@@ -109,13 +110,13 @@ fn laid(
 }
 
 /// A registry as [`laid`] gives, where the default namespace has the
-/// app `installed` names, at its digest, and gives a call that fuel.
+/// app `installed` names, at its digest, and lets a call use that much.
 fn laid_with(
     shards: &[Shard],
     (nodes, namespaces): (&[u8], &[(NamespaceName, Namespace)]),
     mixes: &[Mix],
     fast: &[NamespaceId],
-    installed: Option<(&str, Digest, Fuel)>,
+    installed: Option<(&str, Digest, Allowance)>,
 ) -> Registry {
     let mut out = 3_u64.to_le_bytes().to_vec();
     out.extend_from_slice(&u32::try_from(shards.len()).unwrap().to_le_bytes());
@@ -147,11 +148,11 @@ fn laid_with(
     }
     // No namespace signs its logs.
     out.extend_from_slice(&0_u32.to_le_bytes());
-    // No namespace but the default has apps or gives a call other fuel,
-    // and none lets only apps write, lets an app call out, is indexed for
+    // No namespace but the default has apps or lets a call use other than
+    // the default, and none lets only apps write, lets an app call out, is indexed for
     // search, grants an app keys outside its space, or records what an
     // app spent.
-    if let Some((app, digest, fuel)) = installed {
+    if let Some((app, digest, allowance)) = installed {
         let default = NamespaceId::DEFAULT.get().to_le_bytes();
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
@@ -161,17 +162,27 @@ fn laid_with(
         out.extend_from_slice(&0_u32.to_le_bytes());
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
-        out.extend_from_slice(&fuel.get().to_le_bytes());
+        out.extend_from_slice(&allowance.fuel().get().to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        put_bytes(&mut out, allowance.read_fuel().to_string().as_bytes()).unwrap();
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        put_bytes(&mut out, allowance.heap().to_string().as_bytes()).unwrap();
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
         out.extend_from_slice(&[0; 20]);
     } else {
-        out.extend_from_slice(&[0; 32]);
+        out.extend_from_slice(&[0; 44]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
-    // No node runs a judge.
-    out.extend_from_slice(&0_u32.to_le_bytes());
+    // No node runs a judge, none keeps pieces of chunks, and there was
+    // never a layout of any.
+    out.extend_from_slice(&[0; 18]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -326,7 +337,7 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (_, Request::Shard(_, Call::Successions(_))) => self.sits(node),
             (_, Request::Map) => Ok(Reply::Map {
-                registry: self.registry.clone(),
+                registry: Box::new(self.registry.clone()),
                 peers: peers(&self.named),
             }),
             (Node::Follows(leader), _) => Ok(Reply::NotLeader(leader)),
@@ -392,7 +403,7 @@ impl Reach for Nodes {
 /// A clock stopped at 10 ms, unless a test moves it on, that counts its
 /// pauses.
 #[derive(Debug, Default)]
-struct Stopped {
+pub(super) struct Stopped {
     pauses: Mutex<u32>,
     moved: Mutex<u64>,
     /// Waits longer than this last for good, if a test says so.
@@ -1540,13 +1551,14 @@ fn transaction_ids_carry_the_origin() {
 fn judging(registry: &Registry, judges: &[u8]) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    let at = out.len().saturating_sub(4);
+    let at = out.len().saturating_sub(18);
     out.truncate(at);
     out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
     for judge in judges {
         out.extend_from_slice(&u64::from(*judge).to_le_bytes());
         out.extend_from_slice(&[*judge; 32]);
     }
+    out.extend_from_slice(&[0; 14]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -1592,22 +1604,22 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
 }
 
 #[test]
-fn a_client_knows_the_version_and_fuel_of_each_app_installed() {
+fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let digest = Digest::component(b"shop 1");
-    let fuel = Fuel::new(7);
+    let allowance = Allowance::new(Fuel::new(7), ReadFuel::MOST, Heap::MOST, Bodies::MOST);
     let registry = laid_with(
         &halves(),
         (&[1, 2, 3], &[]),
         &[],
         &[],
-        Some(("shop", digest, fuel)),
+        Some(("shop", digest, allowance)),
     );
     let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
     assert!(client.learn().now_or_never().unwrap());
     let shop: AppName = "shop".parse().unwrap();
     assert_eq!(
         client.installed(NamespaceId::DEFAULT, &shop),
-        Some((digest, fuel))
+        Some((digest, allowance))
     );
     let other: AppName = "other".parse().unwrap();
     assert_eq!(
@@ -1627,7 +1639,7 @@ fn a_client_knows_the_version_and_fuel_of_each_app_installed() {
             NamespaceId::DEFAULT,
             &shop
         ),
-        Some((digest, fuel)),
+        Some((digest, allowance)),
         "shared, as the HTTP entry holds it"
     );
 }
@@ -1670,4 +1682,25 @@ fn a_client_runs_apart_what_its_runtime_does() {
         client.untold().unwrap().apart(Box::pin(async {})).is_err(),
         "this one, nothing"
     );
+}
+
+/// A call that only reads may run for long, so it is waited for longer than
+/// one that writes, or that reads a few keys.
+#[test]
+fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
+    let call = |access| crate::fixture::call("get", &["a"]).with_access(access);
+    let limits = |asked: Call| {
+        let whole = whole(&asked);
+        (whole, once(&Request::Shard(ShardId::FIRST, asked)))
+    };
+    let through = |access| limits(Call::Propose(Command::Call(call(access))));
+    let query = Query::new(Version::ZERO, Deadline::ZERO, call(Access::Read)).unwrap();
+    assert_eq!(
+        limits(Call::Query(Box::new(query))),
+        (RUN_TIMEOUT, RUN_TIMEOUT)
+    );
+    assert_eq!(through(Access::Read), (RUN_TIMEOUT, RUN_TIMEOUT));
+    assert_eq!(through(Access::Write), (CALL_TIMEOUT, ASK_TIMEOUT));
+    assert_eq!(limits(Call::Begin), (CALL_TIMEOUT, ASK_TIMEOUT));
+    assert_eq!(once(&Request::Map), ASK_TIMEOUT);
 }

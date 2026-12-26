@@ -13,9 +13,10 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, BadName, Broken, Carried, Carriers, Catalog, Changes, End, Fault,
-    Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed, Parted,
-    Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Value,
+    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
+    End, Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged,
+    Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit,
+    Unindexed, Value, View, Viewed,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -390,6 +391,14 @@ impl Held {
         Self { mark, ..self }
     }
 
+    /// This graph as whoever goes by `catalog` asks it.
+    pub(crate) fn by(&self, catalog: Catalog) -> Self {
+        Self {
+            catalog,
+            ..self.clone()
+        }
+    }
+
     /// How many stretches of indexes were looked at.
     pub(crate) fn looks(&self) -> usize {
         self.looks.load(Ordering::Relaxed)
@@ -426,6 +435,34 @@ impl Held {
         entries
     }
 
+    /// The edges under `label` that leave `vertex` and have properties.
+    pub(crate) fn told_edges(
+        &self,
+        vertex: GlobalVertexId,
+        label: EdgeLabel,
+    ) -> Vec<(Bond, Record)> {
+        let read = |with| {
+            let edges = EdgesDirected::new(Neighbors::new(vertex, with, Direction::Outgoing));
+            let edges = self.partitions.read(&edges.read()).unwrap();
+            let edges = EdgesDirected::found(edges).unwrap().into_iter();
+            edges.map(move |(to, carried)| (Ends::new(vertex, with, to), carried.unwrap()))
+        };
+        let [numbered, packed] = [1, 2].map(|more| read(EdgeLabel::new(label.id() + more)));
+        let numbered = numbered.map(|(ends, carried)| {
+            let number = carried.read::<u64>().unwrap();
+            // One left without properties has no record.
+            let record = self.records.get(&RecordOf::edge(vertex, number));
+            let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
+            let edge = Bond::Numbered(Numbered { ends, number });
+            (edge, record.unwrap_or_default())
+        });
+        let packed = packed.map(|(ends, carried)| {
+            let record = self.catalog.carried(ends.label(), &carried).unwrap();
+            (Bond::Packed(ends, carried), record)
+        });
+        numbered.chain(packed).collect()
+    }
+
     /// The entries of the edges that leave `vertex`.
     fn wanted_edges(&self, vertex: GlobalVertexId) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut entries = Vec::new();
@@ -435,22 +472,30 @@ impl Held {
             Carriers::Nodes(_) => None,
         });
         for label in labels {
-            let with = EdgeLabel::new(label.id() + 1);
-            let edges = EdgesDirected::new(Neighbors::new(vertex, with, Direction::Outgoing));
-            let edges = self.partitions.read(&edges.read()).unwrap();
-            for (to, carried) in EdgesDirected::found(edges).unwrap() {
-                let number = carried.unwrap().read::<u64>().unwrap();
-                let ends = Ends::new(vertex, with, to);
-                let record = self.records.get(&RecordOf::edge(vertex, number));
-                let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
-                let record = record.unwrap_or_default();
+            let edges = self.told_edges(vertex, label).into_iter();
+            entries.extend(edges.flat_map(|(edge, record)| {
                 let seen = Seen::Edge(label, &record);
                 let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
-                let edge = Numbered { ends, number };
-                entries.extend(upkeep.gained.iter().map(|place| place.edge_entry(edge)));
-            }
+                let edge = edge.numbered().unwrap();
+                let gained = upkeep.gained.iter().map(|place| place.edge_entry(edge));
+                gained.collect::<Vec<_>>()
+            }));
         }
         entries
+    }
+
+    /// The answer to `text` for whoever is `allowed` so.
+    pub(crate) fn seen(
+        &self,
+        allowed: &Allowed,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let view = View::new(allowed, &self.catalog);
+        let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
+        let viewed = Viewed::new(&view, self);
+        let answered = async { query.run(&viewed).await?.answer(view.catalog()).await };
+        named(answered.now_or_never().unwrap()?)
     }
 
     /// The answer to `text`, made by two shards.

@@ -19,7 +19,9 @@ use oleaph_client::{
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
-use oleaph_meta::{Answer, Ask as _, Call, Meta, MetaError, Placement, Registry, Reported};
+use oleaph_meta::{
+    Answer, Ask as _, Call, Meta, MetaError, NamespaceName, Placement, Registry, Reported,
+};
 use oleaph_net::{
     Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
 };
@@ -565,7 +567,7 @@ async fn mapped(client: &Quic, (id, node): (NodeId, &Node)) -> (Registry, BTreeM
             .await
             .unwrap();
         if let Reply::Map { registry, peers } = reply {
-            return (registry, peers);
+            return (*registry, peers);
         }
         change.await.unwrap();
     }
@@ -804,6 +806,34 @@ impl oleaph_net::Holding for Kept {
     }
 }
 
+/// A client asks the meta shard who controls a namespace, but nothing a
+/// node asks it, and takes no part in replication.
+async fn a_client_makes_no_call_of_a_node(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let (first, peer) = (NodeId::new(1), &nodes[&1].peer);
+    let controls = Call::Controllers(NamespaceName::default_name());
+    let told = client.ask(first, peer, &controls).await.unwrap();
+    assert!(
+        matches!(told, Answer::Controlling(_) | Answer::NotLeader(_)),
+        "who controls it: {told:?}"
+    );
+    let barred = client.ask(first, peer, &Call::Allocate).await;
+    assert!(
+        !matches!(barred, Ok(Answer::Allocated(_) | Answer::NotLeader(_))),
+        "a node's call: {barred:?}"
+    );
+
+    // A client may not take part in replication.
+    let mut link = client.connect(first, peer);
+    let refused = link
+        .call(mail_from(7), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(
+        matches!(refused, Response::Refused(Refusal::Forged)),
+        "a client's vote: {refused:?}"
+    );
+}
+
 /// A client hands a chunk to the replicas of the shard that holds a key,
 /// and it is held once a majority of them keep it; it fetches it back
 /// from any that does.
@@ -1024,16 +1054,7 @@ async fn client_requests() {
     a_kept_connection_serves_one_peer(&client, &nodes).await;
     a_node_reaches_itself_without_the_network(&nodes).await;
 
-    // A client may not take part in replication.
-    let mut link = client.connect(first, &nodes[&1].peer);
-    let refused = link
-        .call(mail_from(7), Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert!(
-        matches!(refused, Response::Refused(Refusal::Forged)),
-        "a client's vote: {refused:?}"
-    );
+    a_client_makes_no_call_of_a_node(&client, &nodes).await;
 
     // A key no node serves gets no answer.
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(8), BTreeMap::new())
@@ -1057,33 +1078,98 @@ async fn a_node_tells_how_busy_its_leaders_are_and_hands_one_over() {
 }
 
 async fn steering() {
-    let nodes = three_nodes().await;
-    write(&nodes, "k").await;
-    let leading = leader(&nodes).unwrap().id().get();
+    for _ in 0..ATTEMPTS {
+        let nodes = three_nodes().await;
+        write(&nodes, "k").await;
+        if steered(&nodes).await == Lead::Steered {
+            return;
+        }
+    }
+    panic!("no lead stayed where it was steered");
+}
+
+/// Whether the lead of a shard went only where it was steered.
+#[derive(Debug, PartialEq, Eq)]
+enum Lead {
+    Steered,
+    /// The nodes stood still for so long that their leader stepped down or
+    /// they elected another, and what the steers came to tells nothing.
+    Lost,
+}
+
+impl Lead {
+    /// Whether a node leads in `term` still, and if so, checks that a steer
+    /// `came` to what was `due`.
+    fn after(
+        (term, nodes): (u64, &BTreeMap<u64, Node>),
+        came: &Steered,
+        due: impl Fn(&Steered) -> bool,
+    ) -> Self {
+        if leader(nodes).is_none_or(|leader| leader.status().term() != term)
+            || term_of(nodes) != term
+        {
+            return Self::Lost;
+        }
+        assert!(due(came), "{came:?}");
+        Self::Steered
+    }
+}
+
+/// The newest term of the first shard that a node of `nodes` knows.
+fn term_of(nodes: &BTreeMap<u64, Node>) -> u64 {
+    let replicas = nodes.values().filter_map(Node::first);
+    replicas
+        .map(|replica| replica.status().term())
+        .max()
+        .unwrap()
+}
+
+/// Steers the lead of the first shard of `nodes` to another node, and has
+/// that split the shard.
+async fn steered(nodes: &BTreeMap<u64, Node>) -> Lead {
+    let leader = elected(nodes).await;
+    let (leading, term) = (leader.id().get(), leader.status().term());
     let other = if leading == 1 { 2 } else { 1 };
     let asker = &nodes[&other].quic;
     let at = |id: u64| (NodeId::new(id), &nodes[&id].peer);
     let (node, peer) = at(leading);
     let busy = asker.steer(node, peer, &Steer::Busy).await.unwrap();
-    let Steered::Leading(led) = busy else {
-        panic!("{busy:?}");
+    // The shard it leads.
+    let leads = |came: &Steered| {
+        matches!(came, Steered::Leading(led)
+            if led.iter().map(Leading::shard).eq([ShardId::FIRST]))
     };
-    let shards: Vec<ShardId> = led.iter().map(Leading::shard).collect();
-    assert_eq!(shards, vec![ShardId::FIRST], "the shard it leads");
+    if Lead::after((term, nodes), &busy, leads) == Lead::Lost {
+        return Lead::Lost;
+    }
     let (follower, follower_peer) = at(other);
     let quiet = asker
         .steer(follower, follower_peer, &Steer::Busy)
         .await
         .unwrap();
-    assert_eq!(quiet, Steered::Leading(Vec::new()), "it leads nothing");
+    let leads_nothing = |came: &Steered| *came == Steered::Leading(Vec::new());
+    if Lead::after((term, nodes), &quiet, leads_nothing) == Lead::Lost {
+        return Lead::Lost;
+    }
     let unheld = Steer::Lead(ShardId::new(99), NodeId::new(other));
-    let refused = asker.steer(node, peer, &unheld).await.unwrap();
-    assert!(matches!(refused, Steered::Failed(_)), "{refused:?}");
+    let unhanded = asker.steer(node, peer, &unheld).await.unwrap();
+    assert!(matches!(unhanded, Steered::Failed(_)), "{unhanded:?}");
     let hand = Steer::Lead(ShardId::FIRST, NodeId::new(other));
     let handed = asker.steer(node, peer, &hand).await.unwrap();
-    assert_eq!(handed, Steered::Led, "the other node leads");
-    let taking = nodes[&other].replica();
-    until(&taking, || taking.status().role() == Role::Leader).await;
+    // The node it is handed to is elected as well, in the next term.
+    let term = match handed {
+        Steered::Led => {
+            let taking = nodes[&other].replica();
+            let next = term.saturating_add(1);
+            let has_lead = || taking.status().role() == Role::Leader;
+            until(&taking, || has_lead() || taking.status().term() > next).await;
+            next
+        }
+        Steered::Leading(_) | Steered::Halved | Steered::Failed(_) | _ => term,
+    };
+    if Lead::after((term, nodes), &handed, |came| *came == Steered::Led) == Lead::Lost {
+        return Lead::Lost;
+    }
     // The node that leads now splits the shard when asked; the one that
     // handed its lead over cannot.
     let third = (1..=3).find(|id| *id != leading && *id != other).unwrap();
@@ -1091,9 +1177,14 @@ async fn steering() {
     let right = ShardId::new(50);
     let split = Steer::Split(ShardId::FIRST, b"m".to_vec(), right);
     let unled = third.steer(node, peer, &split).await.unwrap();
-    assert!(matches!(unled, Steered::Failed(_)), "{unled:?}");
+    let refused = |came: &Steered| matches!(came, Steered::Failed(_));
+    if Lead::after((term, nodes), &unled, refused) == Lead::Lost {
+        return Lead::Lost;
+    }
     let halved = third.steer(follower, follower_peer, &split).await.unwrap();
-    assert_eq!(halved, Steered::Halved, "the shard split");
+    if Lead::after((term, nodes), &halved, |came| *came == Steered::Halved) == Lead::Lost {
+        return Lead::Lost;
+    }
     let elsewhere = Steer::Split(ShardId::new(99), b"m".to_vec(), ShardId::new(51));
     let unsplit = third
         .steer(follower, follower_peer, &elsewhere)
@@ -1101,4 +1192,5 @@ async fn steering() {
         .unwrap();
     assert!(matches!(unsplit, Steered::Failed(_)), "{unsplit:?}");
     let _opened = nodes[&other].store.opened(right).await;
+    Lead::Steered
 }

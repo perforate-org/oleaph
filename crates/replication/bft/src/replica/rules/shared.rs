@@ -6,18 +6,24 @@
 //! `specs/tenants/tenants.qnt` models them.
 
 pub use self::account::{Account, Credits, Deposit, Prices, Till};
+pub use self::arrears::Overdue;
 pub use self::errand::Errand;
 pub(crate) use self::meter::Grown;
 pub use self::meter::{Meter, Quota};
 pub use self::residence::{Awaited, Move, Residence};
-pub use self::strain::Strain;
+pub use self::roll::Roll;
+pub use self::standing::Standing;
+pub use self::strain::{Burden, Strain};
 pub use self::tenant::Tenant;
 pub use self::usage::{Stored, Usage};
 
 mod account;
+mod arrears;
 mod errand;
 mod meter;
 mod residence;
+mod roll;
+mod standing;
 mod strain;
 mod tenant;
 mod usage;
@@ -29,21 +35,28 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, FieldedState, WriteBatch};
+use oleaph_storage::{Command, Deadline, FieldedState, WriteBatch};
 
 use super::{Disallowed, Proofs, Rules, Sight};
 use crate::rejection::Undone;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
+/// The second of a shard's clock that `now` is in.
+#[must_use]
+pub const fn second_of(now: Deadline) -> u64 {
+    Duration::from_nanos(now.nanos()).as_secs()
+}
+
 /// What a shard keeps of one of the namespaces that share it.
 ///
 /// It encodes as the count of its writers, `u32`, then each, in order, then
-/// its [`Usage`], then its [`Account`].
+/// its [`Usage`], then its [`Account`], then its [`Standing`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tenancy {
     writers: BTreeSet<Principal>,
     usage: Usage,
     account: Account,
+    standing: Standing,
 }
 
 impl Tenancy {
@@ -54,6 +67,7 @@ impl Tenancy {
             writers: writers.into_iter().collect(),
             usage: Usage::default(),
             account: Account::default(),
+            standing: Standing::default(),
         }
     }
 
@@ -80,6 +94,12 @@ impl Tenancy {
         self.account
     }
 
+    /// How it stands with its shard.
+    #[must_use]
+    pub const fn standing(&self) -> Standing {
+        self.standing
+    }
+
     /// What it has left in `second` of its shard's clock, at `prices`.
     #[must_use]
     pub fn left(&self, prices: Prices, second: u64) -> Credits {
@@ -97,6 +117,34 @@ impl Tenancy {
         prices.lasts(spare, bytes).map(Duration::from_secs)
     }
 
+    /// Whether it holds in `second` what nothing is left to pay for, at
+    /// `prices`.
+    fn owes(&self, prices: Prices, second: u64) -> bool {
+        let left = self.left(prices, second);
+        prices.lasts(left, self.usage.stored().bytes()) == Some(0)
+    }
+
+    /// How it stands from `second` on, if that is worse than what is written
+    /// down of it, where it pays at `till`.
+    fn falls(&self, till: Till, second: u64) -> Option<Standing> {
+        let grace = till.grace()?;
+        if !self.owes(till.prices(), second) {
+            return None;
+        }
+        match self.standing {
+            Standing::Good => Some(Standing::Owing(second)),
+            Standing::Owing(since) => {
+                (second >= since.saturating_add(grace)).then_some(Standing::Ended)
+            }
+            Standing::Ended => None,
+        }
+    }
+
+    /// The same, once it stands so.
+    fn standing_as(self, standing: Standing) -> Self {
+        Self { standing, ..self }
+    }
+
     /// The same, once it used `usage`, and was billed as `billed` is.
     fn having_used(self, usage: Usage, billed: Account) -> Self {
         Self {
@@ -106,11 +154,17 @@ impl Tenancy {
         }
     }
 
-    /// The same, once `paid` was paid for it in all; `None` if that much was
-    /// before.
-    fn having_paid(self, paid: Credits) -> Option<Self> {
+    /// The same, once `paid` was paid for it in all, by `second`, at `prices`:
+    /// it stands well again if it owes nothing after. `None` if that much was
+    /// paid before.
+    fn having_paid(self, paid: Credits, (prices, second): (Prices, u64)) -> Option<Self> {
         let account = self.account.having_paid(paid)?;
-        Some(Self { account, ..self })
+        let after = Self { account, ..self };
+        Some(if after.owes(prices, second) {
+            after
+        } else {
+            after.standing_as(Standing::Good)
+        })
     }
 
     /// Writes it as its record holds it.
@@ -123,7 +177,8 @@ impl Tenancy {
         self.writers()
             .try_for_each(|writer| put_principal(out, writer))?;
         self.usage.encode(out)?;
-        self.account.encode(out)
+        self.account.encode(out)?;
+        self.standing.encode(out)
     }
 
     /// Reads what [`Tenancy::encode`] wrote off the front of `reader`.
@@ -145,6 +200,7 @@ impl Tenancy {
             writers,
             usage: Usage::decode(reader)?,
             account: Account::decode(reader)?,
+            standing: Standing::decode(reader)?,
         })
     }
 }
@@ -159,6 +215,8 @@ impl Tenancy {
 /// leaves the others their shares, and one that holds much leaves them
 /// room: a command past it changes nothing. If the shard has a [`Till`],
 /// they pay for it too, and its cashier signs what they paid: a [`Deposit`].
+/// If that says so, one that holds what nobody pays for is erased in the end,
+/// as whoever likes has the shard see to: a [`Overdue`].
 ///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
 /// as the directory of namespaces holds it, runs a step of that errand.
@@ -211,26 +269,57 @@ impl Shared {
         self.directory
     }
 
-    /// What `deposit`, which `sender` signed, does to `kv`.
+    /// Which namespaces of the shard whose state is `kv` a [`Overdue`] changes at
+    /// `now`: of `most` of them at most, others each `turn`, so that one turn
+    /// costs no more on a shard that has many.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or a record does not read.
+    pub fn overdue(
+        self,
+        kv: &FieldedState,
+        now: Deadline,
+        (turn, most): (u64, u32),
+    ) -> Result<Vec<Tenant>, Undone<Disallowed>> {
+        let erases = self.till.filter(|till| till.grace().is_some());
+        erases.map_or_else(
+            || Ok(Vec::new()),
+            |till| arrears::overdue(kv, (till, now), (turn, most)),
+        )
+    }
+
+    /// What `deposit`, which `sender` signed, does to `kv` at `now`.
     fn deposit(
         self,
         kv: &FieldedState,
-        sender: Principal,
+        (sender, now): (Principal, Deadline),
         deposit: Deposit,
     ) -> Result<Command, Undone<Disallowed>> {
         let tenant = deposit.tenant();
-        if self.till.map(Till::cashier) != Some(sender) {
+        let Some(till) = self.till.filter(|till| till.cashier() == sender) else {
             let why = format_args!("{sender} is not whom the shard's namespaces pay");
             return Err(Disallowed::new(why).into());
-        }
+        };
         let Some(Residence::Here { since, tenancy }) = Residence::of(kv, tenant)? else {
             return Err(Disallowed::new(format_args!("{tenant} is not on the shard")).into());
         };
+        lasting(&tenancy, tenant)?;
         let tenancy = tenancy
-            .having_paid(deposit.paid())
+            .having_paid(deposit.paid(), (till.prices(), second_of(now)))
             .ok_or_else(|| Disallowed::new(format_args!("as much was paid for {tenant} before")))?;
         let batch = Residence::Here { since, tenancy }.put(tenant, WriteBatch::new())?;
         Ok(Command::Kv(batch))
+    }
+}
+
+/// That `tenant`, of `tenancy`, did not end.
+fn lasting(tenancy: &Tenancy, tenant: Tenant) -> Result<(), Disallowed> {
+    match tenancy.standing() {
+        Standing::Good | Standing::Owing(_) => Ok(()),
+        Standing::Ended => Err(Disallowed::unpaid(format_args!(
+            "{tenant} was not paid for, and is being erased"
+        ))),
     }
 }
 
@@ -238,11 +327,17 @@ impl Rules for Shared {
     fn read(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        (sender, now): (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         if let Some(deposit) = Deposit::from_bytes(command) {
-            return self.deposit(kv, sender, deposit);
+            return self.deposit(kv, (sender, now), deposit);
+        }
+        if let Some(due) = Overdue::from_bytes(command) {
+            let till = self
+                .till
+                .ok_or_else(|| Disallowed::new("the shard's namespaces do not pay for it"))?;
+            return due.read(kv, till, now);
         }
         let command = Command::decode(command)
             .map_err(|error| Disallowed::new(format_args!("no command: {error}")))?;
@@ -253,6 +348,7 @@ impl Rules for Shared {
         if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
         }
+        lasting(&tenancy, tenant)?;
         Ok(command)
     }
 
@@ -283,11 +379,11 @@ impl Rules for Shared {
         Some(self.till.map_or(self.quota, priced))
     }
 
-    /// Who may write to a namespace, as its record says, which only errands
-    /// change: a [`Tenant`]'s command reaches no record. A [`Deposit`] is read
-    /// by what was paid before it.
+    /// Who may write to a namespace, as its record says, which no write of a
+    /// [`Tenant`]'s reaches. A [`Deposit`] and a [`Overdue`] are read by what was
+    /// paid before them.
     fn sight(&self, command: &[u8]) -> Sight {
-        if Deposit::from_bytes(command).is_some() {
+        if Deposit::from_bytes(command).is_some() || Overdue::from_bytes(command).is_some() {
             Sight::Whole
         } else {
             Sight::Apart
@@ -303,7 +399,8 @@ mod tests {
     use oleaph_crypto::Principal;
     use oleaph_shard::{ShardId, ShardState};
     use oleaph_storage::{
-        Barred, Command, End, FieldedState, KvOp, KvState, Outcome, Span, Version, WriteBatch,
+        Barred, Command, Deadline, End, FieldedState, KvOp, KvState, Outcome, Span, Version,
+        WriteBatch,
     };
     use proptest::prelude::*;
 
@@ -361,7 +458,7 @@ mod tests {
     fn refusal(kv: &FieldedState, name: &str, key: Vec<u8>) -> String {
         let command = Command::Kv(WriteBatch::new().put(key, "v"));
         let bytes = command.clone().encode().unwrap().payload().to_vec();
-        match RULES.read(kv, principal(name), &bytes) {
+        match RULES.read(kv, (principal(name), Deadline::ZERO), &bytes) {
             Ok(read) => {
                 assert_eq!(read, command, "as it is");
                 String::new()
@@ -390,8 +487,18 @@ mod tests {
             assert!(refused.contains("keys of one namespace"), "{refused}");
         }
         let tick = Command::Tick.encode().unwrap().payload().to_vec();
-        assert!(RULES.read(&kv, principal("ann"), &tick).is_err(), "tick");
-        assert!(RULES.read(&kv, principal("ann"), b"?").is_err(), "garbled");
+        assert!(
+            RULES
+                .read(&kv, (principal("ann"), Deadline::ZERO), &tick)
+                .is_err(),
+            "tick"
+        );
+        assert!(
+            RULES
+                .read(&kv, (principal("ann"), Deadline::ZERO), b"?")
+                .is_err(),
+            "garbled"
+        );
     }
 
     #[test]

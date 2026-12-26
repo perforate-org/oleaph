@@ -16,7 +16,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{AppName, Spent};
 
-use super::{limits_key, name, named_key};
+use super::{limits_key, named_key, spelled};
 
 /// The prefix of every app's spending's key.
 pub(super) const SPENT: &[u8] = b"spent/";
@@ -150,10 +150,7 @@ impl Spending {
         let day = Day::new(reader.read()?);
         let mut apps: Vec<(AppName, Spent)> = Vec::new();
         for _ in 0..reader.read::<u32>()? {
-            let app: AppName = std::str::from_utf8(reader.bytes()?)
-                .map_err(|_| DecodeError::Invalid)?
-                .parse()
-                .map_err(|_| DecodeError::Invalid)?;
+            let app: AppName = spelled(reader.bytes()?)?;
             if apps.last().is_some_and(|(last, _)| *last >= app) {
                 return Err(DecodeError::Invalid);
             }
@@ -309,7 +306,7 @@ pub(super) fn spent_by(key: &[u8]) -> Result<(NamespaceId, AppName), DecodeError
     let rest = key.strip_prefix(SPENT).ok_or(DecodeError::Invalid)?;
     let (id, rest) = rest.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
     let (_shard, app) = rest.split_first_chunk::<8>().ok_or(DecodeError::Invalid)?;
-    Ok((NamespaceId::new(u32::from_be_bytes(*id)), name(app)?))
+    Ok((NamespaceId::new(u32::from_be_bytes(*id)), spelled(app)?))
 }
 
 /// What a spending record holds.

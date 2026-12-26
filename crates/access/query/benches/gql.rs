@@ -3,7 +3,8 @@
 //!
 //! ```sh
 //! cargo bench -p oleaph-query --bench gql -- <client dir> <id>=<addr>,<key> \
-//!     [nodes=20000] [degree=10] [seconds=3] [only=Id,TwoHops] [load=1] [text=<GQL>]
+//!     [nodes=20000] [degree=10] [seconds=3] [only=Id,TwoHops] [load=1] [text=<GQL>] \
+//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...']
 //! ```
 //!
 //! A cluster splits a shard that is busy or large on its own, which changes
@@ -15,6 +16,9 @@
 //! follows `degree` others by edges without properties, and knows as many by
 //! edges with one. One client then asks one query after another, each of
 //! another person. `text` is one more query to ask, of `$a` and `$name`.
+//! `grant` has the client ask as anyone may, who sees what was granted to
+//! everyone: nothing more when it is empty, and what it says, one permit after
+//! another, otherwise.
 //!
 //! Beside how long the client waits for its answer, it tells of each query:
 //!
@@ -54,9 +58,9 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Deadline, TxnId};
 
 use {
-    futures_util as _, lara_graph as _, oleaph_codec as _, oleaph_data as _, oleaph_graph as _,
-    oleaph_raft as _, oleaph_sim as _, oleaph_wasm as _, openraft_rt_sim as _, thiserror as _,
-    wasm_encoder as _,
+    futures_util as _, lara_graph as _, oleaph_codec as _, oleaph_crypto as _, oleaph_data as _,
+    oleaph_graph as _, oleaph_raft as _, oleaph_sim as _, oleaph_wasm as _, openraft_rt_sim as _,
+    thiserror as _, wasm_encoder as _,
 };
 
 const HERE: NamespaceId = NamespaceId::DEFAULT;
@@ -365,9 +369,21 @@ async fn ask_queries(
     let given = |(id, called): &(u64, Value)| {
         parameters([("a", Value::Uint64(*id)), ("name", called.clone())])
     };
+    let grants = set("grant");
+    let permits = grants.iter().flat_map(|grants| grants.split(';'));
+    for permit in permits.filter(|permit| !permit.is_empty()) {
+        let grant = format!("GRANT {permit} TO PUBLIC");
+        let granted = queries.gql(HERE, &grant, &BTreeMap::new()).await;
+        let _nothing = granted.expect("a grant");
+    }
     for (name, text) in wanted.chain(more) {
         let ask = async |person: &(u64, Value)| {
-            let answer = queries.gql(HERE, text, &given(person)).await;
+            let given = given(person);
+            let answer = if grants.is_some() {
+                queries.read_as(HERE, None, Text::gql(text), &given).await
+            } else {
+                queries.gql(HERE, text, &given).await
+            };
             answer.expect("an answer").rows().len()
         };
         let (seen, calls) = asked(shards, people, lasting, ask).await;

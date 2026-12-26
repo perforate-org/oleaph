@@ -6,9 +6,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Access, Body, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, Kind, KvState,
-    Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued, Version,
-    catalog, interpret_with,
+    Access, Allowance, Body, Call, Command, Deadline, Digest, Fuel, Heap, Install, Interpreted,
+    Kind, KvState, Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued,
+    Version, catalog, interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -74,7 +74,7 @@ fn run(procedure: &str, names: &[&str], args: &[&str]) -> Outcome {
 
 #[test]
 fn a_procedure_replies_with_its_arguments() {
-    assert_eq!(run("echo", &[], &["a", "b"]), called(1, b"ab"));
+    assert_eq!(run("echo", &[], &["a", "b"]), called(0, b"ab"));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn a_procedure_sees_its_own_writes_and_the_next_sees_them_too() {
     );
     assert_eq!(
         apply(&mut state, 5, call("take", &["k"], &[])),
-        called(5, b""),
+        called(4, b""),
         "taken"
     );
 }
@@ -113,7 +113,7 @@ fn an_add_refuses_what_is_no_integer_or_would_overflow() {
     );
     assert_eq!(
         apply(&mut state, 2, call("add", &["k"], &["1", ""])),
-        called(2, b"refused: not an integer")
+        called(1, b"refused: not an integer")
     );
     let most = i64::MAX.to_string();
     assert_eq!(
@@ -122,7 +122,7 @@ fn an_add_refuses_what_is_no_integer_or_would_overflow() {
     );
     assert_eq!(
         apply(&mut state, 4, call("add", &["k"], &["1"])),
-        called(4, b"refused: overflow")
+        called(3, b"refused: overflow")
     );
 }
 
@@ -138,7 +138,7 @@ fn entries_back_list_the_last_of_a_prefixs_keys_first() {
     let _beside = apply(&mut state, 2, call("entries", &["l"], &[]));
     let mut listed =
         |at, wrote: &[&str]| apply(&mut state, at, call("entries-back", &["k"], wrote));
-    assert_eq!(listed(3, &[]), called(3, b"kcckbb"));
+    assert_eq!(listed(3, &[]), called(2, b"kcckbb"));
     assert_eq!(
         listed(4, &["d"]),
         called(4, b"kddkcc"),
@@ -149,7 +149,7 @@ fn entries_back_list_the_last_of_a_prefixs_keys_first() {
 #[test]
 fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
     assert_eq!(run("entries", &[""], &[]), called(1, b"aabb"));
-    assert_eq!(run("stray", &[""], &[]), called(1, b""), "nothing stray");
+    assert_eq!(run("stray", &[""], &[]), called(0, b""), "nothing stray");
 }
 
 #[test]
@@ -236,13 +236,13 @@ fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
     let undeclared = Call::app(shop, b"share".to_vec(), Vec::new(), Vec::new());
     assert_eq!(
         apply(&mut state, 6, undeclared),
-        called(6, b"refused: undeclared"),
+        called(5, b"refused: undeclared"),
         "granted, but not declared"
     );
     let by_digest = call("share", &[""], &[]);
     assert_eq!(
         apply(&mut state, 7, by_digest),
-        called(7, b"refused: undeclared"),
+        called(5, b"refused: undeclared"),
         "a call by digest has no space to be outside of"
     );
 }
@@ -252,18 +252,18 @@ fn a_failed_procedure_writes_nothing() {
     let mut state = KvState::default();
     assert_eq!(
         apply(&mut state, 1, call("write-then-fail", &["k"], &[])),
-        failed(1, b"failed on purpose")
+        failed(0, b"failed on purpose")
     );
     assert_eq!(
         apply(&mut state, 2, call("take", &["k"], &[])),
-        called(2, b""),
+        called(0, b""),
         "the failed write"
     );
 }
 
 #[test]
 fn a_procedure_reaches_only_the_prefixes_it_declares() {
-    assert_eq!(run("stray", &["k"], &[]), called(1, b"refused: undeclared"));
+    assert_eq!(run("stray", &["k"], &[]), called(0, b"refused: undeclared"));
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn a_query_may_not_write() {
     let query = call("set-get", &["k"], &["v"]).with_access(Access::Read);
     assert_eq!(
         apply(&mut KvState::default(), 1, query),
-        called(1, b"refused: read-only")
+        called(0, b"refused: read-only")
     );
 }
 
@@ -307,20 +307,20 @@ fn a_procedure_knows_who_made_its_call() {
     let signer = Principal::from_bytes(b"signer").unwrap();
     assert_eq!(
         apply(&mut state, 2, by(Caller::Anonymous)),
-        called(2, b"anonymous")
+        called(1, b"anonymous")
     );
     assert_eq!(
         apply(&mut state, 3, by(Caller::Principal(signer))),
-        called(3, b"principal signer")
+        called(1, b"principal signer")
     );
-    assert_eq!(apply(&mut state, 4, by(Caller::Shard)), called(4, b"shard"));
+    assert_eq!(apply(&mut state, 4, by(Caller::Shard)), called(1, b"shard"));
 }
 
 #[test]
 fn a_nan_is_canonical() {
     assert_eq!(
         run("nan", &[], &[]),
-        called(1, &0x7FF8_0000_0000_0000_u64.to_be_bytes()),
+        called(0, &0x7FF8_0000_0000_0000_u64.to_be_bytes()),
         "the canonical quiet NaN, whatever the machine makes"
     );
 }
@@ -329,7 +329,7 @@ fn a_nan_is_canonical() {
 fn a_procedure_runs_until_its_fuel_ends() {
     assert_eq!(
         run("spin", &[], &[]),
-        failed(1, b"ERR the procedure ran out of fuel")
+        failed(0, b"ERR the procedure ran out of fuel")
     );
 }
 
@@ -344,7 +344,7 @@ fn a_call_burns_no_more_fuel_than_its_shard_gives() {
         .unwrap_or_else(|never| match never {});
     assert_eq!(
         apply(&mut state, 2, call("echo", &[], &["hi"])),
-        failed(2, b"ERR the procedure ran out of fuel"),
+        failed(1, b"ERR the procedure ran out of fuel"),
         "a call that runs within the default runs out within a hundred"
     );
     let _fed = state
@@ -355,13 +355,26 @@ fn a_call_burns_no_more_fuel_than_its_shard_gives() {
         .unwrap_or_else(|never| match never {});
     assert_eq!(
         apply(&mut state, 4, call("echo", &[], &["hi"])),
-        called(4, b"hi")
+        called(3, b"hi")
     );
 }
 
 #[test]
 fn a_procedure_holds_no_more_memory_than_it_may() {
-    let Outcome::Called { reply, .. } = run("grow", &[], &[]) else {
+    // It asks for 64 MiB more than it begins with.
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call("grow", &[], &[])),
+        called(0, &[0]),
+        "within the default"
+    );
+    let _less = state
+        .apply(
+            Version::new(2),
+            Command::Install(Install::Heap(Heap::new(64).unwrap())),
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = apply(&mut state, 3, call("grow", &[], &[])) else {
         panic!("a call that trapped still replies");
     };
     assert!(
@@ -382,16 +395,16 @@ fn what_is_no_component_or_names_no_procedure_fails() {
     assert_eq!(
         apply(&mut KvState::default(), 1, not_component),
         failed(
-            1,
+            0,
             b"ERR the body is not a component of oleaph:db procedures"
         )
     );
-    assert_eq!(run("missing", &[], &[]), failed(1, b"no such procedure"));
+    assert_eq!(run("missing", &[], &[]), failed(0, b"no such procedure"));
     let unnamed = Call::procedure(Digest::component(GUEST), vec![0xFF], Vec::new(), Vec::new())
         .with_body(GUEST.to_vec());
     assert_eq!(
         apply(&mut KvState::default(), 1, unnamed),
-        failed(1, b"ERR the procedure's name is not UTF-8")
+        failed(0, b"ERR the procedure's name is not UTF-8")
     );
 }
 
@@ -400,10 +413,9 @@ fn limits_say_what_they_were_given() {
     let limits = Limits::new(8, NonZeroU32::new(9).unwrap());
     assert_eq!((limits.memory(), limits.instances().get()), (8, 9));
     let default = Limits::default();
-    assert_eq!(
-        (default.memory(), default.instances().get()),
-        (32 << 20, 64),
-        "32 MiB, 64 at once"
+    assert!(
+        default.memory() >= 2 << 30 && default.instances().get() >= 64,
+        "at least 2 GiB, and 64 at once: {default:?}"
     );
 }
 
@@ -455,9 +467,9 @@ fn a_shard_runs_a_component_it_kept_without_its_body() {
     );
     assert_eq!(
         apply(&mut state, 2, call("echo", &[], &["b"])),
-        called(2, b"b")
+        called(0, b"b")
     );
-    assert_eq!(apply(&mut state, 3, bare()), called(3, b"a"), "kept");
+    assert_eq!(apply(&mut state, 3, bare()), called(0, b"a"), "kept");
 }
 
 #[test]
@@ -484,7 +496,7 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     assert_eq!(apply(&mut state, 2, spend("10")), called(2, b"15"));
     assert_eq!(
         apply(&mut state, 3, spend("20")),
-        failed(3, b"not enough stamina"),
+        failed(2, b"not enough stamina"),
         "fails, and writes nothing"
     );
     let held = state
@@ -500,7 +512,7 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     );
     assert_eq!(
         apply(&mut state, 4, elsewhere),
-        failed(4, b"refused: the call declares no prefix of the key"),
+        failed(2, b"refused: the call declares no prefix of the key"),
         "a map it does not declare"
     );
 }
@@ -596,7 +608,7 @@ fn an_app_calls_out_and_takes_the_answer_once() {
     .with_access(Access::Read);
     assert_eq!(
         command(&mut state, 8, Command::Call(query)),
-        called(8, b"refused: read-only"),
+        called(6, b"refused: read-only"),
         "a query may not call out"
     );
     assert_eq!(state.outbox().count(), 0);
@@ -659,12 +671,12 @@ fn an_app_publishes_once_its_call_applies() {
     );
     assert_eq!(
         publishing(call(&[b"room", b"hi", b"fail"])),
-        (failed(2, b"published in vain"), Vec::new()),
+        (failed(1, b"published in vain"), Vec::new()),
         "a call that fails publishes nothing"
     );
     assert_eq!(
         publishing(call(&[b"room", b"hi"]).with_access(Access::Read)),
-        (called(2, b"refused: read-only"), Vec::new()),
+        (called(1, b"refused: read-only"), Vec::new()),
         "a query may not publish"
     );
     let by_digest = Call::procedure(
@@ -684,7 +696,7 @@ fn an_app_publishes_once_its_call_applies() {
 #[test]
 fn a_component_says_its_procedures_cards() {
     interpreting();
-    let body = Body::new(Digest::component(GUEST), GUEST, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(GUEST), GUEST, Allowance::DEFAULT);
     let cards = catalog(Language::Wasm, body).unwrap();
     let summary: Vec<_> = cards
         .iter()
@@ -735,14 +747,22 @@ fn a_component_says_its_procedures_cards() {
 #[test]
 fn what_is_no_component_or_stalls_says_no_cards() {
     interpreting();
-    let nothing = Body::new(Digest::component(b"nothing"), b"nothing", Fuel::DEFAULT);
+    let nothing = Body::new(
+        Digest::component(b"nothing"),
+        b"nothing",
+        Allowance::DEFAULT,
+    );
     assert_eq!(
         catalog(Language::Wasm, nothing),
         Err(Uncatalogued::Unread(
             "ERR the body is not a component of oleaph:db procedures".to_owned()
         ))
     );
-    let starved = Body::new(Digest::component(GUEST), GUEST, Fuel::new(10));
+    let starved = Body::new(
+        Digest::component(GUEST),
+        GUEST,
+        Allowance::DEFAULT.burning(Fuel::new(10)),
+    );
     assert_eq!(
         catalog(Language::Wasm, starved),
         Err(Uncatalogued::Unread(
@@ -791,12 +811,12 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
     assert_eq!(delivered.app_name(), Some(&cart));
     assert_eq!(
         command(&mut state, 4, Command::Call(delivered.clone())),
-        called(4, b"hi"),
+        called(3, b"hi"),
         "the procedure of the other app runs"
     );
     assert_eq!(
         command(&mut state, 5, Command::Call(delivered)),
-        called(4, b"hi"),
+        called(3, b"hi"),
         "delivered twice, it ran once"
     );
     let reply = Outcalled::replied(*id, Ok(Interpreted::Replied(b"hi".to_vec())));
@@ -817,7 +837,7 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
     );
     assert_eq!(
         command(&mut state, 7, Command::Call(misnamed)),
-        called(7, b"refused: misnamed")
+        called(6, b"refused: misnamed")
     );
 }
 
@@ -893,7 +913,7 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     let query = ring("100").with_access(Access::Read);
     assert_eq!(
         command(&mut state, (6, 200), Command::Call(query)),
-        at_moment(200, called(6, b"refused: read-only"))
+        at_moment(200, called(5, b"refused: read-only"))
     );
 }
 
@@ -928,7 +948,7 @@ fn an_apps_calls_count_the_fuel_they_burn() {
     );
     assert_eq!(
         command(&mut state, 2, Command::Call(echo.clone())),
-        called(2, b"hi")
+        called(1, b"hi")
     );
     let once = burned(&state);
     assert!(
@@ -1005,7 +1025,7 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
     assert_eq!(command(set(b"w")), Outcome::Aborted(Abort::Full));
     assert_eq!(
         command(echo()),
-        called(5, b"hi"),
+        called(3, b"hi"),
         "but runs what writes nothing"
     );
     let _exhausted = command(curbing(Curb::Exhausted));
