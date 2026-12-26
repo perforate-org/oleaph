@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use oleaph_shard::Ceiling;
 use oleaph_storage::{Command, FieldedState, Noted, Notes, WriteBatch};
 
 use super::strain::Tally;
@@ -44,14 +45,16 @@ pub struct Quota {
     each: u64,
     past: u64,
     most: u64,
+    all: u64,
     prices: Option<Prices>,
 }
 
 impl Quota {
     /// A hundred units each, and a thousand past those for all of them
     /// together: about what a committee of four decides in a second of
-    /// commands that as many clients sign, each its own. And 32 MiB each: a
-    /// quarter of what a shard holds that splits, which this one does not.
+    /// commands that as many clients sign, each its own. And 32 MiB each, of
+    /// 128 MiB for all: what a shard holds before it splits
+    /// ([`Ceiling::BFT`]), which this one does not.
     pub const DEFAULT: Self = Self::new(100, 1000);
 
     /// `each` units for each namespace, its share, and `past` those for all
@@ -62,6 +65,7 @@ impl Quota {
             each,
             past,
             most: 32 << 20,
+            all: Ceiling::BFT.bytes().get(),
             prices: None,
         }
     }
@@ -72,6 +76,13 @@ impl Quota {
     #[must_use]
     pub const fn holding(self, most: u64) -> Self {
         Self { most, ..self }
+    }
+
+    /// The same, on a shard that is full once its namespaces hold `all` bytes
+    /// together: its directory opens none there from some way before.
+    #[must_use]
+    pub const fn holding_in_all(self, all: u64) -> Self {
+        Self { all, ..self }
     }
 
     /// The same, at `prices`.
@@ -91,6 +102,12 @@ impl Grown {
     fn add(&mut self, tenant: Tenant, more: Growth) {
         let growth = self.0.entry(tenant).or_default();
         *growth = growth.and(more);
+    }
+
+    /// By how much what all of them hold did.
+    fn total(&self) -> Growth {
+        let none = Growth::default();
+        self.0.values().fold(none, |all, one| all.and(*one))
     }
 
     fn of(&self, tenant: Tenant) -> Growth {
@@ -178,7 +195,7 @@ impl Meter {
         Ok(Self {
             quota,
             second,
-            spare: spare.at(second, quota.past),
+            spare: spare.at(second, quota.past).within(quota.all),
             used: BTreeMap::new(),
         })
     }
@@ -243,6 +260,25 @@ impl Meter {
         Ok(())
     }
 
+    /// What records that what the namespaces hold has `grown` by an errand, or
+    /// as one of them came: nobody used anything by that. Nothing, if it is
+    /// as it was.
+    ///
+    /// # Errors
+    ///
+    /// When it does not encode.
+    pub(crate) fn moved(self, grown: &Grown) -> Result<WriteBatch, Undone<Disallowed>> {
+        let batch = WriteBatch::new();
+        let growth = grown.total();
+        if growth == Growth::default() {
+            return Ok(batch);
+        }
+        let mut spare = Vec::new();
+        let tally = self.spare.grown(growth);
+        tally.encode(&mut spare).map_err(Disallowed::new)?;
+        Ok(batch.put(SPARE_USED, spare))
+    }
+
     /// What records in `kv`, as the height's commands left it, what they
     /// used and by how much what the namespaces hold has `grown`: nothing of
     /// a namespace erased since.
@@ -259,7 +295,8 @@ impl Meter {
         let mut batch = WriteBatch::new();
         if !self.used.is_empty() {
             let mut spare = Vec::new();
-            self.spare.encode(&mut spare).map_err(unwritten)?;
+            let tally = self.spare.grown(grown.total());
+            tally.encode(&mut spare).map_err(unwritten)?;
             batch = batch.put(SPARE_USED, spare);
         }
         self.used
@@ -281,7 +318,7 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::super::strain::Strain;
+    use super::super::strain::Burden;
     use super::super::{Credits, Stored, Tenancy};
     use super::{Grown, Meter, Prices, Quota, Residence, SPARE_USED, Tenant, UNIT_BYTES, units};
     use crate::rejection::Undone;
@@ -357,22 +394,25 @@ mod tests {
     fn the_shard_tells_what_was_used_past_the_shares_in_the_last_minute() {
         let mut kv = shard();
         let last = |held: &FieldedState, second: u64| {
-            let held = held.get(Strain::KEY).unwrap();
-            let read = Strain::read(held.as_deref(), Time::new(second * 1_000_000_000));
-            read.map(|(minute, strain, allowed)| (minute, strain.units(), strain.most(), allowed))
+            let held = held.get(Burden::KEY).unwrap();
+            let read = Burden::read(held.as_deref(), Time::new(second * 1_000_000_000));
+            read.map(|said| {
+                let strain = said.strain();
+                (said.minute(), strain.units(), strain.most())
+            })
         };
         assert_eq!(last(&kv, 59), None, "no whole minute yet");
-        assert_eq!(last(&kv, 60), Some((0, 0, None, 0)), "nothing used");
+        assert_eq!(last(&kv, 60), Some((0, 0, None)), "nothing used");
         // Two of each second are of its share.
         let writes = [(60, SHOP, 5), (61, SHOP, 5), (119, GAME, 3)];
         for (second, tenant, count) in writes {
             let taken = height(&mut kv, second, &vec![(tenant, 0); count]);
             assert_eq!(taken, vec![true; count]);
         }
-        assert_eq!(last(&kv, 119), Some((0, 0, None, 180)));
-        let busy = Some((1, 7, Some((SHOP, 6)), 180));
+        assert_eq!(last(&kv, 119), Some((0, 0, None)));
+        let busy = Some((1, 7, Some((SHOP, 6))));
         assert_eq!([120, 179].map(|at| last(&kv, at)), [busy, busy]);
-        assert_eq!(last(&kv, 180), Some((2, 0, None, 180)));
+        assert_eq!(last(&kv, 180), Some((2, 0, None)));
     }
 
     #[test]

@@ -73,15 +73,12 @@ impl Docket {
         Self::of(bytes, None)
     }
 
-    /// That of `order`, whose bytes are `bytes`, as a block is to carry it:
-    /// with a number in place of each chain that every member will know by
-    /// it, as `callers` tell.
-    pub(crate) fn abridged(order: Order, bytes: Vec<u8>, callers: &Callers) -> Self {
-        let gist = Arc::new(Gist::of(order));
-        let short = {
-            let requests = gist.asked.iter().filter_map(Asked::request);
-            callers.abridged((&gist.order, bytes.clone()), requests)
-        };
+    /// That of the order of `gist`, whose bytes are `bytes`, as a block is to
+    /// carry it: with a number in place of each chain that every member will
+    /// know by it, as `callers` tell.
+    pub(crate) fn abridged(gist: Gist, bytes: Vec<u8>, callers: &Callers) -> Self {
+        let gist = Arc::new(gist);
+        let short = gist.shortened(bytes.clone(), callers);
         // What is kept has to be what every other member will read.
         let back = callers.whole(&short).ok();
         match back.filter(|(whole, _)| **whole == *bytes) {
@@ -190,13 +187,25 @@ pub(crate) struct Gist {
 
 impl Gist {
     /// What `order` says.
-    fn of(order: Order) -> Self {
+    pub(crate) fn of(order: Order) -> Self {
         let asked = order.ingresses().map(Asked::of).collect();
+        Self::known(order, asked)
+    }
+
+    /// What `order` says, whose ingresses ask `asked`, in order.
+    pub(crate) const fn known(order: Order, asked: Vec<Asked>) -> Self {
         Self {
             order,
             asked,
             signed: OnceLock::new(),
         }
+    }
+
+    /// `bytes`, which are those of its order, with a number in place of each
+    /// chain that every member will know by it, as `callers` tell.
+    fn shortened(&self, bytes: Vec<u8>, callers: &Callers) -> Vec<u8> {
+        let requests = self.asked.iter().filter_map(Asked::request);
+        callers.abridged((&self.order, bytes), requests)
     }
 
     /// Who the ingresses of the order are from, and the chain of keys they
@@ -311,6 +320,14 @@ impl Asked {
         } else {
             None
         }
+    }
+
+    /// How many bytes `ingress` takes, which asks this, as it travels in an
+    /// order that a shard which keeps `callers` reads.
+    pub(crate) fn length(&self, ingress: &Ingress, callers: &Callers) -> usize {
+        let request = self.request();
+        let spared = request.map_or(0, |call| callers.spares(call, ingress.expiry()));
+        ingress.command().len().saturating_sub(spared)
     }
 
     /// The call it makes with a request that a user signed, if it does.

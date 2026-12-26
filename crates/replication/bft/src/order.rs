@@ -713,17 +713,21 @@ impl SignedBatch {
     /// The most ingresses a batch holds.
     pub const MAX: usize = 256;
 
-    /// The most bytes of commands that go together in a batch: 128 KiB,
-    /// for a block to have room for it with others. A longer command goes
-    /// alone.
-    pub const ROOM: usize = 128 * 1024;
+    /// The most bytes that go together in a batch, of commands and what
+    /// comes with each: 122 KiB, for a block to have room for two, each with
+    /// its signature and the key of its sender. A longer command goes alone.
+    pub const ROOM: usize = 122 * 1024;
 
-    /// How many of the first of the commands whose lengths are `lengths`
-    /// go in one batch: as many as fit, and the first however long.
+    /// How many bytes come with each command: its length, its expiry and its
+    /// nonce.
+    const FRAME: usize = 28;
+
+    /// How many of the first of the commands that take `lengths` as they
+    /// travel go in one batch: as many as fit, and the first however long.
     #[must_use]
     pub fn share(lengths: impl IntoIterator<Item = usize>) -> usize {
         let within = lengths.into_iter().scan(0_usize, |taken, length| {
-            *taken = taken.saturating_add(length);
+            *taken = taken.saturating_add(length).saturating_add(Self::FRAME);
             Some(*taken)
         });
         within
@@ -1212,13 +1216,16 @@ mod orders {
 
 #[cfg(test)]
 mod batches {
+    use std::collections::VecDeque;
+
     use oleaph_codec::DecodeError;
-    use oleaph_crypto::{Chain, Trust};
+    use oleaph_crypto::{Chain, Principal, Trust};
     use oleaph_shard::{Shard, ShardId};
 
     use super::SignedBatch;
     use crate::fixture::{self, key};
-    use crate::order::{Forgery, Ingress, Order};
+    use crate::order::{Forgery, Ingress, Nonce, Order};
+    use crate::vertex::{Batch, Command};
     use crate::view::Time;
 
     const KEYS: Trust = Trust::keys_only();
@@ -1262,8 +1269,8 @@ mod batches {
         let mut mixed = ingresses(2);
         mixed.push(Ingress::new(
             Time::new(5),
-            crate::order::Nonce::new([9; 16]),
-            oleaph_crypto::Principal::of(&key(1).verifying_key()),
+            Nonce::new([9; 16]),
+            Principal::of(&key(1).verifying_key()),
             b"x".to_vec(),
         ));
         assert_eq!(batch(&shard, mixed), None, "another sender's");
@@ -1309,10 +1316,27 @@ mod batches {
         let share = |lengths: &[usize]| SignedBatch::share(lengths.iter().copied());
         assert_eq!(share(&[]), 0, "none");
         assert_eq!(share(&[1; 300]), SignedBatch::MAX, "the most");
-        assert_eq!(share(&[512; 300]), SignedBatch::MAX, "of 512 B each");
-        assert_eq!(share(&[ROOM - 1, 1, 1]), 2, "the room, full");
-        assert_eq!(share(&[ROOM, 1]), 1, "no room for the next");
+        assert_eq!(share(&[460; 300]), SignedBatch::MAX, "a full batch");
+        let frame = SignedBatch::FRAME;
+        assert_eq!(share(&[ROOM - 1 - 2 * frame, 1, 0]), 2, "the room, full");
+        assert_eq!(share(&[ROOM - 2 * frame, 1]), 1, "no room for the next");
         assert_eq!(share(&[ROOM + 1, 0]), 1, "the first, however long");
+    }
+
+    #[test]
+    fn a_block_has_room_for_two_full_batches() {
+        let shard = fixture::shard();
+        // Of commands of any length, as many as go together.
+        for length in [0, 460, 4_400, SignedBatch::ROOM - SignedBatch::FRAME] {
+            let count = SignedBatch::share([length; SignedBatch::MAX]);
+            let sender = Principal::of(&key(1).verifying_key());
+            let ingress = |_| Ingress::new(Time::new(9), Nonce::fresh(), sender, vec![7; length]);
+            let ingresses: Vec<_> = (0..count).map(ingress).collect();
+            let full = SignedBatch::sign(&key(1), &shard, ingresses).unwrap();
+            let command = Command::new(Order::Batch(full).encode()).unwrap();
+            let mut waiting = VecDeque::from([command.clone(), command]);
+            assert_eq!(Batch::fill(&mut waiting).commands().len(), 2, "{length}");
+        }
     }
 
     #[test]

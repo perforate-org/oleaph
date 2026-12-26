@@ -2,7 +2,8 @@
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Language, face};
+use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Forged, Language, face};
+use oleaph_web::Unproven;
 
 use super::Disallowed;
 use super::apps::Apps;
@@ -90,7 +91,12 @@ impl<'ledger> Credence<'ledger> {
             .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;
         let (to, when) = ((name, met(kv, call)), (now, self.trust));
         let by_user = self.asked.is_by_user(call, to, when);
-        by_user.map_err(Disallowed::new)
+        by_user.map_err(|unproven| match unproven {
+            Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),
+            Unproven::Forged(_) | Unproven::Unsigned | Unproven::Another | _ => {
+                Disallowed::new(unproven)
+            }
+        })
     }
 }
 
