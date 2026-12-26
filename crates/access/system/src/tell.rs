@@ -186,6 +186,8 @@ impl Told {
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())
             }
+            // Also of what a table is a part of: there is no such, and a list
+            // that is NULL has no rows.
             _ => Ok(Value::Null),
         }
     }
@@ -213,7 +215,6 @@ impl Told {
                 });
                 Ok(is_table.cell())
             }
-            (CatalogFunction::PartitionAncestors, _) => Ok(Value::List(Vec::new())),
             (CatalogFunction::Setting, [Value::Text(name), others @ ..]) => {
                 self.setting(name, others)
             }
