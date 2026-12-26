@@ -11,6 +11,7 @@ use oleaph_client::{ChunkName, MOST_CHUNK};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{AppName, Charge};
 
+use crate::name::ObjectKey;
 use crate::upload::Parts;
 
 /// The most bytes an object's body may hold to lie in the catalog
@@ -297,6 +298,26 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The bytes it is recorded as beside `key`, which it is to be of: an
+    /// upload in parts that goes on.
+    pub(crate) fn encode_of(&self, key: &ObjectKey) -> io::Result<Vec<u8>> {
+        let mut record = Vec::new();
+        put_bytes(&mut record, key.as_str().as_bytes())?;
+        record.extend(self.encode()?);
+        Ok(record)
+    }
+
+    /// Reads what [`Entry::encode_of`] wrote.
+    pub(crate) fn decode_of(record: &[u8]) -> Result<(ObjectKey, Self), DecodeError> {
+        let mut reader = Reader::new(record);
+        let key = std::str::from_utf8(reader.bytes()?)
+            .map_err(|_| DecodeError::Invalid)?
+            .parse()
+            .map_err(|_| DecodeError::Invalid)?;
+        let rest = reader.take(reader.remaining())?;
+        Ok((key, Self::decode(rest)?))
+    }
+
     /// How many bytes the body holds.
     #[must_use]
     pub const fn size(&self) -> u64 {

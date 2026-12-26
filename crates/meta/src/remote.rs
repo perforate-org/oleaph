@@ -81,10 +81,10 @@ use crate::moving::{
 };
 use crate::namespace::durability::Durability;
 use crate::namespace::mix::Mix;
+use crate::namespace::signing;
 use crate::namespace::{Namespace, NamespaceName};
 use crate::placement::{Placement, Reported};
 use crate::registry::Registry;
-use crate::signing;
 use crate::{MetaError, Result};
 
 const ALLOCATE: u8 = 1;
@@ -1063,11 +1063,11 @@ mod tests {
     };
     use crate::namespace::durability::tests::durabilities;
     use crate::namespace::mix::tests::mixes;
+    use crate::namespace::signing::tests::protections;
     use crate::namespace::tests::{names, namespaces};
     use crate::placement::Reported;
     use crate::placement::tests::{placements, shards};
     use crate::registry::Registry;
-    use crate::signing::tests::protections;
 
     /// A registry of `placements`, one per shard but the meta shard, and
     /// `next`.
