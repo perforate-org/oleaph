@@ -28,13 +28,35 @@ use crate::run::shown::Shown;
 pub struct Answer {
     columns: Vec<ResultColumn>,
     rows: Vec<Vec<Value>>,
+    count: usize,
 }
 
 impl Answer {
     /// `rows` of as many values as there are `columns`.
     #[must_use]
     pub const fn new(columns: Vec<ResultColumn>, rows: Vec<Vec<Value>>) -> Self {
-        Self { columns, rows }
+        Self {
+            count: rows.len(),
+            columns,
+            rows,
+        }
+    }
+
+    /// The answer of what changed `count` rows and returns nothing.
+    const fn counting(count: usize) -> Self {
+        Self {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            count,
+        }
+    }
+
+    /// How many rows it has, or of the table that a change was made to where
+    /// that returns nothing and was [asked](crate::Text::counted) to count
+    /// them.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
     }
 
     /// Its columns. Two may be called the same.
@@ -59,7 +81,7 @@ impl Answer {
         for column in &self.columns {
             column.encode(out)?;
         }
-        put_count(out, self.rows.len())?;
+        put_count(out, self.count)?;
         let mut values = self.rows.iter().flatten();
         values.try_for_each(|value| put_value(out, value))
     }
@@ -73,16 +95,17 @@ impl Answer {
         let columns = (0..reader.read::<u32>()?).map(|_| ResultColumn::decode(reader));
         let columns: Vec<_> = columns.collect::<Result<_, _>>()?;
         let count = reader.read::<u32>()?;
-        if columns.is_empty() && count > 0 {
+        if columns.is_empty() {
             // They take no bytes, however many are said to come.
-            return Err(DecodeError::Invalid);
+            let count = usize::try_from(count).map_err(|_| DecodeError::Invalid)?;
+            return Ok(Self::counting(count));
         }
         let rows = (0..count).map(|_| {
             let row = columns.iter().map(|_| read_value(reader));
             row.collect()
         });
         let rows = rows.collect::<Result<_, _>>()?;
-        Ok(Self { columns, rows })
+        Ok(Self::new(columns, rows))
     }
 }
 
@@ -92,9 +115,20 @@ impl Answer {
 pub struct Unplaced(Answer);
 
 impl Unplaced {
+    /// That of a change of `count` rows, which returns nothing.
+    pub(crate) const fn counting(count: usize) -> Self {
+        Self(Answer::counting(count))
+    }
+
     /// It, where the query added nothing.
     pub(crate) fn whole(self) -> Answer {
         self.0
+    }
+
+    /// Whether it has the id of a new vertex.
+    #[must_use]
+    pub fn is_awaiting(&self) -> bool {
+        self.0.rows.iter().flatten().any(is_awaiting)
     }
 
     /// It as the answer, each vertex of
@@ -108,6 +142,18 @@ impl Unplaced {
             place(value, placed);
         }
         answer
+    }
+}
+
+/// Whether `value` has the id of a new vertex: that is all that it has left
+/// of the graph.
+fn is_awaiting(value: &Value) -> bool {
+    if let Value::List(entries) = value {
+        entries.iter().any(is_awaiting)
+    } else if let Value::Record(fields) = value {
+        fields.iter().any(|(_, field)| is_awaiting(field))
+    } else {
+        Element::of(value).is_some()
     }
 }
 
@@ -161,10 +207,7 @@ pub(crate) async fn answer<G: Graph>(
             Ok((all, shown.is_strange()))
         })
         .await?;
-    let answer = Unplaced(Answer {
-        columns: columns.to_vec(),
-        rows: shown,
-    });
+    let answer = Unplaced(Answer::new(columns.to_vec(), shown));
     Ok(if is_strange {
         Answered::Numbered(answer)
     } else {
@@ -175,9 +218,9 @@ pub(crate) async fn answer<G: Graph>(
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
-    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_codec::Reader;
 
-    use super::Answer;
+    use super::{Answer, Unplaced};
     use crate::plan::column::ResultColumn;
 
     #[test]
@@ -185,7 +228,9 @@ mod tests {
         let column = |name: &str| ResultColumn::new(name.to_owned());
         let columns = vec![column("a"), column("b").scaled(38)];
         let rows = vec![vec![Value::Uint64(1), Value::Null]; 3];
-        for answer in [Answer::new(columns, rows), Answer::default()] {
+        let whole = Answer::new(columns, rows);
+        assert_eq!(whole.count(), 3);
+        for answer in [whole, Answer::default(), Answer::counting(7)] {
             let mut bytes = Vec::new();
             answer.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
@@ -194,12 +239,19 @@ mod tests {
         }
     }
 
-    /// Few rows, for one that reads them anyway: as many as four bytes count
-    /// would fill the memory.
     #[test]
-    fn rows_without_columns_are_no_answer() {
+    fn rows_without_columns_are_only_counted() {
         let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
-        let read = Answer::decode(&mut Reader::new(&bytes));
-        assert_eq!(read, Err(DecodeError::Invalid));
+        let read = Answer::decode(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!((read.count(), read.rows().len()), (2, 0));
+    }
+
+    #[test]
+    fn an_answer_without_ids_waits_for_none() {
+        let rows = vec![vec![Value::Uint64(1), Value::Null]];
+        let columns = ["a", "b"].map(|name| ResultColumn::new(name.to_owned()));
+        let shown = Unplaced(Answer::new(columns.into(), rows));
+        assert!(!shown.is_awaiting());
+        assert!(!Unplaced::counting(2).is_awaiting());
     }
 }

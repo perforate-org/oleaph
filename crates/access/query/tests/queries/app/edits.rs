@@ -267,3 +267,22 @@ fn an_app_keeps_to_the_tables() {
         assert_eq!(rows.await.unwrap().rows(), [[Value::Int64(4)]]);
     });
 }
+
+#[test]
+fn an_app_is_told_what_time_it_is() {
+    SimRuntime::with_seed(88).block_on(async {
+        let cluster = cluster(88, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        let made = "CREATE TABLE log (note TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())";
+        let _made = queries.sql(HERE, made, &[]).await.unwrap();
+        for engine in ENGINES {
+            let noted = format!("INSERT (:log {{note: '{engine}'}})");
+            let noted = edit(&cluster, engine, &[&noted]).await;
+            assert!(matches!(noted, Ok(Interpreted::Replied(_))), "{noted:?}");
+        }
+        let query =
+            "SELECT count(*) FROM log WHERE at <= now() AND at > now() - INTERVAL '1 minute'";
+        let rows = queries.sql(HERE, query, &[]).await.unwrap();
+        assert_eq!(rows.rows(), [[Value::Int64(2)]]);
+    });
+}

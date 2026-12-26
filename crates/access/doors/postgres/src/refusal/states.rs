@@ -1,0 +1,379 @@
+//! Which state each reason is.
+
+use leaph_gql_eval::aggregate::AggregateError;
+use leaph_gql_eval::scalar::ExprEvaluationError;
+use leaph_gql_planner::PlannerError;
+use leaph_sql::SqlError;
+use oleaph_client::Error as Failure;
+use oleaph_gql::{NotStored, Refused, Undeclared, Unfit, Why};
+use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
+
+use super::State;
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Unanswered> for State {
+    fn from(why: &Unanswered) -> Self {
+        match why {
+            Unanswered::Unfit(why) => Self::from(why),
+            Unanswered::Catalog(Uncataloged::Client(why))
+            | Unanswered::Broken(Broken::Unread(why)) => Self::from(why),
+            Unanswered::Catalog(Uncataloged::Undeclared(why)) => Self::from(why),
+            Unanswered::Catalog(Uncataloged::Unindexed(_)) => Self::Unsupported,
+            Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
+            Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
+            Unanswered::Breach { why, .. } => Self::from(*why),
+            Unanswered::Alone => Self::Within,
+            Unanswered::Undone => Self::Failed,
+            Unanswered::Unheard => Self::Unknown,
+            _ => Self::Internal,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Failure> for State {
+    fn from(why: &Failure) -> Self {
+        match why {
+            Failure::Contended | Failure::Outdated => Self::Contended,
+            Failure::Uncertain => Self::Unknown,
+            Failure::Overread => Self::TooLarge,
+            Failure::Unmapped(_) => Self::NoDatabase,
+            Failure::Unanswered
+            | Failure::Unjudged
+            | Failure::Unsettled(_)
+            | Failure::Unheld { .. }
+            | Failure::Misrouted(_) => Self::Unavailable,
+            _ => Self::Internal,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Unfit> for State {
+    fn from(why: &Unfit) -> Self {
+        match why {
+            Unfit::Sql(why) => Self::from(why),
+            Unfit::Unplanned(why) => Self::from(why),
+            Unfit::Refused(Refused::Parameter(_)) => Self::Protocol,
+            Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
+            Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
+            // Those that go by themselves came where they may not.
+            Unfit::Indexing(_) | Unfit::Defining(_) => Self::Within,
+            _ => Self::Syntax,
+        }
+    }
+}
+
+impl From<&PlannerError> for State {
+    fn from(why: &PlannerError) -> Self {
+        match why {
+            PlannerError::FatalDml(_) | PlannerError::InvalidStatement(_) => Self::Syntax,
+            PlannerError::UnsupportedPattern(_)
+            | PlannerError::UnsupportedExtension(_)
+            | PlannerError::UnsupportedStatement(_) => Self::Unsupported,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&SqlError> for State {
+    fn from(why: &SqlError) -> Self {
+        match why {
+            SqlError::Unsupported { .. } => Self::Unsupported,
+            SqlError::TooDeep { .. } => Self::TooDeep,
+            SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
+            SqlError::NoTable { .. } | SqlError::UnknownTable(_) => Self::UndefinedTable,
+            SqlError::AmbiguousColumn(_) | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
+            SqlError::DuplicateTable(_) => Self::DuplicateAlias,
+            SqlError::TableExists(_) => Self::DuplicateTable,
+            SqlError::DuplicateColumn(_)
+            | SqlError::RedeclaredColumn(_)
+            | SqlError::ImplicitColumn(_) => Self::DuplicateColumn,
+            SqlError::ImplicitColumnWrite { .. } => Self::Generated,
+            SqlError::MissingEndpoint(_) => Self::NullValue,
+            SqlError::UndirectedEdgeTable(_) | SqlError::NotLabel(_) => Self::WrongObject,
+            SqlError::Number(_) => Self::OutOfRange,
+            SqlError::UngroupedColumn(_) => Self::Ungrouped,
+            SqlError::Position(_) => Self::BadPosition,
+            SqlError::Type { .. } => Self::NoSetting,
+            SqlError::Plan(why) => Self::from(why),
+            _ => Self::Syntax,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Undeclared> for State {
+    fn from(why: &Undeclared) -> Self {
+        match why {
+            Undeclared::Exists(_) => Self::DuplicateTable,
+            Undeclared::Missing(_) => Self::UndefinedTable,
+            Undeclared::ColumnExists(_) => Self::DuplicateColumn,
+            Undeclared::NoColumn(_) => Self::UndefinedColumn,
+            Undeclared::Kept(_) | Undeclared::Needed(_) | Undeclared::Occupied(_) => Self::Depended,
+            Undeclared::Busy(_) => Self::Busy,
+            _ => Self::WrongObject,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Fault> for State {
+    fn from(why: &Fault) -> Self {
+        match why {
+            Fault::Value(why) | Fault::Aggregate(AggregateError::Arithmetic(why)) => {
+                Self::from(*why)
+            }
+            Fault::Aggregate(
+                AggregateError::FractionNotFinite
+                | AggregateError::FractionOutOfRange
+                | AggregateError::TooManyRows,
+            ) => Self::OutOfRange,
+            Fault::NotACount => Self::BadSetting,
+            Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
+            Fault::Taken => Self::Unique,
+            Fault::Clash => Self::DuplicateColumn,
+            Fault::NoMatch => Self::NullValue,
+            Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
+            Fault::Malformed(_) => Self::Internal,
+            _ => Self::Mistyped,
+        }
+    }
+}
+
+impl From<Why> for State {
+    fn from(why: Why) -> Self {
+        match why {
+            Why::Null(_) => Self::NullValue,
+            Why::Value(_, why) => Self::from(why),
+            Why::Undeclared(_) => Self::UndefinedColumn,
+            Why::Ends | Why::Leaving => Self::ForeignKey,
+            _ => Self::Internal,
+        }
+    }
+}
+
+impl From<ExprEvaluationError> for State {
+    fn from(why: ExprEvaluationError) -> Self {
+        match why {
+            ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
+            ExprEvaluationError::MoreThanOne => Self::Twice,
+            ExprEvaluationError::NumericOverflow
+            | ExprEvaluationError::NumericPrecisionOverflow
+            | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,
+            ExprEvaluationError::InvalidValue
+            | ExprEvaluationError::IncomparableValues
+            | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
+        }
+    }
+}
+
+impl From<NotStored> for State {
+    fn from(why: NotStored) -> Self {
+        match why {
+            NotStored::Null => Self::NullValue,
+            NotStored::OutOfRange => Self::OutOfRange,
+            NotStored::TooLong => Self::TooLong,
+            NotStored::Mistyped => Self::Mistyped,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql_eval::aggregate::AggregateError;
+    use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
+    use leaph_gql_planner::PlannerError;
+    use leaph_sql::SqlError;
+    use oleaph_client::Error as Failure;
+    use oleaph_data::PropertyId;
+    use oleaph_gql::{Name, NotStored, Refused, Undeclared, Unfit, Why};
+    use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
+
+    use super::State;
+
+    /// Each of `reasons` is of the state beside it.
+    fn all<R: std::fmt::Debug>(reasons: impl IntoIterator<Item = (R, State)>)
+    where
+        for<'r> State: From<&'r R>,
+    {
+        for (why, state) in reasons {
+            assert_eq!(State::from(&why), state, "{why:?}");
+        }
+    }
+
+    fn some() -> String {
+        "some".to_owned()
+    }
+
+    #[test]
+    fn what_was_not_answered_is_told_by_its_reason() {
+        all([
+            (
+                Unfit::from(Refused::Unbound(some())).into(),
+                State::UndefinedColumn,
+            ),
+            (
+                Unanswered::Broken(Broken::Unread(Failure::Overread)),
+                State::TooLarge,
+            ),
+            (Unanswered::Broken(Broken::TooMany), State::TooLarge),
+            (Unanswered::Alone, State::Within),
+            (Unanswered::Undone, State::Failed),
+            (Unanswered::Unheard, State::Unknown),
+        ]);
+        all([
+            (Failure::Contended, State::Contended),
+            (Failure::Outdated, State::Contended),
+            (Failure::Uncertain, State::Unknown),
+            (Failure::Overread, State::TooLarge),
+            (Failure::Unanswered, State::Unavailable),
+        ]);
+    }
+
+    #[test]
+    fn a_statement_that_means_nothing_is_told_by_its_reason() {
+        let planned = || PlannerError::UnsupportedPattern(some());
+        all([
+            (Unfit::Sql(SqlError::SchemaStatement), State::Syntax),
+            (Unfit::Unplanned(planned()), State::Unsupported),
+            (Refused::Parameter(some()).into(), State::Protocol),
+            (Refused::Unbound(some()).into(), State::UndefinedColumn),
+            (Refused::Unsupported(some()).into(), State::Unsupported),
+            (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
+            (Unfit::Indexing(Vec::new()), State::Within),
+        ]);
+        all([
+            (PlannerError::InvalidStatement(some()), State::Syntax),
+            (
+                PlannerError::UnsupportedExtension(some()),
+                State::Unsupported,
+            ),
+            (
+                PlannerError::UnsupportedStatement(some()),
+                State::Unsupported,
+            ),
+        ]);
+        let write = SqlError::ImplicitColumnWrite {
+            table: some(),
+            column: some(),
+        };
+        all([
+            (SqlError::NoTable { name: some() }, State::UndefinedTable),
+            (SqlError::UnknownTable(some()), State::UndefinedTable),
+            (SqlError::AmbiguousColumn(some()), State::AmbiguousColumn),
+            (SqlError::AmbiguousName(some()), State::AmbiguousColumn),
+            (SqlError::DuplicateTable(some()), State::DuplicateAlias),
+            (SqlError::TableExists(some()), State::DuplicateTable),
+            (SqlError::DuplicateColumn(some()), State::DuplicateColumn),
+            (SqlError::RedeclaredColumn(some()), State::DuplicateColumn),
+            (SqlError::ImplicitColumn(some()), State::DuplicateColumn),
+            (write, State::Generated),
+            (SqlError::MissingEndpoint(some()), State::NullValue),
+            (SqlError::UndirectedEdgeTable(some()), State::WrongObject),
+            (SqlError::NotLabel(some()), State::WrongObject),
+            (SqlError::Number(some()), State::OutOfRange),
+            (SqlError::UngroupedColumn(some()), State::Ungrouped),
+            (SqlError::Position(some()), State::BadPosition),
+            (SqlError::Plan(planned()), State::Unsupported),
+            (SqlError::SchemaStatement, State::Syntax),
+        ]);
+    }
+
+    #[test]
+    fn a_change_to_a_table_is_told_by_its_reason() {
+        let name = || Name::new("some").unwrap();
+        all([
+            (Undeclared::Exists(name()), State::DuplicateTable),
+            (Undeclared::Missing(name()), State::UndefinedTable),
+            (Undeclared::ColumnExists(name()), State::DuplicateColumn),
+            (Undeclared::NoColumn(name()), State::UndefinedColumn),
+            (Undeclared::Kept(name()), State::Depended),
+            (Undeclared::Needed(name()), State::Depended),
+            (Undeclared::Occupied(name()), State::Depended),
+            (Undeclared::Busy(name()), State::Busy),
+            (Undeclared::Foreign(1), State::WrongObject),
+        ]);
+        let missing = Uncataloged::Undeclared(Undeclared::Missing(name()));
+        all([(Unanswered::Catalog(missing), State::UndefinedTable)]);
+    }
+
+    #[test]
+    fn what_fails_as_it_runs_is_told_by_its_reason() {
+        let aggregate = |why| Fault::Aggregate(why);
+        all([
+            (Fault::Value(Wrong::DivisionByZero), State::DivisionByZero),
+            (
+                aggregate(AggregateError::Arithmetic(Wrong::NumericOverflow)),
+                State::OutOfRange,
+            ),
+            (
+                aggregate(AggregateError::FractionNotFinite),
+                State::OutOfRange,
+            ),
+            (
+                aggregate(AggregateError::FractionOutOfRange),
+                State::OutOfRange,
+            ),
+            (aggregate(AggregateError::TooManyRows), State::OutOfRange),
+            (aggregate(AggregateError::NotNumeric), State::Mistyped),
+            (Fault::NotACount, State::BadSetting),
+            (Fault::HasEdges, State::ForeignKey),
+            (Fault::NoEnd, State::ForeignKey),
+            (Fault::NoRow, State::ForeignKey),
+            (Fault::Taken, State::Unique),
+            (Fault::Clash, State::DuplicateColumn),
+            (Fault::NoMatch, State::NullValue),
+            (Fault::NoId, State::Unsupported),
+            (Fault::EdgeLabels, State::Unsupported),
+            (Fault::EdgeProperties, State::Unsupported),
+            (Fault::NotAList, State::Mistyped),
+        ]);
+        for (why, state) in [
+            (Wrong::DivisionByZero, State::DivisionByZero),
+            (Wrong::MoreThanOne, State::Twice),
+            (Wrong::NumericOverflow, State::OutOfRange),
+            (Wrong::NumericPrecisionOverflow, State::OutOfRange),
+            (Wrong::NonFiniteNumeric, State::OutOfRange),
+            (Wrong::InvalidValue, State::Mistyped),
+            (Wrong::IncomparableValues, State::Mistyped),
+            (Wrong::UnsupportedNumericConversion, State::Mistyped),
+        ] {
+            assert_eq!(State::from(why), state, "{why:?}");
+        }
+        let property = PropertyId::new(1);
+        for (why, state) in [
+            (Why::Null(property), State::NullValue),
+            (Why::Undeclared(property), State::UndefinedColumn),
+            (Why::Ends, State::ForeignKey),
+            (Why::Leaving, State::ForeignKey),
+            (Why::Value(property, NotStored::Null), State::NullValue),
+            (
+                Why::Value(property, NotStored::OutOfRange),
+                State::OutOfRange,
+            ),
+            (Why::Value(property, NotStored::TooLong), State::TooLong),
+            (Why::Value(property, NotStored::Mistyped), State::Mistyped),
+        ] {
+            assert_eq!(State::from(why), state, "{why:?}");
+        }
+    }
+}

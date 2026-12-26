@@ -122,7 +122,8 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。索引があれば、アプリからの問い合わせも索引で探す。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
 | `crates/procedures/engine` | GQL の実行器を 1 つの Wasm コンポーネントにしたもの(`oleaph-engine`)。実行器を自分の中に組み込めない言語のアプリが、自分のコンポーネントのカスタムセクション `oleaph:gql` に入れて持ち歩く。`build.sh` で作る |
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
-| `crates/access/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
+| `crates/access/doors/postgres` | PostgreSQL 互換の入口(`oleaph-postgres`): プロトコル 3 の読み書き、値と型の変換(テキストと 2 進)、取引。SQL は `oleaph-query` に渡す。1 文だけのときは取引を開かずに送る |
+| `crates/access/doors/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
 | `crates/replication/bft` | BFT 合意の試作: 2 段階確定の HotStuff(ビューごとにリーダー交代、タイムアウト証明)を、時計も I/O も持たない決定論的な状態機械 `Core` として実装。投票は、そのステップの記録(ブロック・安全性の状態・確定位置)を `Journal` が WAL に書いてからでないと送れず、再起動時は `Core::recover` で同じビューに二度投票しない。確定したブロックのコマンドは `Ledger` が `ShardState` に適用する。`Replica` がこれらをまとめて `Replicated` を実装する(送受信とタイマーは `Host` トレイトの裏)。コマンドは受けたレプリカから次に提案するリーダーへ転送し、決めることがないあいだリーダーは提案しない(空ブロックで回り続けない)。1000 ブロックごとに状態を 1 MiB のチャンクに分けたマニフェストのルートで名づけ、各レプリカが合意鍵で署名したものがクォーラム集まるとチェックポイントの証明になる(自分の状態だけ違うレプリカは止まる)。各レプリカはチェックポイントの状態を `<journal>/states/` に書き、証明されたらそれより前のジャーナルとブロックを捨て、再起動時はその状態から再生する。ブロックを捨てられて追いつけないレプリカは、証明済みチェックポイントの状態をほかのメンバーからマニフェスト、1 MiB のチャンクの順に取り寄せ(どれもハッシュで検査)、その続きから決める。悪意あるノード(沈黙・二重提案・二重投票・なりすまし)と、同期前の書き込みを失うクラッシュを含むシミュレーションで検査 |
 | `crates/replication/keeper` | バケットをクラスタの外の置き場に写す写し係 `Keeper` と、置き場だけから戻す `Copies`(`oleaph-keeper`)。中身は 256 MiB までの束(CARv1)にまとめ、暗号化して送る。どのファイルも一度だけ、自分だけの名前で置くので、置き場にロックや条件付きの書き込みは要らない。手順の仕様は `specs/keeping` |
 | `crates/replication/raft` | Raft ログストア・状態機械・スナップショット・`Replica`、シャードごとのレプリカを束ねる `Store` (`crates/replication/cft` の核の上) |
@@ -534,6 +535,29 @@ DROP TABLE knows;
   id を読む。だからどちらの表でも `person.id = knows.src` で結べる。
 - 宣言のない頂点のラベルでは、SQL の `id` は GQL の `p.id` と同じプロパティを読む。
 
+### PostgreSQL のクライアントで繋ぐ
+
+ノードは `--postgres <addr>` で、`psql` や各言語の PostgreSQL のドライバに SQL で答える。
+データベースの名前が名前空間の名前になり、書かなければ `default` に繋がる。
+
+```sh
+psql 'host=127.0.0.1 port=5432 user=me dbname=default'
+```
+
+- だれが繋いだかは確かめず、通信も暗号化しない。読み書きしてよい人だけが届くネットワークで使う。
+- 1 文だけなら、HTTP やドライバと同じ往復の数で済む。`BEGIN` から `COMMIT` までと、返事を待たずに
+  続けて送った文は、1 つの取引になる。`SAVEPOINT` も使える。
+- 取引はどれも直列化可能で、`SET TRANSACTION` でほかの分離水準を頼んでも変わらない。先を越された
+  取引は `40001` で失敗するので、最初からやり直す。`READ ONLY` の取引は 1 つの時点を読み、
+  失敗してやり直すことがない。
+- 一意の重なり(`23505`)は、取引の中では `COMMIT` のときに分かる。
+- `CREATE TABLE` などの宣言は、取引の中ではできない。
+- `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
+- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、日付と時刻、
+  `interval` と、それらの配列。
+- まだ支えていないもの: 認証と TLS、`pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
+  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`、`json` と `uuid` の型。
+
 ### アプリから外へ HTTP で呼ぶ(outcall)
 
 書く呼び出しの手続きは HTTP の依頼(メソッド・URL・ヘッダ・本文・応答の上限・応答を受ける
@@ -647,6 +671,11 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 
 1 つの名前空間が置けるのは 32 MiB まで。いっぱいになると書き込みは断られ、読むのと消すのは
 できる。消して空けば、また書ける。大きさは余りの後ろに `64MiB` のように書いて変えられる。
+
+新しい名前空間は、載っている数が一番少ないシャードに置かれる。ただし、全員の分を合わせて
+128 MiB の 85% まで埋まったシャードには置かず、余りの枠を使い切りそうなシャードは後回しにする。
+どちらも台帳のノードが自分で気づく。全員の分の大きさは、さらに後ろに `1GiB` のように書いて
+変えられる。
 
 載せるシャードの charter に `prepaid <principal> <単価> <単価> <日数>` 行を足すと、使った分を前払いで
 もらえる。単価は、1 単位あたりと、1 GiB を 1 秒置くあたり。その principal だけが、いくら
@@ -915,7 +944,27 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
   場所から補う。480 MiB までの写しなら 30 日で全部を読む。それより大きい写しでは、30 日ごとに 480 か所
   を抜き取り、1 % が失われていれば 99 % の見込みで見つける。
 - 写しは、ある瞬間を切り取ったものではない。写している間に変わったものは、前か後のどちらかで入る。
-- 古い写しはまだ自動では消えない。置き場の使用量は、変えた分だけ増えていく。
+- 古い写しは、下の `oleaph prune` を動かすまで残る。それまで置き場の使用量は、変えた分だけ増えていく。
+- 消したり上書きしたりで隙間の多くなったファイルと、小さなファイルは、写し係がときどき(遅くとも 30 日に
+  1 度)クラスタから読み直してまとめ直す。
+
+写し係が止まっても、クラスタの動きには何も出ない。遅れは、バケットのシャードを率いるノードの `--metrics`
+で見る。
+
+| 指標 | 意味 |
+| --- | --- |
+| `oleaph_bucket_copy_asked{namespace,bucket,place}` | その場所に写すと決めたバケットごとに 1 |
+| `oleaph_bucket_copied_timestamp_seconds{namespace,bucket,place}` | その場所の最後の写しが、いつの中身か |
+
+Prometheus の警告の例(写し係が 1 時間ごとのとき。間隔の 3 倍で知らせる):
+
+```yaml
+- alert: OleaphCopyBehind
+  expr: time() - max by (namespace, bucket, place) (oleaph_bucket_copied_timestamp_seconds) > 3 * 3600
+- alert: OleaphCopyMissing
+  expr: oleaph_bucket_copy_asked unless on (namespace, bucket, place) oleaph_bucket_copied_timestamp_seconds
+  for: 3h
+```
 
 写しを全部読み戻すときと、写し先を替えるときは、次のコマンドを使う。どちらも中身を開かないので、
 暗号化の鍵は要らない。
@@ -931,6 +980,19 @@ oleaph carry places from b2 to nas
   場所を書き替える。古い場所にあるものは消えずに残る。
 - `oleaph check` には、丸ごと消えたファイルは見えない。ほかの場所にあれば `oleaph carry` で補える。
 - `oleaph check` と `oleaph carry` は、置き場から読んだ量だけ通信料がかかることがある。
+
+古い写しは `oleaph prune` で消す。月に 1 度ほど動かすとよい。
+
+```sh
+# 過去 90 日のどの時点にも要らないものを消す。日数は --days で変えられる。
+oleaph prune places.prune --seal keep.seal
+```
+
+- 消す権限のあるアクセス鍵が要る。写し係の鍵とは分けて、`places` とは別のファイル(ここでは
+  `places.prune`)に書き、写し係とは別の機械に置くとよい。
+- 最後に写した中身は、どれだけ古くても残る。消したバケットの写しも同じである。
+- 消すものがある場所では、写しの途中のものが終わるのを 4 時間待ってから消す。その間、写し係はその場所の
+  写しを休む。場所は 1 つずつ片付けるので、ほかの場所には写し続ける。
 
 戻すときは、写しの名前と、必要なら時点を選ぶ。
 

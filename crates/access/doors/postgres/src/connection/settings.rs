@@ -1,0 +1,312 @@
+//! What a connection is set to.
+
+use std::collections::BTreeMap;
+
+use leaph_sql::{Access, Setting};
+use oleaph_query::{USER, Value};
+
+use crate::refusal::{Refusal, State};
+use crate::startup::Startup;
+
+/// The version of `PostgreSQL` whose clients are answered as they expect.
+const VERSION: &str = concat!("16.0 (Oleaph DB ", env!("CARGO_PKG_VERSION"), ")");
+
+/// The schema that all tables are in.
+const SCHEMA: &str = "public";
+
+/// What a statement is told that asks about the connection which began as
+/// `startup` says, by the names of the parameters that it asks for.
+pub(super) fn session(startup: &Startup) -> BTreeMap<String, Value> {
+    let version = format!("PostgreSQL {VERSION}");
+    let said = [
+        (USER, startup.user.as_str()),
+        (Setting::Version.parameter(), version.as_str()),
+        (Setting::Database.parameter(), startup.database.as_str()),
+        (Setting::Schema.parameter(), SCHEMA),
+    ];
+    let said = said.map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())));
+    BTreeMap::from(said)
+}
+
+/// The settings that a client is told as it connects.
+const TOLD: [(&str, &str); 11] = [
+    ("server_version", VERSION),
+    ("server_encoding", "UTF8"),
+    ("client_encoding", "UTF8"),
+    ("DateStyle", "ISO, MDY"),
+    ("TimeZone", "UTC"),
+    ("IntervalStyle", "postgres"),
+    ("integer_datetimes", "on"),
+    ("standard_conforming_strings", "on"),
+    ("is_superuser", "off"),
+    ("in_hot_standby", "off"),
+    (READ_ONLY, "off"),
+];
+
+/// The other ones that it may ask for.
+const ASKED: [(&str, &str); 4] = [
+    ("server_version_num", "160000"),
+    ("transaction_isolation", "serializable"),
+    ("default_transaction_isolation", "serializable"),
+    ("max_identifier_length", "255"),
+];
+
+/// Those that say how a client wants to be answered, or for how long: they
+/// are kept, and change nothing that it would notice.
+const IDLE: [&str; 6] = [
+    "application_name",
+    "extra_float_digits",
+    "bytea_output",
+    "client_min_messages",
+    "search_path",
+    "row_security",
+];
+
+/// The settings of a connection.
+#[derive(Debug, Default)]
+pub(super) struct Settings {
+    /// Those that the client set, by their names in lower case.
+    set: BTreeMap<String, String>,
+}
+
+/// What a client is told once it set something.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Heard {
+    /// Nothing.
+    Quiet,
+    /// The new value, as it is told each that it is told as it connects.
+    Changed(&'static str, String),
+    /// That it changes nothing.
+    Idle(Refusal),
+}
+
+impl Settings {
+    /// Those that a client is told as it connects.
+    pub(super) fn told(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let told = TOLD.into_iter().chain([(APPLICATION, "")]);
+        told.map(|(name, first)| (name, self.set.get(name).map_or(first, String::as_str)))
+    }
+
+    /// The value of `name`.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such setting.
+    pub(super) fn get(&self, name: &str) -> Result<&str, Refusal> {
+        let is_called = |known: &str| known.eq_ignore_ascii_case(name);
+        if let Some(value) = self.set.get(&name.to_ascii_lowercase()) {
+            return Ok(value);
+        }
+        let mut fixed = TOLD.iter().chain(&ASKED);
+        let fixed = fixed.find(|(known, _)| is_called(known));
+        if let Some((_, value)) = fixed {
+            return Ok(value);
+        }
+        if IDLE.iter().any(|known| is_called(known)) {
+            return Ok("");
+        }
+        let said = format!("unrecognized configuration parameter \"{name}\"");
+        Err(Refusal::new(State::NoSetting, said))
+    }
+
+    /// Sets `name` to `value`, or back to what it is at first.
+    ///
+    /// # Errors
+    ///
+    /// When it is always what it is.
+    pub(super) fn set(&mut self, name: &str, value: Option<String>) -> Result<Heard, Refusal> {
+        let name = name.to_ascii_lowercase();
+        let Some(value) = value else {
+            let _was = self.set.remove(&name);
+            return Ok(match name.as_str() {
+                APPLICATION => Heard::Changed(APPLICATION, String::new()),
+                READ_ONLY => Heard::Changed(READ_ONLY, OFF.to_owned()),
+                _ => Heard::Quiet,
+            });
+        };
+        if name == READ_ONLY {
+            let value = [ON, OFF]
+                .into_iter()
+                .find(|only| is_same(&name, &value, only));
+            let value = value.ok_or_else(|| {
+                let said = format!("{READ_ONLY} is {ON} or {OFF}");
+                Refusal::new(State::BadSetting, said)
+            })?;
+            let _was = self.set.insert(name, value.to_owned());
+            return Ok(Heard::Changed(READ_ONLY, value.to_owned()));
+        }
+        let mut fixed = TOLD.iter().chain(&ASKED);
+        if let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
+            if is_same(&name, &value, only) {
+                return Ok(Heard::Quiet);
+            }
+            let said = format!("{called} is always {only}");
+            // Times say their zone, so a client reads them right in any.
+            return if name == "timezone" {
+                Ok(Heard::Idle(Refusal::notice(said)))
+            } else {
+                Err(Refusal::new(State::BadSetting, said))
+            };
+        }
+        let is_idle = IDLE.contains(&name.as_str());
+        let heard = if name == APPLICATION {
+            Heard::Changed(APPLICATION, value.clone())
+        } else if is_idle {
+            Heard::Quiet
+        } else {
+            Heard::Idle(Refusal::notice(format!("setting {name} changes nothing")))
+        };
+        let _was = self.set.insert(name, value);
+        Ok(heard)
+    }
+
+    /// Sets everything back to what it is at first.
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// What a transaction may do that says `access` of itself.
+    pub(super) fn access(&self, access: Access) -> Access {
+        let is_read_only = self.set.get(READ_ONLY).is_some_and(|value| value == ON);
+        if access == Access::Unsaid && is_read_only {
+            Access::ReadOnly
+        } else {
+            access
+        }
+    }
+
+    /// The setting that transactions which do not say may do `access`, if
+    /// that says anything, and its value.
+    pub(super) const fn of_access(access: Access) -> Option<(&'static str, &'static str)> {
+        if matches!(access, Access::Unsaid) {
+            return None;
+        }
+        let is_read_only = matches!(access, Access::ReadOnly);
+        Some((READ_ONLY, if is_read_only { ON } else { OFF }))
+    }
+}
+
+const APPLICATION: &str = "application_name";
+
+/// Whether transactions that do not say only read.
+const READ_ONLY: &str = "default_transaction_read_only";
+const ON: &str = "on";
+const OFF: &str = "off";
+
+/// Whether `value` says of `name` that it is to be `only`, in other words.
+fn is_same(name: &str, value: &str, only: &str) -> bool {
+    let bare = |text: &str| {
+        let letters = text
+            .chars()
+            .filter(|letter| !matches!(letter, '-' | '_' | ' '));
+        letters.collect::<String>().to_ascii_lowercase()
+    };
+    let (value, only) = (bare(value), bare(only));
+    match name {
+        "client_encoding" => matches!(value.as_str(), "utf8" | "unicode"),
+        // The order of day and month is that of dates which are not ISO.
+        "datestyle" => value.starts_with("iso"),
+        "timezone" => matches!(value.as_str(), "utc" | "gmt" | "etc/utc" | "0" | "z"),
+        _ => {
+            let is_on = matches!(value.as_str(), "on" | "true" | "1" | "yes");
+            let is_off = matches!(value.as_str(), "off" | "false" | "0" | "no");
+            value == only || (only == "on" && is_on) || (only == "off" && is_off)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_sql::Access;
+
+    use super::{Heard, Settings};
+
+    fn set(settings: &mut Settings, name: &str, value: &str) -> Option<Heard> {
+        settings.set(name, Some(value.to_owned())).ok()
+    }
+
+    #[test]
+    fn what_is_set_is_shown() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.get("application_name"), Ok(""));
+        let changed = Heard::Changed("application_name", "psql".to_owned());
+        assert_eq!(
+            set(&mut settings, "Application_Name", "psql"),
+            Some(changed)
+        );
+        assert_eq!(settings.get("application_name"), Ok("psql"));
+        assert!(
+            settings
+                .told()
+                .any(|told| told == ("application_name", "psql"))
+        );
+        assert_eq!(
+            set(&mut settings, "search_path", "public"),
+            Some(Heard::Quiet)
+        );
+        assert_eq!(settings.get("search_path"), Ok("public"));
+        let back = Heard::Changed("application_name", String::new());
+        assert_eq!(settings.set("application_name", None), Ok(back));
+        assert_eq!(settings.get("application_name"), Ok(""));
+        settings.reset();
+        assert_eq!(settings.get("search_path"), Ok(""));
+        assert!(settings.get("nothing").is_err());
+    }
+
+    #[test]
+    fn what_is_always_the_same_may_be_set_to_that() {
+        let mut settings = Settings::default();
+        for (name, value) in [
+            ("client_encoding", "utf-8"),
+            ("client_encoding", "UNICODE"),
+            ("datestyle", "ISO"),
+            ("timezone", "Etc/UTC"),
+            ("standard_conforming_strings", "true"),
+            ("transaction_isolation", "SERIALIZABLE"),
+        ] {
+            assert_eq!(
+                set(&mut settings, name, value),
+                Some(Heard::Quiet),
+                "{name}"
+            );
+        }
+        for (name, value) in [
+            ("client_encoding", "LATIN1"),
+            ("datestyle", "German"),
+            ("standard_conforming_strings", "off"),
+            ("server_version", "9"),
+        ] {
+            assert_eq!(set(&mut settings, name, value), None, "{name}");
+        }
+        let zone = set(&mut settings, "TimeZone", "Asia/Tokyo");
+        assert!(matches!(zone, Some(Heard::Idle(_))));
+        assert_eq!(settings.get("timezone"), Ok("UTC"));
+        let strange = set(&mut settings, "statement_timeout", "5s");
+        assert!(matches!(strange, Some(Heard::Idle(_))));
+        assert_eq!(settings.get("statement_timeout"), Ok("5s"));
+    }
+
+    #[test]
+    fn a_transaction_is_as_the_connection_says_unless_it_says() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.access(Access::Unsaid), Access::Unsaid);
+        assert_eq!(Settings::of_access(Access::Unsaid), None);
+        let (name, on) = Settings::of_access(Access::ReadOnly).unwrap();
+        let on_now = Heard::Changed("default_transaction_read_only", "on".to_owned());
+        assert_eq!(set(&mut settings, name, on), Some(on_now));
+        assert_eq!(settings.access(Access::Unsaid), Access::ReadOnly);
+        assert_eq!(settings.access(Access::ReadWrite), Access::ReadWrite);
+        assert!(settings.told().any(|told| told == (name, "on")));
+        let (_, off) = Settings::of_access(Access::ReadWrite).unwrap();
+        for value in [off, "0", "False"] {
+            let heard = Heard::Changed("default_transaction_read_only", "off".to_owned());
+            assert_eq!(set(&mut settings, name, value), Some(heard), "{value}");
+        }
+        assert_eq!(settings.access(Access::Unsaid), Access::Unsaid);
+        assert_eq!(set(&mut settings, name, "maybe"), None);
+        let _on = set(&mut settings, name, "yes");
+        let back = Heard::Changed("default_transaction_read_only", "off".to_owned());
+        assert_eq!(settings.set(name, None), Ok(back));
+        assert_eq!(settings.get(name), Ok("off"));
+    }
+}

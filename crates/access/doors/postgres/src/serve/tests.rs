@@ -1,0 +1,532 @@
+//! Clients of a server over a simulated cluster, and what they are told.
+
+mod client;
+
+use self::client::{Asks, Client, over};
+
+/// Has `client` make a table `t (k, v)` that holds one and two.
+async fn fill(client: &mut Client) {
+    let made = client
+        .sql("CREATE TABLE t (k INT PRIMARY KEY, v TEXT NOT NULL)")
+        .await;
+    assert_eq!(made, "CREATE TABLE, idle");
+    let added = client
+        .sql("INSERT INTO t (k, v) VALUES (1, 'one'), (2, 'two')")
+        .await;
+    assert_eq!(added, "INSERT 0 2, idle");
+}
+
+/// What `client` is told of each of `script`.
+async fn follow(client: &mut Client, script: &[(&str, &str)]) {
+    for (sql, told) in script {
+        assert_eq!(client.sql(sql).await, *told, "{sql}");
+    }
+}
+
+#[test]
+fn a_statement_by_itself_is_done_and_told_of() {
+    over(1, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "SELECT k, v FROM t ORDER BY k",
+                    "gives [k:23 v:25], (1 one), (2 two), SELECT 2, idle",
+                ),
+                (
+                    "UPDATE t SET v = 'uno' WHERE k = 1 RETURNING v, NULL AS n",
+                    "gives [v:25 n:25], (uno -), UPDATE 1, idle",
+                ),
+                ("UPDATE t SET v = 'x' WHERE k = 9", "UPDATE 0, idle"),
+                ("DELETE FROM t WHERE k = 2", "DELETE 1, idle"),
+                (
+                    "SELECT count(*) FROM t; SELECT 1 AS one",
+                    "gives [count:20], (1), SELECT 1, gives [one:20], (1), SELECT 1, idle",
+                ),
+                (
+                    "SELECT CAST('2.5' AS NUMERIC(10, 2)) AS a, CAST('2.5' AS NUMERIC) AS b",
+                    "gives [a:1700 b:1700], (2.50 2.5), SELECT 1, idle",
+                ),
+                ("", "empty, idle"),
+                (" ; ", "empty, idle"),
+                (
+                    "SHOW server_encoding",
+                    "gives [server_encoding:25], (UTF8), SHOW, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn what_fails_says_why_and_leaves_nothing() {
+    over(2, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                ("SELECT FROM WHERE", "error 42601, idle"),
+                ("INSERT INTO t VALUES (1, 'again')", "error 23505, idle"),
+                ("INSERT INTO t (k) VALUES (3)", "error 23502, idle"),
+                ("INSERT INTO t VALUES ('x', 'y')", "error 42804, idle"),
+                ("SELECT nothing FROM t", "error 42703, idle"),
+                (
+                    "SELECT t.k FROM t FULL JOIN t AS other ON t.k = other.k",
+                    "error 0A000, idle",
+                ),
+                ("SELECT k / 0 FROM t", "error 22012, idle"),
+                ("CREATE TABLE t (k INT)", "error 42P07, idle"),
+                ("SELECT CAST(k AS money) FROM t", "error 42704, idle"),
+                ("SHOW nothing", "error 42704, idle"),
+                // What another has is only known at the end, and then those
+                // before it are not done either.
+                (
+                    "INSERT INTO t VALUES (3, 'three'); INSERT INTO t VALUES (1, 'again')",
+                    "INSERT 0 1, INSERT 0 1, error 23505, idle",
+                ),
+                (
+                    "SELECT count(*) AS c FROM t",
+                    "gives [c:20], (2), SELECT 1, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_long_statement_is_followed_and_a_deep_one_is_refused() {
+    over(13, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        // As high as a tree may be.
+        let sum = format!("SELECT k{} AS sum FROM t WHERE k = 1", " + 1".repeat(120));
+        let either = vec!["k = 1"; 5000].join(" OR ");
+        let either = format!("SELECT k FROM t WHERE {either}");
+        let nested = format!("SELECT {}1{}", "(".repeat(50_000), ")".repeat(50_000));
+        let script = [
+            (&*sum, "gives [sum:20], (121), SELECT 1, idle"),
+            (&*either, "gives [k:23], (1), SELECT 1, idle"),
+            (&*nested, "error 54001, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_transaction_is_done_as_one_or_not_at_all() {
+    over(3, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let count = "SELECT count(*) AS c FROM t";
+        follow(
+            &mut client,
+            &[
+                ("COMMIT", "note 25P01, COMMIT, idle"),
+                ("SAVEPOINT a", "error 25P01, idle"),
+                ("BEGIN", "BEGIN, within"),
+                ("BEGIN", "note 25001, BEGIN, within"),
+                ("INSERT INTO t VALUES (3, 'three')", "INSERT 0 1, within"),
+                (count, "gives [c:20], (3), SELECT 1, within"),
+                ("SAVEPOINT a", "SAVEPOINT, within"),
+                ("DELETE FROM t", "DELETE 3, within"),
+                ("SELECT 1 / 0", "error 22012, failed"),
+                (count, "error 25P02, failed"),
+                ("ROLLBACK TO b", "error 3B001, failed"),
+                ("ROLLBACK TO a", "ROLLBACK, within"),
+                (count, "gives [c:20], (3), SELECT 1, within"),
+                ("RELEASE a", "RELEASE, within"),
+                ("COMMIT", "COMMIT, idle"),
+                (count, "gives [c:20], (3), SELECT 1, idle"),
+                ("BEGIN; DELETE FROM t", "BEGIN, DELETE 3, within"),
+                ("SELECT FROM WHERE", "error 42601, failed"),
+                ("COMMIT", "ROLLBACK, idle"),
+                (
+                    "BEGIN; DELETE FROM t; ROLLBACK",
+                    "BEGIN, DELETE 3, ROLLBACK, idle",
+                ),
+                (count, "gives [c:20], (3), SELECT 1, idle"),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_transaction_that_only_reads_sees_one_moment() {
+    over(4, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let count = "SELECT count(*) AS c FROM t";
+        let two = "gives [c:20], (2), SELECT 1, within";
+        let begun = [("BEGIN READ ONLY", "BEGIN, within"), (count, two)];
+        follow(&mut client, &begun).await;
+        let mut other = Client::of(server).await;
+        let added = other.sql("INSERT INTO t VALUES (3, 'three')").await;
+        assert_eq!(added, "INSERT 0 1, idle");
+        follow(
+            &mut client,
+            &[
+                (count, two),
+                ("SET TRANSACTION READ ONLY", "SET, within"),
+                (
+                    "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+                    "SET, within",
+                ),
+                ("DELETE FROM t", "error 25006, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                (count, "gives [c:20], (3), SELECT 1, idle"),
+                ("BEGIN READ ONLY", "BEGIN, within"),
+                (count, "gives [c:20], (3), SELECT 1, within"),
+                ("SET TRANSACTION READ WRITE", "error 25001, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                ("BEGIN READ ONLY", "BEGIN, within"),
+                (
+                    "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+                    "SET, within",
+                ),
+                ("DELETE FROM t", "error 25006, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                ("BEGIN", "BEGIN, within"),
+                (count, "gives [c:20], (3), SELECT 1, within"),
+                ("SET TRANSACTION READ WRITE", "SET, within"),
+                ("SET TRANSACTION READ ONLY", "error 25001, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn of_two_transactions_that_meet_one_is_refused() {
+    over(5, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        fill(&mut one).await;
+        let read = "SELECT v FROM t WHERE k = 1";
+        for client in [&mut one, &mut other] {
+            let begin = format!("BEGIN; {read}");
+            let script = [
+                (
+                    begin.as_str(),
+                    "BEGIN, gives [v:25], (one), SELECT 1, within",
+                ),
+                ("UPDATE t SET v = v || '!' WHERE k = 1", "UPDATE 1, within"),
+            ];
+            follow(client, &script).await;
+        }
+        assert_eq!(one.sql("COMMIT").await, "COMMIT, idle");
+        assert_eq!(other.sql("COMMIT").await, "error 40001, idle");
+        let told = other.sql(read).await;
+        assert_eq!(told, "gives [v:25], (one!), SELECT 1, idle");
+    });
+}
+
+#[test]
+fn a_statement_is_prepared_once_and_run_with_values() {
+    over(6, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let prepare = Asks::default()
+            .parse("s", "SELECT v FROM t WHERE k = $1", &[])
+            .describe("Ss");
+        let given = "parsed, takes [23], gives [v:25], idle";
+        assert_eq!(client.told(prepare.sync()).await, given);
+        for (value, row) in [("1", "(one), SELECT 1"), ("7", "SELECT 0")] {
+            let run = Asks::default()
+                .bind(("", "s"), &[Some(value)])
+                .execute("", 0);
+            assert_eq!(client.told(run.sync()).await, format!("bound, {row}, idle"));
+        }
+        let again = Asks::default().parse("s", "SELECT 1", &[]);
+        assert_eq!(client.told(again.sync()).await, "error 42P05, idle");
+        // To tell what it gives is not to run it.
+        let insert = "INSERT INTO t VALUES (8, 'eight')";
+        let told = Asks::default()
+            .parse("", insert, &[])
+            .bind(("", ""), &[])
+            .describe("P");
+        let untold = "parsed, bound, gives nothing, idle";
+        assert_eq!(client.told(told.sync()).await, untold);
+        let count = "gives [c:20], (2), SELECT 1, idle";
+        assert_eq!(client.sql("SELECT count(*) AS c FROM t").await, count);
+        let closed = Asks::default().close("Ss").bind(("", "s"), &[]);
+        let gone = "closed, error 26000, idle";
+        assert_eq!(client.told(closed.sync()).await, gone);
+    });
+}
+
+#[test]
+fn a_statement_may_ask_of_the_connection_and_the_time() {
+    over(17, async |server| {
+        let mut client = Client::of(server).await;
+        let said = [
+            (
+                "SELECT current_user, current_database(), current_schema() AS s",
+                "gives [current_user:25 current_database:25 s:25], (me default public), \
+                 SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_catalog.version() LIKE 'PostgreSQL 16.0 (Oleaph DB %' AS v",
+                "gives [v:16], (t), SELECT 1, idle",
+            ),
+            (
+                "CREATE TABLE noted (k INT PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())",
+                "CREATE TABLE, idle",
+            ),
+            ("INSERT INTO noted VALUES (1)", "INSERT 0 1, idle"),
+            ("BEGIN", "BEGIN, within"),
+            ("INSERT INTO noted VALUES (2)", "INSERT 0 1, within"),
+            ("INSERT INTO noted (k) VALUES (3)", "INSERT 0 1, within"),
+            ("COMMIT", "COMMIT, idle"),
+            (
+                "SELECT count(DISTINCT at) AS times, min(at) > now() - interval '1 h' AS late, \
+                 max(at) <= now() AS early FROM noted",
+                "gives [times:20 late:16 early:16], (2 t t), SELECT 1, idle",
+            ),
+            (
+                "ALTER TABLE noted ADD COLUMN seen timestamptz DEFAULT now()",
+                "error 0A000, idle",
+            ),
+        ];
+        follow(&mut client, &said).await;
+    });
+}
+
+#[test]
+fn a_value_is_of_the_type_that_its_place_wants() {
+    over(12, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let any = Asks::default().run(
+            "SELECT k FROM t WHERE v = ANY($1) ORDER BY k",
+            &[Some("{two,one,none}")],
+        );
+        let both = "parsed, bound, (1), (2), SELECT 2, idle";
+        assert_eq!(client.told(any.sync()).await, both);
+        let null = Asks::default().run("SELECT $1::int4 IS NULL AS n", &[None]);
+        let is_null = "parsed, bound, (t), SELECT 1, idle";
+        assert_eq!(client.told(null.sync()).await, is_null);
+        let kept = [
+            (
+                "CREATE TABLE kept (many TEXT[], long INTERVAL)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "INSERT INTO kept VALUES ('{a,\"b c\",NULL}', '1 day 2 hours')",
+                "INSERT 0 1, idle",
+            ),
+            (
+                "SELECT many, long FROM kept",
+                "gives [many:1009 long:1186], ({a,\"b c\",NULL} 1 day 02:00:00), SELECT 1, idle",
+            ),
+            (
+                "SELECT count(*) AS c FROM kept WHERE long > '1 day' AND many = '{a,b c,NULL}'",
+                "gives [c:20], (1), SELECT 1, idle",
+            ),
+            (
+                "SELECT '2026-01-02'::date + '1 day'::interval > '2026-01-02' AS is_later, \
+                 ARRAY[1, 2]::int[] AS pair",
+                "gives [is_later:16 pair:1007], (t {1,2}), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut client, &kept).await;
+        // What it is only shows once there are rows.
+        let vague = Asks::default()
+            .parse("", "SELECT 3 AS n, $1 AS a", &[0])
+            .bind(("", ""), &[Some("x")])
+            .describe("P")
+            .execute("", 0);
+        let shown = "parsed, bound, gives [n:20 a:25], (3 x), SELECT 1, idle";
+        assert_eq!(client.told(vague.sync()).await, shown);
+    });
+}
+
+#[test]
+fn a_column_of_no_known_type_is_told_of_once_a_query_ran() {
+    over(17, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let asked = |sql: &str| {
+            let asks = Asks::default().parse("", sql, &[20]);
+            asks.bind(("", ""), &[Some("9")]).describe("P")
+        };
+        let query = asked("SELECT $1 AS a").execute("", 0);
+        let told = client.told(query.sync()).await;
+        assert_eq!(told, "parsed, bound, gives [a:20], (9), SELECT 1, idle");
+        // One that changes rows does not run: it may never be asked to.
+        let change = asked("UPDATE t SET v = 'new' WHERE k = 1 RETURNING $1 AS a");
+        let untouched = "parsed, bound, gives [a:25], idle";
+        assert_eq!(client.told(change.sync()).await, untouched);
+        let kept = "gives [v:25], (one), SELECT 1, idle";
+        assert_eq!(client.sql("SELECT v FROM t WHERE k = 1").await, kept);
+        // The first parameter is 1.
+        let none = Asks::default().parse("", "SELECT v FROM t WHERE k = $0", &[]);
+        assert_eq!(client.told(none.sync()).await, "error 42601, idle");
+    });
+}
+
+#[test]
+fn rows_come_a_few_at_a_time_when_they_are_asked_for_so() {
+    over(7, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let asks = Asks::default()
+            .parse("", "SELECT k FROM t ORDER BY k", &[])
+            .bind(("p", ""), &[])
+            .execute("p", 1)
+            .flush();
+        client.send(asks).await;
+        assert_eq!(client.until(b's').await, "parsed, bound, (1), more");
+        let rest = Asks::default().execute("p", 1).execute("p", 1).sync();
+        assert_eq!(client.told(rest).await, "(2), SELECT 1, SELECT 0, idle");
+        let gone = Asks::default().execute("p", 1).sync();
+        assert_eq!(client.told(gone).await, "error 34000, idle");
+    });
+}
+
+#[test]
+fn statements_that_come_together_are_done_together() {
+    over(8, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let add = "INSERT INTO t VALUES ($1, $2)";
+        let asks = Asks::default()
+            .run(add, &[Some("3"), Some("three")])
+            .run("SELECT 1 / 0", &[])
+            .run(add, &[Some("4"), Some("four")])
+            .sync()
+            .run(add, &[Some("5"), Some("five")])
+            .run("SELECT count(*) FROM t", &[])
+            .sync();
+        let failed = "parsed, bound, INSERT 0 1, parsed, bound, error 22012, idle";
+        assert_eq!(client.told(asks).await, failed);
+        let done = "parsed, bound, INSERT 0 1, parsed, bound, (3), SELECT 1, idle";
+        assert_eq!(client.until(b'Z').await, done);
+        // One that comes alone is done before anything is told of it, but
+        // several are only done at the end.
+        let again = [Some("5"), Some("again")];
+        let alone = Asks::default().run(add, &again).sync();
+        let refused = "parsed, bound, error 23505, idle";
+        assert_eq!(client.told(alone).await, refused);
+        let nothing = Asks::default().run("", &[]).sync();
+        assert_eq!(client.told(nothing).await, "parsed, bound, empty, idle");
+        // A table is declared after what came before it, and a transaction
+        // may begin after it has.
+        let declare = "CREATE TABLE u (k INT PRIMARY KEY)";
+        let both = Asks::default()
+            .run(add, &[Some("6"), Some("six")])
+            .run(declare, &[]);
+        let made = "parsed, bound, INSERT 0 1, parsed, bound, CREATE TABLE, idle";
+        assert_eq!(client.told(both.sync()).await, made);
+        let begun = Asks::default()
+            .run(add, &[Some("7"), Some("seven")])
+            .run("BEGIN", &[]);
+        let within = "parsed, bound, INSERT 0 1, parsed, bound, BEGIN, within";
+        assert_eq!(client.told(begun.sync()).await, within);
+        let undone = [
+            ("ROLLBACK", "ROLLBACK, idle"),
+            (
+                "SELECT count(*) AS c FROM t",
+                "gives [c:20], (4), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut client, &undone).await;
+        let several = Asks::default().run("SELECT 1", &[]).run(add, &again);
+        let late = "parsed, bound, (1), SELECT 1, parsed, bound, INSERT 0 1, error 23505, idle";
+        assert_eq!(client.told(several.sync()).await, late);
+    });
+}
+
+#[test]
+fn a_connection_begins_as_it_is_asked_to() {
+    over(9, async |server| {
+        let mut client = Client::dialed(server);
+        for code in [80_877_103, 80_877_104] {
+            client.first(code, &[]).await;
+            assert_eq!(client.byte().await, b'N', "nothing is encrypted");
+        }
+        let settings = [
+            ("user", "me"),
+            ("database", "default"),
+            ("application_name", "test"),
+            ("_pq_.some", "on"),
+        ];
+        let told = client.begin(2, &settings).await;
+        assert!(
+            told.starts_with("only 3.0 without _pq_.some, welcome, "),
+            "{told}"
+        );
+        assert!(told.contains("application_name = test"), "{told}");
+        assert!(told.ends_with("idle"), "{told}");
+        for (minor, setting) in [(2, "application_name"), (0, "_pq_.some")] {
+            let mut either = Client::dialed(server);
+            let answered = either.begin(minor, &[("user", "me"), (setting, "x")]).await;
+            assert!(answered.starts_with("only 3.0 without "), "{answered}");
+        }
+        let mut lost = Client::dialed(server);
+        let elsewhere = [("user", "me"), ("database", "no")];
+        assert_eq!(lost.begin(0, &elsewhere).await, "error 3D000, left");
+        let mut old = Client::dialed(server);
+        old.first(2 << 16, &[]).await;
+        assert_eq!(old.until(b'Z').await, "error 08P01, left");
+    });
+}
+
+#[test]
+fn what_is_set_is_told_of() {
+    over(18, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "SET application_name = 'here'",
+                "application_name = here, SET, idle",
+            ),
+            ("SET search_path = public", "SET, idle"),
+            ("SET nothing.known = 1", "note 00000, SET, idle"),
+            (
+                "SHOW search_path",
+                "gives [search_path:25], (public), SHOW, idle",
+            ),
+            ("RESET application_name", "application_name = , RESET, idle"),
+            ("SET datestyle = 'German'", "error 22023, idle"),
+            ("BEGIN; SELECT 1 / 0", "BEGIN, error 22012, failed"),
+            ("SET search_path = other", "error 25P02, failed"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_connection_that_makes_no_sense_ends() {
+    over(10, async |server| {
+        let mut client = Client::of(server).await;
+        let told = client
+            .told(Asks::default().query("SELECT 1 AS a").garbage())
+            .await;
+        assert_eq!(told, "gives [a:20], (1), SELECT 1, idle");
+        assert_eq!(client.until(b'Z').await, "error 08P01, left");
+    });
+}
+
+#[test]
+fn what_takes_too_long_is_stopped_by_another_connection() {
+    over(11, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        client.send(Asks::default().query("SELECT k FROM t")).await;
+        let mut other = Client::dialed(server);
+        other.cancel(&client).await;
+        assert_eq!(client.until(b'Z').await, "error 57014, idle");
+        // Nothing runs, so there is nothing to stop.
+        let mut late = Client::dialed(server);
+        late.cancel(&client).await;
+        let told = client.sql("SELECT count(*) AS c FROM t").await;
+        assert_eq!(told, "gives [c:20], (2), SELECT 1, idle");
+    });
+}

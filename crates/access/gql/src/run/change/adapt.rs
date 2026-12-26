@@ -1,6 +1,6 @@
 //! Having what a graph has already keep to a table that is declared of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::EdgeLabel;
 use oleaph_data::{PropertyId, Record};
@@ -10,7 +10,6 @@ use super::kept;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::table::{Rows, Table};
-use crate::plan::expr::Expr;
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
@@ -102,14 +101,20 @@ pub async fn ends_from<G: Graph>(
         .collect())
 }
 
-/// The defaults of the table of `rows`, as `catalog` has it.
+/// The defaults of the new columns of the table of `rows`, as `catalog` has
+/// it: a row that has nothing in one of the others was to have nothing.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     let table = catalog.table(rows);
-    let mut presets = Vec::new();
-    for column in table.into_iter().flat_map(Table::columns) {
+    let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
+    let new = table.into_iter().flat_map(|table| {
+        let columns = table.columns().iter();
+        columns.filter(|column| table.is_new(column.property()))
+    });
+    for column in new {
         let preset = column.preset();
-        // It could be computed as it was declared.
-        let preset: Option<Expr> = preset.and_then(|preset| lower::preset(preset, catalog).ok());
+        // It could be computed as it was declared, unless it says what time
+        // it is: that a row was there before says nothing of when.
+        let preset = preset.and_then(|preset| lower::preset(preset, catalog, &nothing).ok());
         let value = preset.as_ref().map(constant).transpose()?;
         let bytes = value.as_ref().map(kept).transpose()?.flatten();
         presets.extend(bytes.map(|bytes| (column.property(), bytes)));

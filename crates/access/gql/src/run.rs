@@ -135,6 +135,18 @@ impl<'run, G: Graph> Run<'run, G> {
         }
     }
 
+    /// One of `graph` that goes on from `facts`.
+    pub(crate) const fn resumed(graph: &'run G, facts: Facts) -> Self {
+        Self {
+            known: Known::with(graph, facts),
+        }
+    }
+
+    /// What is known and was changed.
+    pub(crate) fn into_facts(self) -> Facts {
+        self.known.into_facts()
+    }
+
     /// Nothing, unless what was changed since the last time does not keep to
     /// the tables: edges go that are to go with an end that left its own.
     pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
