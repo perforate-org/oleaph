@@ -1,27 +1,29 @@
 //! The chunks a node keeps beside its replicas: what it answers of them,
-//! and what it does, on its own, for them to stay whole and where their
-//! shards are ([`Mending`]).
+//! and what it does, on its own, for them to stay whole and with the nodes
+//! that are to keep them ([`Mending`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Chunk, ChunkName, Client, Shards as _};
+use oleaph_client::{ChunkName, Client, Direct, Part, Shards, Share, Stake};
 use oleaph_consensus::NodeId;
+use oleaph_meta::Assurance;
 use oleaph_metrics::{Exposition, Values};
-use oleaph_net::{Near, Wall};
+use oleaph_net::{Near, Offer, Wall};
 use oleaph_objects::{Depot, Mended, Mending};
-use oleaph_shard::{NamespaceId, ShardId};
-
+use oleaph_shard::NamespaceId;
 use tokio::time::Instant;
 
-/// How often a node looks at which shards it holds: a chunk is pulled this
-/// soon after its shard came.
+/// How often a node looks at which shards it holds, and whether it is to keep
+/// pieces: a chunk is pulled this soon after its shard came.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 
-/// How often a node mends the chunks of a namespace whose shards stay.
+/// How often a node mends the chunks of a namespace whose shards, and those
+/// that keep its pieces, stay.
 const MEND_EVERY: Duration = Duration::from_secs(3600);
 
 /// How long a node waits, at first, to mend again the chunks of a namespace
@@ -33,23 +35,42 @@ const MEND_AGAIN: Duration = LOOK_EVERY;
 /// them all in 32 days.
 const SCRUB_EVERY: Duration = Duration::from_secs(3 * 3600);
 
-/// The chunks a node keeps beside its replicas, in its directory.
+/// The chunks a node keeps beside its replicas, in its directory, and `S`
+/// that it reaches its cluster through.
 #[derive(Debug)]
-pub struct Chunks {
+pub struct Chunks<S = Client<Near, Wall>> {
     depot: Arc<Depot>,
+    offer: Offer,
     tally: Mutex<Tally>,
+    /// What says how each namespace is kept, once the node mends.
+    client: OnceLock<Arc<S>>,
 }
 
-impl Chunks {
-    /// The chunks kept under `dir`.
+impl<S: Shards> Chunks<S> {
+    /// The chunks kept under `dir`, by a node that `offer`s to keep pieces
+    /// of those of other shards or not.
     ///
     /// # Errors
     ///
     /// When it cannot make `dir`.
-    pub fn open(dir: &Path) -> io::Result<Self> {
+    pub fn open(dir: &Path, offer: Offer) -> io::Result<Self> {
         Ok(Self {
             depot: Arc::new(Depot::open(dir)?),
+            offer,
             tally: Mutex::default(),
+            client: OnceLock::new(),
+        })
+    }
+
+    /// How `namespace` is kept, as far as the node can tell. It waits for what
+    /// another node says of one it does not know, so it is not for the
+    /// runtime's own threads.
+    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
+        let client = self.client.get()?;
+        client.assurance(namespace).or_else(|| {
+            let runtime = tokio::runtime::Handle::try_current().ok()?;
+            let _learned = runtime.block_on(client.refresh());
+            client.assurance(namespace)
         })
     }
 
@@ -58,13 +79,17 @@ impl Chunks {
     pub fn depot(&self) -> Arc<Depot> {
         Arc::clone(&self.depot)
     }
+}
 
+impl Chunks {
     /// Starts mending the chunks of each namespace that the node `me` keeps
-    /// chunks or holds a shard of, reading the catalogs and reaching the
-    /// other nodes through `client`, and scrubbing them all. It stops when
-    /// dropped.
+    /// chunks or holds a shard of, or is to keep pieces of, reading the
+    /// catalogs and reaching the other nodes through `client`, and scrubbing
+    /// them all. It stops when dropped.
     #[must_use]
     pub fn tidy(self: Arc<Self>, me: NodeId, client: Client<Near, Wall>) -> Tidying {
+        let client = Arc::new(client);
+        let _first = self.client.set(Arc::clone(&client));
         let task = tokio::spawn(async move {
             tokio::join!(self.mend(me, &client), self.scrub());
         });
@@ -83,7 +108,8 @@ impl Chunks {
             let Ok(kept) = self.depot.namespaces() else {
                 continue;
             };
-            for namespace in rounds.due(holding(me, client, kept), began.elapsed()) {
+            let stakes = Direct::new(client).stakes(me, client.shards(), kept);
+            for namespace in rounds.due(stakes, began.elapsed()) {
                 let mended = self.round(me, client, namespace).await;
                 rounds.ended(namespace, mended.as_ref(), began.elapsed());
             }
@@ -138,27 +164,6 @@ fn share(now: SystemTime) -> u8 {
     first
 }
 
-/// The shards the node `me` holds of each namespace, as `client` knows
-/// them, and none of each of `kept` that it holds none of.
-fn holding(
-    me: NodeId,
-    client: &Client<Near, Wall>,
-    kept: Vec<NamespaceId>,
-) -> BTreeMap<NamespaceId, BTreeSet<ShardId>> {
-    let mut holding: BTreeMap<_, BTreeSet<ShardId>> =
-        kept.into_iter().map(|id| (id, BTreeSet::new())).collect();
-    for shard in client.shards() {
-        let holders = client.holders(shard.id());
-        if holders.is_some_and(|holders| holders.contains(&me)) {
-            let _new = holding
-                .entry(shard.namespace())
-                .or_default()
-                .insert(shard.id());
-        }
-    }
-    holding
-}
-
 /// When the chunks of each namespace are mended next, on a clock that
 /// starts with the rounds.
 #[derive(Debug, Default)]
@@ -167,8 +172,8 @@ struct Rounds(BTreeMap<NamespaceId, Round>);
 /// When the chunks of a namespace are mended next, and why.
 #[derive(Debug)]
 struct Round {
-    /// The shards of it that the node held when it looked last.
-    holding: BTreeSet<ShardId>,
+    /// What had the node keep chunks of it when it looked last.
+    stake: Stake,
     /// When, on the clock the rounds go by.
     due: Duration,
     /// How long to wait after a round that does not mend them whole.
@@ -176,32 +181,27 @@ struct Round {
 }
 
 impl Rounds {
-    /// The namespaces of `held`, the shards of each that the node holds,
-    /// that are due at `now`: one it did not hold these shards of when
-    /// asked last, or whose wait is over.
-    fn due(
-        &mut self,
-        held: BTreeMap<NamespaceId, BTreeSet<ShardId>>,
-        now: Duration,
-    ) -> Vec<NamespaceId> {
-        self.0.retain(|namespace, _| held.contains_key(namespace));
+    /// The namespaces of `stakes` that are due at `now`: one it had another
+    /// stake in when asked last, or whose wait is over.
+    fn due(&mut self, stakes: BTreeMap<NamespaceId, Stake>, now: Duration) -> Vec<NamespaceId> {
+        self.0.retain(|namespace, _| stakes.contains_key(namespace));
         let mut due = Vec::new();
-        for (namespace, holding) in held {
+        for (namespace, stake) in stakes {
             let waits = self
                 .0
                 .get(&namespace)
-                .is_some_and(|round| round.holding == holding && round.due > now);
+                .is_some_and(|round| round.stake == stake && round.due > now);
             if waits {
                 continue;
             }
             due.push(namespace);
             let round = self.0.entry(namespace).or_insert_with(|| Round {
-                holding: BTreeSet::new(),
+                stake: Stake::default(),
                 due: now,
                 again: MEND_AGAIN,
             });
-            if round.holding != holding {
-                round.holding = holding;
+            if round.stake != stake {
+                round.stake = stake;
                 round.again = MEND_AGAIN;
             }
         }
@@ -238,27 +238,27 @@ struct Tally {
 
 const LACKING: Values = Values::gauge(
     "oleaph_chunks_lacking",
-    "Chunks of large objects this node is to keep and could not get from any node.",
+    "Chunks of large objects, or pieces of them, this node is to keep and could not get from the others.",
 );
 const STAYING: Values = Values::gauge(
     "oleaph_chunks_staying",
-    "Chunks this node is not to keep, whose holders did not all say that they have them.",
+    "Chunks or pieces this node is not to keep, where those that are to did not all say that they have theirs.",
 );
 const PULLED: Values = Values::counter(
     "oleaph_chunks_pulled_total",
-    "Chunks this node lacked and got from another node.",
+    "Chunks or pieces this node lacked and got from the others.",
 );
 const LEFT: Values = Values::counter(
     "oleaph_chunks_left_total",
-    "Chunks this node let go of, as others hold their shard now.",
+    "Chunks or pieces this node let go of, as others are to keep them now.",
 );
 const SWEPT: Values = Values::counter(
     "oleaph_chunks_swept_total",
-    "Chunks this node removed, as no object is made of them.",
+    "Chunks or pieces this node removed, as no object is made of them.",
 );
 const ROTTED: Values = Values::counter(
     "oleaph_chunks_rotted_total",
-    "Chunks this node removed, as their bytes had changed on its disk.",
+    "Chunks or pieces this node removed, as their bytes had changed on its disk.",
 );
 
 impl Tally {
@@ -301,37 +301,114 @@ impl Drop for Tidying {
     }
 }
 
-impl oleaph_net::Holding for Chunks {
-    fn hold(&self, namespace: NamespaceId, chunk: &Chunk) -> io::Result<()> {
-        self.depot.hold(namespace, chunk)
+impl<S: Shards + fmt::Debug + Send + Sync + 'static> oleaph_net::Holding for Chunks<S> {
+    fn offer(&self) -> Offer {
+        self.offer
     }
 
-    fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Option<Chunk>> {
-        self.depot.chunk(namespace, name)
+    /// Any node may hand it something, and it checks a chunk by its name, but
+    /// a piece only by what comes with it: it takes one of a crash fault
+    /// tolerant namespace alone, where no node is taken to lie. A member of
+    /// a committee goes by the pieces it has as its own.
+    fn hold(&self, namespace: NamespaceId, share: &Share) -> io::Result<()> {
+        let is_whole = share.part() == Part::Whole;
+        if !is_whole && self.assurance(namespace) != Some(Assurance::Cft) {
+            return Err(io::Error::other(
+                "a piece is taken only in a crash fault tolerant namespace",
+            ));
+        }
+        self.depot.hold(namespace, share)
     }
 
-    fn affirm(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Option<ChunkName>> {
-        self.depot.affirm(namespace, name)
+    fn give(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        part: Part,
+    ) -> io::Result<Option<Share>> {
+        self.depot.give(namespace, name, part)
+    }
+
+    fn shares(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Vec<Share>> {
+        self.depot.shares(namespace, name)
+    }
+
+    fn affirm(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        part: Part,
+    ) -> io::Result<Option<ChunkName>> {
+        self.depot.affirm(namespace, name, part)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, UNIX_EPOCH};
 
-    use oleaph_client::Chunk;
-    use oleaph_net::Holding as _;
+    use oleaph_client::{Call, Chunk, Client, Part, Reply, Shards, Share, Stake};
+    use oleaph_consensus::NodeId;
+    use oleaph_meta::Assurance;
+    use oleaph_net::{Holding as _, Near, Offer, Wall};
     use oleaph_objects::Mended;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, TxnId};
 
     use super::{Chunks, MEND_AGAIN, MEND_EVERY, Rounds, SCRUB_EVERY, Tally, Tidying, share};
 
     const NOTES: NamespaceId = NamespaceId::new(7);
+    const ME: NodeId = NodeId::new(1);
 
-    fn holding(shards: &[u64]) -> BTreeMap<NamespaceId, BTreeSet<ShardId>> {
-        let shards = shards.iter().copied().map(ShardId::new).collect();
-        BTreeMap::from([(NOTES, shards)])
+    fn holding(shards: &[u64]) -> BTreeMap<NamespaceId, Stake> {
+        laid_out(shards, 0)
+    }
+
+    /// A stake in [`NOTES`]: `shards`, and the pieces of the layout `layout`.
+    fn laid_out(shards: &[u64], layout: u64) -> BTreeMap<NamespaceId, Stake> {
+        let shards = shards.iter().copied().map(ShardId::new);
+        let shards = shards.map(|id| (id, BTreeSet::from([ME]))).collect();
+        BTreeMap::from([(NOTES, Stake::new(shards, layout))])
+    }
+
+    /// A cluster where the namespace 8 is Byzantine fault tolerant, and the
+    /// namespace 9 is not known until it is asked for.
+    #[derive(Debug, Default)]
+    struct Laid {
+        learned: OnceLock<()>,
+    }
+
+    impl Shards for Laid {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
+            match namespace.get() {
+                8 => Some(Assurance::Bft),
+                9 => self.learned.get().map(|()| Assurance::Cft),
+                _ => Some(Assurance::Cft),
+            }
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            let _first = self.learned.get_or_init(|| ());
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            None
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::ZERO
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
     }
 
     #[test]
@@ -349,6 +426,18 @@ mod tests {
         rounds.ended(NOTES, Some(&Mended::default()), start);
         assert_eq!(rounds.due(holding(&[1, 2]), start), []);
         assert_eq!(rounds.due(holding(&[]), start), [NOTES], "both left");
+        rounds.ended(NOTES, Some(&Mended::default()), start);
+        assert_eq!(rounds.due(laid_out(&[], 1), start), [NOTES], "in pieces");
+        rounds.ended(NOTES, Some(&Mended::default()), start);
+        assert_eq!(rounds.due(laid_out(&[], 1), start), []);
+        assert_eq!(rounds.due(laid_out(&[], 2), start), [NOTES], "moved");
+        rounds.ended(NOTES, Some(&Mended::default()), start);
+        assert_eq!(rounds.due(holding(&[2]), start), [NOTES], "one again");
+        rounds.ended(NOTES, Some(&Mended::default()), start);
+        let both = BTreeSet::from([ME, NodeId::new(2)]);
+        let joined = Stake::new(BTreeMap::from([(ShardId::new(2), both)]), 0);
+        let joined = BTreeMap::from([(NOTES, joined)]);
+        assert_eq!(rounds.due(joined, start), [NOTES], "with another node");
         assert_eq!(rounds.due(BTreeMap::new(), start), []);
         assert!(rounds.0.is_empty(), "nothing kept of it");
     }
@@ -401,13 +490,23 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn what_rotted_is_found_in_a_cycle() {
         let dir = tempfile::tempdir().unwrap();
-        let chunks = Chunks::open(dir.path()).unwrap();
+        let chunks = Chunks::<Client<Near, Wall>>::open(dir.path(), Offer::Room).unwrap();
+        assert_eq!(chunks.offer(), Offer::Room);
         let chunk = Chunk::new(b"whole".to_vec()).unwrap();
-        let name = chunk.name();
-        assert_eq!(chunks.affirm(NOTES, name).unwrap(), None, "not yet");
-        chunks.hold(NOTES, &chunk).unwrap();
-        assert_eq!(chunks.affirm(NOTES, name).unwrap(), Some(name));
-        assert_eq!(chunks.chunk(NOTES, name).unwrap(), Some(chunk));
+        let (name, whole) = (chunk.name(), Share::Whole(chunk));
+        let affirm = || chunks.affirm(NOTES, name, Part::Whole).unwrap();
+        assert_eq!(affirm(), None, "not yet");
+        let piece = Share::of(
+            &Chunk::new(b"whole".to_vec()).unwrap(),
+            ["4+2.0".parse().unwrap()],
+        );
+        assert!(chunks.hold(NOTES, &piece[0]).is_err(), "no one vouches");
+        assert_eq!(chunks.shares(NOTES, name).unwrap(), []);
+        chunks.hold(NOTES, &whole).unwrap();
+        assert_eq!(affirm(), Some(name));
+        let give = || chunks.give(NOTES, name, Part::Whole).unwrap();
+        assert_eq!(give(), Some(whole.clone()));
+        assert_eq!(chunks.shares(NOTES, name).unwrap(), [whole]);
         let hex = name.to_string();
         let shelf = dir.path().join("7").join(hex.get(..2).unwrap());
         std::fs::write(shelf.join(&hex), b"rot").unwrap();
@@ -415,7 +514,21 @@ mod tests {
         assert!(cycle.await.is_err(), "it goes on");
         let page = chunks.metrics();
         assert!(page.contains("oleaph_chunks_rotted_total 1\n"), "{page}");
-        assert_eq!(chunks.chunk(NOTES, name).unwrap(), None, "gone");
+        assert_eq!(give(), None, "gone");
+    }
+
+    #[tokio::test]
+    async fn a_piece_is_taken_only_where_no_node_is_taken_to_lie() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunks = Chunks::<Laid>::open(dir.path(), Offer::Room).unwrap();
+        let _first = chunks.client.set(Arc::default());
+        let chunk = Chunk::new(b"whole".to_vec()).unwrap();
+        let piece = Share::of(&chunk, ["4+2.0".parse().unwrap()]).pop().unwrap();
+        // One that waits for what other nodes say, as the server has it do.
+        let taken = tokio::task::spawn_blocking(move || {
+            [7, 8, 9].map(|id| chunks.hold(NamespaceId::new(id), &piece).is_ok())
+        });
+        assert_eq!(taken.await.unwrap(), [true, false, true]);
     }
 
     #[tokio::test]

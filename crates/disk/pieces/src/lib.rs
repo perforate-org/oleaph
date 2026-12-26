@@ -21,14 +21,21 @@
 //! chunk, and no table. That is what makes it fast in safe Rust: the
 //! compiler makes vector instructions of the loop. Its price is that only
 //! some sizes work. Any `k` pieces give the chunk back when no square
-//! matrix cut from the coefficients is singular, which holds up to
-//! [`Code::MOST_DATA`] + [`Code::MOST_SPARE`] (a test tries them all), and
-//! not for one more piece of data.
+//! matrix cut from the coefficients is singular, which holds up to 21 + 4
+//! (a test tries them all), and not for one more piece of data.
+//!
+//! Past that size the coefficients are those of a [Cauchy matrix], which
+//! has no singular square in any size: piece `i` of the data counts
+//! `1 / ((255 - j) + i)` times in spare piece `j`, up to
+//! [`Code::MOST_PIECES`] in all. Each piece takes several times as long to
+//! count: it is for committees that tolerate liars, whose members each make
+//! one piece of a chunk, and none while a put waits.
 //!
 //! What the pieces of a chunk are is fixed: nodes tell each other's pieces
 //! by where they stand in the code alone.
 //!
 //! [Horner's rule]: https://en.wikipedia.org/wiki/Horner%27s_method
+//! [Cauchy matrix]: https://en.wikipedia.org/wiki/Cauchy_matrix
 
 mod field;
 
@@ -37,6 +44,19 @@ use std::fmt;
 /// How many bytes of each piece are counted before the next: few enough
 /// that those of all the spare pieces stay in the processor's nearest cache.
 const STRIDE: usize = 4 << 10;
+
+/// The most pieces of data, where there are any to add up, and of spare ones
+/// that [`Way::Powers`] does for.
+const MOST_POWERS: (u8, u8) = (21, 4);
+
+/// Where the coefficients of a code come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// They are powers of 2, 4 and 8.
+    Powers,
+    /// They are a Cauchy matrix.
+    Cauchy,
+}
 
 /// How a chunk is made into pieces: how many it is cut into, and how many
 /// more there are to spare.
@@ -66,21 +86,28 @@ impl Index {
 }
 
 impl Code {
-    /// The most pieces a chunk is cut into.
-    pub const MOST_DATA: u8 = 21;
-
-    /// The most pieces there are to spare.
-    pub const MOST_SPARE: u8 = 4;
+    /// The most pieces there are of a chunk, spare ones included.
+    pub const MOST_PIECES: u8 = u8::MAX;
 
     /// The code that cuts a chunk into `data` pieces and makes `spare` more:
-    /// `None` for no data, or more than [`Code::MOST_DATA`] or
-    /// [`Code::MOST_SPARE`].
+    /// `None` for no data, or more than [`Code::MOST_PIECES`] in all.
     #[must_use]
     pub const fn new(data: u8, spare: u8) -> Option<Self> {
-        if data == 0 || data > Self::MOST_DATA || spare > Self::MOST_SPARE {
+        if data == 0 || data.checked_add(spare).is_none() {
             return None;
         }
         Some(Self { data, spare })
+    }
+
+    /// Where its coefficients come from. Those of copies are all 1, as the
+    /// 0th power is.
+    const fn way(self) -> Way {
+        let (data, spare) = MOST_POWERS;
+        if self.data == 1 || (self.data <= data && self.spare <= spare) {
+            Way::Powers
+        } else {
+            Way::Cauchy
+        }
     }
 
     /// How many pieces make a chunk.
@@ -128,7 +155,7 @@ impl Code {
             return None;
         }
         let mut sums = vec![(spare, vec![0; len])];
-        sum_up(&mut sums, &self.cuts(chunk));
+        self.sum_up(&mut sums, &self.cuts(chunk));
         sums.pop().map(|(_, piece)| piece)
     }
 
@@ -144,7 +171,7 @@ impl Code {
         let len = self.piece_len(chunk.len());
         let data = (0..self.data).filter_map(|at| self.piece(chunk, Index(at)));
         let mut sums: Vec<_> = (0..self.spare).map(|spare| (spare, vec![0; len])).collect();
-        sum_up(&mut sums, &self.cuts(chunk));
+        self.sum_up(&mut sums, &self.cuts(chunk));
         data.chain(sums.into_iter().map(|(_, piece)| piece))
             .collect()
     }
@@ -208,7 +235,7 @@ impl Code {
             .map(|(row, (_, bytes))| (*row, vec![0; bytes.len()]))
             .collect();
         let there: Vec<&[u8]> = data.iter().map(|piece| piece.unwrap_or_default()).collect();
-        sum_up(&mut sums, &there);
+        self.sum_up(&mut sums, &there);
         for ((_, sum), (_, bytes)) in sums.iter_mut().zip(spare) {
             field::double_add(sum, bytes, 0);
         }
@@ -217,11 +244,57 @@ impl Code {
         Some(missing.iter().copied().zip(made).collect())
     }
 
+    /// Counts into `sums`, all zeros, each named by which spare piece it is,
+    /// what the pieces `data` of a chunk, in order, come to: what one is
+    /// short of counts as zeros.
+    fn sum_up(self, sums: &mut [(u8, Vec<u8>)], data: &[&[u8]]) {
+        let len = sums.first().map_or(0, |(_, sum)| sum.len());
+        for start in (0..len).step_by(STRIDE) {
+            let end = start.saturating_add(STRIDE).min(len);
+            let blocks: Vec<(u8, &[u8])> = (0..self.data)
+                .zip(data)
+                .map(|(at, piece)| {
+                    let block = piece.get(start.min(piece.len())..end.min(piece.len()));
+                    (at, block.unwrap_or_default())
+                })
+                .collect();
+            for (spare, sum) in &mut *sums {
+                let sum = sum.get_mut(start..end).unwrap_or_default();
+                self.count(sum, &blocks, *spare);
+            }
+        }
+    }
+
+    /// Counts into `sum`, all zeros, of spare piece `spare`, what `blocks`
+    /// come to, one of each piece of the data at the same place, each with
+    /// where its piece stands.
+    fn count(self, sum: &mut [u8], blocks: &[(u8, &[u8])], spare: u8) {
+        match self.way() {
+            Way::Powers => {
+                for (_, block) in blocks {
+                    take_in(sum, block, spare);
+                }
+            }
+            Way::Cauchy => {
+                let factored = |(at, block)| (self.factor(spare, at), block);
+                let parts: Vec<_> = blocks.iter().copied().map(factored).collect();
+                field::mix(sum, &parts);
+            }
+        }
+    }
+
     /// How many times spare piece `spare` counts the piece `at` of the data.
     const fn factor(self, spare: u8, at: u8) -> u8 {
-        let after = self.data.saturating_sub(at).saturating_sub(1);
-        // At most 3 × 20.
-        field::power(2, spare.saturating_mul(after))
+        match self.way() {
+            Way::Powers => {
+                let after = self.data.saturating_sub(at).saturating_sub(1);
+                // At most 3 × 20.
+                field::power(2, spare.saturating_mul(after))
+            }
+            // Never 0, as no piece of data and spare one add up to more
+            // than 253.
+            Way::Cauchy => field::inverse(u8::MAX.saturating_sub(spare) ^ at),
+        }
     }
 
     /// The inverse of the matrix of what the spare pieces `rows` count of
@@ -279,23 +352,6 @@ fn cut(chunk: &[u8], len: usize, at: u8) -> &[u8] {
     let start = len.saturating_mul(usize::from(at)).min(chunk.len());
     let end = start.saturating_add(len).min(chunk.len());
     chunk.get(start..end).unwrap_or_default()
-}
-
-/// Counts into `sums`, all zeros, each named by which spare piece it is,
-/// what the pieces `data` of a chunk, in order, come to: what one is short
-/// of counts as zeros.
-fn sum_up(sums: &mut [(u8, Vec<u8>)], data: &[&[u8]]) {
-    let len = sums.first().map_or(0, |(_, sum)| sum.len());
-    for start in (0..len).step_by(STRIDE) {
-        let end = start.saturating_add(STRIDE).min(len);
-        for piece in data {
-            let bytes = piece.get(start.min(piece.len())..end.min(piece.len()));
-            for (spare, sum) in &mut *sums {
-                let sum = sum.get_mut(start..end).unwrap_or_default();
-                take_in(sum, bytes.unwrap_or_default(), *spare);
-            }
-        }
-    }
 }
 
 /// Takes the next piece's `bytes` into `sum`, of spare piece `spare`: a

@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::DecodeError;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Call, Command, Deadline, Decide, Face, NamespaceId};
+use oleaph_storage::{Call, Command, Deadline, Decide, Face, NamespaceId, Script};
 use oleaph_web::{Unproven, asks, stands};
 use parking_lot::Mutex;
 
@@ -311,6 +311,15 @@ impl Asked {
     /// Whether it changes what the shard has installed.
     pub(crate) const fn installs(&self) -> bool {
         matches!(self.command, Some(Command::Install(_)))
+    }
+
+    /// The script that it is, if that [only reaps](Script::only_reaps).
+    pub(crate) fn reaps(&self) -> Option<&Script> {
+        if let Some(Command::Script(script)) = &self.command {
+            Some(script).filter(|script| script.only_reaps())
+        } else {
+            None
+        }
     }
 
     /// What it decides of a transaction across shards, if it does.

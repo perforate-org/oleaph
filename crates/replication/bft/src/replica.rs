@@ -30,7 +30,7 @@ pub use self::rules::shared::{
     Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage, second_of,
 };
 pub use self::rules::writers::{Admit, Writers};
-pub use self::rules::{Disallowed, Proofs, Rules, Sight};
+pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
 pub(crate) use self::states::Snapshot;
 pub(crate) use self::states::{Depot, Haul, States, Whole, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};

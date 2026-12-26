@@ -37,7 +37,7 @@ use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Deadline, FieldedState, WriteBatch};
 
-use super::{Disallowed, Proofs, Rules, Sight};
+use super::{Disallowed, Proofs, Reaps, Rules, Sight};
 use crate::rejection::Undone;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
@@ -216,7 +216,8 @@ impl Tenancy {
 /// room: a command past it changes nothing. If the shard has a [`Till`],
 /// they pay for it too, and its cashier signs what they paid: a [`Deposit`].
 /// If that says so, one that holds what nobody pays for is erased in the end,
-/// as whoever likes has the shard see to: a [`Overdue`].
+/// as whoever likes has the shard see to: a [`Overdue`]. Anyone may have it
+/// remove values that expired, too, of any number of them: [`Reaps`].
 ///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
 /// as the directory of namespaces holds it, runs a step of that errand.
@@ -313,6 +314,13 @@ impl Shared {
     }
 }
 
+/// What `kv` keeps of `tenant`, which is there.
+fn here(kv: &FieldedState, tenant: Tenant) -> Result<Tenancy, Undone<Disallowed>> {
+    let tenancy = Residence::tenancy(kv, tenant)?;
+    let away = || Disallowed::new(format_args!("{tenant} is not on the shard")).into();
+    tenancy.ok_or_else(away)
+}
+
 /// That `tenant`, of `tenancy`, did not end.
 fn lasting(tenancy: &Tenancy, tenant: Tenant) -> Result<(), Disallowed> {
     match tenancy.standing() {
@@ -341,10 +349,16 @@ impl Rules for Shared {
         }
         let command = Command::decode(command)
             .map_err(|error| Disallowed::new(format_args!("no command: {error}")))?;
+        if let Some(tenants) = Tenant::reaped(&command) {
+            // One on its way holds what it did until it is there.
+            for tenant in tenants {
+                let _there = here(kv, tenant)?;
+            }
+            return Ok(command);
+        }
         let tenant = Tenant::of(&command)
             .ok_or_else(|| Disallowed::new("it is not of the keys of one namespace"))?;
-        let tenancy = Residence::tenancy(kv, tenant)?
-            .ok_or_else(|| Disallowed::new(format_args!("{tenant} is not on the shard")))?;
+        let tenancy = here(kv, tenant)?;
         if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
         }
