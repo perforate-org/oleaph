@@ -1,8 +1,8 @@
 //! The cheapest way to carry as much as possible through a network: a
 //! maximum flow of the least cost, by Ford and Fulkerson's successive
-//! shortest paths, each found by Bellman and Ford's search with a queue.
+//! shortest paths, each found by Bellman and Ford's search.
 
-use std::collections::VecDeque;
+use std::collections::BTreeSet;
 
 /// A node of a [`Network`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,10 +130,15 @@ impl Network {
         if let Some(far) = self.far.get_mut(from.0) {
             *far = Some(0);
         }
-        let mut queue = VecDeque::from([from.0]);
-        while let Some(at) = queue.pop_front() {
-            let next = self.leaving.get(at).cloned().unwrap_or_default();
-            queue.extend(next.into_iter().filter_map(|half| self.nearer(at, half)));
+        let mut nearer = BTreeSet::from([from.0]);
+        // No path that is the shortest passes a node twice.
+        for _ in 0..self.leaving.len() {
+            let mut next = BTreeSet::new();
+            for at in nearer {
+                let leaving = self.leaving.get(at).cloned().unwrap_or_default();
+                next.extend(leaving.into_iter().filter_map(|half| self.nearer(at, half)));
+            }
+            nearer = next;
         }
         self.far.get(to.0).is_some_and(Option::is_some)
     }
