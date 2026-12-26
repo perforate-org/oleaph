@@ -19,7 +19,7 @@ pub enum Encoder {
 
 /// A passage's embedding, as little-endian `f32`s, and its
 /// late-interaction vectors when the model makes them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Dense {
     row: Vec<u8>,
     late: Option<LateVectors>,
@@ -37,8 +37,14 @@ impl Dense {
         }
     }
 
-    pub(super) fn row(&self) -> &[u8] {
-        &self.row
+    /// The embedding `row` and the vectors `late`, made before.
+    pub(super) const fn new(row: Vec<u8>, late: Option<LateVectors>) -> Self {
+        Self { row, late }
+    }
+
+    /// The embedding and the late-interaction vectors.
+    pub(super) fn into_parts(self) -> (Vec<u8>, Option<LateVectors>) {
+        (self.row, self.late)
     }
 }
 
@@ -62,6 +68,14 @@ impl Probe {
 }
 
 impl Encoder {
+    /// What tells the vectors it makes from those of another.
+    pub(super) fn made(&self) -> Vec<u8> {
+        match self {
+            Self::Lexical => Vec::new(),
+            Self::Embedded(embedder) => embedder.digest().to_bytes().to_vec(),
+        }
+    }
+
     /// The embedding of each of `texts`, in order; `None` each when the
     /// index does not embed.
     pub(super) fn encode(&self, texts: &[&str]) -> Result<Vec<Option<Dense>>, EmbedError> {
@@ -104,15 +118,12 @@ impl Encoder {
     pub(super) fn rerank(
         &self,
         probe: &Probe,
-        passage: Option<&Dense>,
+        passage: Option<&LateVectors>,
     ) -> Result<Option<f32>, EmbedError> {
         let (Self::Embedded(embedder), Probe::Late(query)) = (self, probe) else {
             return Ok(None);
         };
-        passage
-            .and_then(|dense| dense.late.as_ref())
-            .map(|late| embedder.rerank(query, late))
-            .transpose()
+        passage.map(|late| embedder.rerank(query, late)).transpose()
     }
 }
 
@@ -132,7 +143,7 @@ fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::error::Error;
     use std::fs;
     use std::sync::Arc;
@@ -147,7 +158,7 @@ mod tests {
     /// The same model without its late-interaction head.
     const PLAIN: &[u8] = include_bytes!("../../../infer/tests/plain.glevemb1");
 
-    fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
+    pub(in crate::index) fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
         open(TINY)
     }
 
@@ -173,7 +184,9 @@ mod tests {
         let dense = passages.first().and_then(Option::as_ref);
         assert!(dense.is_some(), "embedded");
         assert_eq!(
-            encoder.rerank(&probe, dense).unwrap(),
+            encoder
+                .rerank(&probe, dense.and_then(|dense| dense.late.as_ref()))
+                .unwrap(),
             None,
             "nothing to rerank by"
         );
@@ -196,7 +209,7 @@ mod tests {
             .encode(&texts)
             .unwrap()
             .iter()
-            .map(|dense| dense.as_ref().map(|d| d.row().to_vec()))
+            .map(|dense| dense.as_ref().map(|d| d.row.clone()))
             .collect();
         let bytes: Vec<u8> = expected
             .iter()
@@ -208,7 +221,10 @@ mod tests {
         let passages = encoder.encode(&[text, "which nerve signal"]).unwrap();
         let scores: Vec<Option<f32>> = passages
             .iter()
-            .map(|dense| encoder.rerank(&probe, dense.as_ref()).unwrap())
+            .map(|dense| {
+                let late = dense.as_ref().and_then(|dense| dense.late.as_ref());
+                encoder.rerank(&probe, late).unwrap()
+            })
             .collect();
         let late = model.passage(text).unwrap().1;
         let query = model.query(text).unwrap();

@@ -9,7 +9,7 @@ use std::time::Duration;
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Watched};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Abort, Answer, Call, Deadline, Fuel, Kept, KeyValue, KvOp, Lifetime, Script, Span, Stale,
+    Abort, Allowance, Answer, Call, Deadline, Kept, KeyValue, KvOp, Lifetime, Script, Span, Stale,
     Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
@@ -232,7 +232,7 @@ impl Keyspace for Memory {
         let mut held = self.keys.lock().clone();
         // Its scripts are Lua: their bodies lie among the keys.
         let ran: Result<_, Infallible> =
-            call.run(self.now(), &mut held, &Kept::new(None, Fuel::DEFAULT));
+            call.run(self.now(), &mut held, &Kept::new(None, Allowance::DEFAULT));
         let Ok(ran) = ran;
         // Its scripts are Lua, which asks for no outcalls.
         let (reply, writes, _asked, stopped) = ran.map_err(Error::Refused)?.into_parts();
