@@ -240,6 +240,15 @@ fn a_silent_keeper_is_replaced_and_its_code_stays() {
 }
 
 #[test]
+fn a_keeper_too_small_for_a_seat_comes_and_goes_unnoticed() {
+    let six: Vec<Keeper> = (1..=6).map(|id| keeper(id, 257, "")).collect();
+    let layouts = first(&[six.as_slice(), &[keeper(7, 1, "")]].concat());
+    let shares = layouts.now().unwrap().shares();
+    assert!(!shares.contains_key(&NodeId::new(7)));
+    assert_eq!(layouts.next(&six, &BTreeSet::new()), None);
+}
+
+#[test]
 fn seats_keep_their_pieces_apart_from_those_of_another_code() {
     let five = first(&alike(5));
     let six = next(&five, &alike(6));
@@ -331,9 +340,10 @@ proptest! {
         prop_assert_eq!(Layouts::from_record(Some(&layouts.record().unwrap())), Ok(layouts.clone()));
         prop_assert_eq!(layouts.next(&nodes, &BTreeSet::new()), None, "settled");
         let mut fewer = nodes;
-        let _gone = fewer.remove(gone.index(fewer.len()));
+        let gone = fewer.remove(gone.index(fewer.len()));
         let after = layouts.next(&fewer, &BTreeSet::new());
-        prop_assert!(after.is_some());
+        // One that had no seat, for how little it offers, leaves none.
+        prop_assert_eq!(after.is_some(), layout.shares().contains_key(&gone.node()));
     }
 
     #[test]
