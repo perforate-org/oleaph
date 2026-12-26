@@ -855,7 +855,7 @@ mod tests {
                 let place = place.unwrap();
                 assert_eq!(place.sharing(), Sharing::Many);
                 let edges = [Form::Numbered, Form::Packed].map(|form| edge(form, between, number));
-                let entries = edges.map(|edge| place.edge_entry(edge));
+                let entries = edges.map(|told| place.edge_entry(told));
                 let told = entries.each_ref();
                 let told = told.map(|(key, value)| index.edge(key, value));
                 assert_eq!(told, edges.map(Some));
