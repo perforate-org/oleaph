@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join3;
 use leaph_gql::value::uuid::Uuid;
+use oleaph_client::Direct;
 use oleaph_query::{Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
+use oleaph_storage::{End, Span, group};
 use openraft_rt_sim::SimRuntime;
 
-use crate::graph::{HERE, cluster};
+use crate::graph::{HERE, MIDDLE, cluster, slot};
 
 /// The two languages, asked by one who knows nothing yet of the names.
 struct Asked<'c>(&'c Cluster);
@@ -594,6 +596,47 @@ fn a_new_column_numbers_what_is_there_and_counts_anew_each_time() {
             .await;
         let all = numbers(&asked.sql("SELECT no FROM item ORDER BY no").await);
         assert!(matches!(*all, [40, next] if next > 40), "{all:?}");
+    });
+}
+
+#[test]
+fn each_column_that_numbers_rows_counts_by_itself_until_it_goes() {
+    over(126, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE item (no SERIAL, name TEXT, also SERIAL)")
+            .await;
+        asked
+            .does("INSERT INTO item (name) VALUES ('a'), ('b')")
+            .await;
+        for column in ["no", "also"] {
+            let all = format!("SELECT {column} FROM item ORDER BY {column}");
+            assert_eq!(numbers(&asked.sql(&all).await), [1, 2], "{column}");
+        }
+        let kept = async || {
+            // They lie apart, by the first three bytes of each.
+            let called = group::numbers(&[]).split_off(3);
+            let is_count = |(key, _): &(Vec<u8>, _)| {
+                let own = key.get(3..);
+                own.is_some_and(|own| own.starts_with(&called))
+            };
+            let mut counts = 0;
+            for (from, to) in [
+                (Vec::new(), End::Before(slot(MIDDLE))),
+                (slot(MIDDLE), End::Unbounded),
+            ] {
+                let half = Span::new(from, to).unwrap();
+                let half = Direct::new(cluster).range(HERE, &half).await.unwrap();
+                counts += half.iter().filter(|held| is_count(held)).count();
+            }
+            counts
+        };
+        assert_eq!(kept().await, 2);
+        asked.does("ALTER TABLE item DROP COLUMN also").await;
+        assert_eq!(kept().await, 1);
+        asked.does("DELETE FROM item").await;
+        asked.does("DROP TABLE item").await;
+        assert_eq!(kept().await, 0, "nothing is left of them");
     });
 }
 

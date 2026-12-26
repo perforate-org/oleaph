@@ -275,6 +275,31 @@ fn who_knows_the_indexes_does_not_read_of_them_again() {
 }
 
 #[test]
+fn a_query_that_fails_for_good_is_asked_once() {
+    SimRuntime::with_seed(81).block_on(async {
+        let cluster = cluster(81).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        let made = "INSERT (:Person {name: 'Ann', age: 0})";
+        let _made = queries.gql(HERE, made, &none).await.unwrap();
+        let read = async |text: &str| {
+            let before = led.calls.load(Ordering::Relaxed);
+            let answered = queries.read(HERE, Text::gql(text), &none).await;
+            let calls = led.calls.load(Ordering::Relaxed) - before;
+            (answered.is_ok(), calls)
+        };
+        let _known = read("MATCH (p:Person) RETURN p.age").await;
+        let (is_fine, calls) = read("MATCH (p:Person) RETURN 1 / (p.age + 1)").await;
+        assert!(is_fine);
+        // What a shard fails at is looked at once more here, where it says why.
+        // The names, which are not what is wrong with it, are not read again.
+        let failed = read("MATCH (p:Person) RETURN 1 / p.age").await;
+        assert_eq!(failed, (false, calls + 1));
+    });
+}
+
+#[test]
 fn a_node_is_found_and_shown_in_one_call() {
     SimRuntime::with_seed(79).block_on(async {
         let cluster = cluster(79).await;
