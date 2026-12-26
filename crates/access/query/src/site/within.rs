@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use oleaph_client::{Basis, Shards};
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Draft, Extent, Graph, IndexId, Mark, Phase, Rows, Sequence,
-    Sharing, Unindexed, Written,
+    Carriers, Catalog, Changes, Draft, Graph, IndexId, Mark, Phase, Rows, Sequence, Sharing,
+    Unindexed, Whereabouts, Written,
 };
 use oleaph_storage::group;
 
@@ -121,11 +121,11 @@ impl Own {
     }
 
     /// Where what has the label of `rows` may be.
-    fn extent(&self, rows: Rows) -> Extent {
+    fn extent(&self, rows: Rows) -> Whereabouts {
         if self.base.has(rows) {
-            Extent::Graph
+            Whereabouts::Graph
         } else {
-            Extent::Written
+            Whereabouts::Written
         }
     }
 }
