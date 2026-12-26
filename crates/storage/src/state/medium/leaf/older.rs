@@ -138,13 +138,19 @@ impl Older {
         while let Some((oldest, _)) = self.ends
             && first.is_none_or(|first| oldest < first)
         {
-            self.remove(oldest);
+            let Some(_forgotten) = self.tree.remove(&label(oldest)) else {
+                break;
+            };
+            self.ends = self.found();
         }
         let last = rows.last().map(|(version, _)| *version);
         while let Some((_, newest)) = self.ends
             && last.max(Some(newest)) != last
         {
-            self.remove(newest);
+            let Some(_later) = self.tree.remove(&label(newest)) else {
+                break;
+            };
+            self.ends = self.found();
         }
         let held = self.ends.map(|(_, newest)| newest);
         let known = rows.partition_point(|(version, _)| Some(*version) <= held);
@@ -155,11 +161,5 @@ impl Older {
         drop(batch);
         let oldest = self.ends.map(|(oldest, _)| oldest);
         self.ends = oldest.or(first).zip(last);
-    }
-
-    /// Lets go of `version`, the first or the last of them.
-    fn remove(&mut self, version: Version) {
-        let _gone = self.tree.remove(&label(version));
-        self.ends = self.found();
     }
 }
