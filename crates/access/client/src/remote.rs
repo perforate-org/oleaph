@@ -10,7 +10,7 @@
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 reshaped
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 graph as-of (as `remote/as_of.rs` writes them)
-//!         | 27 share sharing (as `remote/share.rs` writes it)
+//!         | 27 share sharing (as `remote/chunk/share.rs` writes it)
 //!         | 38 run bytes(queries)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
@@ -24,6 +24,7 @@
 //!         | 20 digests count u32 digest[32]*
 //!         | 31 held name[32] | 32 shares
 //!         | 34 graph found | 35 unsettled | 41 ran bytes(report)
+//!         | 45 proof (as `remote/chunk/sample.rs` writes it)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -68,7 +69,6 @@ mod moving;
 mod places;
 mod procedure;
 mod search;
-mod share;
 
 pub use self::answering::answer;
 use self::answering::query;
@@ -77,6 +77,9 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
+pub use self::chunk::sample::{Leaf, Proof};
+pub(crate) use self::chunk::share::Gathered;
+pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
@@ -90,8 +93,6 @@ pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
 };
-pub(crate) use self::share::Gathered;
-pub use self::share::{NotAPart, Part, Piece, Share, Sharing};
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -180,6 +181,7 @@ const RAN: u8 = 41;
 const BESIDE: u8 = 42;
 const FATED: u8 = 43;
 pub(in crate::remote) const LOCKS: u8 = 44;
+const PROOF: u8 = 45;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -620,6 +622,9 @@ pub enum Reply {
     /// What the node has of what a [`Sharing`] asked it for: nothing, when
     /// it has none of it.
     Shares(Vec<Share>),
+    /// What shows that the node has the part it was to show it has:
+    /// [`Sharing::Prove`].
+    Proof(Proof),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -1121,6 +1126,7 @@ impl Reply {
             | Self::Rehearsed(_)
             | Self::Held(_)
             | Self::Shares(_)
+            | Self::Proof(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Listed(_)
@@ -1232,9 +1238,13 @@ impl Reply {
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
+            Self::Proof(proof) => {
+                out.push(PROOF);
+                proof.encode(&mut out)?;
+            }
             Self::Shares(shares) => {
                 out.push(SHARES);
-                share::put_shares(&mut out, shares)?;
+                put_shares(&mut out, shares)?;
             }
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
@@ -1322,7 +1332,8 @@ impl Reply {
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
-            SHARES => Self::Shares(share::read_shares(&mut reader)?),
+            PROOF => Self::Proof(Proof::decode(&mut reader)?),
+            SHARES => Self::Shares(read_shares(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
@@ -1351,6 +1362,18 @@ impl Reply {
 fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
     out.push(FATE);
     lock.encode(out)
+}
+
+/// Writes `shares`, of which there are no more than a node has of a chunk.
+fn put_shares(out: &mut Vec<u8>, shares: &[Share]) -> io::Result<()> {
+    out.push(u8::try_from(shares.len()).map_err(io::Error::other)?);
+    shares.iter().try_for_each(|share| share.encode(out))
+}
+
+/// Reads what [`put_shares`] wrote.
+fn read_shares(reader: &mut Reader<'_>) -> Result<Vec<Share>, DecodeError> {
+    let count: u8 = reader.read()?;
+    (0..count).map(|_| Share::decode(reader)).collect()
 }
 
 /// Appends [`Call::Listed`] of `windows`, as of `since` or later.

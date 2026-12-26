@@ -21,7 +21,7 @@ use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
 };
-use super::super::{Chunk, ChunkName, Part, Share, Sharing};
+use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Hit, Search};
 use super::super::{Known, Slicing};
@@ -408,6 +408,18 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
     })
 }
 
+/// What shows that a node has a chunk.
+fn proof() -> impl Strategy<Value = Proof> {
+    (chunk(), any::<u64>()).prop_map(|(chunk, draw)| {
+        let share = Share::Whole(chunk);
+        let challenge = share.challenge(Part::Whole, draw).unwrap();
+        let Sharing::Prove(_, _, leaf) = challenge.question() else {
+            panic!("{challenge:?}");
+        };
+        share.prove(leaf).unwrap()
+    })
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
@@ -501,6 +513,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         }),
         any::<[u8; 32]>().prop_map(|hash| Reply::Held(ChunkName::from_bytes(hash))),
         proptest::collection::vec(chunk().prop_map(Share::Whole), 0..3).prop_map(Reply::Shares),
+        proof().prop_map(Reply::Proof),
         rehearsed(),
     ]
 }

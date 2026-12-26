@@ -7,6 +7,9 @@ use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub(crate) mod sample;
+pub(crate) mod share;
+
 /// The most bytes a chunk holds: 1 MiB.
 pub const MOST_CHUNK: usize = 1 << 20;
 
@@ -102,7 +105,7 @@ impl Chunk {
     }
 
     /// Reads what [`put_chunk`] wrote after its tag.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::new(reader.bytes()?.to_vec()).ok_or(DecodeError::Invalid)
     }
 }
@@ -118,13 +121,13 @@ impl fmt::Debug for Chunk {
 }
 
 /// Writes `tag`, then `chunk`: `bytes(chunk)`.
-pub(super) fn put_chunk(out: &mut Vec<u8>, tag: u8, chunk: &Chunk) -> io::Result<()> {
+fn put_chunk(out: &mut Vec<u8>, tag: u8, chunk: &Chunk) -> io::Result<()> {
     out.push(tag);
     put_bytes(out, &chunk.bytes)
 }
 
 /// Writes `tag`, then `name`: its 32 bytes.
-pub(super) fn put_name(out: &mut Vec<u8>, tag: u8, name: ChunkName) {
+pub(in crate::remote) fn put_name(out: &mut Vec<u8>, tag: u8, name: ChunkName) {
     out.push(tag);
     out.extend_from_slice(name.as_bytes());
 }

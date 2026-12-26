@@ -17,7 +17,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use oleaph_client::{Chunk, ChunkName, Part, Share};
@@ -47,6 +47,8 @@ pub struct Depot {
     /// The chunks held lately, or pieces of them, once someone asked for
     /// them.
     fresh: Mutex<Option<BTreeSet<(NamespaceId, ChunkName)>>>,
+    /// The files that the disk did not read back when they were read last.
+    unread: Mutex<BTreeSet<(NamespaceId, Filed)>>,
     /// How many files it found bad, and removed.
     rotted: AtomicU64,
 }
@@ -65,6 +67,7 @@ impl Depot {
             writes: AtomicU64::new(0),
             looking: Mutex::default(),
             fresh: Mutex::new(None),
+            unread: Mutex::default(),
             rotted: AtomicU64::new(0),
         })
     }
@@ -79,6 +82,7 @@ impl Depot {
     pub fn hold(&self, namespace: NamespaceId, share: &Share) -> io::Result<()> {
         let filed = Filed::of(share);
         self.keep(namespace, filed, share)?;
+        let _was = self.unread().remove(&(namespace, filed));
         let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(fresh) = fresh.as_mut() {
             let _new = fresh.insert((namespace, filed.chunk()));
@@ -210,7 +214,10 @@ impl Depot {
 
     /// `part` of the chunk of `namespace` named `name`, if it keeps it and
     /// its file still holds it. A file that does not is as good as gone, and
-    /// is removed, so that holding the same again writes it anew.
+    /// is removed, so that holding the same again writes it anew. One that the
+    /// disk cannot read back is not kept either until it can, but stays: all
+    /// of them may be so for a while, as when a volume is cut off, here and on
+    /// other nodes at once. Holding the same again takes its place.
     ///
     /// # Errors
     ///
@@ -223,9 +230,15 @@ impl Depot {
     ) -> io::Result<Option<Share>> {
         let filed = Filed::new(name, part);
         let path = self.path(namespace, filed);
-        match filed.read(&path)? {
+        let read = filed.read(&path)?;
+        let _was = if matches!(read, Read::Unread) {
+            self.unread().insert((namespace, filed))
+        } else {
+            self.unread().remove(&(namespace, filed))
+        };
+        match read {
             Read::Good(share) => return Ok(Some(share)),
-            Read::Absent => return Ok(None),
+            Read::Absent | Read::Unread => return Ok(None),
             Read::Bad => {}
         }
         let looking = self
@@ -235,7 +248,7 @@ impl Depot {
         // A hold may have written it anew since.
         let held = match filed.read(&path)? {
             Read::Good(share) => Some(share),
-            Read::Absent => None,
+            Read::Absent | Read::Unread => None,
             Read::Bad => {
                 // A file that could not be removed is found bad, and
                 // removed, on the next read.
@@ -247,6 +260,11 @@ impl Depot {
         };
         drop(looking);
         Ok(held)
+    }
+
+    /// The files that the disk did not read back.
+    fn unread(&self) -> MutexGuard<'_, BTreeSet<(NamespaceId, Filed)>> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `part` of the chunk of `namespace` named `name`, if it keeps it, or
@@ -334,12 +352,14 @@ impl Depot {
         Ok(namespaces)
     }
 
-    /// The chunks of `namespace` it keeps a part of, with each part.
+    /// The chunks of `namespace` it keeps a part of, with each part, but for
+    /// those that the disk did not read back when they were read last.
     ///
     /// # Errors
     ///
     /// When it could not read a directory.
     pub fn kept(&self, namespace: NamespaceId) -> io::Result<BTreeMap<ChunkName, BTreeSet<Part>>> {
+        let unread = self.unread().clone();
         let mut kept = BTreeMap::<ChunkName, BTreeSet<Part>>::new();
         let firsts = match fs::read_dir(self.under(namespace)) {
             Ok(firsts) => firsts,
@@ -351,7 +371,8 @@ impl Depot {
             if !first.is_dir() {
                 continue;
             }
-            for filed in filed::files_in(&first)? {
+            let files = filed::files_in(&first)?.into_iter();
+            for filed in files.filter(|filed| !unread.contains(&(namespace, *filed))) {
                 let _new = kept.entry(filed.chunk()).or_default().insert(filed.part());
             }
         }
@@ -774,6 +795,51 @@ mod tests {
         assert_eq!(depot.chunk(notes, name).unwrap(), Some(held), "a read");
         assert!(last.go().unwrap());
         assert_eq!(names(&depot, notes), []);
+    }
+
+    /// Linux says of its own memory at address 0, which no program has, what it
+    /// says of a file on a bad sector.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_the_disk_cannot_read_back_is_not_kept_until_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path()).unwrap();
+        let notes = NamespaceId::new(7);
+        let held = chunk(b"a chunk");
+        hold(&depot, notes, &held).unwrap();
+        let path = path_of(dir.path(), held.name());
+        let aside = dir.path().join("aside");
+        fs::rename(&path, &aside).unwrap();
+        std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
+        assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(5));
+        assert_eq!(depot.chunk(notes, held.name()).unwrap(), None);
+        assert_eq!(names(&depot, notes), [], "to be pulled");
+        assert!(path.is_symlink() && depot.rotted() == 0, "but not removed");
+        // The disk is back.
+        fs::rename(&aside, &path).unwrap();
+        assert_eq!(
+            depot.chunk(notes, held.name()).unwrap().as_ref(),
+            Some(&held)
+        );
+        assert_eq!(names(&depot, notes), [held.name()]);
+        // Or the same is held again before it is.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
+        assert_eq!(depot.chunk(notes, held.name()).unwrap(), None);
+        hold(&depot, notes, &held).unwrap();
+        assert_eq!(names(&depot, notes), [held.name()]);
+        assert_eq!(depot.chunk(notes, held.name()).unwrap(), Some(held));
+    }
+
+    #[test]
+    fn what_fails_a_read_but_the_disk_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path()).unwrap();
+        let (notes, name) = (NamespaceId::new(7), ChunkName::of(b"a chunk"));
+        // A directory is there and cannot be read as a file.
+        fs::create_dir_all(path_of(dir.path(), name)).unwrap();
+        assert!(depot.chunk(notes, name).is_err());
+        assert_eq!(names(&depot, notes), [name], "no word on the disk");
     }
 
     #[test]

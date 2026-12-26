@@ -5,7 +5,7 @@ use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
 use super::objects::{SECRET, keeping, s3, seated};
-use super::{Console, SLOW_ROUNDS, ask_for, key_of, member_line};
+use super::{Console, SLOW_ROUNDS, ask_for, http_get, key_of, member_line, metrics_at};
 
 /// The files under `dir`.
 fn files(dir: &Path) -> Vec<PathBuf> {
@@ -166,7 +166,9 @@ fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
         others.push(other(id));
     }
     assert!(first.quit().is_empty(), "nothing more");
-    let (mut again, anew) = seated(&node(1), &ledger, "ledger", &[]);
+    let told = ["--metrics", "127.0.0.1:0"];
+    let (mut again, anew) = seated(&node(1), &ledger, "ledger", &told);
+    let metrics = metrics_at(&again);
     let mut found = Vec::new();
     // One that looked before the last of them had its piece looks again 10,
     // 30 and then 70 seconds after its start.
@@ -177,6 +179,13 @@ fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
             .all(|(at, parts)| *parts == [format!("2+2.{at}")])
     });
     assert!(is_cut, "a piece each, and no more: {found:?}");
+    // It had the others show theirs, whether they had them by then or not.
+    let mut page = String::new();
+    let are_audited = again.rounds_within("follow", SLOW_ROUNDS, |_| {
+        page = http_get(&metrics, "/metrics");
+        (2..=4).all(|id| page.contains(&format!("oleaph_audits_total{{node=\"{id}\"")))
+    });
+    assert!(are_audited, "{page}");
 
     // One is gone, and its disk with it.
     assert!(others.remove(2).quit().is_empty(), "nothing more");
