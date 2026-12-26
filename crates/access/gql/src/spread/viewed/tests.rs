@@ -413,6 +413,7 @@ fn a_part_lists_no_index_and_says_not_to_go_by_it() {
 fn what_is_seen_of_a_part_has_the_partitions_of_the_part() {
     let visible = Catalog::default().visible(&Allowed::default());
     let corner = Corner::default();
-    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    let known = Known::new(Mark::default(), Layouts::default());
+    let viewed = Viewed::part(&visible, &known, &corner);
     assert_eq!([1, 2].map(|vgp| viewed.has(Vgp::new(vgp))), [true, false]);
 }
