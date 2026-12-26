@@ -2948,6 +2948,7 @@ dependencies = [
  "blake3",
  "bls12_381",
  "criterion",
+ "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "k256",
@@ -3018,6 +3019,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-fetch"
+version = "0.0.1"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "tokio",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "oleaph-field"
 version = "0.0.1"
 dependencies = [
@@ -3027,6 +3041,25 @@ dependencies = [
  "oleaph-wal",
  "proptest",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "oleaph-filecoin"
+version = "0.0.1"
+dependencies = [
+ "data-encoding",
+ "getrandom 0.4.3",
+ "hyper",
+ "k256",
+ "oleaph-codec",
+ "oleaph-fetch",
+ "oleaph-vault",
+ "parking_lot",
+ "proptest",
+ "serde_json",
+ "sha2 0.11.2",
+ "sha3",
  "thiserror",
 ]
 
@@ -3094,6 +3127,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-fetch",
  "oleaph-objects",
  "oleaph-query",
  "oleaph-shard",
@@ -3108,7 +3142,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -3203,6 +3236,7 @@ dependencies = [
  "oleaph-objects",
  "oleaph-seal",
  "oleaph-vault",
+ "parking_lot",
  "proptest",
  "sha2 0.11.2",
  "tempfile",
@@ -3343,6 +3377,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
@@ -3385,7 +3420,6 @@ dependencies = [
  "hmac",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "md-5",
  "oleaph-client",
@@ -3393,6 +3427,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-fetch",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
@@ -3400,12 +3435,10 @@ dependencies = [
  "oleaph-storage",
  "openraft-rt-sim",
  "proptest",
- "rustls",
  "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "tokio",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]

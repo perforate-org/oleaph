@@ -146,7 +146,9 @@ impl Line {
             let file = file.ok_or_else(|| Trouble::Gone(bundle.to_string()))?;
             self.put_bundle(bundle, &file)?;
         }
-        self.put_page(state)
+        self.put_page(state)?;
+        self.shelf.place.files().settle()?;
+        Ok(())
     }
 
     /// What each of `lines` has at its place.

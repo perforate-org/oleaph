@@ -263,6 +263,16 @@ ael.Component("objects") {
     statement = "Buckets of objects whose catalog lies under a namespace's objects/ prefix, as fault tolerant as the namespace; a short body lies in its entry, a longer one apart in chunks named by their hash."
 }
 
+ael.Component("fetch") {
+    title = "Requests to servers elsewhere"
+    statement = "Asks servers elsewhere over HTTP(S) from threads that may block, again when what failed may pass."
+}
+
+ael.Component("filecoin") {
+    title = "Files on Filecoin"
+    statement = "Keeps files with a provider whose proofs a chain checks, paid by whoever owns them. A file carries its name, as the chain knows it by its hash alone; files are added some at a time and in order, as each time costs a fee, and stay once settled."
+}
+
 ael.Component("data") {
     title = "Typed data layout"
     statement = "How typed keys and values lie as bytes: one layout for clients and Wasm procedures, in Rust and in JavaScript (`@oleaph/data`), depending on nothing of the database."
@@ -395,6 +405,8 @@ impl.Bind(ref.component("napi")) { owns = [impl.glob("crates/access/napi/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("keeper")) { owns = [impl.glob("crates/replication/keeper/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
+impl.Bind(ref.component("fetch")) { owns = [impl.glob("crates/host/fetch/**")] }
+impl.Bind(ref.component("filecoin")) { owns = [impl.glob("crates/disk/filecoin/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }

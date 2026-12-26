@@ -32,6 +32,7 @@ oleaph-join.workspace = true
 oleaph-doors.workspace = true
 oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-filecoin.workspace = true
 oleaph-keeper.workspace = true
 oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }
