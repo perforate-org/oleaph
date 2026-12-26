@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -225,6 +225,13 @@
 //! queries that search them, with the model at `<path>`, once its bytes
 //! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
 //! matches words alone.
+//!
+//! `--reranker` reads the best of what a search that asks to be reranked
+//! ([`oleaph_client::Quality::Reranked`]) finds in this node's indexes, with
+//! the cross-encoder at `<path>` (such as hs-rerank-1), once its bytes hash
+//! to `<sha256>`: on the node's CPU, all of it, for a fraction of a second.
+//! Every node that leads a searchable shard needs it. Unless given, the node
+//! fails such searches.
 //!
 //! `--judge` runs a judge beside the node, for searches that ask to be
 //! judged ([`oleaph_client::Quality::Judged`]): llama.cpp's
@@ -714,6 +721,7 @@ pub struct Settings {
     s3: Option<S3>,
     keeper: Option<Keeper>,
     embedder: Option<ModelFile>,
+    reranker: Option<ModelFile>,
     judge: Option<Launch>,
     waiting: Waiting,
     archive: Option<Archival>,
@@ -907,6 +915,12 @@ impl Settings {
         self.embedder.as_ref()
     }
 
+    /// The model that reads what a reranked search finds, if any.
+    #[must_use]
+    pub const fn reranker(&self) -> Option<&ModelFile> {
+        self.reranker.as_ref()
+    }
+
     /// What the node offers to keep of large objects, if anything.
     #[must_use]
     pub const fn keeper(&self) -> Option<&Keeper> {
@@ -1056,7 +1070,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut postgres = postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
-    let mut embedder = None;
+    let (mut embedder, mut reranker) = (None, None);
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
@@ -1102,6 +1116,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--room" => offer.room(&value("--room")?)?,
             "--place" => offer.stand(&value("--place")?)?,
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
+            "--reranker" => reranker = Some(read("--reranker", &value("--reranker")?, model)?),
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
@@ -1135,6 +1150,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         s3: S3::of(s3, s3_keys)?,
         keeper: offer.of(id)?,
         embedder,
+        reranker,
         judge: judged(judge, judge_server)?,
         waiting,
         archive: archive.archival(rewound(&start))?,

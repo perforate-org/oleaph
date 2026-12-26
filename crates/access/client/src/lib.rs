@@ -41,20 +41,21 @@ pub use client::Client;
 pub use client::{Carriage, Carried, Uncarried, Unopened, Unresolved};
 pub use direct::installs::Controller;
 pub use direct::{
-    Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake, Tries,
-    Unmade, Watched,
+    Audited, Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake,
+    Tries, Unmade, Watched,
 };
 pub use flush::{Round, Unflushed, flush};
 pub use oleaph_graph::Step;
 #[cfg(feature = "json")]
 pub use remote::json;
 pub use remote::{
-    ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Faced,
-    Hit, Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS,
-    MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart,
-    Part, Piece, Place, Placed, Procedure, Progress, Quality, Query, Ranked, Ranking, Reach,
-    Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Slice,
-    Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, answer,
+    ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Depth,
+    Faced, Hit, Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Leaf, Look, MOST_CHUNK,
+    MOST_HITS, MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving,
+    NotAChunkName, NotAPart, Part, Piece, Place, Placed, Procedure, Progress, Proof, Quality,
+    Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search,
+    Share, Sharing, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality,
+    Walk, Walked, answer,
 };
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};

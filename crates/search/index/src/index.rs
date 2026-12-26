@@ -22,6 +22,7 @@ use oleaph_storage::Version;
 
 use crate::filter::Filter;
 use crate::passage::{CUTTING, passages};
+use crate::reader::Reader;
 use crate::text::contents_of;
 
 pub use dense::Encoder;
@@ -98,8 +99,8 @@ impl Hit {
         &self.text
     }
 
-    /// The fused score: higher ranks first. Scores compare only within one
-    /// search.
+    /// The fused score, or the reranked one: higher ranks first. Scores
+    /// compare only within one search.
     #[must_use]
     pub const fn score(&self) -> u32 {
         self.score
@@ -415,6 +416,25 @@ impl Index {
             .search(&self.encoder, (query, Some(filter)), k)
     }
 
+    /// The `k` passages that best match `query`, as [`Index::search`] finds
+    /// them and `reader` then ranks the best 30: it reads each with what
+    /// stands around it in its document, for how well it answers `query`.
+    /// The rest, if `k` is more, follow as they were ranked.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::search`], and [`IndexError::Unread`] when `reader` did not
+    /// read what was found.
+    pub fn search_reranked(
+        &self,
+        query: &str,
+        k: usize,
+        reader: &Reader,
+    ) -> Result<Vec<Hit>, IndexError> {
+        self.snapshot()
+            .search_reranked(&self.encoder, query, k, reader)
+    }
+
     /// The documents of `changes`, which are at `keys`, that have text, cut
     /// into passages: those the documents had before with their embeddings.
     fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
@@ -462,7 +482,7 @@ mod tests {
     use oleaph_storage::Version;
 
     use super::dense::{Dense, Encoder, tests::tiny};
-    use super::{Applied, Embedded, Index, Part};
+    use super::{Applied, Embedded, Hit, Index, Part};
 
     fn put(key: &str, value: &str) -> (Vec<u8>, Vec<u8>) {
         (key.as_bytes().to_vec(), value.as_bytes().to_vec())
@@ -492,6 +512,37 @@ mod tests {
         index.tidy().unwrap();
         assert!(index.snapshot().merge(None).unwrap().is_none(), "tidied");
         assert_eq!(index.len(), 8, "with all it held");
+    }
+
+    #[test]
+    fn a_reranked_search_ranks_the_best_30_by_reading_them() {
+        let index = Index::new(Encoder::Lexical);
+        let words = ["ship", "nerve", "brain", "fire", "foam"];
+        // The fewer other words, the better a match by words.
+        let documents = (0..40_usize).map(|n| {
+            let text = format!("sea {}", words.map(|word| word.repeat(1 + n % 2)).join(" "));
+            put(
+                &format!("{n:02}"),
+                &format!("{text}{}", " harbour".repeat(n)),
+            )
+        });
+        index.settle(Version::new(1), documents).unwrap();
+        let reader = crate::reader::tests::tiny().unwrap();
+        let found = index.search("sea", 40).unwrap();
+        let reranked = index.search_reranked("sea", 40, &reader).unwrap();
+        let keys = |hits: &[Hit]| {
+            hits.iter()
+                .map(|hit| hit.key().to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&reranked[30..]), keys(&found[30..]), "not read");
+        assert_ne!(keys(&reranked[..30]), keys(&found[..30]), "read");
+        let sorted = |hits: &[Hit]| keys(hits).into_iter().collect::<BTreeSet<_>>();
+        assert_eq!(sorted(&reranked[..30]), sorted(&found[..30]));
+        assert!(reranked.is_sorted_by_key(|hit| std::cmp::Reverse(hit.score())));
+        assert!(reranked[29].score() >= 1 << 23 && reranked[30].score() < 1 << 23);
+        let three = index.search_reranked("sea", 3, &reader).unwrap();
+        assert_eq!(three, reranked[..3], "of the same 30 read");
     }
 
     #[test]

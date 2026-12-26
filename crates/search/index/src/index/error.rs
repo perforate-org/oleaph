@@ -6,6 +6,8 @@ use concorde_segment::{BuildError, CorruptSegment, DuplicateField, MergeError};
 use oleaph_codec::DecodeError;
 use oleaph_infer::EmbedError;
 
+use crate::reader::Unread;
+
 /// Why the index could not take changes in, search or be saved.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -13,6 +15,9 @@ pub enum IndexError {
     /// The embedding model failed on a passage or the query.
     #[error(transparent)]
     Embed(#[from] EmbedError),
+    /// The best of what a search found was not read.
+    #[error(transparent)]
+    Unread(#[from] Unread),
     /// A lexical segment could not be written.
     #[error("writing a segment: {0}")]
     Build(#[from] BuildError),
