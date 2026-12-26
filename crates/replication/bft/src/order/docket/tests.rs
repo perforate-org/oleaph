@@ -9,7 +9,7 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Command, Deadline, Face, Forged, NamespaceId, RequestHead, WriteBatch};
 use oleaph_web::Unproven;
 
-use super::{Asked, Docket, Illegible};
+use super::{Asked, Docket, Gist, Illegible};
 use crate::fixture::{caller, ingress, key, shard};
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Ingress, Nonce, Order, SignedBatch, SignedIngress};
@@ -66,7 +66,7 @@ fn what_was_read_counts_only_while_the_shard_keeps_the_same_chains() {
     let order = signed(ingress(1, 1, b"put".to_vec()));
     let mut callers = Callers::default();
     callers.hear(&order.keys().unwrap(), Time::ZERO);
-    let docket = Docket::abridged(order.clone(), order.encode(), &callers);
+    let docket = Docket::abridged(Gist::of(order.clone()), order.encode(), &callers);
     assert!(docket.as_bytes().len() < order.encode().len());
     let first = docket.read(&callers).unwrap();
     assert_eq!(**first, order);
@@ -93,7 +93,7 @@ fn an_order_whose_writer_is_kept_as_a_user_alone_travels_whole() {
     let mut callers = Callers::default();
     callers.hear_user(&order.chain(), Time::ZERO);
     let order = Order::Command(order);
-    let docket = Docket::abridged(order.clone(), order.encode(), &callers);
+    let docket = Docket::abridged(Gist::of(order.clone()), order.encode(), &callers);
     assert_eq!(docket.as_bytes(), order.encode(), "no number is its own");
     assert_eq!(**docket.read(&callers).unwrap(), order);
     let anew = Docket::from(docket.as_bytes()).read(&callers).unwrap();
