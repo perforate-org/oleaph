@@ -739,12 +739,7 @@ fn whoever_finds_by_an_index_reads_a_table_as_it_is_declared_now() {
         let read = async || {
             let text = Text::sql("SELECT * FROM person WHERE no = 1");
             let answer = queries.ask(HERE, text, &none).await.unwrap();
-            // What comes first is what the database calls the row.
-            let rows = answer
-                .rows()
-                .iter()
-                .map(|row| row.iter().skip(1).cloned().collect::<Vec<_>>());
-            rows.collect::<Vec<_>>()
+            answer.rows().to_vec()
         };
         let known = [Value::Int32(1), text("Ann"), Value::Int16(18)];
         assert_eq!(read().await, [&known[..]]);
