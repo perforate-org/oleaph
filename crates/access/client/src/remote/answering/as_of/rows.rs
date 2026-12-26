@@ -28,6 +28,10 @@ impl<M: Keys> Graph for Part<'_, M> {
 
     const DISTANCE: Distance = Distance::Near;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        self.holds(vgp)
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],

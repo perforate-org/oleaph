@@ -483,6 +483,10 @@ impl<G: Graph> Graph for Viewed<'_, G> {
 
     const DISTANCE: Distance = G::DISTANCE;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        self.graph.has(vgp)
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],

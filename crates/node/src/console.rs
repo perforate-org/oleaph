@@ -119,7 +119,8 @@
 //! tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
 //!                          number, name, shard, stage and owner
 //! tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
-//! tenant <id> open <name>  open a namespace there, which is then this node's caller's
+//! tenant <id> open <name> [<principal>]
+//!                          open a namespace there, which is then this node's caller's, or that principal's
 //! tenant <id> move <n> <id>
 //!                          move the namespace of that number to the second shard, where it is written to again once all
 //!                          of it came; a steward's to ask

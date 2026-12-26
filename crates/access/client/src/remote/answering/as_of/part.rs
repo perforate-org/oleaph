@@ -139,7 +139,8 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_gql::{Graph as _, Page, Stretch};
     use oleaph_graph::Vgp;
-    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
+    use oleaph_storage::group::Slot;
     use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
 
     use super::Part;
@@ -178,5 +179,16 @@ mod tests {
         assert_eq!(keys("d", Order::Ascending, 9), b"bc");
         assert_eq!(keys("d", Order::Descending, 1), b"c");
         assert_eq!(keys("b", Order::Ascending, 9), b"", "it is empty");
+    }
+    #[test]
+    fn a_part_has_the_partitions_that_its_shard_holds() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let at = Slot::new(7).unwrap().start();
+        let split = Split::new(at, ShardId::new(6), Epoch::ZERO);
+        let halves = whole.split(&split).unwrap();
+        let state = ShardState::new(halves.left().clone(), KvState::default());
+        let part = Part::new((&state).into(), Deadline::from_millis(10));
+        let has = [6, 7].map(|vgp| part.has(Vgp::new(vgp)));
+        assert_eq!(has, [true, false]);
     }
 }

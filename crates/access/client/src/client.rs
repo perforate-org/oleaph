@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
+#[cfg(feature = "bft")]
+use oleaph_crypto::Principal;
 use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{
@@ -627,6 +629,18 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn open(&self, name: &NamespaceName) -> Result<NamespaceId, Unopened> {
         Lodging::new(self).open(name).await
+    }
+
+    /// Opens a namespace named `name` that shares a shard with others for
+    /// `owner`, whose it then is, and has its shard hold it. One that `owner`
+    /// has under the name is told as if it were new.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`](Client::open).
+    #[cfg(feature = "bft")]
+    pub async fn open_for(&self, name: &NamespaceName, owner: Principal) -> Result<(), Unopened> {
+        Lodging::new(self).open_for(name, owner).await
     }
 
     /// Erases the namespace named `name`, which this client's signer opened,
