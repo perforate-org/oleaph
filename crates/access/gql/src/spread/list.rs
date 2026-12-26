@@ -3,11 +3,10 @@
 use std::collections::BTreeSet;
 use std::io;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_count};
 
 use crate::plan::returned::before;
 use crate::plan::{Slot, Step};
-use crate::row::put_count;
 
 /// The way to a list of steps from the outermost: which step of each list
 /// on the way it is within, and which of the lists within that.

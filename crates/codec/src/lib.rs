@@ -64,6 +64,16 @@ pub enum DecodeError {
 #[error("value of {0} bytes is too long to encode")]
 struct TooLong(usize);
 
+/// Writes `count` as a `u32`, before so many things.
+///
+/// # Errors
+///
+/// When `count` is more than `u32::MAX`, or when `out` fails.
+pub fn put_count(out: &mut (impl Write + ?Sized), count: usize) -> io::Result<()> {
+    let count = u32::try_from(count).map_err(io::Error::other)?;
+    out.write_all(&count.to_le_bytes())
+}
+
 /// Writes `bytes` with a `u32` length prefix.
 ///
 /// # Errors
@@ -124,7 +134,16 @@ pub fn put_addr(out: &mut Vec<u8>, addr: SocketAddr) {
 mod tests {
     use std::io;
 
-    use super::{put_bytes, put_sized};
+    use super::{Reader, put_bytes, put_count, put_sized};
+
+    #[test]
+    fn a_count_is_read_as_it_was_written() {
+        let mut out = Vec::new();
+        put_count(&mut out, 0x0102_0304).unwrap();
+        assert_eq!(Reader::new(&out).read::<u32>().unwrap(), 0x0102_0304);
+        let _many = put_count(&mut out, usize::MAX).unwrap_err();
+        assert_eq!(out.len(), 4, "nothing is written of what does not fit");
+    }
 
     #[test]
     fn what_writes_itself_goes_behind_its_length_as_bytes_do() {

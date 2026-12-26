@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::io;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use crate::catalog::Catalog;
+use crate::catalog::mark::Mark;
 use crate::parsed::text::{Language, Text};
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
-use crate::row::{put_count, put_value, read_value};
+use crate::row::{put_value, read_value};
 
 /// A query's text, the values of its parameters, and the numbers of the
 /// names in it. Whoever has them comes to the same plan, step for step, so
@@ -41,6 +42,11 @@ impl Asked {
         }
     }
 
+    /// The mark of the indexes that its plan may go by.
+    pub(crate) const fn mark(&self) -> Mark {
+        self.names.mark()
+    }
+
     /// Its plan.
     pub(crate) fn lowered(&self) -> Result<Lowered, Unfit> {
         Parsed::of(self.text.clone())?.lowered(Purpose::Read, &self.names, &self.parameters)
@@ -54,7 +60,7 @@ impl Asked {
             put_bytes(out, name.as_bytes())?;
             put_value(out, value)?;
         }
-        put_bytes(out, &self.names.encode()?)
+        put_bytes(out, &self.names.encode_seen()?)
     }
 
     /// Reads what [`Self::encode`] wrote.

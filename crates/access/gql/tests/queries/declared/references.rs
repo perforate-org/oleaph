@@ -174,8 +174,15 @@ fn a_key_of_more_columns_is_named_whole() {
 #[test]
 fn what_is_named_has_to_be_a_key() {
     let mut asked = people("REFERENCES team");
+    // A label that is no table is not named.
+    asked.writes("INSERT (:other {id: 3, team: 3})");
     for (said, why) in [
         ("team INTEGER REFERENCES nothing", "nothing"),
+        ("team INTEGER REFERENCES other", "other"),
+        (
+            "team SERIAL REFERENCES team ON DELETE SET DEFAULT",
+            "another each time",
+        ),
         ("team TEXT REFERENCES team (says)", "bad_team_fkey"),
         ("team TEXT REFERENCES team (id)", "another type"),
         ("team INTEGER REFERENCES team (nil)", "nil"),

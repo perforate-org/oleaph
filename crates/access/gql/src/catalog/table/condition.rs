@@ -1,7 +1,7 @@
 //! What each row of a table is to meet.
 
 use leaph_gql::ast::Expr;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::PropertyId;
 
 use super::source::Source;
@@ -100,7 +100,7 @@ impl Clause {
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.says.encode(out)?;
         put_bytes(out, self.written.as_bytes())?;
-        super::put_len(out, self.reads.len())?;
+        put_count(out, self.reads.len())?;
         for (name, property) in &self.reads {
             put_bytes(out, name.as_str().as_bytes())?;
             out.extend_from_slice(&property.get().to_le_bytes());

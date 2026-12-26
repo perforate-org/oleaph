@@ -9,7 +9,6 @@ mod heading;
 pub mod json;
 pub(crate) mod statement;
 pub(crate) mod system;
-pub(crate) mod viewed;
 
 use std::collections::BTreeMap;
 

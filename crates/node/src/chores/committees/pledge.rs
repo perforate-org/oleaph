@@ -12,7 +12,7 @@ use oleaph_bft::Vouchers;
 use oleaph_client::Signer;
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Mutation, Pledge, Refusal, Standby};
-use oleaph_net::{BftReplica, Quic, Store};
+use oleaph_net::BftReplica;
 use oleaph_shard::ShardId;
 
 use super::endorse::read;
@@ -20,7 +20,7 @@ use super::record;
 use crate::args::seating::Seating;
 use crate::charter::Committees;
 use crate::charter::votes::Credentials;
-use crate::client;
+use crate::{Net, client};
 
 /// Why a registry does not hold the key a node votes with next.
 #[derive(Debug, thiserror::Error)]
@@ -48,11 +48,10 @@ pub(super) enum Unpledged {
 ///
 /// A registry that does not record the node is left alone. Returns what
 /// came of each. It asks the members of a registry that it is not a member of through
-/// `quic`, as `store` knows them.
+/// `net`.
 pub(super) async fn pledge(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     credentials: &Credentials,
 ) -> BTreeMap<ShardId, Result<(), Unpledged>> {
     // Any shard that follows a registry knows its members.
@@ -66,7 +65,7 @@ pub(super) async fn pledge(
         .collect();
     let mut asked = BTreeMap::new();
     for (registry, replica) in registries {
-        let pledged = to(store, committees, quic, credentials, (replica, registry));
+        let pledged = to(net, committees, credentials, (replica, registry));
         drop(asked.insert(registry, pledged.await));
     }
     asked
@@ -75,15 +74,14 @@ pub(super) async fn pledge(
 /// Has `registry` hold the key, as the shard of `replica` follows it, or
 /// keeps it: through this node's replica of it, where it has one. A shard that does neither records no node.
 async fn to(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     credentials: &Credentials,
     (replica, registry): (&BftReplica, ShardId),
 ) -> Result<(), Unpledged> {
     let key = credentials.votes().next(Seating::Standby)?;
     let pledge = Pledge::new(credentials.node(), key);
-    let client = client(store, quic).signing(Signer::key(credentials.caller().clone()));
+    let client = client(net).signing(Signer::key(credentials.caller().clone()));
     let (standby, vouchers): (Standby, Vouchers) =
         if let Some(vouchers) = replica.terms().believes(registry) {
             let spans = Standby::pledging(&pledge);
