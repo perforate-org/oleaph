@@ -166,9 +166,8 @@ impl Stored {
 
     /// The same, once it grew by `growth` in `second`.
     fn grown(self, growth: Growth, second: u64) -> Self {
-        let grown = self.bytes.saturating_add(growth.put);
         Self {
-            bytes: grown.saturating_sub(growth.gone),
+            bytes: growth.of(self.bytes),
             second: self.second.max(second),
             held: self.held(second),
         }
@@ -202,6 +201,11 @@ impl Growth {
     /// By `put` bytes that came, and `gone` that went.
     pub(super) const fn new(put: u64, gone: u64) -> Self {
         Self { put, gone }
+    }
+
+    /// What `held` bytes are after it.
+    pub(super) const fn of(self, held: u64) -> u64 {
+        held.saturating_add(self.put).saturating_sub(self.gone)
     }
 
     /// The same, and by `more`.
