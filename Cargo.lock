@@ -3767,6 +3767,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-data",
  "oleaph-gql",
+ "oleaph-grants",
  "oleaph-graph",
  "oleaph-objects",
  "oleaph-shard",

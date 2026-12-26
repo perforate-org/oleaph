@@ -499,8 +499,9 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - 最初の `GRANT` から、その名前空間では許したものだけが見える。全部を取り消しても、全部が見える状態には
   戻らず、だれにも何も見えなくなる。
 - 取り消しに返事が返った後に始まった問い合わせは、必ず取り消した後の許しで答える(`specs/grants`)。
-- 効くのは `_gql` と `_sql` での読みだけ。書き込める人のクライアント(PostgreSQL の入口も)、App、`_search` と `_ask` には
-  まだ効かない。応答の時間から、隠したものがあると推し量られることもある。
+- App は、呼んだ人に見えるものだけを読む問いを選べる(Rust は `query.for_caller().gql(…)`、JavaScript は
+  `db.forCaller.gql(…)`)。ふつうの `gql` は、名前空間が App に許したグラフの全部を読む。
+- 書き込める人のクライアント(PostgreSQL の入口も)と、`_search`、`_ask` には効かない。応答の時間から、隠したものがあると推し量られることもある。
 
 書けるクライアント(ドライバと `oleaph-query`)からは、索引を作り、消せる。
 
