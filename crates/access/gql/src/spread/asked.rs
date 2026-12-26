@@ -36,7 +36,7 @@ impl Asked {
             // What a statement in SQL means is for the tables to say too.
             names: match text.language() {
                 Language::Gql => catalog.only(&lowered.known),
-                Language::Sql => catalog.only_tables(&lowered.known),
+                Language::Sql | Language::Counted => catalog.only_tables(&lowered.known),
             },
         }
     }

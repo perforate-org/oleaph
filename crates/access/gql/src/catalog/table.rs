@@ -22,6 +22,7 @@ use self::source::Source;
 use super::index::{Carriers, Sharing};
 use super::mark::Mark;
 use super::name::Name;
+use super::visible::Visible;
 
 /// What the rows of a table are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -62,6 +63,22 @@ impl Rows {
             0 => Some(Self::Nodes(NodeLabel::new(number))),
             1 => Some(Self::Edges(EdgeLabel::new(number))),
             _ => None,
+        }
+    }
+
+    /// Whether they are `visible`.
+    fn are_seen(self, visible: &Visible) -> bool {
+        match self {
+            Self::Nodes(label) => visible.has_nodes(label),
+            Self::Edges(label) => visible.has_edges(label),
+        }
+    }
+
+    /// Whether what they have under `property` is `visible`.
+    fn are_shown(self, visible: &Visible, property: PropertyId) -> bool {
+        match self {
+            Self::Nodes(label) => visible.node_shows(&[label], property),
+            Self::Edges(label) => visible.edge_shows(label, property),
         }
     }
 }
@@ -258,6 +275,17 @@ impl Table {
         }
     }
 
+    /// It, a table of `rows`, as it is to whoever sees what is `visible`.
+    fn seen(&self, rows: Rows, visible: &Visible) -> Self {
+        let mut seen = self.clone();
+        seen.columns
+            .retain(|column| rows.are_shown(visible, column.property));
+        seen.key = self.key.filter(|key| rows.are_shown(visible, *key));
+        seen.ends
+            .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
+        seen
+    }
+
     /// Its columns, in the order they were declared.
     #[must_use]
     pub fn columns(&self) -> &[Column] {
@@ -306,7 +334,7 @@ impl Table {
 
     /// Whether what it is at may still come to nothing, and leave what
     /// was there before as it was: all of it, or `property` alone.
-    pub(super) fn is_new(&self, property: PropertyId) -> bool {
+    pub(crate) fn is_new(&self, property: PropertyId) -> bool {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
     }
 
@@ -650,6 +678,16 @@ impl Tables {
         }
     }
 
+    /// These, as they are to whoever sees what is `visible`.
+    pub(super) fn seen(&self, visible: &Visible) -> Self {
+        let held = self.iter().filter(|(rows, _)| rows.are_seen(visible));
+        Self {
+            held: held
+                .map(|(rows, table)| (rows, table.seen(rows, visible)))
+                .collect(),
+        }
+    }
+
     /// The numbers that they speak of: labels of vertices, and properties.
     pub(super) fn spoken(&self) -> (BTreeSet<NodeLabel>, BTreeSet<PropertyId>) {
         let anchors = self.held.values().flat_map(Table::anchors);
@@ -711,6 +749,7 @@ pub(crate) mod tests {
     use crate::catalog::index::{IndexId, Phase, Sharing};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
+    use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::parsed::{Parsed, Unfit};
     use crate::{TableChange, Text};
 
@@ -803,6 +842,58 @@ pub(crate) mod tests {
             vec![1, 0, 0, 0, 0, 0, 0, 4],
         ] {
             assert!(Tables::decode(&mut Reader::new(&cut)).is_err(), "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_shows_the_columns_that_are_seen() {
+        let (first, nodes) = done(&Catalog::default(), PERSON);
+        let (both, edges) = done(&first, KNOWS);
+        let see = |of: &Selected| Permit::new(of.clone(), Right::See);
+        let read = |of: &Selected, property| {
+            let property = Extent::Property(name(property));
+            Permit::new(of.clone(), Right::Read(property))
+        };
+        let person = Selected::Nodes(name("person"));
+        let knows = Selected::Edges(name("knows"));
+        let columns = |permits: &[Permit]| {
+            let allowed: Allowed = permits.iter().cloned().collect();
+            let seen = both.seen(&both.visible(&allowed));
+            [nodes, edges].map(|rows| {
+                let columns = seen.table(rows)?.columns().iter();
+                let properties = columns.map(super::Column::property);
+                Some(properties.collect::<Vec<_>>())
+            })
+        };
+        let numbers = |names: &[&str]| {
+            let numbers = names.iter().map(|it| both.property(&name(it)).unwrap());
+            Some(numbers.collect::<Vec<_>>())
+        };
+        assert_eq!(columns(&[read(&person, "age")]), [None, None]);
+        let some = [see(&person), read(&person, "age")];
+        assert_eq!(columns(&some), [numbers(&["age"]), None]);
+        let of_edges = [see(&knows), read(&knows, "since")];
+        assert_eq!(columns(&of_edges), [None, numbers(&["since"])]);
+        assert_eq!(columns(&[see(&knows)]), [None, numbers(&[])]);
+    }
+
+    #[test]
+    fn the_edges_of_a_table_go_between_labels_that_are_seen() {
+        let (person, _) = done(&Catalog::default(), PERSON);
+        let (pet, _) = done(&person, "CREATE TABLE pet (name TEXT)");
+        let owns = "CREATE EDGE TABLE owns (FROM person TO pet)";
+        let (all, owns) = done(&pet, owns);
+        let nodes = |label| Selected::Nodes(name(label));
+        for (seen, count) in [
+            (vec!["person", "pet"], 1),
+            (vec!["person"], 0),
+            (vec!["pet"], 0),
+        ] {
+            let of = seen.iter().map(|label| nodes(label));
+            let of = of.chain([Selected::Edges(name("owns"))]);
+            let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
+            let shown = all.seen(&all.visible(&allowed));
+            assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
         }
     }
 

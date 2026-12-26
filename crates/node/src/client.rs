@@ -6,11 +6,15 @@
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 pub mod chunks;
+pub mod copies;
 pub mod daemon;
 mod faces;
 pub mod keeping;
 mod names;
+mod sql;
 pub mod tending;
+
+pub use sql::Sql;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -502,7 +506,7 @@ pub(crate) struct Runs {
 impl Runs {
     /// Runs those sent to `server` as `client`, for as long as it is kept.
     pub(crate) fn on(server: &oleaph_net::Server, client: Client<Near, Wall>) -> Arc<Self> {
-        let known = Arc::default();
+        let known = Arc::new(Known::nothing());
         let runs = Arc::new(Self { client, known });
         server.run_with(Arc::<Self>::downgrade(&runs));
         runs
@@ -525,7 +529,7 @@ impl Apps {
         Self {
             client: Arc::new(client),
             serving,
-            known: Arc::default(),
+            known: Arc::new(Known::nothing()),
             faces: Mutex::new(BTreeMap::new()),
             told: Faces::default(),
         }

@@ -102,6 +102,22 @@ hundred, at `/.well-known/ii-alternative-origins`, and the app can then move
 between them. An app on Oleaph alone cannot serve that file itself, as
 Internet Identity takes it only from a canister.
 
+## Vouchers
+
+A page puts or reads an app's objects in Oleaph Storage without the app
+carrying them, by a voucher the app records:
+
+```ts
+import { newVoucher } from "@oleaph/signer";
+
+const { id, secret } = newVoucher();
+// Ask the app to record `id`, then:
+await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT", body: file });
+```
+
+`@oleaph/app`'s `db.bucket` records one (`vouch`), for the page's principal
+alone or for whoever knows the secret.
+
 ## Accounts
 
 Do not key a user's data by the principal that signs. Number the accounts,

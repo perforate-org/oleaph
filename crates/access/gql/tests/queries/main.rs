@@ -20,4 +20,5 @@ mod outlines;
 mod shown;
 mod sought;
 mod tables;
+mod viewed;
 mod written;

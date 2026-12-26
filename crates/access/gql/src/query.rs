@@ -8,6 +8,7 @@ mod heading;
 #[cfg(feature = "json")]
 pub mod json;
 pub(crate) mod statement;
+pub(crate) mod viewed;
 
 use std::collections::BTreeMap;
 
@@ -17,9 +18,9 @@ use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
-use crate::plan::lower::{Lowered, Purpose};
-use crate::plan::{Plan, Slot};
+use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::row::Row;
 use crate::run::changed::Changes;
 use crate::run::fault::Fault;
@@ -74,7 +75,7 @@ impl Query {
     pub async fn spread<'q, G: Parted>(
         &'q self,
         graph: &'q G,
-    ) -> Result<Found<'q, G>, Broken<G::Error>> {
+    ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let plan = &self.lowered.plan;
         let mut run = Run::new(graph);
         let rows = Spread::new(graph, &self.asked)
@@ -88,7 +89,7 @@ impl Query {
         Ok(Found {
             run,
             columns: &self.columns,
-            places: &plan.columns,
+            plan,
             rows,
         })
     }
@@ -101,34 +102,33 @@ impl Query {
     pub async fn run<'q, G: Graph>(
         &'q self,
         graph: &'q G,
-    ) -> Result<Found<'q, G>, Broken<G::Error>> {
+    ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         Found::of(&self.lowered.plan, &self.columns, Run::new(graph)).await
     }
 }
 
 /// What a query found: rows that still hold vertices and edges.
 #[derive(Debug)]
-pub struct Found<'q, G> {
-    run: Run<'q, G>,
+pub struct Found<'q, 'run, G> {
+    run: Run<'run, G>,
     columns: &'q [ResultColumn],
-    /// Where the rows have the values of these.
-    places: &'q [(String, Slot)],
+    plan: &'q Plan,
     rows: Vec<Row>,
 }
 
-impl<'q, G: Graph> Found<'q, G> {
+impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
     /// What `plan`, which returns `columns`, finds in the graph as `run`
     /// knows it, all of which is read from here.
     pub(crate) async fn of(
         plan: &'q Plan,
         columns: &'q [ResultColumn],
-        mut run: Run<'q, G>,
+        mut run: Run<'run, G>,
     ) -> Result<Self, Broken<G::Error>> {
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
         Ok(Self {
             run,
             columns,
-            places: &plan.columns,
+            plan,
             rows,
         })
     }
@@ -147,7 +147,7 @@ impl<'q, G: Graph> Found<'q, G> {
     }
 
     /// The graph as it is known now.
-    pub(crate) fn into_run(self) -> Run<'q, G> {
+    pub(crate) fn into_run(self) -> Run<'run, G> {
         self.run
     }
 
@@ -162,13 +162,15 @@ impl<'q, G: Graph> Found<'q, G> {
         &mut self,
         catalog: &Catalog,
     ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
-        // Rows of no columns are nothing to return.
-        let rows = if self.columns.is_empty() {
-            &[]
-        } else {
-            self.rows.as_slice()
-        };
-        answer::answer(self.run.known(), self.columns, self.places, rows, catalog).await
+        let rows = self.rows.as_slice();
+        match self.plan.ending {
+            Ending::Result => {
+                let places = &self.plan.columns;
+                answer::answer(self.run.known(), self.columns, places, rows, catalog).await
+            }
+            Ending::Counted => Ok(Answered::Named(Unplaced::counting(rows.len()))),
+            Ending::Silent => Ok(Answered::Named(Unplaced::counting(0))),
+        }
     }
 
     /// It as an answer, the graph shown by the names in `catalog`.

@@ -206,6 +206,8 @@ interface engine {
   /// The names of the graph, as a `Catalog` of `oleaph-gql` lies; nothing
   /// when it has none.
   catalog: func() -> result<option<list<u8>>, refusal>;
+  /// The moment the call runs at, in nanoseconds since the Unix epoch.
+  now: func() -> u64;
   /// What each of `reads` finds, in their order. The reads lie one after
   /// another, each a `GraphRead` of `oleaph-graph`, and so do the findings:
   /// `crowded` when they are more than 65536 or tell of more edges between

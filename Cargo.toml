@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/checks/*",
     "crates/access/*",
+    "crates/access/doors/postgres",
+    "crates/access/doors/resp",
     "crates/codec",
     "crates/consensus",
     "crates/crypto",
@@ -18,9 +20,9 @@ members = [
     "crates/storage",
     "specs/itf",
 ]
-# The JS SDK of Oleaph Apps is an npm package, not a crate, and `vendor` holds
-# others' crates.
-exclude = ["crates/procedures/js", "vendor"]
+# The JS SDK of Oleaph Apps is an npm package, not a crate, `doors` holds
+# crates, which are named above, and `vendor` holds others' crates.
+exclude = ["crates/access/doors", "crates/procedures/js", "vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -54,7 +56,8 @@ oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
-oleaph-resp = { path = "crates/access/resp" }
+oleaph-resp = { path = "crates/access/doors/resp" }
+oleaph-postgres = { path = "crates/access/doors/postgres" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-driver = { path = "crates/access/driver" }
 oleaph-charter = { path = "crates/access/charter" }
@@ -337,6 +340,22 @@ opt-level = 3
 # at every height.
 [profile.dev.package.oleaph-crypto]
 opt-level = 3
+
+# What every simulated shard runs: a little of it makes the tests above several
+# times faster, and hardly slows down their builds.
+[profile.dev.package]
+oleaph-cft.opt-level = 1
+oleaph-client.opt-level = 1
+oleaph-codec.opt-level = 1
+oleaph-consensus.opt-level = 1
+oleaph-cow.opt-level = 1
+oleaph-data.opt-level = 1
+oleaph-graph.opt-level = 1
+oleaph-raft.opt-level = 1
+oleaph-shard.opt-level = 1
+oleaph-sim.opt-level = 1
+oleaph-storage.opt-level = 1
+oleaph-tree.opt-level = 1
 
 # Mutation testing builds every mutant once: its tests only need to fail,
 # so they go without debug info, which makes each build and link faster.
