@@ -114,7 +114,8 @@ pub trait Rules: fmt::Debug + Send + Sync {
 #[error("{why}")]
 pub struct Disallowed {
     why: Arc<str>,
-    barred: Barred,
+    /// What its sender is told became of the command.
+    abort: Abort,
 }
 
 impl Disallowed {
@@ -123,7 +124,7 @@ impl Disallowed {
     pub fn new(reason: impl fmt::Display) -> Self {
         Self {
             why: reason.to_string().into(),
-            barred: Barred::Unallowed,
+            abort: Abort::Barred(Barred::Unallowed),
         }
     }
 
@@ -131,7 +132,7 @@ impl Disallowed {
     /// shard for the second.
     pub(crate) fn spent(reason: impl fmt::Display) -> Self {
         Self {
-            barred: Barred::Spent,
+            abort: Abort::Barred(Barred::Spent),
             ..Self::new(reason)
         }
     }
@@ -139,7 +140,7 @@ impl Disallowed {
     /// Disallowed for `reason`, as its namespace holds as much as it may.
     pub(crate) fn full(reason: impl fmt::Display) -> Self {
         Self {
-            barred: Barred::Full,
+            abort: Abort::Barred(Barred::Full),
             ..Self::new(reason)
         }
     }
@@ -148,15 +149,23 @@ impl Disallowed {
     /// its namespace.
     pub(crate) fn unpaid(reason: impl fmt::Display) -> Self {
         Self {
-            barred: Barred::Unpaid,
+            abort: Abort::Barred(Barred::Unpaid),
+            ..Self::new(reason)
+        }
+    }
+
+    /// Disallowed for `reason`, as the time to take it passed.
+    pub(crate) fn expired(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Expired,
             ..Self::new(reason)
         }
     }
 
     /// What its sender is told became of the command.
     #[must_use]
-    pub const fn outcome(&self) -> Outcome {
-        Outcome::Aborted(Abort::Barred(self.barred))
+    pub fn outcome(&self) -> Outcome {
+        Outcome::Aborted(self.abort.clone())
     }
 }
 

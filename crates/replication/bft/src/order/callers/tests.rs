@@ -10,6 +10,7 @@ use oleaph_storage::{Command, Deadline, Face, RequestHead};
 use super::shelf::{IDLE, Number};
 use super::{ABRIDGED, APART, Abridging, Callers, USERS_LONGEST, Unknown};
 use crate::fixture::key;
+use crate::order::Gist;
 use crate::order::{Docket, Ingress, Nonce, Order, SignedBatch, SignedIngress, encoded};
 use crate::view::Time;
 
@@ -142,7 +143,7 @@ fn a_user_s_long_chain_is_not_kept() {
 /// `order` as a block carries it, abridged as `callers` let it be, once what
 /// is kept of it is found to be what is read of its bytes.
 fn abridged_by(callers: &Callers, order: &Order) -> Vec<u8> {
-    let docket = Docket::abridged(order.clone(), order.encode(), callers);
+    let docket = Docket::abridged(Gist::of(order.clone()), order.encode(), callers);
     let read = |one: &Docket| {
         let gist = one.read(callers).unwrap();
         assert_eq!(**gist, *order);
