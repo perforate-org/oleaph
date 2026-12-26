@@ -59,3 +59,8 @@ export function unbase64(text: string): Bytes {
 export function base64url(bytes: Uint8Array): string {
   return base64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
+
+/** The bytes `text`, in base64url without padding, spells. */
+export function unbase64url(text: string): Bytes {
+  return unbase64(text.replaceAll("-", "+").replaceAll("_", "/"));
+}

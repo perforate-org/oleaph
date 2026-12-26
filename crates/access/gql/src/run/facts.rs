@@ -933,9 +933,14 @@ mod tests {
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::{Edge, Facts, Owner, Want};
+    use crate::catalog::Catalog;
     use crate::catalog::index::{Indexes, Sharing};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::Form;
+    use crate::catalog::table::Rows;
+    use crate::catalog::table::tests::done;
+    use crate::plan::Taken;
+    use crate::plan::expr::Labels;
 
     #[test]
     fn only_edges_of_an_index_are_to_be_known_and_only_once() {
@@ -956,5 +961,27 @@ mod tests {
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+
+    #[test]
+    fn edges_may_go_by_another_number_where_some_have_columns_with_them() {
+        let person = "CREATE TABLE person (no INTEGER PRIMARY KEY)";
+        let (people, _) = done(&Catalog::default(), person);
+        let met = "CREATE EDGE TABLE met (FROM person TO person, at INTEGER STORAGE INLINE)";
+        let (catalog, rows) = done(&people, met);
+        let Rows::Edges(met) = rows else {
+            panic!("{rows:?} are no edges");
+        };
+        let taken = [
+            Taken::Of(met),
+            Taken::Of(EdgeLabel::new(met.id() + 4)),
+            Taken::Fitting(Labels::Any),
+            Taken::None,
+        ];
+        let may = |facts: &Facts| taken.each_ref().map(|taken| facts.may_go_by_another(taken));
+        let facts = Facts::laid(catalog.layouts());
+        assert_eq!(may(&facts), [true, false, true, false]);
+        assert_eq!(may(&facts.apart()), may(&facts));
+        assert_eq!(may(&Facts::laid(people.layouts())), [false; 4]);
     }
 }

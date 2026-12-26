@@ -62,7 +62,8 @@ pub enum GraphRead {
 
 impl GraphRead {
     /// The vertex it reads, if it reads one.
-    pub(crate) const fn vertex(&self) -> Option<GlobalVertexId> {
+    #[must_use]
+    pub const fn vertex(&self) -> Option<GlobalVertexId> {
         match self {
             Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => Some(of.vertex),
             Self::Between(ends) => Some(ends.from()),
@@ -200,17 +201,20 @@ impl Neighbors {
     }
 
     /// The vertex whose neighbors it reads.
-    pub(crate) const fn vertex(&self) -> GlobalVertexId {
+    #[must_use]
+    pub const fn vertex(&self) -> GlobalVertexId {
         self.vertex
     }
 
     /// The label of the edges it follows.
-    pub(crate) const fn label(&self) -> EdgeLabel {
+    #[must_use]
+    pub const fn label(&self) -> EdgeLabel {
         self.step.label()
     }
 
     /// The direction it follows them in.
-    pub(crate) const fn direction(&self) -> Direction {
+    #[must_use]
+    pub const fn direction(&self) -> Direction {
         self.step.direction()
     }
 
