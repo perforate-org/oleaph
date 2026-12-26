@@ -10,11 +10,15 @@
 //! too long, which the shard finds when it is told to look ([`Overdue`]).
 //! Anyone may bring any of these: a client that opens a namespace does
 //! not wait for this. The members of each committee bring what no one did,
-//! from the other's proofs ([`carry`]).
+//! from the other's proofs ([`carry`]). A namespace that moves, which nobody
+//! writes to meanwhile, a member of the directory brings all the way
+//! ([`Movers`]).
 //!
 //! One member brings them at a time, each in its turn by the clock, since
 //! what a second one brings only costs the shard a refusal. A member that
 //! does not when it should leaves it to the next.
+
+mod moving;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -26,11 +30,13 @@ use oleaph_bft::{
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
+use oleaph_join::Anchors;
 use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable};
 use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
 
+pub use self::moving::Movers;
 use super::endorse::prove;
 use crate::charter::Committees;
 use crate::charter::directory::taken;
@@ -89,15 +95,17 @@ pub enum Unbrought {
 /// what is on its way there, from the shards that gave it, and that some there
 /// are not paid for; to a directory, what it waits for of its namespaces, from
 /// their shards, that some ended there, that one of those became busy or full,
-/// and that one is busy, or about to be full, and another is not.
-/// To any other shard, nothing.
+/// and that one is busy, or about to be full, and another is not. What the
+/// directory moves then, `movers` start to bring there.
+/// To any other shard, nothing. It finds the others' members by `anchors` too.
 ///
 /// # Errors
 ///
 /// [`Unbrought`]; what it brought before stays.
 pub async fn carry(
-    (store, quic): (&Store, &Quic),
+    (store, quic, anchors): (&Store, &Quic, &Anchors),
     committees: &Committees,
+    movers: &mut Movers,
     (shard, keeps): (ShardId, &Keeps),
 ) -> Result<usize, Unbrought> {
     let replica = committees.get(&shard).ok_or(Unbrought::NoReplica(shard))?;
@@ -107,7 +115,7 @@ pub async fn carry(
         return Ok(0);
     }
     let bringing = Bringing {
-        client: client(store, quic),
+        client: anchors.give(client(store, quic)),
         committees,
         replica,
     };
@@ -119,14 +127,9 @@ pub async fn carry(
             Ok(ran.saturating_add(landed).saturating_add(owe))
         }
         Keeps::Directory(_) => {
-            let learnt = bringing.learnt().await?;
-            let seen = bringing.seen().await?;
-            let lapsed = bringing.lapsed(&seen).await?;
-            let weighed = bringing.weighed(&seen).await?;
-            let relieved = bringing.relief(&seen).await?;
-            let unloaded = bringing.unloading(&seen, now).await?;
-            let brought = [learnt, lapsed, weighed, relieved, unloaded];
-            Ok(brought.into_iter().fold(0, usize::saturating_add))
+            let brought = bringing.placing(now).await;
+            movers.start(replica);
+            brought
         }
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
@@ -185,6 +188,18 @@ struct Bringing<'node> {
 }
 
 impl Bringing<'_> {
+    /// Brings the directory all that it goes by, in its turn at `now`.
+    async fn placing(&self, now: Deadline) -> Result<usize, Unbrought> {
+        let learnt = self.learnt().await?;
+        let seen = self.seen().await?;
+        let lapsed = self.lapsed(&seen).await?;
+        let weighed = self.weighed(&seen).await?;
+        let relieved = self.relief(&seen).await?;
+        let unloaded = self.unloading(&seen, now).await?;
+        let brought = [learnt, lapsed, weighed, relieved, unloaded];
+        Ok(brought.into_iter().fold(0, usize::saturating_add))
+    }
+
     /// Brings the shard its next errands, as `directory` asks them, until
     /// there is none.
     async fn errands(&self, directory: ShardId) -> Result<usize, Unbrought> {

@@ -350,6 +350,8 @@ pub enum Command {
 pub enum Reply {
     /// Show this and read the next line.
     Show(String),
+    /// Show this, and bring what this directory moves to where it goes.
+    Moving(String, ShardId),
     /// Show nothing yet: answer once the node's next round of this
     /// chore is done.
     After(Chore),
@@ -548,7 +550,13 @@ pub async fn execute(
         Command::Vouch(file) => vouch(committees, credentials, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
-        Command::Tenants(asking) => asking.run(committees).await,
+        Command::Tenants(asking) => {
+            let shown = asking.run(committees).await;
+            match asking.moves() {
+                Some(directory) => return Reply::Moving(shown, directory),
+                None => shown,
+            }
+        }
         Command::Find(file, name) => find(store, ask, &file, &name).await,
         Command::Collect => match crate::chores::sweep::collect(store, ask, anchors).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),

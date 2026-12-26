@@ -441,6 +441,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(committees::endorse::EVERY);
     let mut errands = tokio::time::interval(errand::EVERY);
+    let mover = within(&settings, &store, &server, &anchors)?;
+    let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
+    let mut movers = errand::Movers::new(mover);
     let mut reaps = tokio::time::interval(reap::EVERY);
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
@@ -565,7 +568,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = errands.tick(), if !shared.is_empty() => {
-                carry_all(&store, &replicas, &quic, &shared).await;
+                carry_all((&store, &quic, &anchors), &replicas, &shared, &mut movers).await;
                 awaited.ran(Chore::Errand, &mut out).await?;
                 continue;
             }
@@ -601,6 +604,12 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .await
         {
             Reply::Show(text) => say(&mut out, &text).await?,
+            Reply::Moving(text, directory) => {
+                if let Some(replica) = replicas.all().get(&directory) {
+                    movers.start(replica);
+                }
+                say(&mut out, &text).await?;
+            }
             // No charter is of a shard to bring anything: no round comes.
             Reply::After(Chore::Errand) if shared.is_empty() => {
                 say(&mut out, "ok: nothing to errand").await?;
@@ -616,7 +625,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Reply::Quit => break,
         }
     }
-    drop(sends);
+    drop((sends, movers));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
@@ -977,17 +986,18 @@ fn divisible<'shards>(
 }
 
 /// Has each of `shared`, the shards many namespaces share and their
-/// directories, take what the others prove for it.
+/// directories, take what the others prove for it, and `movers` bring what
+/// those directories move.
 async fn carry_all(
-    store: &Store,
+    net: (&Store, &Quic, &Anchors),
     replicas: &Replicas,
-    quic: &Quic,
     shared: &BTreeMap<ShardId, Keeps>,
+    movers: &mut errand::Movers,
 ) {
     let committees = replicas.all();
     for (shard, keeps) in shared {
         // An errand not brought is brought on a later round.
-        drop(errand::carry((store, quic), &committees, (*shard, keeps)).await);
+        drop(errand::carry(net, &committees, movers, (*shard, keeps)).await);
     }
 }
 
