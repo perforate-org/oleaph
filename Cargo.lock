@@ -2865,9 +2865,11 @@ dependencies = [
 name = "oleaph-filecoin"
 version = "0.0.1"
 dependencies = [
+ "k256",
  "oleaph-codec",
  "proptest",
  "sha2 0.11.2",
+ "sha3",
  "thiserror",
 ]
 

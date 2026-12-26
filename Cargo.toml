@@ -143,6 +143,8 @@ zeroize = "1.8"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 sha2 = "0.11"
+# Keccak-256, by which Ethereum, and so Filecoin's contracts, name things.
+sha3 = { version = "0.12", default-features = false }
 md5 = { package = "md-5", version = "0.11" }
 hmac = "0.13"
 sha2-bls = { package = "sha2", version = "0.10", default-features = false }

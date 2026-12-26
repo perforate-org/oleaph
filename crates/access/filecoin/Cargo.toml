@@ -11,8 +11,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+k256.workspace = true
 oleaph-codec.workspace = true
 sha2.workspace = true
+sha3.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
