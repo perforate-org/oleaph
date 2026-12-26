@@ -44,7 +44,7 @@ use crate::plan::returned::before;
 use crate::plan::{Landing, Slot, Step};
 use crate::row::Row;
 use crate::row::element::Element;
-use crate::run::changed::is_new;
+use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
