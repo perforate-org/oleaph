@@ -2,6 +2,7 @@
 
 mod defined;
 mod edited;
+mod within;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -16,7 +17,7 @@ use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
     End, Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged,
     Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit,
-    Unindexed, Value, View, Viewed,
+    Unindexed, Unkept, Value, View, Viewed,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -69,6 +70,8 @@ pub(crate) enum Failed {
     #[error(transparent)]
     Unindexed(#[from] Unindexed),
     #[error(transparent)]
+    Unkept(#[from] Unkept),
+    #[error(transparent)]
     BadName(#[from] BadName),
     #[error("this defines no table")]
     Undefined,
@@ -97,6 +100,8 @@ pub(crate) struct Held {
     mark: Mark,
     /// How many stretches of indexes were looked at.
     looks: AtomicUsize,
+    /// How many entries were found there.
+    found: AtomicUsize,
     /// How often all vertices were looked at.
     scans: AtomicUsize,
     /// How often edges of a vertex were, whatever they lead to.
@@ -125,6 +130,7 @@ impl Held {
             fetched: AtomicUsize::new(0),
             mark: Mark::default(),
             looks: AtomicUsize::new(0),
+            found: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
             sides: AtomicUsize::new(0),
             refusal: None,
@@ -297,6 +303,12 @@ impl Held {
         defined::define(self, text)
     }
 
+    /// Carries out `texts` at once, some of which say what there may
+    /// be: what each query answers. When one fails, the graph is as it was.
+    pub(crate) fn within(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
+        within::within(self, texts)
+    }
+
     /// How many nodes carry `label`.
     fn nodes_of(&self, label: NodeLabel) -> usize {
         let carries = |vertex: &&GlobalVertexId| {
@@ -402,6 +414,16 @@ impl Held {
     /// How many stretches of indexes were looked at.
     pub(crate) fn looks(&self) -> usize {
         self.looks.load(Ordering::Relaxed)
+    }
+
+    /// How many entries were found where indexes were looked at.
+    pub(crate) fn looked_at(&self) -> usize {
+        self.found.load(Ordering::Relaxed)
+    }
+
+    fn count_found<T>(&self, entries: &[Vec<T>]) {
+        let more = entries.iter().map(Vec::len).sum();
+        let _before = self.found.fetch_add(more, Ordering::Relaxed);
     }
 
     /// How many entries its indexes have.
@@ -656,11 +678,13 @@ impl Graph for Held {
                 .entries
                 .range(stretch.start.clone()..stretch.end.clone());
             held.map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
+                .collect::<Vec<_>>()
         });
+        let entries: Vec<_> = entries.collect();
+        self.count_found(&entries);
         Ok(Listing {
             mark: self.mark,
-            entries: entries.collect(),
+            entries,
         })
     }
 
@@ -677,6 +701,7 @@ impl Graph for Held {
                 Order::Ascending => held.take(most).collect(),
                 Order::Descending => held.rev().take(most).collect(),
             };
+            self.count_found(std::slice::from_ref(&entries));
             Paged {
                 mark: self.mark,
                 entries,

@@ -66,12 +66,41 @@ impl Asked {
         assert!(told.contains(why), "{text}: {told}");
     }
 
+    /// Has all that `texts` in SQL say done at once.
+    pub(crate) fn all(&mut self, texts: &[&str]) -> Result<(), Failed> {
+        let texts: Vec<_> = texts.iter().copied().map(Text::sql).collect();
+        self.0.edits_of(&texts).map(|_| ())
+    }
+
     /// The rows that `text` in SQL comes to, wherever it is asked.
     pub(crate) fn sql(&self, text: &str) -> Vec<Vec<Value>> {
         let answers = self.0.sql(text, &BTreeMap::new());
         let [one, apart] = answers.unwrap_or_else(|error| panic!("{text}: {error}"));
         assert_eq!(one.rows(), apart.rows(), "{text}");
         one.rows().to_vec()
+    }
+
+    /// Has `texts` done at once.
+    pub(crate) fn together(&mut self, texts: &[&str]) {
+        let _told = self.told_together(texts);
+    }
+
+    /// Has `texts` done at once: the rows that each query comes to
+    /// which answers any.
+    pub(crate) fn told_together(&mut self, texts: &[&str]) -> Vec<Vec<Vec<Value>>> {
+        let done = self.0.within(texts);
+        let done = done.unwrap_or_else(|error| panic!("{texts:?}: {}", self.told(&error)));
+        assert!(self.0.is_indexed_right(), "{texts:?}");
+        let rows = done.iter().map(|answer| answer.rows().to_vec());
+        rows.filter(|rows| !rows.is_empty()).collect()
+    }
+
+    /// `texts` come to nothing at once, as `why` says.
+    pub(crate) fn not_together(&mut self, texts: &[&str], why: &str) {
+        let error = self.0.within(texts);
+        let error = error.err().unwrap_or_else(|| panic!("{texts:?} is done"));
+        let told = self.told(&error);
+        assert!(told.contains(why), "{texts:?}: {told}");
     }
 
     /// The rows that `text` in GQL comes to.

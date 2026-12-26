@@ -7,39 +7,35 @@
 //! it is as the table says does the table count as such. Each step may be
 //! taken again, as for an [index](crate::indexing).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::future::try_join_all;
-use oleaph_client::{Moment, Shards, Snapshot, Tries};
 use oleaph_gql::{
-    BadName, Catalog, Column, Defining, Mark, Otherwise, Part, Refused, Rows, Sequence, Sharing,
-    Table, TableChange, Undeclared, Unfit, adapt, ends_from,
+    Catalog, Column, Defining, Dependents, IndexChange, Key, Mark, More, Otherwise, Reference,
+    Rows, Sharing, Table, TableChange, Undeclared, Unfit, Unindexed,
 };
-use oleaph_graph::{Ends, GlobalVertexId};
-use oleaph_shard::NamespaceId;
 
-use crate::catalogs::{Catalogs, Error};
-use crate::indexing::{AT_ONCE, EACH, Indexing, Work};
-use crate::numbers;
+use crate::catalogs::Error;
+use crate::indexing::Indexing;
+use crate::site::{Pass, Site};
 use crate::unanswered::{Broken, Unanswered};
 
 /// The tables of a namespace, as they are made, changed and dropped.
 #[derive(Debug)]
-pub(crate) struct Tabling<'shards, S> {
-    shards: &'shards S,
-    namespace: NamespaceId,
-    indexing: Indexing<'shards, S>,
+pub(crate) struct Tabling<L> {
+    indexing: Indexing<L>,
 }
 
-impl<'shards, S: Shards> Tabling<'shards, S> {
-    /// Those of `namespace` on `shards`.
-    pub(crate) const fn new(shards: &'shards S, namespace: NamespaceId) -> Self {
+impl<L: Site> Tabling<L> {
+    /// Those of `site`.
+    pub(crate) const fn new(site: L) -> Self {
         Self {
-            shards,
-            namespace,
-            indexing: Indexing::new(shards, namespace),
+            indexing: Indexing::new(site),
         }
+    }
+
+    /// Where they were changed.
+    pub(crate) fn into_site(self) -> L {
+        self.indexing.into_site()
     }
 
     /// Makes the change that `defining` says.
@@ -48,60 +44,126 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
     ///
     /// [`Unanswered`]: with [`Unanswered::Breach`] when what is there does
     /// not keep to what it declares, which is taken back then.
-    pub(crate) async fn change(&self, defining: &Defining) -> Result<(), Unanswered> {
-        let catalogs = Catalogs::new(self.shards);
-        let mut catalog = catalogs.read(self.namespace).await?;
+    pub(crate) async fn change(&mut self, defining: &Defining) -> Result<(), Unanswered> {
+        let mut catalog = self.read().await?;
         let definition = defining.definition(&catalog).map_err(Unfit::from)?;
         let names = definition.names().map_err(Unfit::from)?;
         if !names.is_empty() {
-            catalog = catalogs.learn(self.namespace, &names).await?;
+            catalog = self.with(|held| held.learn(&names)).await?;
         }
-        let (done, otherwise) = match definition.change(&catalog).map_err(Unfit::from)? {
-            TableChange::Make(rows, table, otherwise) => (self.make(rows, &table).await, otherwise),
-            TableChange::Widen(rows, column) => (self.widen(rows, &column).await, Otherwise::Fails),
-            TableChange::Narrow {
-                rows,
-                column: Some(column),
-                otherwise,
-                ..
-            } => (self.narrow(rows, &column).await, otherwise),
-            TableChange::Narrow {
-                name, otherwise, ..
-            } => (Err(Undeclared::NoColumn(name).into()), otherwise),
-            TableChange::Drop(rows, otherwise) => (self.drop(rows).await, otherwise),
-            TableChange::Missing(name, otherwise) => {
-                (Err(Undeclared::Missing(name).into()), otherwise)
+        let change = definition.change(&catalog).map_err(Unfit::from)?;
+        loop {
+            match (self.once(&change).await, change.dependents()) {
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Referred(rows, name)))),
+                    Dependents::Go,
+                ) => {
+                    let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
+                    // Someone else may have dropped it.
+                    held(gone, Otherwise::Holds)?;
+                }
+                (done, _) => return done,
             }
-        };
-        match (done, otherwise) {
-            (
-                Err(Unanswered::Catalog(Error::Undeclared(
-                    Undeclared::Exists(_) | Undeclared::Missing(_) | Undeclared::NoColumn(_),
-                ))),
-                Otherwise::Holds,
-            ) => Ok(()),
-            (done, _) => done,
+        }
+    }
+
+    /// Makes `change`, unless something else is in its way.
+    async fn once(&mut self, change: &TableChange) -> Result<(), Unanswered> {
+        match change {
+            TableChange::Make(rows, table, otherwise) => {
+                held(self.make(*rows, table).await, *otherwise)
+            }
+            TableChange::Widen(rows, column, keys, references, otherwise) => {
+                let more = More { keys, references };
+                held(self.widen(*rows, column, more).await, *otherwise)
+            }
+            TableChange::Narrow(rows, column, _, otherwise) => {
+                held(self.narrow(*rows, column).await, *otherwise)
+            }
+            TableChange::Bind(rows, key) => self.bind(*rows, key).await,
+            TableChange::Refer(rows, reference) => self.refer(*rows, reference).await,
+            TableChange::Unbind(rows, name, _, otherwise) => {
+                let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
+                held(gone, *otherwise)
+            }
+            TableChange::Drop(rows, _, otherwise) => held(self.drop(*rows).await, *otherwise),
+            TableChange::Index(change) => self.indexing.change(change).await,
+            TableChange::Astray(error, otherwise) => held(Err(error.clone().into()), *otherwise),
         }
     }
 
     /// Declares `table` of `rows`.
-    async fn make(&self, rows: Rows, table: &Table) -> Result<(), Unanswered> {
+    async fn make(&mut self, rows: Rows, table: &Table) -> Result<(), Unanswered> {
         let catalog = self.with(|held| held.declare(rows, table)).await?;
         let since = since(&catalog, rows);
-        let settled = self.settle(rows, table.columns(), catalog).await;
+        let settled = self.settle(rows, table.keys(), &catalog).await;
         let back = |held: &Catalog| held.undeclare(rows, since);
         self.or_back(settled, rows, back).await
     }
 
-    /// Adds `column` to the table of `rows`.
-    async fn widen(&self, rows: Rows, column: &Column) -> Result<(), Unanswered> {
-        let catalog = self.with(|held| held.widen(rows, column)).await?;
+    /// Adds `column` to the table of `rows`, and `more` of it.
+    async fn widen(
+        &mut self,
+        rows: Rows,
+        column: &Column,
+        more: More<'_>,
+    ) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.widen(rows, column, more)).await?;
         let begun = since(&catalog, rows);
-        let columns = std::slice::from_ref(column);
-        let settled = self.settle(rows, columns, catalog).await;
+        let settled = self.settle(rows, more.keys, &catalog).await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
                 held.narrow(rows, column.property())
+            } else {
+                Ok(held.clone())
+            }
+        };
+        self.or_back(settled, rows, back).await
+    }
+
+    /// Has no two of `rows` have the same in the columns of `key` from here
+    /// on. The index comes first, as if someone made it by itself, so that
+    /// the table is told of what holds already.
+    async fn bind(&mut self, rows: Rows, key: &Key) -> Result<(), Unanswered> {
+        let catalog = self.read().await?;
+        match catalog.bind(rows, key) {
+            Ok(_) | Err(Undeclared::Unkept(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let before = catalog.index_called(key.name(), None);
+        self.indexing
+            .keep(key.name(), (rows.carriers(), key.by()))
+            .await?;
+        let bound = self.with(|held| held.bind(rows, key)).await;
+        if bound.is_err() && before.is_none() {
+            // Someone else changed the table meanwhile.
+            let change = IndexChange::Drop {
+                name: key.name().clone(),
+                sharing: Some(Sharing::One),
+                otherwise: Otherwise::Holds,
+            };
+            self.indexing.change(&change).await?;
+        }
+        bound.map(|_| ())
+    }
+
+    /// Has each of `rows` that names something by `reference` name what is there
+    /// from here on (`specs/references`). Whoever writes keeps to it before the
+    /// rows are looked at that there are.
+    async fn refer(&mut self, rows: Rows, reference: &Reference) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.refer(rows, reference)).await?;
+        let begun = since(&catalog, rows);
+        let settled = async {
+            self.site().mark(&catalog).await?;
+            self.indexing.serve().await?;
+            let _greatest = self.site().each(rows, &catalog, Pass::Look).await?;
+            let _settled = self.with(|held| held.settle(rows, begun)).await?;
+            Ok(())
+        };
+        let settled = settled.await;
+        let back = |held: &Catalog| {
+            if since(held, rows) == begun {
+                held.unbind(rows, reference.name())
             } else {
                 Ok(held.clone())
             }
@@ -113,12 +175,17 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
     /// if it came to nothing for what is there. When a shard was out of
     /// reach, it is to be tried again.
     async fn or_back(
-        &self,
+        &mut self,
         done: Result<(), Unanswered>,
         rows: Rows,
         back: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
     ) -> Result<(), Unanswered> {
-        if let Err(Unanswered::Broken(Broken::Fault(_)) | Unanswered::Breach { .. }) = &done {
+        if let Err(
+            Unanswered::Broken(Broken::Fault(_))
+            | Unanswered::Breach { .. }
+            | Unanswered::Catalog(Error::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_))),
+        ) = &done
+        {
             match self.without(rows, back).await {
                 // Someone else took it back, and maybe began another.
                 Ok(()) | Err(Unanswered::Catalog(Error::Undeclared(_))) => {}
@@ -128,53 +195,34 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         done
     }
 
-    /// Has the table of `rows` hold, whose `columns` are new in `catalog`.
+    /// Has the table of `rows` hold, whose `keys` are new in `catalog`.
     async fn settle(
-        &self,
+        &mut self,
         rows: Rows,
-        columns: &[Column],
-        catalog: Catalog,
+        keys: &[Key],
+        catalog: &Arc<Catalog>,
     ) -> Result<(), Unanswered> {
-        let since = since(&catalog, rows);
-        let catalog = Arc::new(catalog);
-        self.indexing.mark(&catalog).await?;
+        let since = since(catalog, rows);
+        self.site().mark(catalog).await?;
         // Nothing is written yet, so that nothing is when something there is
         // not as declared.
-        let greatest = self.each(rows, &catalog, Pass::Look).await?;
+        let greatest = self.site().each(rows, catalog, Pass::Look).await?;
         for (sequence, number) in greatest {
-            let of = (self.shards, self.namespace);
-            numbers::pass(of, sequence, number).await?;
+            self.site().pass(sequence, number).await?;
         }
-        for column in columns {
-            self.index(rows, column, &catalog).await?;
+        for key in keys {
+            let by = (rows.carriers(), key.by());
+            self.indexing.keep(key.name(), by).await?;
         }
-        let _greatest = self.each(rows, &catalog, Pass::Adapt).await?;
+        self.indexing.serve().await?;
+        let _greatest = self.site().each(rows, catalog, Pass::Adapt).await?;
         let _settled = self.with(|held| held.settle(rows, since)).await?;
         Ok(())
     }
 
-    /// Makes the index that sees to it that two of `rows` do not have the
-    /// same in `column`, if that is so.
-    async fn index(
-        &self,
-        rows: Rows,
-        column: &Column,
-        catalog: &Catalog,
-    ) -> Result<(), Unanswered> {
-        if column.sharing() == Sharing::Many {
-            return Ok(());
-        }
-        let property = column.property();
-        let name = catalog.constraint(rows, property);
-        let refuse = |error: BadName| Unfit::Refused(Refused::Unsupported(error.to_string()));
-        let name = name.map_err(refuse)?;
-        let by = (rows.carriers(), property);
-        self.indexing.keep(&name, by).await
-    }
-
     /// Takes the column `column` off the table of `rows`, with its indexes:
     /// what the rows have there stays theirs, as a property like any other.
-    async fn narrow(&self, rows: Rows, column: &Column) -> Result<(), Unanswered> {
+    async fn narrow(&mut self, rows: Rows, column: &Column) -> Result<(), Unanswered> {
         self.without(rows, |held| held.narrow(rows, column.property()))
             .await?;
         self.forget(rows, std::slice::from_ref(column)).await
@@ -182,24 +230,23 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
 
     /// Lets go of what is kept of the numbers of `columns`, which the table
     /// of `rows` had.
-    async fn forget(&self, rows: Rows, columns: &[Column]) -> Result<(), Unanswered> {
+    async fn forget(&mut self, rows: Rows, columns: &[Column]) -> Result<(), Unanswered> {
         let sequences = columns.iter().filter_map(|column| column.sequence(rows));
-        let keys: Vec<_> = sequences.map(numbers::key).collect();
-        self.indexing.remove(&keys).await
+        self.site().forget(sequences.collect()).await
     }
 
     /// Drops the table of `rows`, unless it has any.
-    async fn drop(&self, rows: Rows) -> Result<(), Unanswered> {
-        let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
+    async fn drop(&mut self, rows: Rows) -> Result<(), Unanswered> {
+        let catalog = self.read().await?;
         if catalog.table(rows).is_some_and(Table::is_begun) {
             // It never held, so whoever has the label does not have it for it.
             let begun = since(&catalog, rows);
             return self.without(rows, |held| held.undeclare(rows, begun)).await;
         }
-        let leaving = Arc::new(self.with(|held| held.leave(rows)).await?);
+        let leaving = self.with(|held| held.leave(rows)).await?;
         let begun = since(&leaving, rows);
-        self.indexing.mark(&leaving).await?;
-        if self.is_occupied(rows).await? {
+        self.site().mark(&leaving).await?;
+        if self.site().is_occupied(rows).await? {
             let _stays = self.with(|held| held.settle(rows, begun)).await?;
             return Err(Undeclared::Occupied(catalog.called(rows)).into());
         }
@@ -212,154 +259,56 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
     /// Makes `change`, which leaves some indexes of the table of `rows` to
     /// go, and has them gone.
     async fn without(
-        &self,
+        &mut self,
         rows: Rows,
         change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
     ) -> Result<(), Unanswered> {
         let catalog = self.with(change).await?;
         for id in catalog.leaving(rows) {
-            self.indexing.end(id).await?;
+            self.site().end(id).await?;
         }
-        Ok(())
+        // One that went may have found the rows that name others.
+        self.indexing.serve().await
     }
 
     /// The catalog with `change` made to it.
-    async fn with(
-        &self,
-        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
-    ) -> Result<Catalog, Unanswered> {
-        let catalogs = Catalogs::new(self.shards);
-        Ok(catalogs.table(self.namespace, change).await?)
+    async fn with<E: Send>(
+        &mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
+    ) -> Result<Arc<Catalog>, Unanswered>
+    where
+        Error: From<E>,
+    {
+        self.site().change(change).await
     }
 
-    /// Whether anything is of the table of `rows`.
-    async fn is_occupied(&self, rows: Rows) -> Result<bool, Unanswered> {
-        let mut left = vec![roster::<S>(rows)];
-        while !left.is_empty() {
-            let (pages, rest) = self.indexing.page(&left).await?;
-            let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            let is_some = match rows {
-                Rows::Nodes(_) => !vertices.is_empty(),
-                Rows::Edges(_) => !self.ends(rows, &vertices).await?.is_empty(),
-            };
-            if is_some {
-                return Ok(true);
-            }
-            left = rest;
-        }
-        Ok(false)
+    /// The catalog as it is now.
+    async fn read(&mut self) -> Result<Arc<Catalog>, Unanswered> {
+        self.site().read().await
     }
 
-    /// Goes through all that is of the table of `rows` as `pass` says: the
-    /// greatest number that is in a column which numbers them, as far as it
-    /// looked at that.
-    async fn each(
-        &self,
-        rows: Rows,
-        catalog: &Arc<Catalog>,
-        pass: Pass,
-    ) -> Result<Greatest, Unanswered> {
-        let mut greatest = Greatest::new();
-        let mut left = vec![roster::<S>(rows)];
-        while !left.is_empty() {
-            let (pages, rest) = self.indexing.page(&left).await?;
-            let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            let ends = match rows {
-                Rows::Nodes(_) => Vec::new(),
-                Rows::Edges(_) => self.ends(rows, &vertices).await?,
-            };
-            let parts: Vec<_> = match rows {
-                Rows::Nodes(_) => vertices.chunks(EACH).map(Part::Nodes).collect(),
-                Rows::Edges(_) => ends.chunks(EACH).map(Part::Edges).collect(),
-            };
-            let done = match pass {
-                Pass::Look => self.look(rows, catalog, &parts).await,
-                Pass::Adapt => {
-                    let work = parts.into_iter().map(|part| Work::Adapt(rows, part));
-                    self.indexing
-                        .carry_out(&work.collect::<Vec<_>>(), catalog)
-                        .await
-                        .map(|()| Vec::new())
-                }
-            };
-            for (sequence, number) in done.map_err(|error| error.told(catalog))? {
-                let most = greatest.entry(sequence).or_insert(number);
-                *most = number.max(*most);
-            }
-            left = rest;
-        }
-        Ok(greatest)
-    }
-
-    /// The greatest numbers in each of `parts`, all of which can keep to the
-    /// table of `rows`.
-    async fn look(
-        &self,
-        rows: Rows,
-        catalog: &Catalog,
-        parts: &[Part<'_>],
-    ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
-        let mut greatest = Vec::new();
-        for some in parts.chunks(AT_ONCE) {
-            let looked = some.iter().map(|part| self.look_at(rows, catalog, *part));
-            greatest.extend(try_join_all(looked).await?.into_iter().flatten());
-        }
-        Ok(greatest)
-    }
-
-    /// As [`Self::look`], of one part.
-    async fn look_at(
-        &self,
-        rows: Rows,
-        catalog: &Catalog,
-        part: Part<'_>,
-    ) -> Result<Greatest, Unanswered> {
-        let mut tries = Tries::default();
-        loop {
-            let graph = Moment::now(self.shards, self.namespace);
-            match adapt(&graph, (catalog, rows), part).await {
-                Ok(adapted) => return Ok(adapted.greatest().clone()),
-                Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
-                Err(other) => return Err(other.into()),
-            }
-        }
-    }
-
-    /// The ends of the edges of the table of `rows` that leave `vertices`.
-    async fn ends(&self, rows: Rows, vertices: &[GlobalVertexId]) -> Result<Vec<Ends>, Unanswered> {
-        let Rows::Edges(label) = rows else {
-            return Ok(Vec::new());
-        };
-        let mut tries = Tries::default();
-        loop {
-            let graph = Moment::now(self.shards, self.namespace);
-            match ends_from(&graph, label, vertices).await {
-                Ok(ends) => return Ok(ends.into_iter().collect()),
-                Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
-                Err(other) => return Err(other.into()),
-            }
-        }
+    /// Where the tables are.
+    const fn site(&mut self) -> &mut L {
+        self.indexing.site()
     }
 }
 
-/// The greatest number that a row has already, by where new ones come from.
-type Greatest = BTreeMap<Sequence, i64>;
-
-/// What is done with each row of a table that is new.
-#[derive(Debug, Clone, Copy)]
-enum Pass {
-    /// It is looked at.
-    Look,
-    /// It is made to keep to the table.
-    Adapt,
-}
-
-/// What lists the vertices that `rows` are, or may leave.
-const fn roster<S: Shards>(rows: Rows) -> oleaph_graph::Roster {
-    Snapshot::<S>::roster(match rows {
-        Rows::Nodes(label) => Some(label),
-        Rows::Edges(_) => None,
-    })
+/// What a change comes to that was `done`, where there may have been nothing
+/// to do.
+fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unanswered> {
+    match (done, otherwise) {
+        (
+            Err(Unanswered::Catalog(Error::Undeclared(
+                Undeclared::Exists(_)
+                | Undeclared::Missing(_)
+                | Undeclared::ColumnExists(_)
+                | Undeclared::NoColumn(_)
+                | Undeclared::NoKey(_),
+            ))),
+            Otherwise::Holds,
+        ) => Ok(()),
+        (done, _) => done,
+    }
 }
 
 /// The mark that tells what the table of `rows` is at in `catalog` from what

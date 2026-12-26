@@ -3,6 +3,11 @@
 //! That two rows do not have the same is for the shards to see to, once an
 //! index is there.
 
+mod inline;
+mod keys;
+mod references;
+mod together;
+
 use std::collections::BTreeMap;
 
 use leaph_gql::value::uuid::Uuid;
@@ -634,17 +639,13 @@ fn an_index_has_no_place_for_a_document() {
     let mut asked = Asked::default();
     for (columns, why) in [
         ("doc JSONB PRIMARY KEY", "a key of this type"),
-        (
-            "no INTEGER, doc JSON UNIQUE",
-            "a unique column of this type",
-        ),
-        (
-            "no INTEGER, doc JSON[] UNIQUE",
-            "a unique column of this type",
-        ),
+        ("no INTEGER, doc JSON UNIQUE", "a key of this type"),
+        ("doc JSON[], UNIQUE (doc)", "a key of this type"),
     ] {
         asked.sql_fails(&format!("CREATE TABLE post ({columns})"), why);
     }
+    asked.does("CREATE TABLE note (doc JSON)");
+    asked.sql_fails("CREATE INDEX ON note (doc)", "a column of this type");
     asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT)");
     asked.changes("INSERT INTO item VALUES (1, 'a'), (2, 'b')");
     for (condition, rows) in [
@@ -707,6 +708,41 @@ fn a_column_shows_the_digits_that_it_is_declared_with() {
             .map(|one| (one.name(), one.scale()))
             .collect();
         assert_eq!(scales(&answer), wanted, "{text}: {columns:?}");
+    }
+}
+
+#[test]
+fn a_change_concerns_who_knows_a_label_that_it_has_a_say_in() {
+    let known = |tables: &[&str]| {
+        let mut asked = Asked::default();
+        asked.does("CREATE TABLE a (k INT PRIMARY KEY, n INT)");
+        asked.does("CREATE INDEX by_k ON a (k)");
+        for table in tables {
+            asked.does(table);
+        }
+        asked.held().catalog().clone()
+    };
+    let older = known(&[]);
+    for tables in [
+        &[][..],
+        &["CREATE TABLE b (k INT PRIMARY KEY)"],
+        &["CREATE TABLE b (k INT)", "CREATE INDEX c ON b (k)"],
+        &[
+            "CREATE TABLE b (k INT PRIMARY KEY)",
+            "CREATE EDGE TABLE c (FROM b TO b)",
+        ],
+    ] {
+        assert!(!known(tables).concerns(&older), "{tables:?}");
+    }
+    for table in [
+        "CREATE TABLE b (k INT REFERENCES a (k))",
+        "CREATE EDGE TABLE b (FROM a TO a)",
+        "ALTER TABLE a ADD COLUMN m INT",
+        "CREATE INDEX b ON a (n)",
+        "DROP INDEX by_k",
+        "DROP TABLE a",
+    ] {
+        assert!(known(&[table]).concerns(&older), "{table}");
     }
 }
 

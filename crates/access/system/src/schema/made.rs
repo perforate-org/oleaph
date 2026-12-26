@@ -2,13 +2,14 @@
 
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Carriers, Catalog, Column as Declared, End, Filling as Given, Giving, Index as Indexed,
-    IndexId, Need, Phase, Rows, Sharing, Table, Uuids,
+    Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Direction, End,
+    Filling as Given, Giving, Index as Indexed, IndexId, Key, Need, Nulls, Orphan, Phase, Rank,
+    Reference, Rows, Sharing, Table, Uuids,
 };
 
 use super::Home;
 use super::column::{Column, Filling, Identity};
-use super::constraint::{Constraint, Rule};
+use super::constraint::{Constraint, Named, Rule};
 use super::index::{Index, Role};
 use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
@@ -96,11 +97,19 @@ impl<'c> Source<'c> {
         Some([Self::of(self.catalog, *from)?, Self::of(self.catalog, *to)?])
     }
 
-    /// The column that tells its rows apart.
-    fn key(&self) -> Option<Column> {
-        let key = self.table.key()?;
-        let mut columns = self.declared();
-        columns.find_map(|(column, declared)| (declared.property() == key).then_some(column))
+    /// The columns that tell its rows apart.
+    fn key(&self) -> Option<(&'c Key, Vec<Column>)> {
+        let key = self.table.primary()?;
+        Some((key, self.along(key.by())?))
+    }
+
+    /// Those of its columns that `by` goes by.
+    fn along(&self, by: &By) -> Option<Vec<Column>> {
+        let columns = by.properties().map(|property| {
+            let mut declared = self.declared();
+            declared.find_map(|(column, of)| (of.property() == property).then_some(column))
+        });
+        columns.collect()
     }
 
     /// Its columns that are declared.
@@ -157,6 +166,7 @@ impl<'c> Source<'c> {
         let columns = columns.map(|(nth, (number, name))| {
             let end = ends.as_ref().and_then(|ends| ends.get(nth));
             let key = end.and_then(Self::key);
+            let key = key.and_then(|(_, of)| of.into_iter().next());
             let kind = key.map_or(Kind::one(Scalar::Int8), |key| key.kind());
             Column::new(number, name.to_owned(), kind).needed(Need::Required)
         });
@@ -193,22 +203,33 @@ impl<'c> Source<'c> {
             (Carriers::EdgesAt(End::To, label), Rows::Edges(own)) if label == own => Some(1),
             _ => return None,
         };
-        let mut declared = self.declared();
-        let (column, _) = declared.find(|(_, of)| of.property() == index.property())?;
-        let name = index.name().as_str().to_owned();
         let end = end.and_then(|end| self.linking().into_iter().nth(end));
-        let columns: Vec<_> = end.into_iter().chain([column]).collect();
-        let role = if self.table.key() == Some(index.property()) {
+        let end = end.map(|end| (end, Direction::Ascending, Nulls::Last));
+        let sorted = self.along(index.by())?.into_iter().zip(index.by().sorted());
+        let sorted = sorted.map(|(column, of)| (column, of.direction, of.nulls));
+        let columns: Vec<_> = end.into_iter().chain(sorted).collect();
+        let kept = self.table.primary().and_then(|key| self.keeper(key));
+        let role = if kept == Some(id) {
             Role::Primary
         } else {
             Role::Other
         };
         let own = (1..).zip(&columns);
-        let own = own.map(|(nth, one)| Column::new(nth, one.name().to_owned(), one.kind()));
+        let own = own.map(|(nth, (one, ..))| Column::new(nth, one.name().to_owned(), one.kind()));
         let own = own.collect();
+        let known = (Oid::of_index(id)?, index.name().as_str().to_owned());
         let index = Index::new(self.known()?, columns, role, index.clone());
-        let known = (Oid::of_index(id)?, name);
         Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
+    }
+
+    /// The index that sees to `key`, by whatever name: there is one at most.
+    fn keeper(&self, key: &Key) -> Option<IndexId> {
+        let mut indexes = self.catalog.each_index();
+        let kept = indexes.find(|(_, index)| {
+            let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
+            is_one && index.carriers() == self.rows.carriers() && index.by().is_as(key.by())
+        });
+        kept.map(|(id, _)| id)
     }
 
     /// What numbers its rows.
@@ -231,40 +252,65 @@ impl<'c> Source<'c> {
         })
     }
 
-    /// The constraint that has the column known by `property` tell rows apart
-    /// or be of one row alone, and the index that sees to it.
-    fn unique(&self, nth: usize, declared: &Declared) -> Option<((Oid, String), Oid)> {
-        let name = self.catalog.constraint(self.rows, declared.property());
-        let name = name.ok()?;
-        let (index, _) = self.catalog.index_named(&name)?;
-        let id = Oid::of(Sort::Constraint, self.rows, nth)?;
-        Some(((id, name.as_str().to_owned()), Oid::of_index(index)?))
-    }
-
     /// What its rows keep to.
     fn constraints(&self) -> Vec<Constraint> {
-        let own = self.declared().enumerate();
-        let own = own.filter_map(|(nth, (column, declared))| {
-            let rule = match declared.sharing() {
-                Sharing::Many => return None,
-                Sharing::One if self.table.key() == Some(declared.property()) => Rule::Primary,
-                Sharing::One => Rule::Unique,
+        let own = self.table.keys().iter().enumerate();
+        let own = own.filter_map(|(nth, key)| {
+            let rule = match key.rank() {
+                Rank::Primary => Rule::Primary,
+                Rank::Unique => Rule::Unique,
             };
-            let (known, index) = self.unique(nth, declared)?;
-            Some(Constraint::new(known, self.known()?, column, (index, rule)))
+            let known = (
+                Oid::of(Sort::Constraint, self.rows, nth)?,
+                key.name().as_str().to_owned(),
+            );
+            let index = Oid::of_index(self.keeper(key)?)?;
+            let columns = self.along(key.by())?;
+            Some(Constraint::new(
+                known,
+                self.known()?,
+                columns,
+                (index, rule),
+            ))
         });
-        own.chain(self.references()).collect()
+        let references = self.table.references().iter().enumerate();
+        let references = references.filter_map(|one| self.reference(one));
+        own.chain(self.links()).chain(references).collect()
+    }
+
+    /// What `reference`, the `nth` that it has, has its rows name.
+    fn reference(&self, (nth, reference): (usize, &Reference)) -> Option<Constraint> {
+        let other = Self::of(self.catalog, reference.to())?;
+        let mut keys = other.table.keys().iter();
+        let by = keys.find(|key| key.by().has_all_of(reference.key()))?;
+        let places = reference.key().properties().map(|property| {
+            let mut key = (1..).zip(by.by().properties());
+            key.find_map(|(place, one)| (one == property).then_some(place))
+        });
+        let places = places.collect::<Option<_>>()?;
+        let rule = Rule::Refers {
+            to: other.known()?,
+            key: other.along(reference.key())?,
+            by: Named::new(by.name().as_str().to_owned(), places),
+            actions: reference.actions(),
+            checked: reference.checked(),
+        };
+        let known = (
+            Oid::of(Sort::Reference, self.rows, nth)?,
+            reference.name().as_str().to_owned(),
+        );
+        let own = self.along(reference.by())?;
+        let index = Oid::of_index(other.keeper(by)?)?;
+        Some(Constraint::new(known, self.known()?, own, (index, rule)))
     }
 
     /// What has the ends of its edges be rows of other tables.
-    fn references(&self) -> impl Iterator<Item = Constraint> {
+    fn links(&self) -> impl Iterator<Item = Constraint> {
         let ends = self.ends().into_iter().flatten().enumerate();
         let columns = self.linking().into_iter();
         ends.zip(columns).filter_map(|((nth, end), column)| {
-            let key = end.key()?;
-            let mut declared = end.declared().enumerate();
-            let (at, (_, of)) = declared.find(|(_, (other, _))| *other == key)?;
-            let ((_, by), index) = end.unique(at, of)?;
+            let (by, key) = end.key()?;
+            let index = Oid::of_index(end.keeper(by)?)?;
             let known = (
                 Oid::of(Sort::Reference, self.rows, nth)?,
                 format!("{}_{}_fkey", self.name(), column.name()),
@@ -272,10 +318,18 @@ impl<'c> Source<'c> {
             let rule = Rule::Refers {
                 to: end.known()?,
                 key,
-                by,
-                orphan: self.table.orphan(),
+                by: Named::new(by.name().as_str().to_owned(), vec![1]),
+                actions: Actions {
+                    on_delete: match self.table.orphan() {
+                        Orphan::Holds => Action::Refuse,
+                        Orphan::Goes => Action::Cascade,
+                    },
+                    on_update: Action::Refuse,
+                },
+                checked: Checked::Each,
             };
-            Some(Constraint::new(known, self.known()?, column, (index, rule)))
+            let own = vec![column];
+            Some(Constraint::new(known, self.known()?, own, (index, rule)))
         })
     }
 }

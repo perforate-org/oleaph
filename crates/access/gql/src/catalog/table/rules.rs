@@ -38,13 +38,19 @@ pub enum Why {
     /// It has another value than before in a column that numbers rows for
     /// good.
     Fixed(PropertyId),
+    /// It names a row by the reference of this place among those of the table,
+    /// and there is none.
+    Unmatched(usize),
+    /// It is a row that rows of the table still name by the reference of this
+    /// place, and is to be another or none.
+    Named(usize),
     /// The table is on its way out.
     Leaving,
 }
 
 impl Breach {
     /// That `why` something does not keep to the table of `rows`.
-    const fn new(rows: Rows, why: Why) -> Self {
+    pub(crate) const fn new(rows: Rows, why: Why) -> Self {
         Self { rows, why }
     }
 
@@ -86,8 +92,26 @@ impl Breach {
                 )
             }
             Why::Ends => format!("an edge of the table {table} may not go between these nodes"),
+            Why::Unmatched(place) => {
+                let reference = self.reference(catalog, place);
+                format!("a row of the table {table} names one by {reference} that is not there")
+            }
+            Why::Named(place) => {
+                let reference = self.reference(catalog, place);
+                format!("rows of the table {table} name this one by {reference}")
+            }
             Why::Leaving => format!("the table {table} is being dropped"),
         }
+    }
+
+    /// What the reference in `place` among those of the table is called.
+    fn reference(&self, catalog: &Catalog, place: usize) -> String {
+        let table = catalog.table(self.rows);
+        let reference = table.and_then(|table| table.references().get(place));
+        reference.map_or_else(
+            || place.to_string(),
+            |reference| reference.name().to_string(),
+        )
     }
 }
 
@@ -336,7 +360,7 @@ mod tests {
     /// STRING)` and `knows(id INT32)`, all begun.
     fn tables() -> Tables {
         let since = (&Name::numbered(0), Mark::default());
-        let of = |columns| Table::new(columns, None);
+        let of = |columns| Table::new(columns, Vec::new());
         let person = of(vec![column(ID, "INT32", Need::Required)]).opened(Openness::Strict);
         let painted = of(vec![column(COLOUR, "STRING", Need::Optional)]);
         let knows = of(vec![column(ID, "INT32", Need::Optional)]);
@@ -403,7 +427,7 @@ mod tests {
     #[test]
     fn a_row_of_two_tables_has_one_value_for_both() {
         let since = (&Name::numbered(0), Mark::default());
-        let wide = |kind| Table::new(vec![column(ID, kind, Need::Optional)], None);
+        let wide = |kind| Table::new(vec![column(ID, kind, Need::Optional)], Vec::new());
         let given = record(&[(ID, Value::Int64(7))]);
         let both = Seen::Node(&[PERSON, PAINTED], &given);
         for (kind, is_one) in [("INT32", true), ("INT64", false)] {

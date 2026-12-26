@@ -7,26 +7,31 @@ use std::sync::Arc;
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::Value;
+use leaph_gql::ast::Expr;
 use leaph_gql::postgres::CatalogFunction;
-use oleaph_data::{Record, Value as _};
+use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
     EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels,
     Refusal, Vgp,
 };
 
 use super::Broken;
-use super::changed::{Changed, Changes, is_new};
+use super::changed::{Changed, Changes, Keeping, is_new};
 use super::fault::Fault;
 use crate::catalog::Catalog;
-use crate::catalog::index::Indexes;
-use crate::catalog::index::entry::{Numbered, Seen};
+use crate::catalog::bond::Numbered;
+use crate::catalog::by::By;
+use crate::catalog::index::entry::Seen;
 use crate::catalog::index::readable::Readable;
+use crate::catalog::index::{Carriers, IndexId, Indexes};
 use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold};
+use crate::catalog::table::naming::{Owed, Party, Same, Through};
+use crate::catalog::table::reference::Reference;
 use crate::catalog::table::rules::{self, Breach};
-use crate::catalog::table::{Orphan, Rows, Tables};
+use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::graph::{Graph, Listing, RecordOf};
@@ -67,18 +72,37 @@ pub(crate) struct Facts {
     changed: Changed,
     /// Whose entries the changes are to keep.
     indexes: Indexes,
+    /// Those of them that the graph knows nothing of yet.
+    fresh: BTreeSet<IndexId>,
     /// What the changes are to keep to.
     tables: Tables,
     /// How edges have their properties with them.
     layouts: Layouts,
     /// What was written and not yet held against the tables.
     touched: Touched,
+    /// What the vertices were that were written since rows were last held
+    /// against those they name: nothing for one that was not there.
+    began: BTreeMap<GlobalVertexId, Option<Held>>,
+    /// What is still to be looked at when all is over.
+    owed: Owed,
     /// What the graph says of its indexes, once that is read.
     mark: Option<Mark>,
     /// The ids that new vertices are to get, where that is settled.
     numbers: Numbers,
     /// What to ask of the system, for a query of its tables.
     lore: Option<Arc<dyn Lore>>,
+}
+
+/// What a vertex is: its labels, and what it keeps.
+pub(super) type Held = (Vec<NodeLabel>, Record);
+
+/// A vertex that was written: what it was, and what it is.
+#[derive(Debug)]
+pub(super) struct Turned {
+    /// Before, if it was there.
+    pub was: Option<Held>,
+    /// Now, if it is there.
+    pub is: Option<Held>,
 }
 
 /// The ids that some new vertices are to get.
@@ -223,6 +247,34 @@ impl Facts {
         }
     }
 
+    /// Has the changes keep the entries of the indexes in `catalog` from here
+    /// on, and keep to its tables, whatever they went by before.
+    pub(crate) fn go_by(&mut self, catalog: &Catalog) {
+        let before = std::mem::replace(&mut self.tables, catalog.tables().clone());
+        let now = |(rows, place): Through| {
+            let was = before.get(rows)?.references().get(place)?;
+            let mut all = self.tables.get(rows)?.references().iter();
+            Some((rows, all.position(|reference| reference == was)?))
+        };
+        self.owed = std::mem::take(&mut self.owed).moved(now);
+        self.indexes = catalog.indexes().clone();
+        self.layouts = catalog.layouts();
+    }
+
+    /// Has index `id`, which the graph knows nothing of, have its entry of each
+    /// of `owners`, which are all known.
+    pub(super) fn fill(&mut self, id: IndexId, owners: impl IntoIterator<Item = Owner>) {
+        let _new = self.fresh.insert(id);
+        self.changed.fill(owners);
+    }
+
+    /// The edges of `label` that were written and are there.
+    pub(super) fn own_edges(&self, label: EdgeLabel) -> BTreeSet<Edge> {
+        self.told_edges(label, std::iter::empty())
+            .into_iter()
+            .collect()
+    }
+
     /// Has the new vertices in `numbers` get the ids there.
     pub(crate) fn number(&mut self, numbers: BTreeMap<GlobalVertexId, GlobalVertexId>) {
         let vertices = numbers.iter().map(|(vertex, id)| (*id, *vertex));
@@ -335,6 +387,87 @@ impl Facts {
         }
     }
 
+    /// Notes what `vertex` is, before that changes.
+    fn begin(&mut self, vertex: GlobalVertexId) {
+        if self.tables.are_referring() && !self.began.contains_key(&vertex) {
+            let held = self.held(vertex);
+            let _none = self.began.insert(vertex, held);
+        }
+    }
+
+    /// What `vertex` is, if it is there and all of it is known.
+    pub(super) fn held(&self, vertex: GlobalVertexId) -> Option<Held> {
+        self.is_there(vertex).ok()?;
+        let labels = self.labels(vertex)?.to_vec();
+        Some((labels, self.record(Owner::Node(vertex))?.clone()))
+    }
+
+    /// The vertices that were written since this was last asked.
+    pub(super) fn turned(&mut self) -> Vec<Turned> {
+        let began = std::mem::take(&mut self.began).into_iter();
+        let turned = began.map(|(vertex, was)| Turned {
+            was,
+            is: self.held(vertex),
+        });
+        turned.collect()
+    }
+
+    /// The vertices that were written, each with what it is now, if it is
+    /// there.
+    pub(super) fn written(&self) -> impl Iterator<Item = (GlobalVertexId, Option<Held>)> {
+        let written = self.changed.met().into_iter();
+        written.map(|vertex| (vertex, self.held(vertex)))
+    }
+
+    /// Each way in which rows name others.
+    pub(super) fn references(&self) -> Vec<(Through, Reference)> {
+        let all = self.tables.iter().flat_map(|(rows, table)| {
+            let references = table.references().iter().enumerate();
+            references.map(move |(place, reference)| ((rows, place), reference.clone()))
+        });
+        all.collect()
+    }
+
+    /// Those of the table of `rows` that rows which were there before are still
+    /// to be held against.
+    pub(super) fn unproven(&self, rows: Rows) -> Vec<(Through, Reference)> {
+        let table = self.tables.get(rows).into_iter();
+        let unproven = table.flat_map(Table::unproven);
+        unproven
+            .map(|(place, reference)| ((rows, place), reference.clone()))
+            .collect()
+    }
+
+    /// The reference in that place of that table.
+    pub(super) fn reference(&self, (rows, place): Through) -> Option<&Reference> {
+        self.tables.get(rows)?.references().get(place)
+    }
+
+    /// What a row of the table of `rows` has under `property` that says nothing
+    /// of it, if that is the same each time.
+    pub(super) fn preset(&self, rows: Rows, property: PropertyId) -> Option<&Expr> {
+        self.tables.get(rows)?.column(property)?.preset()
+    }
+
+    /// An index in which the vertices of `label` that have the same under all of
+    /// `by` lie together, if there is one to go by: the least that would do.
+    pub(super) fn leading(&self, label: NodeLabel, by: &By) -> Option<Readable> {
+        let all = self.indexes.readable(Carriers::Nodes(label));
+        let leading = all.filter(|index| index.by().leads(by));
+        leading.min_by_key(|index| index.by().sorted().len())
+    }
+
+    /// Has `same` be there for what names it `through` a reference once all is
+    /// over, as something was changed on this `side`.
+    pub(super) fn owe(&mut self, through: Through, same: Same, side: Party) {
+        self.owed.owe(through, same, side);
+    }
+
+    /// What is owed, all being over.
+    pub(super) fn due(&mut self) -> Vec<(Through, Party, Same)> {
+        std::mem::take(&mut self.owed).all().collect()
+    }
+
     /// What `owner` was before any change, if it was there, and what it is,
     /// if all of that is known and it is not gone.
     pub(super) fn shift(&self, owner: Owner) -> Option<(Option<Seen<'_>>, Seen<'_>)> {
@@ -357,10 +490,10 @@ impl Facts {
     /// is written.
     pub(super) fn is_indexed(&self, owner: Owner) -> bool {
         match owner {
-            Owner::Node(_) => self.indexes.are_of_nodes() || self.tables.are_of_nodes(),
+            Owner::Node(_) => self.indexes.are_of(None) || self.tables.are_of_nodes(),
             Owner::Edge(edge) => {
                 let label = edge.label();
-                self.indexes.are_of_edges(label) || self.tables.are_of_edges(label)
+                self.indexes.are_of(Some(label)) || self.tables.are_of_edges(label)
             }
         }
     }
@@ -375,6 +508,7 @@ impl Facts {
     ) -> Option<GlobalVertexId> {
         let near = held.filter(|vertex| !is_new(*vertex)).collect();
         let vertex = self.changed.add_vertex(near)?;
+        self.begin(vertex);
         self.touch(Owner::Node(vertex));
         let _before = (
             self.labels.insert(vertex, labels),
@@ -393,6 +527,7 @@ impl Facts {
 
     /// `vertex`, whose labels are known, carries `labels` instead.
     pub(super) fn relabel(&mut self, vertex: GlobalVertexId, labels: Vec<NodeLabel>) {
+        self.begin(vertex);
         self.touch(Owner::Node(vertex));
         let now: BTreeSet<_> = labels.iter().copied().collect();
         if let Some(before) = self.labels.insert(vertex, labels) {
@@ -406,6 +541,9 @@ impl Facts {
 
     /// `owner` keeps `record` instead of what is known.
     pub(super) fn rewrite(&mut self, owner: Owner, record: Record) {
+        if let Owner::Node(vertex) = owner {
+            self.begin(vertex);
+        }
         let before = self.record(owner).cloned();
         let _before = self.records.insert(owner, record);
         self.touch(owner);
@@ -416,6 +554,7 @@ impl Facts {
 
     /// `vertex` is gone.
     pub(super) fn remove_vertex(&mut self, vertex: GlobalVertexId) {
+        self.begin(vertex);
         self.changed.remove_vertex(vertex);
     }
 
@@ -445,7 +584,7 @@ impl Facts {
     /// All that was changed.
     pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.changed.all(
-            (&self.indexes, &self.layouts),
+            Keeping::of(&self.indexes, &self.fresh, &self.layouts),
             |vertex| self.labels(vertex),
             |owner| self.record(owner),
         )
@@ -934,7 +1073,7 @@ mod tests {
 
     use super::{Edge, Facts, Owner, Want};
     use crate::catalog::Catalog;
-    use crate::catalog::index::{Indexes, Sharing};
+    use crate::catalog::index::{Indexes, Purpose, Sharing};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::Form;
     use crate::catalog::table::Rows;
@@ -952,7 +1091,9 @@ mod tests {
         };
         let of = (known.into(), PropertyId::new(1));
         let name = Name::new("i").unwrap();
-        let (indexes, _) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
+        let (indexes, _) = Indexes::default()
+            .with((&name, Purpose::Asked), of, Sharing::Many)
+            .unwrap();
         let mut facts = Facts {
             indexes,
             ..Facts::default()

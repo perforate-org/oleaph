@@ -218,7 +218,8 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     let shards = Scripted::default();
     let graph = Basis::now(&shards, NamespaceId::DEFAULT);
     let edited = edit.run(Draft::of(&graph, &catalog)).now_or_never();
-    let changes = edited.unwrap().unwrap().changes().unwrap();
+    let draft = edited.unwrap().unwrap().into_draft();
+    let changes = draft.conclude().now_or_never().unwrap().unwrap();
     assert_eq!(changes.added.len(), 2);
     assert!(shards.calls.lock().is_empty(), "nothing to read so far");
     let made = graph.commit(&changes, &Tries::default()).now_or_never();

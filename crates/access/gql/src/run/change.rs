@@ -8,7 +8,10 @@ pub(crate) mod adapt;
 pub(super) mod conform;
 pub(crate) mod fill;
 pub(crate) mod outline;
+pub(super) mod refer;
+mod seek;
 pub(crate) mod settled;
+pub(crate) mod within;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -351,6 +354,15 @@ impl Doomed {
         }
     }
 
+    /// `vertices`, none of which may have an edge by then.
+    pub(super) const fn bare(vertices: BTreeSet<GlobalVertexId>) -> Self {
+        Self {
+            detached: BTreeSet::new(),
+            bare: vertices,
+            edges: BTreeSet::new(),
+        }
+    }
+
     /// What `rows` have in the places of `all`.
     fn of(facts: &Facts, all: &[(Slot, Leaving)], rows: &[Row]) -> Result<Self, Fault> {
         let mut doomed = Self::default();
@@ -473,6 +485,29 @@ fn target(value: &Value, rewrite: &Rewrite) -> Result<Option<Owner>, Fault> {
         _ if is_label => Err(Fault::NoLabels),
         _ => Err(Fault::NoProperties),
     }
+}
+
+/// Has `vertices` keep these values, as their tables would have them.
+async fn assign_all<G: Graph>(
+    known: &mut Known<'_, G>,
+    vertices: &BTreeMap<GlobalVertexId, Assigned>,
+) -> Result<(), Broken<G::Error>> {
+    let outcomes = known
+        .settle(|sight| {
+            let outcomes = vertices.iter().map(|(vertex, properties)| {
+                let rewriting = Rewriting {
+                    properties: properties.clone(),
+                    ..Rewriting::default()
+                };
+                rewriting.outcome(sight, Owner::Node(*vertex))
+            });
+            outcomes.collect::<Result<Vec<_>, _>>()
+        })
+        .await?;
+    for outcome in outcomes {
+        outcome.write(known.facts_mut());
+    }
+    Ok(())
 }
 
 impl Rewriting {

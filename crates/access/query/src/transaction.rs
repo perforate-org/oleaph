@@ -6,10 +6,17 @@ use std::time::Duration;
 
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
-use oleaph_gql::{Answer, Catalog, Draft, Parsed, Text, Unfit, Unplaced, Value, Written};
+use oleaph_gql::{
+    Answer, Answered, Catalog, Defining, Draft, IndexChange, Parsed, Shape, Text, Unfit, Unplaced,
+    Value, Written,
+};
 use oleaph_shard::NamespaceId;
 
-use crate::queries::Queries;
+use crate::indexing::Indexing;
+use crate::numbers::Counts;
+use crate::queries::{self, Queries, edits, told, unlearned};
+use crate::site::{Own, Within};
+use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
 /// A transaction of a namespace that is not over: each query sees what those
@@ -45,8 +52,23 @@ struct SoFar(Option<Edits>);
 #[derive(Debug, Clone)]
 struct Edits {
     written: Written,
-    /// The names that they went by.
-    catalog: Arc<Catalog>,
+    names: Names,
+}
+
+/// The names that the queries of a transaction go by.
+#[derive(Debug, Clone)]
+enum Names {
+    /// Those of the namespace, as it changes no tables or indexes.
+    Shared(Arc<Catalog>),
+    /// Its own from the first change of them on.
+    /// They number the rows of the tables that came with them.
+    Own(Own, Counts),
+}
+
+/// What changes tables and indexes.
+enum Definition {
+    Indexes(Vec<IndexChange>),
+    Tables(Defining),
 }
 
 impl<'shards, S: Shards> Transaction<'shards, S> {
@@ -70,8 +92,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Unanswered`], with [`Unanswered::Alone`] when it makes or drops
-    /// indexes or tables or says who sees what, and with
+    /// [`Unanswered`], with [`Unanswered::Alone`] when it says who sees what,
+    /// and with
     /// [`Error::Contended`](oleaph_client::Error::Contended) when the
     /// transaction is to be begun anew.
     pub async fn ask(
@@ -81,12 +103,26 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
         let parsed = match Parsed::of(text) {
-            Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_)) => {
+            Err(Unfit::Indexing(changes)) => {
+                return self.define(so_far, Definition::Indexes(changes)).await;
+            }
+            Err(Unfit::Defining(defining)) => {
+                return self.define(so_far, Definition::Tables(defining)).await;
+            }
+            Err(Unfit::Granting(_)) => {
                 return Err(Unanswered::Alone);
             }
             parsed => parsed?,
         };
         let parameters = parsed.timed(parameters, || self.now);
+        if let SoFar(Some(Edits {
+            written,
+            names: Names::Own(own, counts),
+        })) = so_far
+        {
+            let before = (written, own, counts);
+            return self.ask_own(before, (parsed, &parameters)).await;
+        }
         let asked = [(parsed, &*parameters)];
         let namespace = self.basis.namespace();
         let edits = Box::pin(self.queries.edits(namespace, &asked)).await;
@@ -105,7 +141,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let mut draft = match so_far.0 {
             // The entries that it keeps and the tables it is held against are
             // those of its first query.
-            Some(before) if before.catalog.mark() != catalog.mark() => return Err(anew()),
+            Some(before) if before.names.latest().mark() != catalog.mark() => return Err(anew()),
             Some(before) => Draft::resumed(&graph, before.written),
             None => Draft::of(&graph, &catalog),
         };
@@ -121,7 +157,96 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             Some(unplaced) => self.placed(unplaced, &mut written).await?,
             None => Answer::default(),
         };
-        self.so_far = Some(SoFar(Some(Edits { written, catalog })));
+        self.so_far = Some(SoFar::of(written, Names::Shared(catalog)));
+        Ok(answer)
+    }
+
+    /// Makes the change that `definition` says to what it has `so_far`, by a
+    /// catalog of its own from here on.
+    async fn define(
+        &mut self,
+        so_far: SoFar,
+        definition: Definition,
+    ) -> Result<Answer, Unanswered> {
+        let graph = self.queries.numbering(&self.basis);
+        let held = match so_far.0 {
+            Some(Edits {
+                written,
+                names: Names::Own(own, counts),
+            }) => (written, own, counts),
+            before => {
+                let own = Own::of(&self.basis).await?;
+                let written = match before {
+                    Some(before) if before.names.latest().version() > own.latest().version() => {
+                        // It learned a name since it began.
+                        return Err(anew());
+                    }
+                    Some(before) => before.written,
+                    None => Draft::of(&graph, own.latest()).into_written(),
+                };
+                (written, own, Counts::default())
+            }
+        };
+        let site = Within::new(graph, held);
+        let site = match definition {
+            Definition::Indexes(changes) => {
+                let mut indexing = Indexing::new(site);
+                for change in &changes {
+                    Box::pin(indexing.change(change)).await?;
+                }
+                indexing.into_site()
+            }
+            Definition::Tables(defining) => {
+                let mut tabling = Tabling::new(site);
+                Box::pin(tabling.change(&defining)).await?;
+                tabling.into_site()
+            }
+        };
+        let (edited, declared, counts) = site.into_parts();
+        self.so_far = Some(SoFar::of(edited, Names::Own(declared, counts)));
+        Ok(Answer::default())
+    }
+
+    /// The answer to `parsed` with `parameters` after what is `written`, by the
+    /// catalog that is its `own`.
+    async fn ask_own(
+        &mut self,
+        (before, mut own, counted): (Written, Own, Counts),
+        (parsed, parameters): (Parsed, &BTreeMap<String, Value>),
+    ) -> Result<Answer, Unanswered> {
+        let asked = [(parsed, parameters)];
+        let mut edits = edits(&asked, own.latest());
+        if let Some(names) = edits.as_ref().err().and_then(unlearned) {
+            let latest = own.change(|held| held.learn(names))?;
+            edits = queries::edits(&asked, &latest);
+        }
+        let edits = match edits {
+            Err(Unfit::System(query)) => {
+                let answer = told(own.latest(), &query, parameters).await?;
+                self.so_far = Some(SoFar::of(before, Names::Own(own, counted)));
+                return Ok(answer);
+            }
+            edits => edits?,
+        };
+        let graph = own.counting(self.queries.numbering(&self.basis), counted);
+        let latest = own.latest();
+        let failed = |broken: Broken| Unanswered::from(broken).told(latest);
+        let mut draft = Draft::resumed(&graph, before).by(latest);
+        let mut answer = None;
+        for edit in &edits {
+            let mut edited = Box::pin(edit.run(draft)).await.map_err(failed)?;
+            let answered = edited.answer(latest).await?;
+            let (Answered::Named(unplaced) | Answered::Numbered(unplaced)) = answered;
+            answer = Some(unplaced);
+            draft = edited.into_draft();
+        }
+        let mut written = draft.into_written();
+        let counts = graph.into_counts();
+        let answer = match answer {
+            Some(unplaced) => self.placed(unplaced, &mut written).await?,
+            None => Answer::default(),
+        };
+        self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
         Ok(answer)
     }
 
@@ -140,6 +265,22 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let numbers = numbers.map_err(Broken::Unread)?;
         written.number(numbers.clone());
         Ok(unplaced.placed(&numbers))
+    }
+
+    /// As [`Queries::shape`], by what it declared itself among it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queries::shape`].
+    pub async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
+        if let Some(SoFar(Some(Edits {
+            names: Names::Own(own, _),
+            ..
+        }))) = &self.so_far
+        {
+            return Ok(parsed.shape(own.latest())?);
+        }
+        self.queries.shape(self.basis.namespace(), parsed).await
     }
 
     /// Where it is now, to go [back](Self::back) to.
@@ -176,16 +317,55 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let Some(edits) = self.so_far.ok_or(Unanswered::Undone)?.0 else {
             return Ok(());
         };
-        let changes = edits.written.changes().map_err(Broken::from)?;
-        let made = Box::pin(self.basis.commit(&changes, &self.tries)).await;
-        if made.is_err() {
-            // It may have gone by tables or indexes that are there no more,
-            // and the next one is not to.
-            let namespace = self.basis.namespace();
-            let _newer = self.queries.catalog(namespace).await;
-        }
-        let _numbers = made?;
+        let Edits { written, names } = edits;
+        let graph = self.queries.numbering(&self.basis);
+        let draft = Draft::resumed(&graph, written);
+        let namespace = self.basis.namespace();
+        let (own, counts) = match names {
+            Names::Shared(catalog) => {
+                let concluded = self.queries.conclude(namespace, draft, &catalog);
+                let changes = Box::pin(concluded).await??;
+                let made = Box::pin(self.basis.commit(&changes, &self.tries)).await;
+                if made.is_err() {
+                    // It may have gone by tables or indexes that are there no
+                    // more, and the next one is not to.
+                    let _newer = self.queries.catalog(namespace).await;
+                }
+                let _numbers = made?;
+                return Ok(());
+            }
+            Names::Own(own, counts) => (own, counts),
+        };
+        let concluded = Box::pin(draft.by(own.latest()).conclude()).await;
+        let mut changes =
+            concluded.map_err(|broken| Unanswered::from(broken).told(own.latest()))?;
+        own.beside(&self.basis, &counts, &mut changes)?;
+        // Whoever changes tables seldom asks again, and others may write to the
+        // same partitions all the time.
+        Box::pin(self.basis.insist(&changes, self.tries)).await?;
+        self.queries.keep(namespace, own.latest());
+        // All of it came to pass. Indexes that are left half dropped are as
+        // those of whoever stopped while dropping them.
+        let _finished = Box::pin(own.finish(self.queries.live(namespace))).await;
+        let _newer = self.queries.catalog(namespace).await;
         Ok(())
+    }
+}
+
+impl SoFar {
+    /// Where `written` is changed by `names`.
+    const fn of(written: Written, names: Names) -> Self {
+        Self(Some(Edits { written, names }))
+    }
+}
+
+impl Names {
+    /// The catalog that has them.
+    const fn latest(&self) -> &Arc<Catalog> {
+        match self {
+            Self::Shared(catalog) => catalog,
+            Self::Own(own, _) => own.latest(),
+        }
     }
 }
 

@@ -25,7 +25,6 @@ impl From<&Unanswered> for State {
             Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
             Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
             Unanswered::Breach { why, .. } => Self::from(*why),
-            Unanswered::Alone => Self::Within,
             Unanswered::Undone => Self::Failed,
             Unanswered::Unheard => Self::Unknown,
             _ => Self::Internal,
@@ -128,7 +127,11 @@ impl From<&Undeclared> for State {
             Undeclared::Missing(_) => Self::UndefinedTable,
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
-            Undeclared::Kept(_) | Undeclared::Needed(_) | Undeclared::Occupied(_) => Self::Depended,
+            Undeclared::Kept(_)
+            | Undeclared::Needed(_)
+            | Undeclared::Occupied(_)
+            | Undeclared::Referred(..) => Self::Depended,
+            Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
             _ => Self::WrongObject,
         }
@@ -188,7 +191,7 @@ impl From<Why> for State {
             Why::Value(_, why) => Self::from(why),
             Why::Undeclared(_) => Self::UndefinedColumn,
             Why::Fixed(_) => Self::Generated,
-            Why::Ends | Why::Leaving => Self::ForeignKey,
+            Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
             _ => Self::Internal,
         }
     }
@@ -259,7 +262,6 @@ mod tests {
                 State::TooLarge,
             ),
             (Unanswered::Broken(Broken::TooMany), State::TooLarge),
-            (Unanswered::Alone, State::Within),
             (Unanswered::Undone, State::Failed),
             (Unanswered::Unheard, State::Unknown),
         ]);

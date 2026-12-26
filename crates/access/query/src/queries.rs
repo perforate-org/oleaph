@@ -31,6 +31,7 @@ use crate::indexing::Indexing;
 use crate::known::Known;
 use crate::numbers::Numbering;
 use crate::sent::{self, Asked, Report};
+use crate::site::Live;
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
@@ -171,7 +172,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 return Box::pin(self.index(namespace, changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                let tabling = Tabling::new(self.shards, namespace);
+                let mut tabling = Tabling::new(self.live(namespace));
                 let made = Box::pin(tabling.change(&defining)).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.catalog(namespace).await;
@@ -227,6 +228,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// The same, for as long as the shards.
     pub(crate) fn again(&self) -> Self {
         Self::knowing(self.shards, Arc::clone(&self.known))
+    }
+
+    /// `namespace`, whose tables and indexes are changed as it goes on.
+    pub(crate) const fn live(&self, namespace: NamespaceId) -> Live<'shards, S> {
+        Live::new(self.shards, namespace)
     }
 
     /// The graph of `namespace` as it is now, for changes to be made to it.
@@ -346,13 +352,18 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         told(&catalog, &query, parameters).await
     }
 
+    /// `catalog` is the newest of `namespace`.
+    pub(crate) fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
+        self.known.keep(namespace, catalog);
+    }
+
     /// Makes `changes` to the indexes of `namespace`, one after another.
     async fn index(
         &self,
         namespace: NamespaceId,
         changes: Vec<IndexChange>,
     ) -> Result<Answer, Unanswered> {
-        let indexing = Indexing::new(self.shards, namespace);
+        let mut indexing = Indexing::new(self.live(namespace));
         let mut made = Ok(());
         for change in &changes {
             if made.is_ok() {
@@ -731,7 +742,6 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = Arc::clone(catalog);
         let graph = self.numbering(basis);
         let mut draft = Draft::of(&graph, &catalog);
-        let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
             let step = self.step(basis.namespace(), (edit, draft), &mut catalog);
@@ -740,10 +750,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 Err(unmade) => return Ok(Err(unmade)),
             };
             answers.push(answer);
-            changes = edited.changes().map_err(Broken::from)?;
             draft = edited.into_draft();
         }
-        Ok(Ok((answers, changes)))
+        let concluded = self.conclude(basis.namespace(), draft, &catalog).await?;
+        Ok(concluded.map(|changes| (answers, changes)))
     }
 
     /// The graph of `basis`, which gives new rows their numbers.
@@ -784,6 +794,24 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
         let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
         Ok(Ok((answer, edited)))
+    }
+
+    /// What the edits of `draft`, which are over and went by `catalog`, change in
+    /// the graph of `namespace`, or why they are to run again.
+    pub(crate) async fn conclude(
+        &self,
+        namespace: NamespaceId,
+        draft: Draft<'_, Numbering<'_, 'shards, S>>,
+        catalog: &Catalog,
+    ) -> Result<Result<Changes, Unmade>, Unanswered> {
+        match Box::pin(draft.conclude()).await {
+            Ok(changes) => Ok(Ok(changes)),
+            Err(Broken::Unread(error)) => Ok(Err(error.into())),
+            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+                self.breached(namespace, broken, catalog).await
+            }
+            Err(broken) => Err(broken.into()),
+        }
     }
 
     /// What becomes of edits by `catalog` that `broken` says do not keep to a
@@ -840,7 +868,7 @@ fn placed(
 
 /// Each of `asked` by the names in `catalog`; [`Refused::Unlearned`] says
 /// every name that one of them writes and the catalog lacks.
-fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
+pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
     let mut edits = Vec::new();
     let mut unlearned = Vec::new();
     for (parsed, parameters) in asked {
@@ -869,7 +897,7 @@ const fn is_unlaid(error: &Unanswered) -> bool {
 
 /// What the system answers to `query` with `parameters` of the tables in
 /// `catalog`.
-async fn told(
+pub(crate) async fn told(
     catalog: &Catalog,
     query: &SystemQuery,
     parameters: &BTreeMap<String, Value>,
@@ -893,7 +921,7 @@ fn is_whole(shape: &Shape) -> bool {
 }
 
 /// The names that `unfit` says are to be learned.
-const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
+pub(crate) const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
     if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
         Some(names)
     } else {

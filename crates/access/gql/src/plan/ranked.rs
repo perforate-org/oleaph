@@ -7,11 +7,14 @@
 
 use std::collections::BTreeSet;
 
+use oleaph_data::PropertyId;
+
 use super::access::{beside, property_of};
 use super::early::mentions;
 use super::expr::{Expr, Order};
 use super::{Along, Hop, Leading, Lookup, Paging, Repeats, Slot, Step};
 use crate::catalog::Catalog;
+use crate::catalog::index::readable::Readable;
 
 /// The most rows that are looked for so: more take more than one page of an
 /// index for a vertex that has as many edges.
@@ -68,6 +71,29 @@ struct Ranked {
     lookup: Lookup,
     order: Order,
     most: usize,
+}
+
+/// The look into `index` that finds as much as `lookup`, if there is one, and
+/// all of it in the order of the values under `key`; `None` where another index
+/// is the better help, for it leaves edges out that this does not.
+fn turned(index: Readable, lookup: Option<&Lookup>, key: PropertyId) -> Option<Lookup> {
+    let (known, by) = lookup.map_or_else(Default::default, |lookup| {
+        let properties = lookup.index.by().properties();
+        let known: Vec<_> = properties.zip(&lookup.alike).collect();
+        (known, lookup.by.clone())
+    });
+    let next = |of: &Readable| of.by().properties().nth(known.len());
+    let is_by_key = lookup.is_none_or(|lookup| next(&lookup.index) == Some(key));
+    if next(&index) != Some(key) || !(by.is_empty() || is_by_key) {
+        return None;
+    }
+    let first = index.by().properties().take(known.len());
+    let first = first.map(|property| {
+        let value = known.iter().find(|(of, _)| *of == property);
+        value.map(|(_, value)| (*value).clone())
+    });
+    let alike = first.collect::<Option<Vec<_>>>()?;
+    Some(Lookup { index, alike, by })
 }
 
 impl Ranks<'_> {
@@ -128,15 +154,9 @@ impl Ranks<'_> {
             return None;
         };
         let (edge, carriers) = beside(hop)?;
-        let index = self.catalog.readable(carriers, property_of(key, edge)?)?;
-        match by {
-            None => Some(Lookup {
-                index,
-                by: Vec::new(),
-            }),
-            // Another one that leaves edges out is the better help.
-            Some(lookup) => (lookup.index == index).then(|| lookup.clone()),
-        }
+        let key = property_of(key, edge)?;
+        let mut indexes = self.catalog.readable(carriers);
+        indexes.find_map(|index| turned(index, by, key))
     }
 
     /// `steps`, with the hop of `ranked` a page at a time.
@@ -237,4 +257,38 @@ fn came_from(key: Expr, step: &Step) -> Option<Expr> {
         return Some(value.clone());
     }
     Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use oleaph_data::PropertyId;
+
+    use super::turned;
+    use crate::catalog::index::Sharing;
+    use crate::plan::access::tests::look;
+    use crate::plan::expr::Expr;
+
+    /// The number that `expr` is.
+    fn number(expr: &Expr) -> i64 {
+        let Expr::Constant(Value::Int64(number)) = expr else {
+            panic!("{expr:?} was not asked for");
+        };
+        *number
+    }
+
+    #[test]
+    fn another_index_is_looked_into_for_the_same_values() {
+        let known = look(&[1, 2], Sharing::Many, &[10, 20]);
+        let into = |properties: &[u16], key| {
+            let other = look(properties, Sharing::Many, &[]).index;
+            let found = turned(other, Some(&known), PropertyId::new(key))?;
+            let values = found.alike.iter().map(number);
+            Some(values.collect::<Vec<_>>())
+        };
+        assert_eq!(into(&[2, 1, 3], 3), Some(vec![20, 10]));
+        assert_eq!(into(&[2, 1, 3], 4), None, "it is not in that order");
+        assert_eq!(into(&[2, 3, 1], 3), None, "it has more than was asked for");
+        assert_eq!(into(&[1, 4, 3], 3), None, "nothing is known of `4`");
+    }
 }

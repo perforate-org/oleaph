@@ -18,7 +18,6 @@ use self::constraint::Constraint;
 use self::relation::{Relation, Shape};
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::said::quoted;
 
 /// The schema that something is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,12 +82,6 @@ impl Method {
             Self::Btree => "btree",
         }
     }
-}
-
-/// The names of `columns`, as a statement lists them.
-fn listed(columns: &[Column]) -> String {
-    let names: Vec<_> = columns.iter().map(|column| quoted(column.name())).collect();
-    names.join(", ")
 }
 
 /// The tables of the system that `PostgreSQL` keeps, with what it knows them

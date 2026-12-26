@@ -1,9 +1,22 @@
 //! An edge as a graph has it.
 
-use oleaph_graph::{Change, EdgeIntent, EdgeValue, Ends};
+use oleaph_data::NodeId;
+use oleaph_graph::{Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId};
 
-use crate::catalog::index::entry::Numbered;
 use crate::catalog::layout::packed;
+
+/// An edge that has properties: its ends, with the label of such edges, and
+/// the number that it carries. That says what it has, or where the graph keeps
+/// that; the label tells which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_structs, reason = "that says which it is")]
+pub struct Numbered {
+    /// Its ends.
+    pub ends: Ends,
+    /// Its number, which no other edge alike has, nor any that leaves the same
+    /// vertex where it does not say what the edge has.
+    pub number: u64,
+}
 
 /// An edge with what it carries, which tells it from those alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,4 +106,10 @@ impl Bond {
             Self::Packed(ends, value) => carrying(*ends, *value),
         })
     }
+}
+
+/// `vertex`, as what is kept beside it goes by it.
+pub(crate) const fn node_of(vertex: GlobalVertexId) -> NodeId {
+    let [_, _, high, low, number @ ..] = vertex.to_bits().to_be_bytes();
+    NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number))
 }

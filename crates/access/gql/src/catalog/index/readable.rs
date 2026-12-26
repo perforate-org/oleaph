@@ -2,8 +2,10 @@
 
 use oleaph_graph::GlobalVertexId;
 
-use super::entry::{Numbered, Shelf};
+use super::entry::Shelf;
 use super::{Index, IndexId, Sharing};
+use crate::catalog::bond::Numbered;
+use crate::catalog::by::By;
 use crate::catalog::mark::Mark;
 
 /// An index that is ready, as the [`Indexes`](super::Indexes) of a query say
@@ -28,19 +30,21 @@ impl Readable {
         self.index.is_known_by(mark) && mark <= self.by
     }
 
+    /// What it goes by.
+    pub(crate) const fn by(&self) -> &By {
+        self.index.by()
+    }
+
     /// How many may have one value.
     pub(crate) const fn sharing(&self) -> Sharing {
         self.index.sharing()
     }
 
-    /// All of its entries.
-    pub(crate) fn whole(&self) -> Shelf {
-        Shelf::whole(self.id)
-    }
-
-    /// Those of the edges of `vertex`, where each has its own.
-    pub(crate) fn at(&self, vertex: GlobalVertexId) -> Shelf {
-        Shelf::at(self.id, vertex)
+    /// All of its entries, or those of the edges of the vertex they are
+    /// `beside`, where each has its own.
+    pub(crate) fn shelf(&self, beside: Option<GlobalVertexId>) -> Shelf {
+        let whole = || Shelf::whole(self.id);
+        beside.map_or_else(whole, |vertex| Shelf::at(self.id, vertex))
     }
 
     /// The vertices that `entries` of it tell of.
@@ -87,7 +91,7 @@ mod tests {
         let leaving = ready.advance(id, Phase::Leaving).unwrap();
         let (other, _) = ready.index(&name("j"), more, Sharing::Many).unwrap();
         let may_read = |by: &Catalog, at: &Catalog| {
-            let index = by.readable(of.0, of.1);
+            let index = by.readable(of.0).next();
             index.is_some_and(|index| index.is_whole_by(at.mark()))
         };
         assert!(may_read(&ready, &ready));
@@ -97,11 +101,13 @@ mod tests {
         assert!(!may_read(&ready, &leaving));
         assert!(!may_read(&leaving, &leaving));
         assert!(!may_read(&building, &building));
-        for (other_label, property) in [more, (NodeLabel::new(0x8009), of.1)] {
-            assert_eq!(ready.readable(other_label, property), None, "there is none");
-        }
+        let of_ready: Vec<_> = ready.readable(label).collect();
+        assert_eq!(of_ready.len(), 1);
+        assert_eq!(of_ready[0].by().alone(), Some(of.1));
+        let other_label = NodeLabel::new(0x8009);
+        assert_eq!(ready.readable(other_label).next(), None, "there is none");
         for not_read in [&building, &leaving] {
-            assert_eq!(not_read.readable(of.0, of.1), None);
+            assert_eq!(not_read.readable(of.0).next(), None);
         }
     }
 }

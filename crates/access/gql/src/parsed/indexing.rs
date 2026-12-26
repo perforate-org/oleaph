@@ -5,6 +5,7 @@ use leaph_gql::parser;
 use leaph_gql::types::EdgeDirection;
 
 use super::Unfit;
+use crate::catalog::by::{Direction, Nulls, Sorted};
 use crate::catalog::index::{Carriers, End, Sharing};
 use crate::catalog::name::{BadName, Name};
 use crate::catalog::{Catalog, Named};
@@ -14,14 +15,14 @@ use crate::plan::lower::Refused;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "one comes or goes")]
 pub enum IndexChange {
-    /// There is to be one of what carries a label, by a property.
+    /// There is to be one of what carries a label, by some properties.
     Make {
         /// What it is called.
         name: Name,
         /// The label, and what carries it.
         of: Labeled,
-        /// The property.
-        property: Name,
+        /// The properties, the first first.
+        by: Vec<Wanted>,
         /// How many may have one value.
         sharing: Sharing,
         /// What if there is one already.
@@ -31,12 +32,36 @@ pub enum IndexChange {
     Drop {
         /// What it is called.
         name: Name,
-        /// How many may have one value, which tells an index from
-        /// a constraint.
-        sharing: Sharing,
+        /// How many may have one value, where that tells an index from a
+        /// constraint.
+        sharing: Option<Sharing>,
         /// What if there is none.
         otherwise: Otherwise,
     },
+}
+
+/// A property that an index is to go by, as [`Sorted`] says it by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says no more than the other")]
+pub struct Wanted {
+    /// The property.
+    pub property: Name,
+    /// Which way round it is to be read.
+    pub direction: Direction,
+    /// Where what has none comes.
+    pub nulls: Nulls,
+}
+
+impl Wanted {
+    /// It by the number that `catalog` has for it, if there is one.
+    #[must_use]
+    pub fn sorted(&self, catalog: &Catalog) -> Option<Sorted> {
+        Some(Sorted {
+            property: catalog.property(&self.property)?,
+            direction: self.direction,
+            nulls: self.nulls,
+        })
+    }
 }
 
 /// A label by its name, and what carries it.
@@ -73,6 +98,16 @@ impl Labeled {
             }
         }
     }
+}
+
+/// What becomes of the references that need what is to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Dependents {
+    /// They are in its way.
+    Hold,
+    /// They go first.
+    Go,
 }
 
 /// What a change comes to that has nothing to do.
@@ -131,7 +166,11 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             Ok(IndexChange::Make {
                 name: named(&name)?,
                 of,
-                property: named(property)?,
+                by: vec![Wanted {
+                    property: named(property)?,
+                    direction: Direction::Ascending,
+                    nulls: Nulls::Last,
+                }],
                 sharing: sharing(kind),
                 otherwise: if if_not_exists {
                     Otherwise::Holds
@@ -147,7 +186,7 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             ..
         }) => Ok(IndexChange::Drop {
             name: named(&name)?,
-            sharing: sharing(kind),
+            sharing: Some(sharing(kind)),
             otherwise: if if_exists {
                 Otherwise::Holds
             } else {
@@ -171,7 +210,7 @@ const fn sharing(kind: IndexKind) -> Sharing {
 
 #[cfg(test)]
 mod tests {
-    use super::{End, IndexChange, Labeled, Name, Otherwise, Sharing};
+    use super::{Direction, End, IndexChange, Labeled, Name, Nulls, Otherwise, Sharing, Wanted};
     use crate::catalog::Catalog;
     use crate::catalog::index::Carriers;
     use crate::parsed::{Parsed, Unfit};
@@ -196,14 +235,18 @@ mod tests {
         let make = |called, of: &Labeled, property, sharing, otherwise| IndexChange::Make {
             name: name(called),
             of: of.clone(),
-            property: name(property),
+            by: vec![Wanted {
+                property: name(property),
+                direction: Direction::Ascending,
+                nulls: Nulls::Last,
+            }],
             sharing,
             otherwise,
         };
         let edges = |called, of: &Labeled| make(called, of, "p", Sharing::Many, Otherwise::Fails);
         let drop = |called, sharing, otherwise| IndexChange::Drop {
             name: name(called),
-            sharing,
+            sharing: Some(sharing),
             otherwise,
         };
         let wanted = [

@@ -1,6 +1,7 @@
 //! Ways to find the vertices of a place in a row, by what is true of them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
 use leaph_gql::ast::CmpOp;
@@ -10,6 +11,7 @@ use super::early::reads;
 use super::expr::{Expr, Function, Labels};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 use crate::catalog::Catalog;
+use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, End, Sharing};
 
 /// A way to find vertices.
@@ -61,11 +63,11 @@ impl Access {
 /// How many `lookup` may find.
 pub(super) fn extent(lookup: &Lookup) -> Extent {
     let is = |wanted: &[CmpOp]| lookup.by.iter().any(|(op, _)| wanted.contains(op));
-    if is(&[CmpOp::Eq]) {
-        match lookup.index.sharing() {
-            Sharing::One => Extent::One,
-            Sharing::Many => Extent::Alike,
-        }
+    let is_whole = lookup.alike.len() >= lookup.index.by().sorted().len();
+    if is_whole && lookup.index.sharing() == Sharing::One {
+        Extent::One
+    } else if !lookup.alike.is_empty() {
+        Extent::Alike
     } else if is(&[CmpOp::Lt, CmpOp::Le]) && is(&[CmpOp::Gt, CmpOp::Ge]) {
         Extent::Between
     } else {
@@ -128,17 +130,14 @@ impl Clues<'_> {
 
     /// The best look into an index of `carriers` for what is in `slot`.
     pub(super) fn lookup(&self, slot: Slot, carriers: Carriers) -> Option<Lookup> {
-        let mut by: BTreeMap<PropertyId, Vec<_>> = BTreeMap::new();
-        for (property, op, value) in self.compared(|expr| property_of(expr, slot)) {
-            if op != CmpOp::Ne {
-                by.entry(property).or_default().push((op, value));
-            }
-        }
-        let lookups = by.into_iter().filter_map(|(property, by)| {
-            let index = self.catalog.readable(carriers, property)?;
-            Some(Lookup { index, by })
-        });
-        lookups.min_by_key(extent)
+        let compared = self.compared(|expr| property_of(expr, slot));
+        let indexes = self.catalog.readable(carriers);
+        let lookups = indexes.filter_map(|index| look(index, &compared));
+        lookups.min_by_key(|lookup| {
+            let told = lookup.alike.len().saturating_add(lookup.by.len().min(1));
+            let all = lookup.index.by().sorted().len();
+            (extent(lookup), Reverse(told), all)
+        })
     }
 
     /// The best look into what an index has of the edges of each vertex, for
@@ -179,6 +178,26 @@ impl Clues<'_> {
         }
         facts
     }
+}
+
+/// The look into `index` for what is `compared` so, by the properties that are;
+/// `None` when that says nothing of the first.
+fn look(index: Readable, compared: &[(PropertyId, CmpOp, Expr)]) -> Option<Lookup> {
+    let mut alike = Vec::new();
+    let mut by = Vec::new();
+    for property in index.by().properties() {
+        let said = compared.iter().filter(|(of, ..)| *of == property);
+        by = said.map(|(_, op, value)| (*op, value.clone())).collect();
+        by.retain(|(op, _)| *op != CmpOp::Ne);
+        let Some(at) = by.iter().position(|(op, _)| *op == CmpOp::Eq) else {
+            break;
+        };
+        let (_, value) = by.swap_remove(at);
+        by.clear();
+        alike.push(value);
+    }
+    let is_help = !alike.is_empty() || !by.is_empty();
+    is_help.then_some(Lookup { index, alike, by })
 }
 
 /// The place that `hop` puts the edge in, and what an index of the edges of the
@@ -254,5 +273,58 @@ pub(super) fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
         property.number
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use leaph_gql::Value;
+    use leaph_gql::ast::CmpOp;
+    use oleaph_data::PropertyId;
+
+    use super::{Extent, extent};
+    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::{Phase, Sharing};
+    use crate::catalog::{Catalog, Named};
+    use crate::plan::Lookup;
+    use crate::plan::expr::Expr;
+
+    /// The look into an index of `properties`, for what has the numbers `alike`
+    /// under the first of them.
+    pub(crate) fn look(properties: &[u16], sharing: Sharing, alike: &[i64]) -> Lookup {
+        let person = Named::NodeLabel("Person".parse().unwrap());
+        let known = Catalog::default().learn([&person]);
+        let known = known.unwrap();
+        let label = known.node_label(&"Person".parse().unwrap()).unwrap();
+        let sorted = properties.iter().copied().map(PropertyId::new);
+        let by = By::new(sorted.map(Sorted::from)).unwrap();
+        let made = known.index(&"i".parse().unwrap(), (label, by), sharing);
+        let (building, id) = made.unwrap();
+        let ready = building.advance(id, Phase::Ready).unwrap();
+        let alike = alike
+            .iter()
+            .map(|value| Expr::Constant(Value::Int64(*value)));
+        Lookup {
+            index: ready.readable(label).next().unwrap(),
+            alike: alike.collect(),
+            by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_index_finds_as_few_as_all_that_is_known_says() {
+        let of = |sharing, alike: &[i64]| extent(&look(&[1, 2], sharing, alike));
+        assert_eq!(of(Sharing::One, &[5, 5]), Extent::One);
+        assert_eq!(of(Sharing::One, &[5]), Extent::Alike);
+        assert_eq!(of(Sharing::Many, &[5, 5]), Extent::Alike);
+        let by = |ops: &[CmpOp]| {
+            let mut lookup = look(&[1, 2], Sharing::One, &[]);
+            let five = || Expr::Constant(Value::Int64(5));
+            lookup.by = ops.iter().map(|op| (*op, five())).collect();
+            extent(&lookup)
+        };
+        assert_eq!(by(&[CmpOp::Gt, CmpOp::Le]), Extent::Between);
+        assert_eq!(by(&[CmpOp::Gt, CmpOp::Ge]), Extent::Beyond);
+        assert_eq!(by(&[CmpOp::Lt]), Extent::Beyond);
     }
 }

@@ -9,8 +9,8 @@ use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, Ends, GlobalVertexId, Refusal, Vgp};
 
-use crate::catalog::bond::Bond;
-use crate::catalog::index::entry::{Numbered, Stretch, node_of};
+use crate::catalog::bond::{Bond, Numbered, node_of};
+use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
 use crate::catalog::table::preset::{Sequence, Uuids};

@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Carriers, Catalog, End, Name, Parsed, Phase, Query, Rows, Sharing, TableChange, Text, Unfit,
-    Value, tell,
+    By, Carriers, Catalog, Column, Direction, End, Name, Nulls, Parsed, Phase, Query, Rows,
+    Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Told};
 
@@ -50,8 +50,9 @@ const TABLES: [&str; 2] = [
     "CREATE EDGE TABLE knows (FROM person TO person, since date, w double precision UNIQUE)",
 ];
 
-/// `catalog` once the table that `text` declares holds.
-fn declared(catalog: &Catalog, text: &str) -> Catalog {
+/// `catalog` once the table that `text` declares holds, and its rows, with no
+/// index of its keys.
+fn unindexed(catalog: &Catalog, text: &str) -> (Catalog, Rows) {
     let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(text)) else {
         panic!("{text} declares no table");
     };
@@ -60,17 +61,21 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
     let TableChange::Make(rows, table, _) = definition.change(&catalog).unwrap() else {
         panic!("{text} makes no table");
     };
-    let mut catalog = catalog.declare(rows, &table).unwrap();
-    for column in table.columns() {
-        if column.sharing() == Sharing::One {
-            let name = catalog.constraint(rows, column.property()).unwrap();
-            let by = (rows.carriers(), column.property());
-            let (indexed, id) = catalog.index(&name, by, Sharing::One).unwrap();
-            catalog = indexed.advance(id, Phase::Ready).unwrap();
-        }
-    }
+    let catalog = catalog.declare(rows, &table).unwrap();
     let since = catalog.table(rows).unwrap().since();
-    catalog.settle(rows, since).unwrap()
+    (catalog.settle(rows, since).unwrap(), rows)
+}
+
+/// `catalog` once the table that `text` declares holds.
+fn declared(catalog: &Catalog, text: &str) -> Catalog {
+    let (mut catalog, rows) = unindexed(catalog, text);
+    let keys = catalog.table(rows).unwrap().keys().to_vec();
+    for key in keys {
+        let by = (rows.carriers(), key.by().clone());
+        let (indexed, id) = catalog.index(key.name(), by, Sharing::One).unwrap();
+        catalog = indexed.advance(id, Phase::Ready).unwrap();
+    }
+    catalog
 }
 
 /// `catalog` with the index `name` of what `carriers` have in the column
@@ -235,14 +240,233 @@ fn an_index_is_told_of_with_its_table_alone() {
     assert_eq!(kept, ["knows_no_key", "person_email_key", "person_pkey"]);
 }
 
-/// What `text` tells of `client` in one row.
-fn row(client: &Client, text: &str) -> String {
+/// The rows that answer `text`, the cells of each apart by bars.
+fn rows(client: &Client, text: &str) -> Vec<String> {
     let rows = client.ask(text);
     let rows = rows.unwrap_or_else(|why| panic!("{text}: {why}"));
-    let [row] = rows.as_slice() else {
-        panic!("{text}: {rows:?}");
+    let told = rows
+        .iter()
+        .map(|row| row.iter().map(said).collect::<Vec<_>>());
+    told.map(|row| row.join(" | ")).collect()
+}
+
+#[test]
+fn a_key_is_seen_to_by_the_index_that_holds_its_columns_to_one() {
+    let person = "CREATE TABLE person (name text, email text UNIQUE)";
+    let (declared, person) = unindexed(&Catalog::default(), person);
+    let columns = declared
+        .table(person)
+        .unwrap()
+        .columns()
+        .iter()
+        .map(Column::property);
+    let [name, email] = columns.collect::<Vec<_>>().try_into().unwrap();
+    // Neither of the first two holds the column of the key to one.
+    let falling = Sorted {
+        property: email,
+        direction: Direction::Descending,
+        nulls: Nulls::First,
     };
-    row.iter().map(said).collect::<Vec<_>>().join(" | ")
+    let made = [
+        ("many", By::from(email), Sharing::Many),
+        ("names", By::from(name), Sharing::One),
+        ("falling", By::new([falling]).unwrap(), Sharing::One),
+    ];
+    let catalog = made
+        .into_iter()
+        .fold(declared, |catalog, (called, by, sharing)| {
+            let called = Name::new(called).unwrap();
+            let index = catalog.index(&called, (person.carriers(), by), sharing);
+            let (indexed, id) = index.unwrap();
+            indexed.advance(id, Phase::Ready).unwrap()
+        });
+    let text = "SELECT c.relname FROM pg_constraint k \
+                JOIN pg_class c ON c.oid = k.conindid WHERE k.contype = 'u'";
+    assert_eq!(rows(&Client::of(catalog), text), ["falling"]);
+}
+
+#[test]
+fn keys_and_indexes_of_several_columns_are_told_whole() {
+    let line = "CREATE TABLE line (says text, nth integer, book integer, \
+                PRIMARY KEY (book, nth), CONSTRAINT \"its Own\" UNIQUE (says, nth))";
+    let mut catalog = declared(&Catalog::default(), line);
+    let (rows_of, table) = catalog.standing().next().unwrap();
+    let columns = table.columns().iter().map(Column::property);
+    let [says, nth, book] = columns.collect::<Vec<_>>().try_into().unwrap();
+    let sorted = |property, direction, nulls| Sorted {
+        property,
+        direction,
+        nulls,
+    };
+    let (up, down) = (Direction::Ascending, Direction::Descending);
+    let by = [
+        sorted(nth, down, Nulls::First),
+        sorted(says, up, Nulls::First),
+        sorted(book, down, Nulls::Last),
+    ];
+    // One that someone made besides is not the one of the key.
+    let made = [
+        ("mixed", By::new(by).unwrap()),
+        ("besides", By::new([book.into(), nth.into()]).unwrap()),
+    ];
+    for (name, going) in made {
+        let of = (rows_of.carriers(), going);
+        let index = catalog.index(&Name::new(name).unwrap(), of, Sharing::Many);
+        let (indexed, id) = index.unwrap();
+        catalog = indexed.advance(id, Phase::Ready).unwrap();
+    }
+    let client = Client::of(catalog);
+    for (text, wanted) in [
+        (
+            "SELECT indexdef FROM pg_indexes ORDER BY indexname",
+            &[
+                "CREATE INDEX besides ON public.line USING btree (book, nth)",
+                "CREATE UNIQUE INDEX \"its Own\" ON public.line USING btree (says, nth)",
+                "CREATE UNIQUE INDEX line_pkey ON public.line USING btree (book, nth)",
+                "CREATE INDEX mixed ON public.line USING btree \
+                 (nth DESC, says NULLS FIRST, book DESC NULLS LAST)",
+            ][..],
+        ),
+        (
+            "SELECT c.relname, i.indkey, i.indoption, i.indisprimary FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indexrelid ORDER BY c.relname",
+            &[
+                "besides | {3,2} | {0,0} | false",
+                "its Own | {1,2} | {0,0} | false",
+                "line_pkey | {3,2} | {0,0} | true",
+                "mixed | {2,1,3} | {3,2,1} | false",
+            ],
+        ),
+        (
+            "SELECT k.conname, k.conkey, pg_get_constraintdef(k.oid), c.relname \
+             FROM pg_constraint k JOIN pg_class c ON c.oid = k.conindid ORDER BY k.conname",
+            &[
+                "its Own | {1,2} | UNIQUE (says, nth) | its Own",
+                "line_pkey | {3,2} | PRIMARY KEY (book, nth) | line_pkey",
+            ],
+        ),
+        (
+            "SELECT constraint_name, column_name, ordinal_position \
+             FROM information_schema.key_column_usage ORDER BY 1, 3",
+            &[
+                "its Own | says | 1",
+                "its Own | nth | 2",
+                "line_pkey | book | 1",
+                "line_pkey | nth | 2",
+            ],
+        ),
+        (
+            "SELECT constraint_name, column_name \
+             FROM information_schema.constraint_column_usage ORDER BY 1, 2",
+            &[
+                "its Own | nth",
+                "its Own | says",
+                "line_pkey | book",
+                "line_pkey | nth",
+            ],
+        ),
+        (
+            "SELECT constraint_name FROM information_schema.constraint_table_usage ORDER BY 1",
+            &["its Own", "line_pkey"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
+}
+
+#[test]
+fn what_rows_name_is_told_as_postgresql_does() {
+    let mut catalog = Catalog::default();
+    for table in [
+        "CREATE TABLE line (book int, nth int, code text UNIQUE, PRIMARY KEY (book, nth))",
+        "CREATE TABLE note (id int PRIMARY KEY, n int, b int DEFAULT 1, \
+         c text REFERENCES line (code) ON DELETE SET NULL ON UPDATE CASCADE, \
+         up int REFERENCES note DEFERRABLE, \
+         CONSTRAINT \"to Line\" FOREIGN KEY (n, b) REFERENCES line (nth, book) \
+         ON DELETE SET DEFAULT ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED)",
+    ] {
+        catalog = declared(&catalog, table);
+        // Nobody is told of the indexes that find who names what.
+        while let Some((rows, reference)) = catalog.unserved().into_iter().next() {
+            let (serving, id) = catalog.serve(rows, reference).unwrap();
+            catalog = serving.advance(id, Phase::Ready).unwrap();
+        }
+    }
+    let client = Client::of(catalog);
+    for (text, wanted) in [
+        (
+            "SELECT k.conname, k.conkey, k.confkey, r.relname, k.confupdtype, k.confdeltype, k.confmatchtype, k.condeferrable, k.condeferred, i.relname, pg_get_constraintdef(k.oid) \
+             FROM pg_constraint k JOIN pg_class r ON r.oid = k.confrelid JOIN pg_class i ON i.oid = k.conindid \
+             ORDER BY k.conname",
+            &[
+                "note_c_fkey | {4} | {3} | line | c | n | s | false | false | line_code_key | FOREIGN KEY (c) REFERENCES line(code) ON UPDATE CASCADE ON DELETE SET NULL",
+                "note_up_fkey | {5} | {1} | note | a | a | s | true | false | note_pkey | FOREIGN KEY (up) REFERENCES note(id) DEFERRABLE",
+                "to Line | {2,3} | {2,1} | line | r | d | s | true | true | line_pkey | FOREIGN KEY (n, b) REFERENCES line(nth, book) ON UPDATE RESTRICT ON DELETE SET DEFAULT DEFERRABLE INITIALLY DEFERRED",
+            ][..],
+        ),
+        (
+            "SELECT constraint_name, column_name, ordinal_position, position_in_unique_constraint \
+             FROM information_schema.key_column_usage WHERE table_name = 'note' \
+             ORDER BY 1, 3",
+            &[
+                "note_c_fkey | c | 1 | 1",
+                "note_pkey | id | 1 | -",
+                "note_up_fkey | up | 1 | 1",
+                "to Line | n | 1 | 2",
+                "to Line | b | 2 | 1",
+            ],
+        ),
+        (
+            "SELECT constraint_name, unique_constraint_name, match_option, update_rule, delete_rule \
+             FROM information_schema.referential_constraints \
+             ORDER BY 1",
+            &[
+                "note_c_fkey | line_code_key | NONE | CASCADE | SET NULL",
+                "note_up_fkey | note_pkey | NONE | NO ACTION | NO ACTION",
+                "to Line | line_pkey | NONE | RESTRICT | SET DEFAULT",
+            ],
+        ),
+        (
+            "SELECT constraint_name, constraint_type, is_deferrable, initially_deferred \
+             FROM information_schema.table_constraints WHERE table_name = 'note' AND constraint_type <> 'CHECK' \
+             ORDER BY 1",
+            &[
+                "note_c_fkey | FOREIGN KEY | NO | NO",
+                "note_pkey | PRIMARY KEY | NO | NO",
+                "note_up_fkey | FOREIGN KEY | YES | NO",
+                "to Line | FOREIGN KEY | YES | YES",
+            ],
+        ),
+        (
+            "SELECT constraint_name, table_name, column_name \
+             FROM information_schema.constraint_column_usage WHERE table_schema = 'public' \
+             ORDER BY 1, 2, 3",
+            &[
+                "line_code_key | line | code",
+                "line_pkey | line | book",
+                "line_pkey | line | nth",
+                "note_c_fkey | line | code",
+                "note_pkey | note | id",
+                "note_up_fkey | note | id",
+                "to Line | line | book",
+                "to Line | line | nth",
+            ],
+        ),
+        (
+            "SELECT relname, relhastriggers \
+             FROM pg_class WHERE relname IN ('line', 'note') \
+             ORDER BY 1",
+            &["line | true", "note | true"],
+        ),
+        (
+            "SELECT c.relname \
+             FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid WHERE t.relname IN ('line', 'note') \
+             ORDER BY 1",
+            &["line_code_key", "line_pkey", "note_pkey"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
 }
 
 #[test]
@@ -259,8 +483,22 @@ fn small_questions_have_their_answers() {
             "SELECT hasindexes, hasrules, hastriggers FROM pg_tables WHERE tablename = 'person'",
             "true | false | true",
         ),
+        // The number of an object may be written as a text.
+        ("SELECT pg_relation_is_publishable('@person@')", "true"),
+        ("SELECT pg_relation_is_publishable('person')", "true"),
+        ("SELECT pg_get_indexdef(' @person@ ')", "-"),
     ] {
-        assert_eq!(row(&client, text).to_lowercase(), wanted, "{text}");
+        let told = rows(&client, &client.numbered(text)).join("; ");
+        assert_eq!(told.to_lowercase(), wanted, "{text}");
+    }
+    for (text, why) in [
+        (
+            "SELECT pg_relation_is_publishable('nobody')",
+            "relation \"nobody\" does not exist",
+        ),
+        ("SELECT pg_get_indexdef('person')", "invalid operand"),
+    ] {
+        assert_eq!(client.ask(text), Err(why.to_owned()), "{text}");
     }
     let ancestors = "SELECT * FROM pg_partition_ancestors('person'::regclass)";
     assert_eq!(client.ask(ancestors), Ok(Vec::new()));

@@ -7,6 +7,7 @@ use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::kept;
+use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::table::preset::{Mint, Sequence};
@@ -35,13 +36,15 @@ pub enum Part<'a> {
 /// What the columns of a table that have a default have by it.
 type Presets = Vec<(PropertyId, Vec<u8>)>;
 
+/// The greatest number that a row has already, by what numbers them.
+type Greatest = BTreeMap<Sequence, i64>;
+
 /// What the columns of a table have made for its rows.
 #[derive(Debug, Default)]
 struct Mints {
     /// What rows get where they have nothing.
     given: BTreeMap<Owner, Presets>,
-    /// The greatest number that a row has already, by what numbers them.
-    greatest: BTreeMap<Sequence, i64>,
+    greatest: Greatest,
 }
 
 /// What it takes to have some of a graph keep to a table.
@@ -49,7 +52,7 @@ struct Mints {
 #[non_exhaustive]
 pub struct Adapted {
     changes: Changes,
-    greatest: BTreeMap<Sequence, i64>,
+    greatest: Greatest,
 }
 
 impl Adapted {
@@ -82,10 +85,6 @@ pub async fn adapt<G: Graph>(
     (catalog, rows): (&Catalog, Rows),
     part: Part<'_>,
 ) -> Result<Adapted, Broken<G::Error>> {
-    if catalog.table(rows).is_none_or(Table::is_leaving) {
-        return Ok(Adapted::default());
-    }
-    let presets = presets(catalog, rows)?;
     let mut known = Known::with(graph, Facts::keeping(catalog));
     let owners = match part {
         Part::Nodes(vertices) => {
@@ -101,7 +100,24 @@ pub async fn adapt<G: Graph>(
             edges.into_values().flatten().map(Owner::Edge).collect()
         }
     };
-    let mints = mint(&mut known, (catalog, rows), &owners).await?;
+    let greatest = adapt_all(&mut known, (catalog, rows), &owners).await?;
+    Ok(Adapted {
+        changes: known.facts().changes()?,
+        greatest,
+    })
+}
+
+/// As [`adapt`], of `owners`, all that is `known`: the greatest numbers alone.
+pub(super) async fn adapt_all<G: Graph>(
+    known: &mut Known<'_, G>,
+    (catalog, rows): (&Catalog, Rows),
+    owners: &BTreeSet<Owner>,
+) -> Result<Greatest, Broken<G::Error>> {
+    if catalog.table(rows).is_none_or(Table::is_leaving) {
+        return Ok(Greatest::new());
+    }
+    let presets = presets(catalog, rows)?;
+    let mints = mint(known, (catalog, rows), owners).await?;
     let adapted = known.settle(|sight| {
         let all = owners.iter().map(|owner| {
             let made = mints.given.get(owner).into_iter().flatten();
@@ -112,10 +128,9 @@ pub async fn adapt<G: Graph>(
     for (owner, record) in adapted.await?.into_iter().flatten() {
         known.facts_mut().rewrite(owner, record);
     }
-    Ok(Adapted {
-        changes: known.facts().changes()?,
-        greatest: mints.greatest,
-    })
+    let vertices = owners.iter().filter_map(|owner| owner.vertex());
+    hold(known, rows, vertices).await?;
+    Ok(mints.greatest)
 }
 
 /// The two ends of each edge of `label` that leaves one of `vertices`, by
