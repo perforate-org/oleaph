@@ -80,8 +80,10 @@ fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
     assert_eq!(wanted(&[Selected::AllNodes]), None);
 }
 
-/// Where the graph keeps properties of vertices.
-const COLUMNS: [AnyProperty; 3] = [
+/// Where the graph keeps properties of vertices, the first of them that of a
+/// program.
+const COLUMNS: [AnyProperty; 4] = [
+    AnyProperty::new(1),
     AnyProperty::new(FIRST_NAMED),
     AnyProperty::new(FIRST_NAMED + 1),
     AnyProperty::new(FIRST_NAMED + 2),
@@ -216,7 +218,7 @@ fn every_read_leaves_out_what_is_hidden() {
     };
 
     let of = Neighbors::new(one, label, Direction::Outgoing);
-    let [name, secret, newer] = COLUMNS;
+    let [own, name, secret, newer] = COLUMNS;
     let value = PropertyValue::of(&7_u64).unwrap();
     for (read, found) in [
         (GraphRead::Neighbors(of), Found::Neighbors(vec![two])),
@@ -238,6 +240,7 @@ fn every_read_leaves_out_what_is_hidden() {
         ),
         (GraphRead::Property(one, name), Found::Property(Some(value))),
         (GraphRead::Property(one, secret), Found::Property(None)),
+        (GraphRead::Property(one, own), Found::Property(None)),
         // Of what lies in a column that the catalog lacks, whoever reads it
         // is told, and learns a newer one.
         (
