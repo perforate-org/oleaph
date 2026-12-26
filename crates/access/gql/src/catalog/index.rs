@@ -699,6 +699,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Carriers, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing, Unindexed};
+    use crate::catalog::by::{By, Direction, Sorted};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));
@@ -734,6 +735,25 @@ mod tests {
         let gone = leaving.advanced(id, Phase::Gone).unwrap();
         let last = gone.without(id).unwrap();
         (id, [building, ready, leaving, gone, last])
+    }
+
+    #[test]
+    fn an_index_of_a_reference_is_read_as_whoever_asks_for_it_says() {
+        let its = name("r");
+        let (made, id) = Indexes::default()
+            .with((&its, Purpose::Referring), OF, Sharing::Many)
+            .unwrap();
+        let down = Sorted {
+            direction: Direction::Descending,
+            ..OF.1.into()
+        };
+        let down = By::new([down]).unwrap();
+        let of = (OF.0, down.clone());
+        let given = made.with(asked(&name("i")), of, Sharing::Many).unwrap();
+        assert_eq!(given.1, id);
+        let index = given.0.get(id).unwrap();
+        assert_eq!((index.name(), index.purpose()), asked(&name("i")));
+        assert_eq!(*index.by(), down);
     }
 
     #[test]

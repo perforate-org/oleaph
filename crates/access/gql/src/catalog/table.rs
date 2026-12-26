@@ -1363,10 +1363,16 @@ pub(crate) mod tests {
         let (leaving, _) = begun(&both, "DROP TABLE knows");
         let (declared, _) = begun(&person, KNOWS);
         let [declared, leaving] = [declared, leaving].map(Result::unwrap);
-        for catalog in [&declared, &person, &both, &wider, &leaving] {
+        let boss = "ALTER TABLE person ADD COLUMN boss INTEGER";
+        let (bossed, _) = done(&person, boss);
+        let referring = "ALTER TABLE person ADD FOREIGN KEY (boss) REFERENCES person";
+        let referring = begun(&bossed, referring).0.unwrap();
+        for catalog in [&declared, &person, &both, &wider, &leaving, &referring] {
             let bytes = catalog.encode().unwrap();
             assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(catalog));
         }
+        let naming = [&both, &referring].map(|catalog| catalog.tables().are_referring());
+        assert_eq!(naming, [false, true]);
         let table = both.table(nodes).unwrap();
         assert_eq!(table.columns().len(), 3);
         let key = table.primary().unwrap();
@@ -1378,6 +1384,34 @@ pub(crate) mod tests {
             vec![1, 0, 0, 0, 0, 0, 0, 4],
         ] {
             assert!(Tables::decode(&mut Reader::new(&cut)).is_err(), "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_was_taken_meanwhile_is_not_given_again() {
+        let table = "CREATE TABLE pair (x INTEGER UNIQUE, y INTEGER)";
+        let (pair, _) = done(&Catalog::default(), table);
+        // Someone says so while neither of the two others is there.
+        let wider = "ALTER TABLE pair ADD COLUMN z INTEGER CONSTRAINT k UNIQUE";
+        let (change, named) = defined(&pair, wider);
+        let TableChange::Widen(rows, column, keys, ..) = change else {
+            panic!("{change:?} adds no column");
+        };
+        let widened = |catalog: &Catalog| {
+            let references = &[];
+            let more = More {
+                keys: &keys,
+                references,
+            };
+            catalog.widen(rows, &column, more).map(|_| ())
+        };
+        assert_eq!(widened(&named), Ok(()));
+        let key = "ALTER TABLE pair ADD CONSTRAINT k UNIQUE (y)";
+        let (keyed, _) = done(&indexed(&named, "k", rows, "y").0, key);
+        let reference = "ALTER TABLE pair ADD CONSTRAINT k FOREIGN KEY (y) REFERENCES pair (x)";
+        let (referring, _) = done(&named, reference);
+        for taken in [keyed, referring] {
+            assert_eq!(widened(&taken), Err(Undeclared::KeyExists(name("k"))));
         }
     }
 
