@@ -23,7 +23,8 @@
 //! ([`Lodging::open`]), so that it may be written to at once. The one that
 //! moves a namespace brings each shard its errand, and what the one gave to
 //! the other ([`Lodging::rehouse`]), so that it may not be written to for as
-//! short as may be. The nodes do either too, though later.
+//! short as may be. A member of the directory does the same for the moves that
+//! others ask for ([`Lodging::convey`]), and the nodes run any errand left.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -626,16 +627,27 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Some(asked.ok_or(Unopened::Refused)?)
             }
         };
+        self.convey(directory, tenant, at).await
+    }
+
+    /// Brings `tenant` to where `directory` moves it, at version `at` or now,
+    /// as the client's own `convey` tells.
+    pub(super) async fn convey(
+        &self,
+        directory: ShardId,
+        tenant: Tenant,
+        at: Option<Version>,
+    ) -> Result<(), Unopened> {
         let at = self.client.begun(directory, at).await?;
         let now = self.listed((directory, &at), tenant).await?;
         let now = now.ok_or(Unopened::Unanswered)?;
-        // The nodes may have moved it by now.
+        // Another may have brought it by now.
         let Phase::Moving(moving) = now.phase() else {
             return Ok(());
         };
         // Nobody writes to it once it is given: the last thing before it is
         // brought.
-        let giver = now.shard();
+        let (giver, to) = (now.shard(), moving.to());
         self.errands(directory, (to, moving.expected())).await?;
         self.errands(directory, (giver, moving.given())).await?;
         self.landed(tenant, [giver, to]).await?;
