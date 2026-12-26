@@ -50,6 +50,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "android_system_properties"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "anes"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,6 +81,12 @@ name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+
+[[package]]
+name = "array-const-fn-init"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bcb85e548c05d407fa6faff46b750ba287714ef32afc0f5e15b4641ffd6affb"
 
 [[package]]
 name = "arrayvec"
@@ -467,12 +482,12 @@ dependencies = [
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
 dependencies = [
  "concorde-index",
 ]
@@ -480,7 +495,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -774,6 +789,21 @@ checksum = "d8d80a2f4f5b554395e47b5d8305bc3d27813bacb73493eb1001e8f76dae29ea"
 dependencies = [
  "cast",
  "itertools 0.13.0",
+]
+
+[[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
@@ -1178,6 +1208,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1578,6 +1614,71 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hickory-net"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea9b43710d47761c90da994eeec7e1bee50095f2b4bcdfd42acd67ca5f814e47"
+dependencies = [
+ "async-trait",
+ "cfg-if",
+ "data-encoding",
+ "futures-channel",
+ "futures-io",
+ "futures-util",
+ "hickory-proto",
+ "idna",
+ "ipnet",
+ "jni",
+ "rand 0.10.4",
+ "thiserror",
+ "tinyvec",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "hickory-proto"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
+dependencies = [
+ "data-encoding",
+ "idna",
+ "ipnet",
+ "jni",
+ "once_cell",
+ "prefix-trie",
+ "rand 0.10.4",
+ "ring",
+ "thiserror",
+ "tinyvec",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "hickory-resolver"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e847eb9a1b4e6bd038c2ff9400aff8ba02b450baa7f691bc56359c9af0418145"
+dependencies = [
+ "cfg-if",
+ "futures-util",
+ "hickory-net",
+ "hickory-proto",
+ "ipnet",
+ "moka",
+ "once_cell",
+ "parking_lot",
+ "rand 0.10.4",
+ "smallvec",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1832,6 +1933,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipnet"
+version = "2.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1868,7 +1978,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1905,6 +2015,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
 dependencies = [
  "jiff-tzdb",
+]
+
+[[package]]
+name = "jni"
+version = "0.22.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4248e6ad2d64f22d2571c2797765524dd5b54edb4fa77179bdee2130d85baf34"
+dependencies = [
+ "android_system_properties",
+ "cfg-if",
+ "jni-macros",
+ "jni-sys",
+ "log",
+ "simd_cesu8",
+ "thiserror",
+ "windows-link 0.100.0",
+]
+
+[[package]]
+name = "jni-macros"
+version = "0.22.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "672258ce91341391d5c8d2cea722d54890592df5f63c388d8316d01814fb38f9"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "simd_cesu8",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jni-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2"
+dependencies = [
+ "jni-sys-macros",
+]
+
+[[package]]
+name = "jni-sys-macros"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2255,7 +2413,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
 dependencies = [
  "cfg-if",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2265,7 +2423,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
 dependencies = [
  "cfg-if",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2498,6 +2656,23 @@ dependencies = [
  "hybrid-array",
  "num-traits",
  "zeroize",
+]
+
+[[package]]
+name = "moka"
+version = "0.12.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4293f18e7567a1caf3c584855554377025c65e0aa445344d04171f5ad63d19b9"
+dependencies = [
+ "crossbeam-channel",
+ "crossbeam-epoch",
+ "crossbeam-utils",
+ "equivalent",
+ "parking_lot",
+ "portable-atomic",
+ "smallvec",
+ "tagptr",
+ "uuid",
 ]
 
 [[package]]
@@ -2787,6 +2962,7 @@ dependencies = [
  "blake3",
  "bls12_381",
  "criterion",
+ "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "k256",
@@ -2857,6 +3033,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-fetch"
+version = "0.0.1"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "tokio",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "oleaph-field"
 version = "0.0.1"
 dependencies = [
@@ -2866,6 +3055,25 @@ dependencies = [
  "oleaph-wal",
  "proptest",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "oleaph-filecoin"
+version = "0.0.1"
+dependencies = [
+ "data-encoding",
+ "getrandom 0.4.3",
+ "hyper",
+ "k256",
+ "oleaph-codec",
+ "oleaph-fetch",
+ "oleaph-vault",
+ "parking_lot",
+ "proptest",
+ "serde_json",
+ "sha2 0.11.2",
+ "sha3",
  "thiserror",
 ]
 
@@ -2934,6 +3142,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-fetch",
  "oleaph-objects",
  "oleaph-query",
  "oleaph-shard",
@@ -2948,7 +3157,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -2965,6 +3173,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-wal",
  "proptest",
+ "rust-stemmers",
  "serde_json",
  "sextant-index",
  "tempfile",
@@ -3042,6 +3251,7 @@ dependencies = [
  "oleaph-objects",
  "oleaph-seal",
  "oleaph-vault",
+ "parking_lot",
  "proptest",
  "sha2 0.11.2",
  "tempfile",
@@ -3108,6 +3318,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-itf",
  "oleaph-meta",
+ "oleaph-pieces",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
@@ -3171,6 +3382,7 @@ dependencies = [
  "blake3",
  "futures-util",
  "getrandom 0.4.3",
+ "hickory-resolver",
  "hmac",
  "lenticel-core",
  "lenticel-runner",
@@ -3182,6 +3394,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
@@ -3224,7 +3437,6 @@ dependencies = [
  "hmac",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "md-5",
  "oleaph-client",
@@ -3232,6 +3444,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-fetch",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
@@ -3239,12 +3452,10 @@ dependencies = [
  "oleaph-storage",
  "openraft-rt-sim",
  "proptest",
- "rustls",
  "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "tokio",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -3258,6 +3469,16 @@ dependencies = [
  "proptest",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-pieces"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "criterion",
+ "proptest",
+ "reed-solomon-simd",
 ]
 
 [[package]]
@@ -3575,6 +3796,10 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+dependencies = [
+ "critical-section",
+ "portable-atomic",
+]
 
 [[package]]
 name = "oorandom"
@@ -3684,7 +3909,7 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3798,6 +4023,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "prefix-trie"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fe9ec8fb906114b52bc2e9aa142ac11817d0fcd33a32fb2feb94d823ad9a4d"
+dependencies = [
+ "array-const-fn-init",
+ "either",
+ "ipnet",
+ "num-traits",
+ "smallvec",
 ]
 
 [[package]]
@@ -4166,12 +4404,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "readme-rustdocifier"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08ad765b21a08b1a8e5cdce052719188a23772bcbefb3c439f0baaf62c56ceac"
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "reed-solomon-simd"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cffef0520d30fbd4151fb20e262947ae47fb0ab276a744a19b6398438105a072"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "fixedbitset",
+ "once_cell",
+ "readme-rustdocifier",
 ]
 
 [[package]]
@@ -4246,6 +4502,16 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rust-stemmers"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ebbb7e2644c6ec3e28d6817153bd55edf0cc69e2d9d8c806a5b2b4a731338b8"
+dependencies = [
+ "serde",
+ "serde_derive",
 ]
 
 [[package]]
@@ -4447,7 +4713,7 @@ dependencies = [
 [[package]]
 name = "sextant-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/sextant?rev=01ece34479b75532600026113488107c4ddac895#01ece34479b75532600026113488107c4ddac895"
+source = "git+https://github.com/perforate-org/sextant?rev=8c4442a9168d9b36d023a0db01e346b3fb9db06d#8c4442a9168d9b36d023a0db01e346b3fb9db06d"
 
 [[package]]
 name = "sha1"
@@ -4543,6 +4809,15 @@ checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "digest 0.11.3",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "simd_cesu8"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51d61a816cde498a2e06c57cadc42c3f2f149eadcaf9e18ab388d4190d683873"
+dependencies = [
+ "simdutf8",
 ]
 
 [[package]]
@@ -4699,6 +4974,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "tagptr"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "target-lexicon"
@@ -5682,6 +5963,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.100.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
+
+[[package]]
 name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5696,7 +5983,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

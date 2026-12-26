@@ -19,8 +19,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use hyper::Uri;
-use hyper::header::{HOST, HeaderMap};
+use hyper::header::HeaderMap;
 use oleaph_storage::{AppName, is_label};
+
+use crate::signed::host;
 
 /// Where a server serves each app at an origin of its own: a scheme, a
 /// base domain and a port, as the origin `<scheme>://<base>[:<port>]`
@@ -108,25 +110,21 @@ impl Hosting {
 
     /// The origin of the app `app` of `namespace`.
     pub(crate) fn origin(&self, namespace: &str, app: &AppName) -> String {
-        let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
-        let scheme = self.scheme.as_str();
-        format!(
-            "{scheme}://{}.{namespace}.{}{port}",
-            app.as_str(),
-            self.base
-        )
+        format!("{}://{}", self.scheme.as_str(), self.host(namespace, app))
     }
-}
 
-/// The host a request to `uri` with `headers` names: the URI's authority
-/// when it is in absolute form, or else its `Host` header.
-pub(crate) fn host<'request>(
-    uri: &'request Uri,
-    headers: &'request HeaderMap,
-) -> Option<&'request str> {
-    uri.authority()
-        .map(hyper::http::uri::Authority::as_str)
-        .or_else(|| headers.get(HOST).and_then(|host| host.to_str().ok()))
+    /// The host of the origin of the app `app` of `namespace`, with its
+    /// port if it has one.
+    pub(crate) fn host(&self, namespace: &str, app: &AppName) -> String {
+        let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
+        format!("{}.{namespace}.{}{port}", app.as_str(), self.base)
+    }
+
+    /// Whether `name`, in lowercase, is the base domain or one below it.
+    pub(crate) fn covers(&self, name: &str) -> bool {
+        name.strip_suffix(&self.base)
+            .is_some_and(|below| below.is_empty() || below.ends_with('.'))
+    }
 }
 
 #[cfg(test)]

@@ -157,8 +157,7 @@ pub async fn moves(meta: &impl Replicated) -> Result<Moves> {
 mod tests {
     use futures_util::FutureExt as _;
     use oleaph_consensus::Replicated as _;
-    use oleaph_shard::{Shard, ShardState};
-    use oleaph_storage::{Command, End, KvState, Span, Sure as _, Version, WriteBatch};
+    use oleaph_storage::{End, Span, WriteBatch};
 
     use super::super::flow::Flushed;
     use super::super::{Destination, Flow, Medium, Move, Moving, Note, Noted, Order, Stage};
@@ -186,9 +185,7 @@ mod tests {
             let moving = Moving::new(order, principal, *stage);
             batch = batch.put(moving.key(), moving.record().unwrap());
         }
-        let mut state = ShardState::new(Shard::first(), KvState::default());
-        let _applied = state.apply(Version::new(1), Command::Kv(batch)).sure();
-        Alone::new(state)
+        Alone::holding(batch)
     }
 
     fn noted(meta: &Alone, serial: u64, flushed: &Flushed) -> Noted {

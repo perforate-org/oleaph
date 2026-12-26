@@ -9,7 +9,10 @@ mod threads;
 
 use crate::rejection::Faulty as _;
 use oleaph_shard::{Applied, ShardState};
-use oleaph_storage::{Barred, Command, Draft, Finished, Outcome, Version, WriteBatch};
+use oleaph_storage::{
+    Barred, Command, Deadline, Draft, Finished, NamespaceId, Outcome, Prepare, Primary, TxnId,
+    Version, WriteBatch,
+};
 
 use super::super::receipts::{Lookup, Receipt};
 use std::collections::BTreeSet;
@@ -127,6 +130,39 @@ fn a_command_that_aborts_leaves_its_version_unused() {
     // version it reached.
     let third = vec![put("d", "1")];
     assert_eq!(versions(&mut ledger, third), [Some(5)], "from the state's");
+}
+
+#[test]
+fn a_command_that_wrote_nothing_is_told_a_version_there_is() {
+    // A client reads no older a state than it was told of: one told of a
+    // version left unused would wait for the next write to read again.
+    let prepare = |key: &str, nonce: u8| {
+        let mut draft = Draft::new(Version::ZERO);
+        draft.put(key, "2");
+        let part = draft.into_part(NamespaceId::DEFAULT);
+        let primary = Primary::new(NamespaceId::DEFAULT, key);
+        let expires = Deadline::from_millis(1_000);
+        let prepare = Prepare::alone(TxnId::new(nonce.into()), primary, expires, part);
+        let command = Command::Prepare(prepare.unwrap()).encode();
+        order(&ingress(1, nonce, command.unwrap().payload().to_vec()))
+    };
+    let mut ledger = Ledger::new(ShardState::default());
+    let height = vec![
+        put("a", "1"),
+        put("b", "1"),
+        prepare("c", 1),
+        prepare("d", 2),
+    ];
+    let settled = ledger.apply(&Tick::untimed(height), &vouchers());
+    let told = settled.into_iter().map(|one| {
+        let Settled::Applied(Applied::Data(outcome)) = one else {
+            panic!("it applies: {one:?}");
+        };
+        outcome.into_result().map(Version::get)
+    });
+    let told: Vec<_> = told.collect();
+    assert_eq!(told, [Ok(1), Ok(2), Ok(2), Ok(2)]);
+    assert_eq!(ledger.kv().version(), Version::new(2), "the newest");
 }
 
 #[test]
@@ -301,7 +337,7 @@ impl crate::replica::Rules for Claims {
     fn read(
         &self,
         kv: &oleaph_storage::FieldedState,
-        (sender, _now): (Principal, oleaph_storage::Deadline),
+        (sender, _now): (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
         if kv.get(command).faulty()?.is_some() {

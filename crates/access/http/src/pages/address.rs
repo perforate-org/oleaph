@@ -7,7 +7,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::Call;
 use oleaph_web::Unasked;
 
-use crate::asked::Visit;
+use crate::asked::{Domain, FORWARDED, Visit};
 use crate::{Apps, Standing};
 
 /// The header by which the proxy in front of a server says how it was
@@ -49,6 +49,14 @@ impl Address {
         })
     }
 
+    /// The same page as the app's own `domain`, if the request came to one,
+    /// shows it: with its own links.
+    pub(crate) fn at(mut self, domain: Option<&Domain>) -> Self {
+        let named = domain.map(|domain| (FORWARDED, domain.named().clone()));
+        self.origin.extend(named);
+        self
+    }
+
     /// The namespace the page's app is on.
     pub(super) const fn namespace(&self) -> NamespaceId {
         self.namespace
@@ -72,7 +80,7 @@ impl Address {
     /// # Errors
     ///
     /// As [`Visit::call`].
-    pub(super) fn call(&self) -> Result<Call, Unasked> {
+    pub(crate) fn call(&self) -> Result<Call, Unasked> {
         let headers = self.origin.iter().cloned().collect();
         self.visit.clone().call(&Method::GET, &headers, Vec::new())
     }

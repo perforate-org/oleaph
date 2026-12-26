@@ -21,7 +21,8 @@
 //!                         `stores 1000000 burns none`
 //! ```
 //!
-//! and what apps spent as [`spending`] keeps it.
+//! and what apps spent as [`spending`] keeps it, and who else may install
+//! apps as [`controllers`] does.
 //!
 //! A namespace without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -53,6 +54,7 @@ use self::spending::{
 use crate::Unread;
 use crate::namespace::{Namespace, NamespaceName};
 
+pub(crate) mod controllers;
 pub(crate) mod spending;
 
 pub(crate) use spending::spend;
@@ -599,6 +601,11 @@ pub enum Installing {
     /// The app's version is larger than the namespace lets a body be, or
     /// no app at all, as this says. Nothing changed.
     Unadmitted(Namespace, Unadmitted),
+    /// Whoever asked is no controller of the namespace. Nothing changed.
+    Uncontrolled(Namespace),
+    /// That guards the machines the namespace is on: the operator says it,
+    /// no controller. Nothing changed.
+    Reserved(Namespace),
 }
 
 /// Records `install` for the namespace `namespace` in `txn`. A version's

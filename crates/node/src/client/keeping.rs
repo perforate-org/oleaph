@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::io::{self, Write as _};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oleaph_join::resolve;
 use oleaph_keeper::{Brought, Copies, Keeper, Kept, Report};
@@ -61,8 +61,12 @@ pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
     let mut keeper = Keeper::new(catalog, joining.namespace().to_string(), places);
     let pace = match rounds.pace() {
         Pace::Once => {
-            let reports = keeper.round(SystemTime::now()).await.map_err(refused)?;
-            return told(&reports).map_err(NodeError::Uncopied);
+            let now = SystemTime::now();
+            let reports = keeper.round(now).await.map_err(refused)?;
+            let unpaid = unpaid(keeper.paid().await, now);
+            return told(&reports)
+                .map(|shown| shown + &unpaid)
+                .map_err(|shown| NodeError::Uncopied(shown + &unpaid));
         }
         Pace::Every(pace) => pace,
     };
@@ -72,10 +76,12 @@ pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
         let _start = starts.tick().await;
         // What fails now is tried again: the next round copies what this one
         // did not.
-        match keeper.round(SystemTime::now()).await {
+        let now = SystemTime::now();
+        match keeper.round(now).await {
             Ok(reports) => {
                 let shown = told(&reports).unwrap_or_else(|shown| shown);
-                writeln!(io::stdout(), "{shown}")?;
+                let unpaid = unpaid(keeper.paid().await, now);
+                writeln!(io::stdout(), "{shown}{unpaid}")?;
             }
             Err(error) => writeln!(io::stderr(), "oleaph: {error}")?,
         }
@@ -160,6 +166,23 @@ fn told(reports: &[Report]) -> Result<String, String> {
     } else {
         Ok(shown)
     }
+}
+
+/// How long before a place is paid for no more its keeper begins to say so.
+const SOON: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+
+/// A line for each place of `paid` that is not paid for long as of `now`, each
+/// after a line break.
+fn unpaid(paid: Vec<(PlaceName, io::Result<SystemTime>)>, now: SystemTime) -> String {
+    let lines = paid.into_iter().filter_map(|(place, paid)| match paid {
+        Ok(until) if until.duration_since(now).is_ok_and(|left| left > SOON) => None,
+        Ok(until) => {
+            let until = read_moment(oleaph_objects::Moment::of(until));
+            Some(format!("\n{place} is paid for until {until}: pay in more"))
+        }
+        Err(error) => Some(format!("\n{place} may be paid for or not: {error}")),
+    });
+    lines.collect()
 }
 
 /// Something, as an operator is told of it.
@@ -261,7 +284,7 @@ mod tests {
     use oleaph_keeper::{Copies, Files, Keeper, Place};
     use oleaph_objects::{BucketName, Catalog, Copying, Memory, Upload, When};
 
-    use super::{Told, objects_moment, told};
+    use super::{SOON, Told, objects_moment, told, unpaid};
     use crate::args::moment::Moment;
 
     /// A minute into 2027, and how it reads.
@@ -281,6 +304,20 @@ mod tests {
         let at: Moment = "2027-01-01T00:01:00.0425Z".parse().unwrap();
         let millis = u64::try_from(NOW.as_millis()).unwrap() + 42;
         assert_eq!(objects_moment(at).millis(), millis);
+    }
+
+    #[test]
+    fn an_operator_is_told_in_time_to_pay() {
+        let now = SystemTime::UNIX_EPOCH + NOW;
+        let told = |paid| unpaid(vec![("here".parse().unwrap(), paid)], now);
+        assert_eq!(told(Ok(now + SOON + Duration::from_secs(1))), "");
+        let read = READ.replace("01-01T", "03-02T");
+        let soon = format!("\nhere is paid for until {read}: pay in more");
+        assert_eq!(told(Ok(now + SOON)), soon);
+        let gone = told(Ok(now - Duration::from_secs(60)));
+        assert!(gone.contains("until 2027-01-01T00:00:00"), "{gone}");
+        let error = told(Err(std::io::Error::other("no answer")));
+        assert_eq!(error, "\nhere may be paid for or not: no answer");
     }
 
     /// The place `here`, which is `dir`.
