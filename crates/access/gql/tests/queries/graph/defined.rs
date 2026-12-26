@@ -167,14 +167,15 @@ fn settle(held: &mut Held, rows: Rows, keys: &[Key]) -> Result<(), Failed> {
 
 /// Has an index find the rows that name others by each reference.
 fn serve(held: &mut Held) -> Result<(), Failed> {
-    loop {
+    for _ in 0..held.catalog.unserved().len() {
         let unserved = held.catalog.unserved().into_iter().next();
-        let Some((rows, reference)) = unserved.map(|(rows, one)| (rows, one.clone())) else {
-            return Ok(());
-        };
-        let (catalog, id) = held.catalog.serve(rows, &reference)?;
-        build(held, rows.carriers(), (&catalog, id))?;
+        if let Some((rows, reference)) = unserved.map(|(rows, one)| (rows, one.clone())) {
+            let (catalog, id) = held.catalog.serve(rows, &reference)?;
+            build(held, rows.carriers(), (&catalog, id))?;
+        }
     }
+    let is_done = held.catalog.unserved().is_empty();
+    is_done.then_some(()).ok_or(Failed::Undefined)
 }
 
 /// Makes the index `name` of what `of` carry, by some properties.
