@@ -351,11 +351,6 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         told(&catalog, &query, parameters).await
     }
 
-    /// `catalog` is the newest of `namespace`.
-    pub(crate) fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
-        self.known.keep(namespace, catalog);
-    }
-
     /// Makes the changes that `defining` says to the tables of `namespace`: one
     /// step by step, while everyone reads and writes on, or all at one moment.
     async fn define(&self, namespace: NamespaceId, defining: &Defining) -> Result<(), Unanswered> {
@@ -390,7 +385,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let within = tabling.into_site();
         let latest =
             Box::pin(within.commit((&basis, Tries::default()), self.live(namespace))).await?;
-        self.keep(namespace, &latest);
+        self.known.keep(namespace, &latest);
         Ok(())
     }
 
