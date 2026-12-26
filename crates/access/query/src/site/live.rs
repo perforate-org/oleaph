@@ -318,37 +318,21 @@ impl<'shards, S: Shards> Live<'shards, S> {
 
     /// Does `work` in one transaction, by `catalog` or a newer one.
     async fn transact(&self, work: Work<'_>, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
-        let mut catalog = Cow::Borrowed(&**catalog);
+        let mut trial = Trial::by(catalog);
         let numbers = Numbers::none();
-        let mut tries = Tries::default();
         loop {
             let basis = Basis::now(self.shards, self.namespace);
             let graph = Numbering::new(self.shards, &basis, &numbers);
-            let unmade = match changes(work, &graph, &catalog).await {
-                Ok(changes) => match basis.commit(&changes, &tries).await {
+            let unmade = match changes(work, &graph, &trial.catalog).await {
+                Ok(changes) => match basis.commit(&changes, &trial.tries).await {
                     Ok(_numbers) => return Ok(()),
                     Err(unmade) => unmade,
                 },
                 Err(Unanswered::Broken(broken)) => unmade(broken)?,
                 Err(other) => return Err(other),
             };
-            self.again(&mut tries, unmade, &mut catalog).await?;
+            trial = trial.again(self, unmade).await?;
         }
-    }
-
-    /// Has what came to be `unmade` be tried again, by the newest catalog if
-    /// `catalog` is outdated.
-    async fn again(
-        &self,
-        tries: &mut Tries,
-        unmade: Unmade,
-        catalog: &mut Cow<'_, Catalog>,
-    ) -> Result<(), Unanswered> {
-        if unmade == Unmade::Outdated {
-            let newest = Catalogs::new(self.shards).read(self.namespace).await?;
-            *catalog = Cow::Owned(newest);
-        }
-        Ok(tries.again(self.shards, unmade).await?)
     }
 
     /// The greatest numbers in each of `parts`, all of which can keep to the
@@ -376,15 +360,14 @@ impl<'shards, S: Shards> Live<'shards, S> {
     ) -> Result<Greatest, Unanswered> {
         // Other indexes may have come since, or tables that have columns with
         // the vertices themselves.
-        let mut catalog = Cow::Borrowed(catalog);
-        let mut tries = Tries::default();
+        let mut trial = Trial::by(catalog);
         loop {
             let graph = Moment::now(self.shards, self.namespace);
-            let unmade = match adapt(&graph, (&catalog, rows), part).await {
+            let unmade = match adapt(&graph, (&trial.catalog, rows), part).await {
                 Ok(adapted) => return Ok(adapted.greatest().clone()),
                 Err(broken) => unmade(broken)?,
             };
-            self.again(&mut tries, unmade, &mut catalog).await?;
+            trial = trial.again(self, unmade).await?;
         }
     }
 
@@ -402,6 +385,38 @@ impl<'shards, S: Shards> Live<'shards, S> {
                 Err(other) => return Err(other.into()),
             }
         }
+    }
+}
+
+/// How something is tried until it is done.
+struct Trial<'c> {
+    /// The catalog it goes by.
+    catalog: Cow<'c, Catalog>,
+    tries: Tries,
+}
+
+impl<'c> Trial<'c> {
+    /// The first, by `catalog`.
+    fn by(catalog: &'c Catalog) -> Self {
+        Self {
+            catalog: Cow::Borrowed(catalog),
+            tries: Tries::default(),
+        }
+    }
+
+    /// The next, since this came to be `unmade` on `live`: by the newest
+    /// catalog if this one is outdated.
+    async fn again<S: Shards>(
+        mut self,
+        live: &Live<'_, S>,
+        unmade: Unmade,
+    ) -> Result<Self, Unanswered> {
+        if unmade == Unmade::Outdated {
+            let newest = Catalogs::new(live.shards).read(live.namespace).await?;
+            self.catalog = Cow::Owned(newest);
+        }
+        self.tries.again(live.shards, unmade).await?;
+        Ok(self)
     }
 }
 

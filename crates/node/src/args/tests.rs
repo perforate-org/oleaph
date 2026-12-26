@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -277,7 +278,7 @@ fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -293,6 +294,7 @@ fn a_run_line_parses() {
     assert_eq!(peer.addr().port(), 7002, "peer addr");
     assert_eq!(peer.key(), &peer_key, "peer key");
     assert_eq!(settings.clients(), [client_key], "client");
+    assert_eq!(settings.guests().map(NonZeroU32::get), Some(100), "guests");
     assert_eq!(
         settings.charters(),
         [PathBuf::from("s40"), PathBuf::from("s41")],
@@ -354,6 +356,7 @@ fn a_run_line_parses() {
     assert_eq!(waiting.archive(), None, "keeps none by default");
     assert!(waiting.peers().is_empty(), "no peers");
     assert!(waiting.clients().is_empty(), "no clients");
+    assert_eq!(waiting.guests(), None, "nor guests");
     assert!(waiting.charters().is_empty(), "no BFT shards");
     assert_eq!(
         waiting.ceilings(),

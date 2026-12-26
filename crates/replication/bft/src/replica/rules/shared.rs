@@ -35,7 +35,7 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, Deadline, FieldedState, WriteBatch};
+use oleaph_storage::{Command, Deadline, FieldedState, Span, WriteBatch};
 
 use super::{Disallowed, Proofs, Reaps, Rules, Sight};
 use crate::rejection::Undone;
@@ -86,7 +86,7 @@ impl Tenancy {
         self.writers.iter().copied()
     }
 
-    /// Whether `writer` may write to it.
+    /// Whether `writer` may write to it, and read it as a guest.
     #[must_use]
     pub fn admits(&self, writer: Principal) -> bool {
         self.writers.contains(&writer)
@@ -398,6 +398,36 @@ impl Rules for Shared {
         errand.step(kv)
     }
 
+    /// What a namespace holds, its writers read, wherever it is on its way
+    /// to: what came of it so far, and what the shard keeps of it once it gave
+    /// it away, too. Whom they pay
+    /// reads the record alone, which says what was paid. How many errands the
+    /// shard ran tells of no namespace: whoever opens one looks there.
+    fn shows(
+        &self,
+        kv: &FieldedState,
+        guest: Option<Principal>,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        let ran = Span::only(tenant::ERRANDS_RAN);
+        let spans = spans.iter().filter(|span| **span != ran);
+        spans.into_iter().try_for_each(|span| {
+            let tenant = Tenant::spanning(span)
+                .ok_or_else(|| Disallowed::new("it is not of one namespace"))?;
+            let guest = guest.ok_or_else(|| Disallowed::new("the guest did not say who it is"))?;
+            let pays = |till: Till| till.cashier() == guest;
+            if self.till.is_some_and(pays) && *span == Span::only(&tenant.record()) {
+                return Ok(());
+            }
+            let residence = Residence::of(kv, tenant)?;
+            let tenancy = residence.as_ref().and_then(Residence::whose);
+            if tenancy.is_some_and(|tenancy| tenancy.admits(guest)) {
+                return Ok(());
+            }
+            Err(Disallowed::new(format_args!("{guest} may not read {tenant}")).into())
+        })
+    }
+
     fn quota(&self) -> Option<Quota> {
         let priced = |till: Till| self.quota.priced(till.prices());
         Some(self.till.map_or(self.quota, priced))
@@ -420,7 +450,7 @@ mod tests {
     use std::sync::Arc;
 
     use oleaph_codec::Reader;
-    use oleaph_crypto::Principal;
+    use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, SignedDelegation, SigningKey};
     use oleaph_shard::{ShardId, ShardState};
     use oleaph_storage::{
         Barred, Command, Deadline, End, FieldedState, KvOp, KvState, Outcome, Span, Version,
@@ -501,6 +531,101 @@ mod tests {
             let refused = refusal(&kv, name, SHOP.key(b"a"));
             assert!(refused.contains("may not write to t7"), "{refused}");
         }
+    }
+
+    /// All that lies from `start` up to `end`.
+    fn between(start: Vec<u8>, end: Vec<u8>) -> Span {
+        Span::new(start, End::Before(end)).unwrap()
+    }
+
+    /// Whether the shard of `rules` shows the guest `name` what it holds of
+    /// `spans`.
+    fn shown(rules: Shared, kv: &FieldedState, name: Option<&str>, spans: &[Span]) -> bool {
+        match rules.shows(kv, name.map(principal), spans) {
+            Ok(()) => true,
+            Err(Undone::Refused(_)) => false,
+            Err(Undone::Fault(fault)) => panic!("{fault}"),
+        }
+    }
+
+    #[test]
+    fn a_guest_reads_the_namespaces_it_writes_to_alone() {
+        let kv = shard();
+        let shows = |name, spans: &[Span]| shown(RULES, &kv, name, spans);
+        let [shop, game] = [SHOP, GAME].map(|tenant| Span::only(&tenant.key(b"a")));
+        let whole = [
+            between(SHOP.record(), [SHOP.fence(), vec![0]].concat()),
+            between(SHOP.key(b""), SHOP.fence()),
+            Span::only(&SHOP.record()),
+        ];
+        for span in whole.iter().chain([&shop]) {
+            let span = std::slice::from_ref(span);
+            assert!(shows(Some("ann"), span), "{span:?}");
+            assert!(!shows(Some("bob"), span), "{span:?}");
+            assert!(!shows(None, span), "{span:?}");
+        }
+        assert!(!shows(Some("ann"), &[shop.clone(), game]), "one is his");
+        let past = between(SHOP.record(), GAME.key(b""));
+        assert!(!shows(Some("ann"), &[past]), "his record");
+        assert!(!shows(Some("ann"), &[Span::FULL]), "everyone's");
+        let none = Span::only(&Tenant::new(9).record());
+        assert!(!shows(Some("ann"), &[none]), "not there");
+
+        // How many errands ran is no one's, and the errands' own neighbours
+        // are the shard's.
+        let ran = Span::only(Errand::COUNT);
+        assert!(shows(None, std::slice::from_ref(&ran)));
+        assert!(shows(Some("ann"), &[ran, shop]));
+        let near = between(Errand::COUNT.to_vec(), SHOP.record());
+        assert!(!shows(Some("ann"), &[near]), "more than the count");
+    }
+
+    #[test]
+    fn the_cashier_reads_what_was_paid_and_no_more() {
+        let kv = shard();
+        let rules = RULES.paid_at(Till::new(principal("cat"), Prices::new(1, 0, 1)));
+        let record = [Span::only(&SHOP.record())];
+        assert!(shown(rules, &kv, Some("cat"), &record));
+        assert!(!shown(rules, &kv, Some("bob"), &record));
+        for more in [
+            between(SHOP.record(), SHOP.key(b"a")),
+            Span::only(&SHOP.key(b"a")),
+        ] {
+            assert!(!shown(rules, &kv, Some("cat"), &[more]));
+        }
+    }
+
+    #[test]
+    fn a_ledger_shows_a_guest_what_is_its_own_for_as_long_as_its_chain_says() {
+        let key = caller();
+        let kept = Tenancy::new([Principal::of(&key.verifying_key())]);
+        let kept = WriteBatch::new().put(SHOP.record(), record(kept));
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(kept)).unwrap();
+        let plain = Ledger::new(state.clone());
+        let ledger = Ledger::new(state).ruled(Arc::new(RULES));
+        let session = SigningKey::from_seed(Algorithm::MlDsa65, [77; 32]).verifying_key();
+        let chain = |by: &SigningKey| {
+            let given = Delegation::new(session.clone(), SECOND);
+            Chain::new(
+                by.verifying_key(),
+                vec![SignedDelegation::sign(&key, given)],
+            )
+        };
+        let spans = [between(SHOP.key(b""), SHOP.fence())];
+        let shows = |by: &Ledger, showed: Option<&Chain>, now| {
+            by.shows(showed, Time::new(now), &spans).is_ok()
+        };
+        let own = chain(&key);
+        assert!(shows(&ledger, Some(&own), SECOND - 1));
+        assert!(!shows(&ledger, Some(&own), SECOND + 1), "it ended");
+        assert!(!shows(&ledger, None, 0), "who asks?");
+        let other = SigningKey::from_seed(Algorithm::MlDsa65, [78; 32]);
+        assert!(!shows(&ledger, Some(&chain(&other)), 0), "forged");
+        assert!(
+            !shows(&plain, Some(&own), 0),
+            "a shard shows no guest a thing"
+        );
     }
 
     #[test]

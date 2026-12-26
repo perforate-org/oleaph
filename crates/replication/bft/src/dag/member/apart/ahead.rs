@@ -7,6 +7,12 @@
 //! ledger goes on to what the copy came to; one that is committed otherwise
 //! runs on the ledger, and all that ran after it is let go.
 //!
+//! A committed height that waits for many others is as good as foretold, and
+//! runs so too. What the ledger does after a height's commands, above all
+//! naming the state, takes about as long as they do: the next height need
+//! not wait for it, as it runs on a copy that the ledger [lends](Ahead::lend)
+//! before. So the two are stages, each on a thread of its own.
+//!
 //! What runs so changes nothing but the copy, and nobody hears of it: that
 //! a height ran ahead is only seen in how soon it is done.
 
@@ -19,7 +25,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::checkpoint::Height;
 use crate::dag::Subdag;
 use crate::dag::member::holding::Holding;
-use crate::dag::member::runner::{Load, Rehearsal};
+use crate::dag::member::runner::{Load, Rehearsal, Rehearsing};
 
 #[cfg(test)]
 mod tests;
@@ -113,9 +119,58 @@ struct Plan {
     ran: VecDeque<Arc<Rehearsal>>,
     /// The last height the ledger took to run, or was at when it started.
     taken: Height,
+    pace: Pace,
     /// How many times what ran, or runs, was let go.
     turn: u64,
     phase: Phase,
+}
+
+/// How far the ledger is with the last height it took.
+#[derive(Debug, Default)]
+enum Pace {
+    /// It runs its commands.
+    Runs,
+    /// It ran them, and this is a copy of what they came to.
+    Lends(Rehearsing),
+    /// It is done with it.
+    #[default]
+    Stands,
+}
+
+impl Pace {
+    /// What the height after it is to run on, if it may run now.
+    fn start(&mut self) -> Option<Start> {
+        match std::mem::replace(self, Self::Runs) {
+            Self::Runs => None,
+            Self::Lends(copy) => Some(Start::Copy(copy)),
+            Self::Stands => {
+                *self = Self::Stands;
+                Some(Start::Ledger)
+            }
+        }
+    }
+}
+
+/// What a height runs ahead on.
+#[derive(Debug)]
+enum Start {
+    /// A copy of the ledger as it stands.
+    Ledger,
+    /// This copy of the ledger.
+    Copy(Rehearsing),
+    /// What the one before it came to.
+    Prior(Arc<Rehearsal>),
+}
+
+impl Start {
+    /// The copy to run on, of the ledger in `holding` if it is to be made.
+    fn copy(self, holding: &Holding) -> Option<Rehearsing> {
+        match self {
+            Self::Ledger => holding.rehearsing(),
+            Self::Copy(copy) => Some(copy),
+            Self::Prior(prior) => prior.next(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -149,18 +204,43 @@ impl Plan {
         ran
     }
 
-    /// The next height to run, with the one that ran before it, if that is
-    /// not the ledger's.
-    fn claim(&mut self) -> Option<(Arc<Load>, Option<Arc<Rehearsal>>)> {
-        let prior = self.ran.back().cloned();
-        let last = prior.as_ref().map_or(self.taken, |prior| prior.height());
-        let next = self.coming.front()?.height();
-        if last.next() != Some(next) {
-            return None;
+    /// Whether `load` is what is to run at its height, runs, or ran.
+    fn holds(&self, load: &Load) -> bool {
+        let mut known = self.coming.iter().chain(&self.running);
+        known.any(|other| **other == *load) || self.ran.iter().any(|ran| ran.is_of(load))
+    }
+
+    /// Goes by `loads` from the height `from` on.
+    fn expect(&mut self, from: Height, loads: impl IntoIterator<Item = Arc<Load>>) {
+        self.coming.retain(|load| load.height() < from);
+        let running = self.running.as_ref();
+        if running.is_some_and(|load| load.height() >= from) {
+            self.scrap();
         }
+        self.ran.retain(|ran| ran.height() < from);
+        self.coming.extend(loads);
+    }
+
+    /// Whether the height after the last the ledger took is to run, and
+    /// does not yet.
+    fn awaits(&self) -> bool {
+        let next = self.coming.front().map(|load| load.height());
+        self.running.is_none() && self.ran.is_empty() && next.is_some() && next == self.taken.next()
+    }
+
+    /// The next height to run, with what to run it on.
+    fn claim(&mut self) -> Option<(Arc<Load>, Start)> {
+        let start = if let Some(prior) = self.ran.back() {
+            let next = self.coming.front()?.height();
+            (prior.height().next() == Some(next)).then(|| Start::Prior(Arc::clone(prior)))
+        } else if self.awaits() {
+            self.pace.start()
+        } else {
+            None
+        }?;
         let load = self.coming.pop_front()?;
         self.running = Some(Arc::clone(&load));
-        Some((load, prior))
+        Some((load, start))
     }
 }
 
@@ -181,24 +261,30 @@ impl Ahead {
     /// foretold of those.
     pub(super) fn expect(&self, from: Height, loads: impl IntoIterator<Item = Load>) {
         let loads: Vec<Arc<Load>> = loads.into_iter().map(Arc::new).collect();
+        self.plan.lock().expect(from, loads);
+        let _woken = self.moved.notify_all();
+    }
+
+    /// Goes by `load`, which was committed and waits for the heights before
+    /// it, unless it does already.
+    pub(super) fn follow(&self, load: &Load) {
         let mut plan = self.plan.lock();
-        plan.coming.retain(|load| load.height() < from);
-        let is_running = plan.running.as_ref();
-        if is_running.is_some_and(|load| load.height() >= from) {
-            plan.scrap();
+        if plan.holds(load) {
+            return;
         }
-        plan.ran.retain(|ran| ran.height() < from);
-        plan.coming.extend(loads);
+        plan.expect(load.height(), [Arc::new(load.clone())]);
         drop(plan);
         let _woken = self.moved.notify_all();
     }
 
     /// What `load`, the height the ledger is to run next, came to, if it ran
-    /// ahead: it waits for it if it runs now. From now on the heights after
-    /// it may.
+    /// ahead: it waits for it if it runs now. The heights after it may once
+    /// the ledger [lends](Self::lend) what it came to, or is
+    /// [done](Self::pass) with it.
     pub(super) fn take(&self, load: &Load) -> Option<Rehearsal> {
         let mut plan = self.plan.lock();
         plan.taken = load.height();
+        plan.pace = Pace::Runs;
         plan.coming.retain(|other| other.height() > load.height());
         let found = loop {
             match &plan.running {
@@ -216,6 +302,25 @@ impl Ahead {
         found.map(Arc::unwrap_or_clone)
     }
 
+    /// Has the height after the one the ledger took run on what `copy`
+    /// gives, what that came to, if it is known and does not run yet.
+    pub(super) fn lend(&self, copy: impl FnOnce() -> Option<Rehearsing>) {
+        if !self.plan.lock().awaits() {
+            return;
+        }
+        // The plan is free while that is made: only the ledger moves on.
+        if let Some(copy) = copy() {
+            self.plan.lock().pace = Pace::Lends(copy);
+            let _woken = self.moved.notify_all();
+        }
+    }
+
+    /// Learns that the ledger is done with the height it took.
+    pub(super) fn pass(&self) {
+        self.plan.lock().pace = Pace::Stands;
+        let _woken = self.moved.notify_all();
+    }
+
     /// Lets go of all that ran ahead: the ledger went another way.
     pub(super) fn forget(&self) {
         self.plan.lock().forget();
@@ -229,6 +334,7 @@ impl Ahead {
         plan.forget();
         plan.coming.clear();
         plan.taken = height;
+        plan.pace = Pace::Stands;
     }
 
     /// Has none run any more, and waits for `worker`, the thread that does
@@ -268,12 +374,12 @@ impl Ahead {
     }
 
     fn claim(&self, plan: &mut Plan) -> Option<Claim<'_>> {
-        let (load, prior) = plan.claim()?;
+        let (load, start) = plan.claim()?;
         Some(Claim {
             ahead: self,
             turn: plan.turn,
             load,
-            prior,
+            start: Some(start),
             ran: None,
         })
     }
@@ -285,16 +391,17 @@ struct Claim<'a> {
     ahead: &'a Ahead,
     turn: u64,
     load: Arc<Load>,
-    prior: Option<Arc<Rehearsal>>,
+    /// What to run it on, until it does.
+    start: Option<Start>,
     ran: Option<Rehearsal>,
 }
 
 impl Claim<'_> {
-    /// Runs it, on what the one before came to, or the ledger in `holding`.
-    /// One that cannot run is for the ledger to.
+    /// Runs it, by the ledger in `holding` if on a copy of that. One that
+    /// cannot run is for the ledger to.
     fn run(mut self, holding: &Holding) {
-        let prior = self.prior.take();
-        let copy = prior.map_or_else(|| holding.rehearsing(), |prior| prior.next());
+        let start = self.start.take();
+        let copy = start.and_then(|start| start.copy(holding));
         self.ran = copy.and_then(|copy| copy.run(&self.load));
     }
 }

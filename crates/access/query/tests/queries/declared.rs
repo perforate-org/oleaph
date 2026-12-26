@@ -672,6 +672,19 @@ fn a_column_that_changes_counts_on_as_long_as_it_numbers_the_rows() {
     });
 }
 
+#[test]
+fn a_key_that_rows_do_not_keep_leaves_its_columns_as_they_were() {
+    over(149, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE item (no INTEGER)").await;
+        asked.does("INSERT INTO item (no) VALUES (1), (1)").await;
+        asked
+            .sql_fails("ALTER TABLE item ADD PRIMARY KEY (no)", "only one may")
+            .await;
+        asked.does("INSERT INTO item (no) VALUES (NULL)").await;
+    });
+}
+
 /// The one UUID in each of `rows`.
 fn uuids(rows: &[Vec<Value>]) -> Vec<Uuid> {
     let uuids = rows.iter().map(|row| match row.as_slice() {

@@ -6,7 +6,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Abort, Outcome, Span, Version};
 
 use super::{Scripted, begun};
-use crate::flush::{Unflushed, flush};
+use crate::across::flush::{Unflushed, flush};
 use crate::remote::{Call, Reply};
 use crate::shards::Error;
 

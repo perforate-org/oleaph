@@ -27,7 +27,7 @@ use oleaph_consensus::NodeId;
 use self::ahead::{Ahead, Foretold, Warmth};
 use self::room::Room;
 use super::holding::Holding;
-use super::runner::{By, Due, Executed, Load};
+use super::runner::{By, Due, Executed, Load, Runner};
 use super::{Ran, Settling};
 use crate::checkpoint::Height;
 use crate::dag::{BlockId, Making, Slot, Standing, Subdag};
@@ -44,6 +44,13 @@ mod tests;
 /// the commands they carry wait longer. No more ever wait for whoever
 /// applies them as it is asked.
 const QUEUED: usize = 16;
+
+/// How many heights wait to be applied when another waits long enough to run
+/// ahead, though nobody foretold it. One or two wait as those before them
+/// are applied and the consensus learns of it; with more, whoever applies
+/// them does not keep up. A copy of the ledger to run one on costs more than
+/// it saves until then.
+const CROWDED: usize = 4;
 
 /// How many heights wait to be applied when what the member is given waits
 /// too long: another member runs it sooner.
@@ -272,6 +279,13 @@ impl Applier {
     ///
     /// When the thread stopped.
     pub(super) fn hand(&mut self, due: Due) -> io::Result<()> {
+        // Whoever decides after a change is not known before it.
+        if let Some(ahead) = &self.ahead
+            && self.owed >= CROWDED
+            && !due.load().changes()
+        {
+            ahead.follow(due.load());
+        }
         match &mut self.does {
             Does::Asker(asker) => asker.hand(due),
             Does::Worker(worker) => worker.hand(due)?,
@@ -329,12 +343,18 @@ impl Stage {
         let ahead = self.ahead.as_deref();
         let rehearsal = ahead.and_then(|ahead| ahead.take(due.load()));
         let refused = rehearsal.as_ref().and(ahead);
+        let ran = |by, runner: &Runner| {
+            // What ran after one the ledger did not take, it does not either.
+            if by == By::Ledger {
+                refused.map(Ahead::forget).unwrap_or_default();
+            }
+            if let Some(ahead) = ahead {
+                ahead.lend(|| runner.rehearsing());
+            }
+        };
         let part = |parted: &Parted| self.audience.part(parted);
-        let executed = self.holding.run(due, rehearsal, part)?;
-        // What ran after one the ledger did not take, it does not either.
-        if executed.by() == By::Ledger {
-            refused.map(Ahead::forget).unwrap_or_default();
-        }
+        let executed = self.holding.run(due, rehearsal, ran, part)?;
+        ahead.map(Ahead::pass).unwrap_or_default();
         Ok(executed)
     }
 }

@@ -9,8 +9,9 @@ use std::io;
 use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
+use oleaph_crypto::Chain;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, Split};
-use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request, Span};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
@@ -21,7 +22,7 @@ use crate::checkpoint::Height;
 use crate::dag::Message;
 use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
-use crate::rejection::Fault;
+use crate::rejection::{Fault, Undone};
 use crate::replica::{
     Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
     Turn, Unbrought, Unlisted, moment,
@@ -44,8 +45,9 @@ impl Holding {
     }
 
     /// Applies `due`, the ledger's next height, by what it came to when it
-    /// ran ahead, if it did, and that still holds, and calls `part` with each
-    /// shard a split it records made, before anyone can read of it.
+    /// ran ahead, if it did, and that still holds. It calls `ran` with what
+    /// ran the commands, once they did, and `part` with each shard a split
+    /// it records made, before anyone can read of it.
     ///
     /// # Errors
     ///
@@ -54,6 +56,7 @@ impl Holding {
         &self,
         due: Due,
         ahead: Option<Rehearsal>,
+        ran: impl FnOnce(By, &Runner),
         part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
@@ -61,9 +64,10 @@ impl Holding {
             Some(settled) => (By::Copy, settled),
             None => (By::Ledger, runner.pass(due.load())?),
         };
+        ran(came.0, &runner);
         let executed = runner.finish(due, came)?;
-        let ran = executed.settling().ran().iter();
-        ran.flat_map(|each| each.settled().parted()).for_each(part);
+        let each = executed.settling().ran().iter();
+        each.flat_map(|one| one.settled().parted()).for_each(part);
         drop(runner);
         Ok(executed)
     }
@@ -279,5 +283,16 @@ impl Holding {
         ledger
             .credence(&Asked::default())
             .vouches(ledger.kv(), call, moment(now))
+    }
+
+    /// Whether a guest that holds the last key of `chain` may read `spans` at
+    /// `now`, by the state after the last height it applied.
+    pub(super) fn shows(
+        &self,
+        chain: Option<&Chain>,
+        now: Time,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        self.ledger().shows(chain, now, spans)
     }
 }

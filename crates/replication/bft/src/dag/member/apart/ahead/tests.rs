@@ -11,7 +11,7 @@ use crate::checkpoint::Height;
 use crate::dag::member::Holding;
 use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
-use crate::dag::member::runner::{Load, Runner};
+use crate::dag::member::runner::{By, Due, Load, Naming, Rehearsing, Runner};
 use crate::dag::{BlockId, Config, Subdag};
 use crate::fixture::{key, vouchers};
 use crate::replica::{Depot, Ledger};
@@ -27,6 +27,11 @@ impl Ahead {
         while plan.ran.back().map(|ran| ran.height()) != Some(Height::new(height)) {
             assert!(!self.moved.wait_for(&mut plan, PATIENCE).timed_out());
         }
+    }
+
+    /// Whether `load` is to run, or did.
+    pub(in crate::dag::member::apart) fn knows(&self, load: &Load) -> bool {
+        self.plan.lock().holds(load)
     }
 
     /// The heights that ran, each with its time.
@@ -176,7 +181,81 @@ fn those_after_a_height_the_ledger_takes_first_run_ahead() {
     let ahead = Ahead::of(Height::ZERO);
     ahead.expect(Height::new(1), (1..=3).map(load));
     assert!(ahead.take(&load(1)).is_none());
+    assert_eq!(next(&ahead), None, "the ledger is not there yet");
+    ahead.pass();
     assert_eq!(next(&ahead), Some(load(2)));
+    assert_eq!(next(&ahead), None, "in order");
+}
+
+/// The next height runs on what the ledger lends while it is yet to be done
+/// with the one before, and nobody copies the ledger for none.
+#[test]
+fn the_next_height_runs_on_what_the_ledger_lends() {
+    let dir = TempDir::new().unwrap();
+    let holding = holding(&dir);
+    let ahead = Ahead::of(Height::ZERO);
+    let unasked = || -> Option<Rehearsing> { panic!("none is to run on it") };
+    ahead.lend(unasked);
+    assert!(ahead.take(&load(1)).is_none());
+    ahead.expect(Height::new(3), [load(3)]);
+    ahead.lend(unasked);
+    ahead.expect(Height::new(2), [load(2), load(3)]);
+    let first = Due::new(load(1), Naming::Latest);
+    let lends = |_: By, runner: &Runner| {
+        ahead.lend(|| runner.rehearsing());
+        // It holds the ledger still: it would wait for a copy of its own.
+        ahead.run_all(&holding);
+        assert_eq!(ahead.ran(), [2, 3]);
+        ahead.lend(unasked);
+    };
+    let _executed = holding.run(first, None, lends, |_parted| {}).unwrap();
+    ahead.pass();
+    for number in 2..=3 {
+        let ran = ahead.take(&load(number)).unwrap();
+        let due = Due::new(load(number), Naming::Latest);
+        let executed = holding.run(due, Some(ran), |_by, _runner| {}, |_parted| {});
+        assert_eq!(executed.unwrap().by(), By::Copy);
+    }
+    assert_eq!(holding.height(), Height::new(3));
+}
+
+/// Were it lent a copy while one runs, it would run it twice.
+#[test]
+fn the_ledger_lends_nothing_to_a_height_that_runs() {
+    let ahead = Ahead::of(Height::ZERO);
+    ahead.expect(Height::new(1), [load(1), load(2)]);
+    let _claim = ahead.await_claim().unwrap();
+    ahead.lend(|| panic!("it runs"));
+}
+
+#[test]
+fn what_was_committed_runs_ahead_as_what_was_foretold_does() {
+    let dir = TempDir::new().unwrap();
+    let holding = holding(&dir);
+    let ahead = Ahead::of(Height::ZERO);
+    let coming = || -> Vec<Load> {
+        let plan = ahead.plan.lock();
+        plan.coming.iter().map(|load| Load::clone(load)).collect()
+    };
+    ahead.expect(Height::new(1), (1..=3).map(load));
+    ahead.follow(&load(2));
+    assert_eq!(coming(), [load(1), load(2), load(3)], "it was foretold");
+    // What was foretold after another height does not hold.
+    ahead.follow(&tagged(2, 1));
+    assert_eq!(coming(), [load(1), tagged(2, 1)]);
+    ahead.run_all(&holding);
+    ahead.follow(&load(1));
+    ahead.follow(&tagged(2, 1));
+    ahead.follow(&load(3));
+    assert_eq!(ahead.ran(), [1, 2], "they ran already");
+    ahead.run_all(&holding);
+    assert_eq!(ahead.ran(), [1, 2, 3]);
+    // One that runs goes on.
+    ahead.follow(&load(4));
+    let claim = ahead.await_claim().unwrap();
+    ahead.follow(&load(4));
+    claim.run(&holding);
+    assert_eq!(ahead.ran(), [1, 2, 3, 4]);
 }
 
 #[test]
