@@ -18,6 +18,8 @@
 //! lead moved or that split stays [`RESTING`] before it does again, so
 //! that leads do not swing.
 
+pub mod seat;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 

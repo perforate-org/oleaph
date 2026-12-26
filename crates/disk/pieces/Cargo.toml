@@ -1,0 +1,25 @@
+[package]
+name = "oleaph-pieces"
+description = "Chunks of Oleaph Storage in pieces, any few of which make the chunk again: a Reed-Solomon code for small stripes, in safe Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+criterion.workspace = true
+proptest.workspace = true
+# The other Reed-Solomon code in Rust with a following, to measure against.
+reed-solomon-simd.workspace = true
+
+[[bench]]
+name = "pieces"
+harness = false
+
+[lints]
+workspace = true

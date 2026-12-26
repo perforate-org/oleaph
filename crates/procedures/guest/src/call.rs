@@ -199,11 +199,9 @@ impl Query<'_> {
         text: &str,
         parameters: impl IntoIterator<Item = (K, gql::Value)>,
     ) -> Result<gql::Answer, gql::Error> {
-        let parameters = parameters.into_iter();
-        let parameters = parameters.map(|(name, value)| (name.into(), value));
         self.ask(&gql::Statement::new(
             gql::Text::gql(text),
-            parameters.collect(),
+            gql::named(parameters),
         ))
     }
 
@@ -237,6 +235,14 @@ impl Query<'_> {
         gql::read(statement)
     }
 
+    /// The graph as whoever made the call may see it, by what `GRANT` gave
+    /// them: the app itself sees all that the namespace grants it.
+    #[cfg(feature = "gql")]
+    #[must_use]
+    pub const fn for_caller(&self) -> ForCaller<'_> {
+        ForCaller { _call: PhantomData }
+    }
+
     /// The moment the call runs at, in milliseconds since the Unix epoch:
     /// the shard's, the same on every replica.
     #[must_use]
@@ -249,6 +255,63 @@ impl Query<'_> {
     #[must_use]
     pub fn caller(&self) -> Caller {
         Caller::current()
+    }
+}
+
+/// Queries of what whoever made the call may see of the graph.
+///
+/// They are answered as if there were nothing else: what is hidden is in no
+/// count and on no path, and its names are as names that nobody wrote. One who
+/// proved nothing sees what is granted to `PUBLIC`. All of the graph is seen
+/// where the namespace never granted anything.
+#[cfg(feature = "gql")]
+#[derive(Debug, Clone, Copy)]
+pub struct ForCaller<'call> {
+    _call: PhantomData<&'call Call>,
+}
+
+#[cfg(feature = "gql")]
+impl ForCaller<'_> {
+    /// The answer to the GQL query `text`, which only reads, as
+    /// [`Query::gql`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn gql<K: Into<String>>(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            gql::named(parameters),
+        ))
+    }
+
+    /// The same in SQL, as [`Query::sql`] has it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn sql(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::sql(text),
+            gql::numbered(parameters),
+        ))
+    }
+
+    /// The answer to `statement`, as [`Query::ask`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn ask(&self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::read_for_caller(statement)
     }
 }
 
@@ -331,11 +394,9 @@ impl Update<'_> {
         text: &str,
         parameters: impl IntoIterator<Item = (K, gql::Value)>,
     ) -> Result<gql::Answer, gql::Error> {
-        let parameters = parameters.into_iter();
-        let parameters = parameters.map(|(name, value)| (name.into(), value));
         self.ask(&gql::Statement::new(
             gql::Text::gql(text),
-            parameters.collect(),
+            gql::named(parameters),
         ))
     }
 

@@ -135,6 +135,58 @@ fn a_hit_names_its_passage() {
 }
 
 #[test]
+fn a_document_ranks_by_all_its_text_and_is_found_once() {
+    let index = Index::new(Encoder::Lexical);
+    let filler = "filler words here. ".repeat(20);
+    let both = format!("A green one.\n{filler}\nA tall green teapot.\n{filler}\nThe spout.");
+    let documents = [
+        put("both", &both),
+        put("green", &format!("A green thing.\n{filler}\n{filler}")),
+        put("spout", &format!("A spout.\n{filler}\n{filler}")),
+    ];
+    let _indexed = index.apply(Version::new(1), documents).unwrap();
+    let hits = index.search("green spout ", 10).unwrap();
+    let first = hits.first().unwrap();
+    assert_eq!(first.key(), b"both", "no passage of it has both words");
+    assert_eq!(hits.len(), 3, "each once");
+    let teapot = index.search("green teapot ", 1).unwrap();
+    let teapot = teapot.first().unwrap();
+    assert!(teapot.text().contains("teapot"), "{}", teapot.text());
+}
+
+#[test]
+fn a_word_in_a_title_tells_more() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = [
+        put("body", r#"{"title": "Kettle", "body": "For your tea"}"#),
+        put("title", r#"{"title": "Tea", "body": "For your kettle"}"#),
+        put("other", r#"{"label": "Tea", "body": "For your kettle"}"#),
+    ];
+    let _indexed = index.apply(Version::new(1), documents).unwrap();
+    let first = |query: &str| found(&index, query).unwrap().first().cloned();
+    assert_eq!(first("tea ").as_deref(), Some("title"));
+    assert_eq!(first("kettle ").as_deref(), Some("body"));
+    index.tidy().unwrap();
+    assert_eq!(first("tea ").as_deref(), Some("title"));
+}
+
+#[test]
+fn a_word_finds_its_other_forms_and_what_it_was_mistyped_for() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = [put("run", "Running shoes"), put("tea", "Café teapots")];
+    let _indexed = index.apply(Version::new(1), documents).unwrap();
+    for (query, key) in [
+        ("shoe ", "run"),
+        ("runs ", "run"),
+        ("runing shoe ", "run"),
+        ("cafe ", "tea"),
+        ("teap", "tea"),
+    ] {
+        assert_eq!(found(&index, query).unwrap(), [key], "{query}");
+    }
+}
+
+#[test]
 fn embeddings_find_what_words_find_and_follow_changes() {
     let index = Index::new(tiny().unwrap());
     assert_eq!(
@@ -244,8 +296,12 @@ fn scores_fall_with_rank() {
         .iter()
         .map(oleaph_index::Hit::score)
         .collect();
-    // BM25 min-max scaled to [0, 1], 1 being 2^24: words alone rank once.
-    assert_eq!(scores, [1 << 24, 0]);
+    // BM25 beside the best of it, which scores 2^24.
+    let [best, next] = *scores else {
+        panic!("both have the word: {scores:?}");
+    };
+    assert_eq!(best, 1 << 24);
+    assert!((1..best).contains(&next), "{next}");
 }
 
 #[test]
@@ -364,4 +420,21 @@ proptest! {
             prop_assert_eq!(got, expected, "{}", word);
         }
     }
+}
+
+#[test]
+fn a_new_document_is_found_by_a_word_of_its_own_before_it_is_embedded() {
+    let index = Index::new(tiny().unwrap());
+    let old = (0..40).map(|n| {
+        put(
+            &format!("old{n}"),
+            &format!("The ship {n} left the harbour."),
+        )
+    });
+    assert_eq!(index.apply(Version::new(1), old).unwrap(), Applied::Indexed);
+    embed(&index).unwrap();
+    let new = [put("new", "A zeppelin flew.")];
+    assert_eq!(index.apply(Version::new(2), new).unwrap(), Applied::Indexed);
+    let first = found(&index, "zeppelin").unwrap().into_iter().next();
+    assert_eq!(first.as_deref(), Some("new"));
 }

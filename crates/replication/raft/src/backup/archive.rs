@@ -71,13 +71,16 @@ use crate::snapshot::SnapshotBytes;
 use crate::types::NodeId;
 
 use self::format::{Digest, Manifest, Mark, Marks, Section, page, sections};
+use self::last::Last;
 
 pub(crate) mod audit;
 mod format;
 pub(crate) mod held;
+pub(crate) mod last;
 pub(crate) mod trim;
 
 const LOG: &str = "log";
+const BASES: &str = "base";
 const CHUNK: &str = "chunk";
 const MARKS: &str = "mark";
 
@@ -156,6 +159,13 @@ impl Archive {
     #[must_use]
     pub fn vault(&self) -> &dyn Vault {
         self.vault.as_ref()
+    }
+
+    /// Where its files are, for whoever reads them for longer than this
+    /// lasts.
+    #[must_use]
+    pub fn shared(&self) -> Arc<dyn Vault> {
+        Arc::clone(&self.vault)
     }
 
     /// The bytes of `name` in `folder`, if it is there.
@@ -240,8 +250,7 @@ impl Archive {
     ///
     /// When it cannot be read.
     pub fn until(&self) -> Result<Option<Deadline>> {
-        let marks = self.marks()?;
-        Ok(marks.iter().map(|mark| mark.closed().before()).min())
+        Ok(self.marks()?.until())
     }
 
     /// Every shard as it was at the moment `to`.
@@ -252,19 +261,11 @@ impl Archive {
     /// and otherwise when it cannot be read, or a file is damaged.
     pub fn rewind(&self, to: Deadline) -> Result<Backup> {
         let mut rewind = Rewind::to(to);
-        let mut from: Option<Deadline> = None;
-        for shard in self.vault.names("base")? {
-            let folder = format!("base/{shard}");
-            let bases = self.vault.names(&folder)?;
-            let last = bases
-                .iter()
-                .filter_map(|name| Some((moment(name)?, name)))
-                .rfind(|(clock, _)| *clock <= to);
-            if let Some((clock, name)) = last {
-                rewind.start(&self.image(&folder, name)?)?;
-                from = Some(from.map_or(clock, |from| from.min(clock)));
-            }
+        let serving = self.serving(to)?;
+        for Serving { shard, name, .. } in &serving {
+            rewind.start(&self.image(&bases(*shard), name)?)?;
         }
+        let from = serving.iter().map(|base| base.clock).min();
         let from = from.ok_or(Unplayable::Early)?;
         let mut early = Early::default();
         for name in self.pages(from)? {
@@ -278,6 +279,21 @@ impl Archive {
             early.missing(|section| play(&mut rewind, section))?;
         }
         Ok(rewind.finish()?)
+    }
+
+    /// The last base of each shard that is not after `to`.
+    fn serving(&self, to: Deadline) -> Result<Vec<Serving>> {
+        let mut serving = Vec::new();
+        for shard in self.vault.names(BASES)? {
+            let Some(shard) = number(&shard).map(ShardId::new) else {
+                continue;
+            };
+            let names = self.vault.names(&bases(shard))?.into_iter();
+            let mut names = names.filter_map(|name| Some((moment(&name)?, name)));
+            let last = names.rfind(|(clock, _)| *clock <= to);
+            serving.extend(last.map(|(clock, name)| Serving { shard, clock, name }));
+        }
+        Ok(serving)
     }
 
     /// The pages that may hold entries applied at `clock` or later, in
@@ -328,6 +344,21 @@ impl Archive {
         Ok(SnapshotBytes::of_encoded(base.meta(), &chunks)?)
     }
 
+    /// The files that give back the last moment it holds every shard at:
+    /// `None` when there is none yet, a shard is too new, or entries got lost
+    /// shortly before. There is one a few rounds later.
+    ///
+    /// Nodes may send to it and trim it meanwhile: what a trim removes, the
+    /// last moment needs no more.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read, or a file that says which others are needed is
+    /// damaged.
+    pub fn last(&self) -> Result<Option<Last>> {
+        last::last(self)
+    }
+
     /// The file `name` in `folder`, which is there, as `decode` reads it.
     fn read<R>(
         &self,
@@ -353,6 +384,16 @@ impl Archive {
             error: io::Error::new(io::ErrorKind::InvalidData, error),
         }
     }
+}
+
+/// The base a shard is restored from.
+#[derive(Debug)]
+struct Serving {
+    shard: ShardId,
+    /// The shard's clock then.
+    clock: Deadline,
+    /// The file, in the folder of the shard's bases.
+    name: String,
 }
 
 /// One round of a node.
@@ -658,7 +699,7 @@ fn apart_from(clock: Deadline) -> Deadline {
 
 /// The folder of the bases of `shard`.
 fn bases(shard: ShardId) -> String {
-    format!("base/{}", named(shard.get()))
+    format!("{BASES}/{}", named(shard.get()))
 }
 
 /// `number` in the name of a file.

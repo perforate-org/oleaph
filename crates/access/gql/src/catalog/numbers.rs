@@ -95,7 +95,8 @@ impl Form {
             Self::Numbered => 1,
             Self::Packed => 2,
         };
-        is_given(label.id()).then(|| EdgeLabel::new(as_named(label).id() | past))
+        let named = is_given(label.id()).then(|| as_named(label))?;
+        Some(EdgeLabel::new(named.id().checked_add(past)?))
     }
 }
 

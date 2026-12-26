@@ -128,6 +128,19 @@ app.get("/following/:name", (c) => {
   const { rows } = db.sql("SELECT name FROM person WHERE age > $1", [30]);
   ```
 
+- `db.forCaller.gql` and `db.forCaller.sql` read the same graph as whoever made
+  the call may see it, by what `GRANT` gave them. They are answered as if there
+  were nothing else, so an app need not ask who may see what:
+
+  ```ts
+  const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
+  ```
+
+  One who proved nothing sees what is granted to `PUBLIC`, and so does a page
+  that is `cached`: it is drawn for nobody, and a `REVOKE` does not have it drawn
+  again until its tags are invalidated. All of the graph is seen while the
+  namespace never granted anything, and `db.gql` sees all of it for the app.
+
 - `db.graph` does one thing at a time without a query, to the same graph by the
   same names, with the methods that `@oleaph/client`'s graph has:
 

@@ -390,7 +390,7 @@ mod tests {
             }
             if let (Request::Map, Some(registry)) = (request, &self.map) {
                 return Ok(Reply::Map {
-                    registry: registry.clone(),
+                    registry: Box::new(registry.clone()),
                     peers: BTreeMap::new(),
                 });
             }

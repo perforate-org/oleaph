@@ -500,7 +500,7 @@ impl<M: Keys> KvStateOn<M> {
         if stamped == Stamped::Ahead && self.version != version {
             let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
         }
-        Ok(outcome)
+        Ok(outcome.within(self.version))
     }
 
     /// Applies `command` at `version`, at the clock's moment, stamped with

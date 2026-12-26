@@ -248,6 +248,11 @@ ael.Component("gql") {
     statement = "A query from its text to its answer, over any graph that its caller can read: it depends on no shard and no client."
 }
 
+ael.Component("grants") {
+    title = "Grants"
+    statement = "Who sees what of a namespace's graph. Without a word of it all is seen; from the first grant on, only what is granted, wherever a query runs."
+}
+
 ael.Component("query") {
     title = "Query layer"
     statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
@@ -266,6 +271,16 @@ ael.Component("lenticel") {
 ael.Component("objects") {
     title = "Oleaph Storage"
     statement = "Buckets of objects whose catalog lies under a namespace's objects/ prefix, as fault tolerant as the namespace; a short body lies in its entry, a longer one apart in chunks named by their hash."
+}
+
+ael.Component("fetch") {
+    title = "Requests to servers elsewhere"
+    statement = "Asks servers elsewhere over HTTP(S) from threads that may block, again when what failed may pass."
+}
+
+ael.Component("filecoin") {
+    title = "Files on Filecoin"
+    statement = "Keeps files with a provider whose proofs a chain checks, paid by whoever owns them. A file carries its name, as the chain knows it by its hash alone; files are added some at a time and in order, as each time costs a fee, and stay once settled."
 }
 
 ael.Component("data") {
@@ -391,6 +406,7 @@ impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/gue
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
 impl.Bind(ref.component("system")) { owns = [impl.glob("crates/access/system/**")] }
+impl.Bind(ref.component("grants")) { owns = [impl.glob("crates/access/gql/grants/**")] }
 impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }
@@ -401,6 +417,8 @@ impl.Bind(ref.component("napi")) { owns = [impl.glob("crates/access/napi/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("keeper")) { owns = [impl.glob("crates/replication/keeper/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
+impl.Bind(ref.component("fetch")) { owns = [impl.glob("crates/host/fetch/**")] }
+impl.Bind(ref.component("filecoin")) { owns = [impl.glob("crates/disk/filecoin/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }

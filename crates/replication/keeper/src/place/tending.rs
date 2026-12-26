@@ -76,6 +76,7 @@ pub async fn carry(
                 to.vault().put(keys, &name, &key)?;
             }
         }
+        to.settle()?;
         let copies = from.vault().names(COPIES)?.into_iter();
         let carried = copies.map(|copy| (copy.clone(), copy_over((&from, &to), copy)));
         Ok(carried.collect())
@@ -155,6 +156,7 @@ fn copy_over((from, to): (&Files, &Files), copy: String) -> Result<Carried, Trou
         carried.put = carried.put.saturating_add(1);
         carried.bytes = carried.bytes.saturating_add(len(&bytes));
     }
+    to.settle()?;
     Ok(carried)
 }
 
@@ -194,5 +196,6 @@ fn check_copy(
             mended,
         });
     }
+    files.settle()?;
     Ok(())
 }

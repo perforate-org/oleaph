@@ -7,7 +7,8 @@ use oleaph_client::ChunkName;
 use oleaph_objects::{Moment, ObjectKey};
 
 use crate::name::PageName;
-use crate::page::{Identity, Object, Page, Placement};
+use crate::page::Identity;
+use crate::page::{Object, Page, Placement};
 
 /// The objects of a bucket, by key.
 pub(crate) type Objects = BTreeMap<ObjectKey, Arc<Object>>;
