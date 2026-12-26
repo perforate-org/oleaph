@@ -35,6 +35,14 @@ fn alone() -> (Store, crate::Server, oleaph_raft::Peer, tempfile::TempDir) {
     (store, server, peer, dir)
 }
 
+#[tokio::test]
+async fn an_endpoint_tells_whether_its_socket_is_cramped() {
+    let addr = LOOPBACK.parse().unwrap();
+    let endpoint = Endpoint::bind(addr, &secret(1), BTreeMap::new()).unwrap();
+    let (_socket, cramped) = crate::socket::bound(addr).unwrap();
+    assert_eq!(endpoint.cramped(), cramped);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     let (store, server, peer, _dir) = alone();

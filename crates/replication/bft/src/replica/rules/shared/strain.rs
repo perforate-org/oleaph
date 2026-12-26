@@ -4,6 +4,8 @@
 //! What counts is what the namespaces used past their shares. A share is
 //! there for its namespace whatever the others do; the allowance past them is
 //! what they compete for.
+//!
+//! It says what they hold, too, which its directory goes by when it opens one.
 
 use std::io::{self, Write};
 
@@ -13,7 +15,7 @@ use oleaph_storage::Deadline;
 
 use super::super::Proofs;
 use super::tenant::{SPARE_USED, Tenant};
-use super::usage::Spent;
+use super::usage::{Growth, Spent};
 use crate::view::Time;
 
 /// The seconds in a minute.
@@ -36,10 +38,6 @@ pub struct Strain {
 }
 
 impl Strain {
-    /// The key a shard that namespaces share keeps it under, for
-    /// [`Strain::shown`]: it holds nothing before one of them used any of it.
-    pub const KEY: &'static [u8] = SPARE_USED;
-
     /// What all of them used.
     #[must_use]
     pub const fn units(self) -> u64 {
@@ -50,36 +48,6 @@ impl Strain {
     #[must_use]
     pub const fn most(self) -> Option<(Tenant, u64)> {
         self.most
-    }
-
-    /// What `shard` proves of the last whole minute before it said so, by its
-    /// own clock: that minute, what its namespaces used in it, and how much
-    /// they might have. `None` when `proofs` hold no proof of that shard and
-    /// of this.
-    #[must_use]
-    pub fn shown(proofs: &Proofs<'_>, shard: ShardId) -> Option<(u64, Self, u64)> {
-        let (said, held) = proofs.held(shard, Self::KEY)?;
-        Self::read(held.as_deref(), said)
-    }
-
-    /// The same, of a shard that held `held` under [`Strain::KEY`] when its
-    /// clock said `said`. `None` when that does not read.
-    #[must_use]
-    pub fn read(held: Option<&[u8]>, said: Time) -> Option<(u64, Self, u64)> {
-        let last = said.get().checked_div(NANOS)?.checked_sub(1)?;
-        let Some(bytes) = held else {
-            // No namespace used anything there yet.
-            return Some((last, Self::default(), 0));
-        };
-        let tally = Tally::from_bytes(bytes).ok()?;
-        Some((last, tally.in_minute(last), tally.allowed))
-    }
-
-    /// From when on what a shard says is of the same minute as at `now`.
-    #[must_use]
-    pub fn since(now: Time) -> Deadline {
-        let into = now.get().checked_rem(NANOS).unwrap_or_default();
-        Time::new(now.get().saturating_sub(into)).moment()
     }
 
     /// Writes the units, `u64`, then 0, or 1, the number of the namespace
@@ -107,7 +75,108 @@ impl Strain {
     }
 }
 
-/// What a shard keeps of what its namespaces used past their shares.
+/// What a shard that namespaces share says of what it carries for them all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Burden {
+    minute: u64,
+    strain: Strain,
+    /// The units they might have used in the minute.
+    allowed: u64,
+    room: Room,
+}
+
+impl Burden {
+    /// The key a shard keeps it under, for [`Burden::shown`]: it holds nothing
+    /// before a namespace used any of the shard.
+    pub const KEY: &'static [u8] = SPARE_USED;
+
+    /// What `shard` proves of itself. `None` when `proofs` hold no proof of
+    /// that shard and of this.
+    #[must_use]
+    pub fn shown(proofs: &Proofs<'_>, shard: ShardId) -> Option<Self> {
+        let (said, held) = proofs.held(shard, Self::KEY)?;
+        Self::read(held.as_deref(), said)
+    }
+
+    /// The same, of a shard that held `held` under [`Burden::KEY`] when its
+    /// clock said `said`. `None` when that does not read.
+    #[must_use]
+    pub fn read(held: Option<&[u8]>, said: Time) -> Option<Self> {
+        let minute = said.get().checked_div(NANOS)?.checked_sub(1)?;
+        let Some(bytes) = held else {
+            // No namespace used anything there yet.
+            return Some(Self {
+                minute,
+                ..Self::default()
+            });
+        };
+        let tally = Tally::from_bytes(bytes).ok()?;
+        Some(Self {
+            minute,
+            strain: tally.in_minute(minute),
+            allowed: tally.allowed,
+            room: tally.room,
+        })
+    }
+
+    /// From when on what a shard says is of the same minute as at `now`.
+    #[must_use]
+    pub fn since(now: Time) -> Deadline {
+        let into = now.get().checked_rem(NANOS).unwrap_or_default();
+        Time::new(now.get().saturating_sub(into)).moment()
+    }
+
+    /// The last whole minute before it said so, by its own clock.
+    #[must_use]
+    pub const fn minute(self) -> u64 {
+        self.minute
+    }
+
+    /// What its namespaces used in that minute.
+    #[must_use]
+    pub const fn strain(self) -> Strain {
+        self.strain
+    }
+
+    /// The bytes its namespaces hold there, as each is counted those it holds:
+    /// what is left of one that moved away, and what came of one on its way,
+    /// too.
+    #[must_use]
+    pub const fn held(self) -> u64 {
+        self.room.held
+    }
+
+    /// Whether they used `percent` of what they might have in that minute, or
+    /// more, and anything at all.
+    #[must_use]
+    pub fn is_strained(self, percent: u8) -> bool {
+        reaches(self.strain.units, percent, self.allowed)
+    }
+
+    /// Whether what they hold is `percent` of what all of them may, or more,
+    /// and anything at all.
+    #[must_use]
+    pub fn is_filled(self, percent: u8) -> bool {
+        reaches(self.room.held, percent, self.room.most)
+    }
+}
+
+/// Whether `part`, if it is any, is `percent` of `whole` or more.
+fn reaches(part: u64, percent: u8, whole: u64) -> bool {
+    let (part, whole) = (u128::from(part), u128::from(whole));
+    part > 0 && part.saturating_mul(100) >= whole.saturating_mul(percent.into())
+}
+
+/// What the namespaces of a shard hold there, and how much that may be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Room {
+    /// As [`Burden::held`].
+    held: u64,
+    most: u64,
+}
+
+/// What a shard keeps of what its namespaces used past their shares, and of
+/// what they hold.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Tally {
     /// In the last second in which any did.
@@ -119,6 +188,7 @@ pub(super) struct Tally {
     now: Strain,
     /// In the minute before.
     before: Strain,
+    room: Room,
 }
 
 impl Tally {
@@ -138,6 +208,26 @@ impl Tally {
             minute,
             now,
             before,
+            ..self
+        }
+    }
+
+    /// The same, where they may hold `most` bytes.
+    pub(super) const fn within(self, most: u64) -> Self {
+        let held = self.room.held;
+        Self {
+            room: Room { held, most },
+            ..self
+        }
+    }
+
+    /// The same, once what they hold grew by `growth`.
+    pub(super) const fn grown(self, growth: Growth) -> Self {
+        let Room { held, most } = self.room;
+        let held = growth.of(held);
+        Self {
+            room: Room { held, most },
+            ..self
         }
     }
 
@@ -175,13 +265,16 @@ impl Tally {
     }
 
     /// Writes what was used in the second, what might be in a minute and the
-    /// minute, `u64` each, then what was in it and in the one before.
+    /// minute, `u64` each, then what was in it and in the one before, then what
+    /// they hold and what they may, `u64` each.
     pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
         self.second.encode(out)?;
         out.write_all(&self.allowed.to_le_bytes())?;
         out.write_all(&self.minute.to_le_bytes())?;
         self.now.encode(out)?;
-        self.before.encode(out)
+        self.before.encode(out)?;
+        out.write_all(&self.room.held.to_le_bytes())?;
+        out.write_all(&self.room.most.to_le_bytes())
     }
 
     /// Reads all that [`Tally::encode`] wrote.
@@ -193,6 +286,10 @@ impl Tally {
             minute: reader.read()?,
             now: Strain::decode(&mut reader)?,
             before: Strain::decode(&mut reader)?,
+            room: Room {
+                held: reader.read()?,
+                most: reader.read()?,
+            },
         };
         reader.finish()?;
         Ok(tally)
