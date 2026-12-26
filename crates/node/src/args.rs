@@ -134,7 +134,8 @@
 //! inside starts from the same charters; `--charter` gives it those of
 //! BFT namespaces it keeps no replica of.
 //!
-//! `--metrics` serves the node's metrics over HTTP, at `/metrics`.
+//! `--metrics` serves the node's metrics over HTTP, at `/metrics`: also how far
+//! the copies of the buckets are whose shards it leads.
 //!
 //! `--redis` serves the default namespace to Redis clients from inside
 //! the node, as `oleaph redis` does from outside: what the node leads it

@@ -926,7 +926,7 @@ async fn short_bundles_are_packed_anew_and_the_old_ones_go() {
     assert_eq!(early, Pruned::default(), "it shows what was held then");
     assert_eq!(there(&world, "here"), before);
 
-    let went = pruned(&world, "here", 41 + PERIOD).await.unwrap();
+    let went = pruned(&world, "here", 40 + PERIOD).await.unwrap();
     let after = there(&world, "here");
     assert_eq!(counted(&world, "here"), [1, 1, 0]);
     assert_eq!(went.files, u64::try_from(before.0.len() - 2).unwrap());
@@ -985,4 +985,10 @@ async fn nothing_goes_while_a_page_that_stays_cannot_be_read() {
     assert!(matches!(refused, Err(Trouble::Unread(_))), "{refused:?}");
     assert_eq!(there(&world, "here"), before);
     assert_eq!(counted(&world, "here")[2], 0);
+
+    // One that cannot be read now may be whole.
+    fs::remove_file(&last).unwrap();
+    fs::create_dir_all(&last).unwrap();
+    let failed = pruned(&world, "here", 20 + PERIOD).await;
+    assert!(matches!(failed, Err(Trouble::Io(_))), "{failed:?}");
 }

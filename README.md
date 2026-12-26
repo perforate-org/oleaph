@@ -906,6 +906,24 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
 - 消したり上書きしたりで隙間の多くなったファイルと、小さなファイルは、写し係がときどき(遅くとも 30 日に
   1 度)クラスタから読み直してまとめ直す。
 
+写し係が止まっても、クラスタの動きには何も出ない。遅れは、バケットのシャードを率いるノードの `--metrics`
+で見る。
+
+| 指標 | 意味 |
+|---|---|
+| `oleaph_bucket_copy_asked{namespace,bucket,place}` | その場所に写すと決めたバケットごとに 1 |
+| `oleaph_bucket_copied_timestamp_seconds{namespace,bucket,place}` | その場所の最後の写しが、いつの中身か |
+
+Prometheus の警告の例(写し係が 1 時間ごとのとき。間隔の 3 倍で知らせる):
+
+```yaml
+- alert: OleaphCopyBehind
+  expr: time() - max by (namespace, bucket, place) (oleaph_bucket_copied_timestamp_seconds) > 3 * 3600
+- alert: OleaphCopyMissing
+  expr: oleaph_bucket_copy_asked unless on (namespace, bucket, place) oleaph_bucket_copied_timestamp_seconds
+  for: 3h
+```
+
 写しを全部読み戻すときと、写し先を替えるときは、次のコマンドを使う。どちらも中身を開かないので、
 暗号化の鍵は要らない。
 

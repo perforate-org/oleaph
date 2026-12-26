@@ -63,7 +63,7 @@ fn loose(needed: impl Iterator<Item = Placement>) -> BTreeSet<FileName> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HALF, LISTED, loose};
+    use super::{LISTED, loose};
     use crate::name::FileName;
     use crate::page::Placement;
     use crate::sealed::FRAME;
@@ -100,8 +100,8 @@ mod tests {
             are_loose([(mib, 1), (5 * mib, 5), (6 * mib, 6)]),
             [true, true, true]
         );
-        assert_eq!(are_loose([(HALF, 1), (HALF, 1)]), [false, false]);
-        assert_eq!(are_loose([(HALF - 1, 1), (HALF - 1, 1)]), [true, true]);
+        assert_eq!(are_loose([(128 * mib, 1), (128 * mib, 1)]), [false, false]);
+        assert_eq!(are_loose([(127 * mib, 1), (127 * mib, 1)]), [true, true]);
     }
 
     #[test]
