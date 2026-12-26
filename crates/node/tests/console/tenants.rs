@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use super::{Console, SLOW_ROUNDS, alone, awaited, client, key_of, once, principal_of};
+use super::{Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of};
 
 /// The arguments `args` of a client with the keys in `who`, which is given
 /// `charters`.
@@ -248,6 +248,27 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
         "the name is free again"
     );
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn nodes_that_share_no_shard_carry_errands_between_theirs() {
+    let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let steward = format!("steward {}", principal_of(one.path()));
+    let [mut directory, mut shard] =
+        apart((one.path(), 90, &steward), (two.path(), 91, "shared 90"));
+    let (ours, theirs) = (directory.ask("vouchers", 2), shard.ask("vouchers", 2));
+    believe(&mut directory, one.path(), (90, 0), &theirs);
+    believe(&mut shard, two.path(), (91, 0), &ours);
+    assert_eq!(directory.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(directory.ask("tenant 90 open shop", 1), "ok", "opens");
+    assert_eq!(directory.ask("tenant 90 erase 1", 1), "ok", "erases");
+    let left = awaited(&mut directory, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    for console in [directory, shard] {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
 }
 
 #[test]

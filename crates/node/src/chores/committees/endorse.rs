@@ -52,13 +52,13 @@ use oleaph_bft::{Change, Division, Entries, Listed, Reshaping, Tenure};
 use oleaph_client::Client;
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Refusal, Standby};
-use oleaph_net::{BftReplica, Quic, Store, Wall};
+use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Span, Window};
 use tokio::time::timeout;
 
 use crate::charter::Committees;
-use crate::client;
+use crate::{Net, client};
 
 /// How often the node looks for members to replace and shards to split.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -113,19 +113,17 @@ pub enum Unendorsed {
 /// fits, unless it endorsed that change already. A shard that keeps the
 /// registry reads it from its own replica; any other reads the registry
 /// it follows from this node's replica of it, if it keeps one, or
-/// else from the registry's members, which it reaches through `quic` as
-/// `store` knows them.
+/// else from the registry's members, which it reaches through `net`.
 ///
 /// # Errors
 ///
 /// [`Unendorsed`].
 pub async fn replace(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     shard: ShardId,
 ) -> Result<Option<Change>, Unendorsed> {
-    let client = client(store, quic);
+    let client = client(net);
     let replica = committees.get(&shard).ok_or(Unendorsed::NoReplica(shard))?;
     if replica.vouchers().committee().key(replica.node()).is_none() {
         return Err(Unendorsed::Stranger(shard));
@@ -186,9 +184,8 @@ async fn renewed(
 ///
 /// [`Unendorsed`].
 pub async fn divide(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     shard: ShardId,
 ) -> Result<Option<Division>, Unendorsed> {
     let replica = committees.get(&shard).ok_or(Unendorsed::NoReplica(shard))?;
@@ -199,7 +196,7 @@ pub async fn divide(
         .terms()
         .following()
         .ok_or(Unendorsed::Unfollowing(shard))?;
-    let client = client(store, quic);
+    let client = client(net);
     let standby = read(committees, &client, (replica, registry), &Standby::spans())
         .await
         .map(Standby::new)
