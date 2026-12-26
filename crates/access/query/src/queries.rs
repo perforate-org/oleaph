@@ -352,11 +352,6 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         told(&catalog, &query, parameters).await
     }
 
-    /// `catalog` is the newest of `namespace`.
-    pub(crate) fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
-        self.known.keep(namespace, catalog);
-    }
-
     /// Makes `changes` to the indexes of `namespace`, one after another.
     async fn index(
         &self,

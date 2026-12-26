@@ -343,7 +343,6 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.
         Box::pin(self.basis.insist(&changes, self.tries)).await?;
-        self.queries.keep(namespace, own.latest());
         // All of it came to pass. Indexes that are left half dropped are as
         // those of whoever stopped while dropping them.
         let _finished = Box::pin(own.finish(self.queries.live(namespace))).await;
