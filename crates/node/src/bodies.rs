@@ -7,7 +7,7 @@ use std::io;
 use std::ops::Bound;
 use std::time::UNIX_EPOCH;
 
-use oleaph_client::{Chunk, ChunkName, Shards};
+use oleaph_client::{Chunk, ChunkName, Shards, Share};
 use oleaph_objects::{Catalog, Depot, Failed, Found, Keys, Marking, Put, Refused, Store, When};
 use oleaph_raft::{Backup, Broken, Held};
 use oleaph_shard::NamespaceId;
@@ -150,7 +150,7 @@ pub async fn carried<M: Medium>(
     let mut lost = 0_usize;
     for (name, at) in marks.iter() {
         match source.chunk(namespace, at, name).await? {
-            Some(chunk) => depot.hold(under, &chunk)?,
+            Some(chunk) => depot.hold(under, &Share::Whole(chunk))?,
             None => lost = lost.saturating_add(1),
         }
     }

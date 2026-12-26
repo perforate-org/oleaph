@@ -24,6 +24,8 @@ mod lasting;
 mod ledger;
 #[path = "console/objects.rs"]
 mod objects;
+#[path = "console/pieces.rs"]
+mod pieces;
 #[path = "console/postgres.rs"]
 mod postgres;
 #[path = "console/redis.rs"]

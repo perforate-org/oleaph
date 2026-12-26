@@ -7,7 +7,7 @@ use oleaph_storage::{End, KeyValue, Span};
 
 use crate::remote::{put_pairs, put_value, read_pairs, read_value};
 
-/// How far a [`Look::Sweep`](super::Look::Sweep) came.
+/// How far a [`Look::Sweep`](crate::remote::Look::Sweep) came.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Swept {
     held: Vec<KeyValue>,
@@ -48,12 +48,12 @@ impl Swept {
         is_within.then_some((read?, self.held, rest))
     }
 
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_pairs(out, &self.held)?;
         put_value(out, self.next.as_deref())
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             held: read_pairs(reader)?,
             next: read_value(reader)?,

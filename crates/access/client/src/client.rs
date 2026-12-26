@@ -8,12 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use futures_util::StreamExt as _;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_graph::Vgp;
+use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{
     Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
 };
@@ -42,12 +43,10 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{
-    Call, ChunkName, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes,
-};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
-use crate::shards::{Ended, Shards, Sought, Witnesses};
+use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
@@ -97,9 +96,6 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// How long a client waits for one member of a committee before it asks
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// How many nodes are asked at once for a chunk that no holder has.
-const SOUGHT_AT_ONCE: usize = 4;
 
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
@@ -191,6 +187,9 @@ struct Known {
     fast: BTreeMap<ShardId, BTreeSet<NodeId>>,
     /// The replicas of each shard the registry places.
     placed: BTreeMap<ShardId, BTreeSet<NodeId>>,
+    /// Who keeps which piece of the chunks of crash fault tolerant
+    /// namespaces.
+    layouts: Arc<Layouts>,
     /// The nodes that serve Redis clients, and where.
     gateways: Vec<Gateway>,
     /// The nodes that run a judge.
@@ -379,6 +378,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 vouched: BTreeSet::new(),
                 fast: BTreeMap::new(),
                 placed: BTreeMap::new(),
+                layouts: Arc::default(),
                 gateways: Vec::new(),
                 judges: Vec::new(),
                 searchable: BTreeMap::new(),
@@ -572,7 +572,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 peers: all,
             })) = answer
             {
-                self.adopt(&registry, all);
+                self.adopt(*registry, all);
                 return true;
             }
         }
@@ -1130,7 +1130,7 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// Routes each namespace by `registry` from now on, once it holds
     /// every key of the namespace, and reaches the nodes at `peers`.
-    fn adopt(&self, registry: &Registry, peers: BTreeMap<NodeId, Peer>) {
+    fn adopt(&self, registry: Registry, peers: BTreeMap<NodeId, Peer>) {
         let mut known = self.known.lock();
         let heard: Vec<(&NamespaceName, &Namespace)> = registry
             .namespaces()
@@ -1157,10 +1157,10 @@ impl<R: Reach, T: Time> Client<R, T> {
             .filter_map(|(_, namespace)| registry.map(namespace.id()))
             .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
             .collect();
-        known.placed = replicas(registry, |namespace| {
+        known.placed = replicas(&registry, |namespace| {
             namespace.assurance() == Assurance::Cft
         });
-        known.fast = replicas(registry, |namespace| {
+        known.fast = replicas(&registry, |namespace| {
             namespace.assurance() == Assurance::Cft
                 && registry.durability(namespace.id()) == Durability::Fast
         });
@@ -1180,6 +1180,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 drop(known.maps.insert(namespace.id(), map));
             }
         }
+        known.layouts = Arc::new(registry.into_layouts());
         if !peers.is_empty() {
             known.peers = peers;
         }
@@ -1385,9 +1386,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Readiness(_)
             | Call::Run(_)
             | Call::Rehearse(_)
-            | Call::Hold(_)
-            | Call::Chunk(_)
-            | Call::Affirm(_)
+            | Call::Share(_)
             | Call::Await { .. }
             | Call::Scan { .. }
             | Call::Submit(_)
@@ -1712,7 +1711,7 @@ fn whole(call: &Call) -> Duration {
 fn once(request: &Request) -> Duration {
     match request {
         Request::Shard(_, call) => waited(call, ASK_TIMEOUT),
-        Request::Map | Request::Judge(_) | Request::Kept(..) => ASK_TIMEOUT,
+        Request::Map | Request::Judge(_) | Request::Share(..) => ASK_TIMEOUT,
     }
 }
 
@@ -1866,37 +1865,20 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.known.lock().placed.get(&shard).cloned()
     }
 
-    async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
-        let (id, peer) = self.keeper(shard, node)?;
-        self.ask_member(id, peer, &Request::Shard(shard, call))
-            .await
+    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        let (id, peer) = match &request {
+            Request::Shard(shard, _) => self.keeper(*shard, node)?,
+            Request::Map | Request::Judge(_) | Request::Share(..) => self.reached(node)?,
+        };
+        self.ask_member(id, peer, &request).await
     }
 
-    async fn elsewhere(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        asked: &BTreeSet<NodeId>,
-    ) -> Sought {
-        let mut others = self.known.lock().everyone();
-        others.retain(|id, _| !asked.contains(id));
-        let request = Request::Kept(namespace, name);
-        let mut answers = futures_util::stream::iter(others)
-            .map(|(id, peer)| self.ask_member(id, peer, &request))
-            .buffer_unordered(SOUGHT_AT_ONCE);
-        let mut sought = Sought::Nowhere;
-        while let Some(answer) = answers.next().await {
-            match answer {
-                Some(Reply::Chunk(Some(chunk))) if chunk.name() == name => {
-                    return Sought::Found(chunk);
-                }
-                // One that keeps no chunks says so; one that did not
-                // answer may be the one that has it.
-                Some(Reply::Chunk(_) | Reply::NoReplica) => {}
-                Some(_) | None => sought = Sought::Unanswered,
-            }
-        }
-        sought
+    fn layouts(&self) -> Arc<Layouts> {
+        Arc::clone(&self.known.lock().layouts)
+    }
+
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        self.known.lock().everyone().into_keys().collect()
     }
 
     fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Allowance)> {

@@ -11,13 +11,13 @@ use oleaph_gql::{
 };
 use oleaph_graph::Vgp;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::KeyValue;
+use oleaph_storage::{End, KeyValue, Span};
 
 use super::rows::Halves;
 use super::{Reply, Scripted};
 use crate::direct::basis::Unmade;
 use crate::direct::swept::Sweeping;
-use crate::direct::{Basis, Moment, Tries};
+use crate::direct::{Basis, Moment, Snapshot, Tries};
 use crate::remote::{Sight, Swept};
 use crate::shards::Error;
 
@@ -79,6 +79,19 @@ fn stretches_are_read_a_part_after_another_wherever_they_lie() {
         entries: Vec::new(),
     };
     assert_eq!(none, Ok(alone));
+}
+
+#[test]
+fn the_first_entries_of_a_span_are_read_wherever_they_lie() {
+    let (halves, _, [one, two], [first, second]) = cut();
+    let snapshot = Snapshot::now(&halves, NamespaceId::DEFAULT);
+    let span = Span::new(one.start, End::Before(two.end)).unwrap();
+    let all = [first, second].concat();
+    for most in [0, 1, 3, 5, 9] {
+        let read = snapshot.entries(span.clone(), most).now_or_never().unwrap();
+        let wanted = usize::try_from(most).unwrap().min(all.len());
+        assert_eq!(read, Ok(all[..wanted].to_vec()), "{most}");
+    }
 }
 
 #[test]

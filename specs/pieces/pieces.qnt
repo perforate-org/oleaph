@@ -36,6 +36,14 @@
 /// - A sweep removes what nothing names and what was last held more than
 ///   the grace ago.
 ///
+/// In a committee that tolerates Byzantine faults, the seats are its members,
+/// and some of them lie: they say that they hold what they do not. A put has
+/// the members hold the chunk whole, a quorum of them, as only one that has
+/// the whole can tell that a piece of it is no other's; each then cuts its
+/// own piece, and lets go of the whole as above. What liars say counts, but
+/// a code there has as many pieces to spare as there may be liars, and
+/// `Spare` more.
+///
 /// A disk that rots a piece is one that loses it: a piece is only ever used,
 /// or said to be there, once it was read and hashed (`specs/mend` has the
 /// two apart).
@@ -53,6 +61,11 @@ module pieces {
   const Replicas: Set[int]
   /// The layouts there may be.
   const Layouts: Set[Layout]
+  /// The nodes that lie: they hold nothing, and say that they do.
+  const Liars: Set[int]
+  /// How many nodes are taken to lie at most. No more are among the seats of
+  /// any layout, or the replicas.
+  const Faults: int
   /// How many pieces a put leaves to spare: how many disks may fail right
   /// after it.
   const Spare: int
@@ -146,11 +159,14 @@ module pieces {
   /// The layout `n` knows.
   def layoutOf(n: int): Layout = layouts[known.get(n)]
 
-  /// `one` is held, as of now.
-  action holds(one: Kept): bool = all {
-    kept' = kept.union(Set(one)),
-    old' = old.exclude(Set(one)),
-    renewed' = renewed.union(Set(one)),
+  /// `one` is held, as of now, unless its node lies.
+  action holds(one: Kept): bool = {
+    val new = if (Liars.contains(one.node)) Set() else Set(one)
+    all {
+      kept' = kept.union(new),
+      old' = old.exclude(new),
+      renewed' = renewed.union(new),
+    }
   }
 
   action sameKept: bool = all { kept' = kept, old' = old, renewed' = renewed }
@@ -198,7 +214,7 @@ module pieces {
     index < layouts.length(),
     begins({
       asked: asks(layouts[index]),
-      needed: layouts[index].k + Spare,
+      needed: layouts[index].k + Spare + Faults,
       held: Set(),
     }),
   }
@@ -208,7 +224,7 @@ module pieces {
   action beginWhole: bool =
     begins({
       asked: Replicas.map(n => { node: n, piece: Whole }),
-      needed: 1 + Spare,
+      needed: 1 + Spare + Faults,
       held: Set(),
     })
 
@@ -288,6 +304,7 @@ module pieces {
     named,
     layoutOf(n).seats.indices().contains(i),
     layoutOf(n).seats[i] == n,
+    not(Liars.contains(n)),
     not(kept.contains(seated(layoutOf(n), i))),
     makes(kept),
     holds(seated(layoutOf(n), i)),
@@ -356,7 +373,7 @@ module pieces {
       val one = seated(layouts[round.layout], i)
       all {
         round.left.contains(i),
-        kept.contains(one),
+        kept.contains(one) or Liars.contains(one.node),
         holds(one),
         rounds' = rounds.put(n, Leaving({ ...round, left: round.left.exclude(Set(i)) })),
         sameLayouts,
@@ -468,6 +485,8 @@ module n5 {
     Nodes = 1.to(5),
     Replicas = Set(1, 2, 3),
     Layouts = Set(Copies, Coded, Moved, Turned),
+    Liars = Set(),
+    Faults = 0,
     Spare = 1,
     MaxMoves = 3,
     MaxLost = 1
@@ -665,6 +684,8 @@ module n4 {
     Nodes = 1.to(4),
     Replicas = Set(1, 2),
     Layouts = Set({ k: 1, seats: [1, 2] }, { k: 1, seats: [3, 4] }, { k: 1, seats: [2, 3] }),
+    Liars = Set(),
+    Faults = 0,
     Spare = 1,
     MaxMoves = 3,
     MaxLost = 0
@@ -693,4 +714,80 @@ module n4 {
       .then(confirm(2, 1))
       .then(letGo(2))
       .then(all { assert(settled), assert(safety), age })
+}
+
+/// A committee of four, one of which lies, that turns the copies a put left
+/// into pieces, 2 of 4, and trades a member that does not for a new one.
+module n4f1 {
+  pure val First = { k: 2, seats: [1, 2, 3, 4] }
+  pure val Second = { k: 2, seats: [2, 3, 4, 5] }
+
+  import pieces(
+    Nodes = 1.to(5),
+    Replicas = 1.to(4),
+    Layouts = Set(First, Second),
+    Liars = Set(4),
+    Faults = 1,
+    Spare = 1,
+    MaxMoves = 2,
+    MaxLost = 1
+  ).*
+
+  pure def at(n: int, i: int): Kept = { node: n, piece: { k: 2, i: i } }
+  pure def whole(n: int): Kept = { node: n, piece: Whole }
+
+  /// Three say that they have the whole, one of which lies.
+  action putWhole: bool =
+    beginWhole.then(hold(whole(1))).then(hold(whole(2))).then(hold(whole(4))).then(name)
+
+  action allConfirm(n: int): bool =
+    confirm(n, 0).then(confirm(n, 1)).then(confirm(n, 2)).then(confirm(n, 3))
+
+  /// A put is not over with the word of as few as leave one copy.
+  run aPutOutlastsALiarTest =
+    initAt(First)
+      .then(beginWhole)
+      .then(hold(whole(1)))
+      .then(hold(whole(4)))
+      .then(name)
+      .fail()
+
+  /// The whole goes once each member has its piece, but for the liar.
+  run membersKeepTheirPiecesAloneTest =
+    initAt(First)
+      .then(putWhole)
+      .then(pull(1, 0))
+      .then(pull(2, 1))
+      .then(pull(3, 2))
+      .then(beginLeaving(1, Whole))
+      .then(allConfirm(1))
+      .then(letGo(1))
+      .then(beginLeaving(2, Whole))
+      .then(allConfirm(2))
+      .then(letGo(2))
+      .then(all {
+        assert(kept == Set(at(1, 0), at(2, 1), at(3, 2))),
+        assert(safety),
+        age,
+      })
+
+  /// A new member takes the last seat, which moves the others up one.
+  run aMemberIsReplacedTest =
+    initAt(First)
+      .then(putWhole)
+      .then(pull(1, 0))
+      .then(pull(2, 1))
+      .then(pull(3, 2))
+      .then(move(Second))
+      .then(learn(1, 1))
+      .then(learn(2, 1))
+      .then(learn(3, 1))
+      .then(learn(5, 1))
+      .then(pull(2, 0))
+      .then(pull(3, 1))
+      .then(pull(5, 3))
+      .then(beginLeaving(1, { k: 2, i: 0 }))
+      .then(allConfirm(1))
+      .then(letGo(1))
+      .then(all { assert(not(kept.contains(at(1, 0)))), assert(safety), age })
 }

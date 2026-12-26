@@ -176,7 +176,7 @@ fn writes_that_come_together_are_signed_together() {
         .iter()
         .filter_map(|(_, request)| match request {
             Request::Shard(_, Call::Submit(order)) => oleaph_bft::Order::decode(order).ok(),
-            Request::Map | Request::Shard(..) | Request::Judge(_) | Request::Kept(..) => None,
+            Request::Map | Request::Shard(..) | Request::Judge(_) | Request::Share(..) => None,
         })
         .collect();
     // The members watching here never learn of what another member took,

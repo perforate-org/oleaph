@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use oleaph_client::{Reach, Reply, Request};
+use oleaph_client::{Reach, Reply, Request, Sharing};
 use oleaph_codec::DecodeError;
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
@@ -20,7 +20,7 @@ use crate::Inbox;
 use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
-use crate::given::{Holding, Judges, Routing, Running, Searching, Unsearched, ran};
+use crate::given::{Holding, Judges, Offer, Routing, Running, Searching, Unsearched, ran, shared};
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster};
 use crate::socket::{self, Cramped};
@@ -652,32 +652,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
-        Request::Shard(shard, oleaph_client::Call::Hold(chunk)) => {
-            held(shard, serving, move |holding, namespace| {
-                let name = chunk.name();
-                holding.hold(namespace, &chunk).map(|()| Reply::Held(name))
-            })
-            .await
+        Request::Shard(shard, oleaph_client::Call::Share(sharing)) => {
+            match namespace(shard, serving) {
+                Some(namespace) => kept(namespace, serving, sharing).await,
+                None => Reply::NoReplica,
+            }
         }
-        Request::Shard(shard, oleaph_client::Call::Chunk(name)) => {
-            held(shard, serving, move |holding, namespace| {
-                holding.chunk(namespace, name).map(Reply::Chunk)
-            })
-            .await
-        }
-        Request::Shard(shard, oleaph_client::Call::Affirm(name)) => {
-            held(shard, serving, move |holding, namespace| {
-                let affirmed = holding.affirm(namespace, name)?;
-                Ok(affirmed.map_or(Reply::Chunk(None), Reply::Held))
-            })
-            .await
-        }
-        Request::Kept(namespace, name) => {
-            kept(namespace, serving, move |holding, namespace| {
-                holding.chunk(namespace, name).map(Reply::Chunk)
-            })
-            .await
-        }
+        Request::Share(namespace, sharing) => offered(namespace, serving, sharing).await,
         Request::Shard(shard, oleaph_client::Call::Route(question)) => {
             let abstained = Reply::Routed(oleaph_client::Routed::Abstained);
             routing(shard, serving, abstained, move |routing, replica| {
@@ -744,34 +725,26 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
     }
 }
 
-/// The answer to [`oleaph_client::Call::Hold`],
-/// [`oleaph_client::Call::Chunk`] or [`oleaph_client::Call::Affirm`] on
-/// `shard`, which `answer` gives from
-/// the chunks this node keeps of the shard's namespace, off the runtime's
-/// threads, as it reads or writes a file. A node that keeps no chunks, or
-/// holds no replica of the shard, answers [`Reply::NoReplica`].
-async fn held(
-    shard: ShardId,
-    serving: &Serving,
-    answer: impl FnOnce(&dyn Holding, NamespaceId) -> io::Result<Reply> + Send + 'static,
-) -> Reply {
-    match namespace(shard, serving) {
-        Some(namespace) => kept(namespace, serving, answer).await,
-        None => Reply::NoReplica,
+/// The answer to [`oleaph_client::Request::Share`] of `sharing`, about a chunk
+/// of `namespace`, as [`kept`] gives it. A node that offers no room for what
+/// is of shards it may not hold takes nothing.
+async fn offered(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Reply {
+    let offer = serving.holding.get().map(|holding| holding.offer());
+    if matches!(sharing, Sharing::Hold(_)) && offer != Some(Offer::Room) {
+        return Reply::NoReplica;
     }
+    kept(namespace, serving, sharing).await
 }
 
-/// What `answer` gives from the chunks this node keeps of `namespace`,
-/// whether or not it holds a replica of any shard of it; see [`held`].
-async fn kept(
-    namespace: NamespaceId,
-    serving: &Serving,
-    answer: impl FnOnce(&dyn Holding, NamespaceId) -> io::Result<Reply> + Send + 'static,
-) -> Reply {
+/// The answer to `sharing`, about a chunk of `namespace`, from the chunks and
+/// pieces this node keeps, off the runtime's threads, as it reads or writes a
+/// file. A node that keeps none answers [`Reply::NoReplica`].
+async fn kept(namespace: NamespaceId, serving: &Serving, sharing: Sharing) -> Reply {
     let Some(holding) = serving.holding.get().cloned() else {
         return Reply::NoReplica;
     };
-    match tokio::task::spawn_blocking(move || answer(holding.as_ref(), namespace)).await {
+    let answer = move || shared(holding.as_ref(), namespace, sharing);
+    match tokio::task::spawn_blocking(answer).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(error)) => Reply::Failed(format!("the chunk failed: {error}")),
         Err(error) => Reply::Failed(format!("the chunk failed: {error}")),

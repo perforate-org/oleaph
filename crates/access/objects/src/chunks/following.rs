@@ -135,7 +135,7 @@ impl<'a, S: Shards> Following<'a, S> {
             let copied = match chunk {
                 Some(copied) => copied,
                 None => direct
-                    .chunk(self.from, key, name)
+                    .chunk(self.from, Some(key), name)
                     .await
                     .map_err(|error| unreached(&error))?
                     .ok_or(Refused::Lost)?,

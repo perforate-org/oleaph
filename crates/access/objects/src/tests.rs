@@ -1,7 +1,7 @@
 use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
+use oleaph_client::{Chunk, ChunkName, MOST_CHUNK, Share};
 use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
@@ -1019,7 +1019,7 @@ async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
     let notes = oleaph_shard::NamespaceId::new(3);
     for body in [&kept, &gone] {
         depot
-            .hold(notes, &Chunk::new(body.clone()).unwrap())
+            .hold(notes, &Share::Whole(Chunk::new(body.clone()).unwrap()))
             .unwrap();
     }
 

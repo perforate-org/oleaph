@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_consensus::{Duty, NodeId, Replicated as _};
+use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{BftReplica, Replica, Store};
 use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent, Trim};
 use oleaph_shard::{NamespaceId, ShardId};
@@ -216,11 +216,18 @@ impl Archiving {
             let _ticked = tokio::join!(ticked(idle), lines::ticked(resting));
             let namespaces = replicas.iter().map(|replica| replica.shard().namespace());
             let namespaces = namespaces.chain(of_all(&committees)).collect();
-            let sending = move || {
-                let bodies = bodies.map(|bodies| (bodies, reach));
-                sent(&archive, node, &replicas, (bodies, &namespaces))
+            let bodies = match bodies {
+                Some(bodies) => {
+                    bodies
+                        .send(archive.clone(), (node, namespaces), reach)
+                        .await
+                }
+                None => Ok(()),
             };
-            let sent = blocking(sending).await;
+            // What the shards applied goes whether the bodies did or not.
+            let now_at = || Deadline::of(SystemTime::now());
+            let sent = blocking(move || archive.round(node, &replicas, now_at)).await;
+            let sent = bodies.and(sent);
             let (lines, recorded) = recorded(lines, committees, now).await;
             (lines, sent.and_then(|sent| recorded.map(|()| sent)))
         });
@@ -436,23 +443,6 @@ impl Trims {
             format!("archive: old files stay: {error}")
         })
     }
-}
-
-/// Sends to `archive` what the shards of `replicas`, those of `node`, applied
-/// since the last round, once it sent those `bodies` of the namespaces that
-/// are to go.
-fn sent(
-    archive: &Archive,
-    node: NodeId,
-    replicas: &[Arc<Replica>],
-    (bodies, namespaces): (Option<(Bodies, Reach)>, &BTreeSet<NamespaceId>),
-) -> Result<Sent, Broken> {
-    let bodies = bodies.map_or(Ok(()), |(bodies, reach)| {
-        bodies.send(archive.clone(), namespaces, reach)
-    });
-    // What the shards applied goes whether the bodies did or not.
-    let sent = archive.round(node, replicas, || Deadline::of(SystemTime::now()))?;
-    bodies.map(|()| sent)
 }
 
 /// How many bytes the replica of `replicas` and `committees` keeps that
