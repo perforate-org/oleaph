@@ -1398,10 +1398,10 @@ pub(crate) mod tests {
     #[test]
     fn a_key_or_a_reference_is_seen_with_all_that_it_is_of() {
         let shop = "CREATE TABLE shop (town TEXT, no INTEGER, PRIMARY KEY (town, no))";
-        let (shops, _) = done(&Catalog::default(), shop);
+        let (before, _) = done(&Catalog::default(), shop);
         let sale = "CREATE TABLE sale (town TEXT, shop INTEGER, \
                     FOREIGN KEY (town, shop) REFERENCES shop (town, no))";
-        let (all, sales) = done(&shops, sale);
+        let (all, sales) = done(&before, sale);
         let shops = Rows::Nodes(all.node_label(&name("shop")).unwrap());
         let of = |table: &str| Selected::Nodes(name(table));
         let whole = ["shop", "sale"].map(|table| Permit::new(of(table), Right::See));
