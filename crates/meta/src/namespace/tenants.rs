@@ -81,10 +81,6 @@ const FULL: u8 = 85;
 /// Below which percent of that some are again.
 const ROOMY: u8 = 80;
 
-/// From which percent of that one of them is moved away: they grow, and those
-/// that stay are to have room before the shard is full.
-const LADEN: u8 = 90;
-
 /// From which percent of what its namespaces may use past their shares in a
 /// minute a shard is busy.
 const BUSY: u8 = 80;
@@ -783,7 +779,9 @@ impl Tenants {
         burdens: &[(ShardId, Burden)],
     ) -> Option<((ShardId, Burden), (ShardId, Burden))> {
         let held = |(_, burden): &&(ShardId, Burden)| burden.held();
-        let laden = burdens.iter().filter(|(_, burden)| burden.is_filled(LADEN));
+        let laden = burdens
+            .iter()
+            .filter(|(_, burden)| burden.is_filled(Burden::LADEN));
         let from = laden.max_by_key(held)?;
         let roomy = burdens
             .iter()
@@ -1209,7 +1207,7 @@ impl Tenants {
 /// carries `roomy` has ample room for a namespace from there that holds
 /// `bytes`: it takes others after that.
 fn unloads((laden, roomy): (Burden, Burden), bytes: u64) -> bool {
-    bytes > 0 && laden.is_filled(LADEN) && !roomy.with(bytes, laden).is_filled(ROOMY)
+    bytes > 0 && laden.is_filled(Burden::LADEN) && !roomy.with(bytes, laden).is_filled(ROOMY)
 }
 
 /// Whether a shard whose namespaces used `strain` of the units `allowed` is
