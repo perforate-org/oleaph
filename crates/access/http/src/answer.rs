@@ -12,8 +12,8 @@ use oleaph_storage::{
 };
 use oleaph_web::Unasked;
 
-use crate::signed::Forged;
 use crate::Door;
+use crate::signed::Forged;
 
 /// What a request is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
