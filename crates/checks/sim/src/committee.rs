@@ -524,7 +524,7 @@ impl Reach for &Committee {
         }
         let reply = match request {
             Request::Map => Reply::Map {
-                registry: self.registry.clone(),
+                registry: Box::new(self.registry.clone()),
                 peers: self.peers.clone(),
             },
             Request::Shard(shard, call) => self.answer(node, *shard, call.clone()).await?,

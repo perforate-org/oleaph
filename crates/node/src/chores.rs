@@ -29,7 +29,8 @@ pub enum Chore {
     Reap,
     /// Forgets the versions no reader needs any more.
     Sweep,
-    /// Splits the shards that grew too large or busy, and moves leads.
+    /// Splits the shards that grew too large or busy, moves leads, and
+    /// seats the keepers of chunks.
     Check,
     /// Has each BFT shard follow its registry.
     Follow,

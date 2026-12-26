@@ -16,7 +16,7 @@
 //!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
 //!        | 8 operate handover | 9 order order | 10 moves
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
-//!        | 13 protect bytes(name) protection | 14 announce gateway
+//!        | 13 protect bytes(name) protection | 14 announce announcement
 //!        | 15 install bytes(name) install | 16 spend spending
 //!        | 17 control bytes(name) bytes(controllers)
 //!        | 18 controllers bytes(name)
@@ -54,10 +54,10 @@
 //! ```
 //!
 //! `placement`, `registry`, `shard`, `namespace`, `handover`, `order`,
-//! `moves`, `flushed` and `gateway` are as [`Placement::encode`],
+//! `moves`, `flushed` and `announcement` are as [`Placement::encode`],
 //! [`Registry::encode`], [`Shard::encode`], [`Namespace::encode`],
 //! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
-//! [`Flushed::encode`] and the registry's gateways (`node u64 addr`)
+//! [`Flushed::encode`] and [`Announcement::encode`]
 //! write them, `install` as [`Install::encode`] does and `spending` as
 //! [`Spending::encode`] does; `controllers` are the text of
 //! [`Controllers`]. An announce and a spend are answered as a
@@ -74,7 +74,6 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Install, Unadmitted};
 use oleaph_wal::Protection;
 
-use crate::announcement::Announcement;
 use crate::apps::Installing;
 use crate::apps::Spending;
 use crate::apps::controllers::{Controllers, Installer};
@@ -92,7 +91,8 @@ use crate::namespace::durability::Durability;
 use crate::namespace::mix::Mix;
 use crate::namespace::signing;
 use crate::namespace::{Namespace, NamespaceName};
-use crate::placement::{Placement, Reported};
+use crate::nodes::announcement::Announcement;
+use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::{MetaError, Result};
 
@@ -521,7 +521,7 @@ impl Call {
             }
             Self::Announce(announcement) => {
                 out.push(ANNOUNCE);
-                announcement.encode(&mut out);
+                announcement.encode(&mut out)?;
             }
             Self::Spend(spending) => {
                 out.push(SPEND);
@@ -1261,8 +1261,6 @@ mod tests {
 
     use crate::apps::{Day, Spending};
 
-    use crate::announcement::tests::announcements;
-    use crate::announcement::tests::gateways;
     use crate::apps::Installing;
     use crate::apps::controllers::Controllers;
     use crate::client::Controlling;
@@ -1278,8 +1276,10 @@ mod tests {
     use crate::namespace::mix::tests::mixes;
     use crate::namespace::signing::tests::protections;
     use crate::namespace::tests::{names, namespaces};
-    use crate::placement::Reported;
-    use crate::placement::tests::{placements, shards};
+    use crate::nodes::announcement::tests::announcements;
+    use crate::nodes::announcement::tests::gateways;
+    use crate::nodes::placement::Reported;
+    use crate::nodes::placement::tests::{placements, shards};
     use crate::registry::Registry;
 
     /// A registry of `placements`, one per shard but the meta shard, and
@@ -1313,8 +1313,8 @@ mod tests {
         for gateway in by_node.values() {
             gateway.encode(&mut out);
         }
-        // No judges.
-        out.extend_from_slice(&[0; 4]);
+        // No judges, no keepers, and no layout ever.
+        out.extend_from_slice(&[0; 18]);
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
