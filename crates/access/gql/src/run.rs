@@ -375,7 +375,10 @@ impl<'run, G: Graph> Run<'run, G> {
                 Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
             });
             let mut newest = kept(first.collect());
-            while !newest.is_empty() {
+            loop {
+                if newest.is_empty() {
+                    break;
+                }
                 let list = branch::listed(&fixpoint.columns, &newest);
                 out.extend(
                     newest

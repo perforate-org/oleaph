@@ -1411,6 +1411,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_is_begun_of_a_column_is_kept() {
+        let (people, _) = done(&Catalog::default(), PERSON);
+        let alter = "ALTER TABLE person ALTER COLUMN age TYPE INTEGER";
+        let (altering, rows) = begun(&people, alter);
+        let altering = altering.unwrap();
+        let table = altering.table(rows).unwrap();
+        let age = altering.property(&name("age"));
+        assert_eq!(table.altered().map(Column::property), age);
+        let kept = Catalog::decode(&altering.encode().unwrap()).unwrap();
+        assert_eq!(kept, altering);
+    }
+
+    #[test]
+    fn a_primary_key_alone_wants_a_value_in_each_of_its_columns() {
+        let brief = "CREATE TABLE brief (a INTEGER, b INTEGER NOT NULL, c INTEGER)";
+        let (brief, _) = done(&Catalog::default(), brief);
+        for (rank, lacks) in [("PRIMARY KEY", 1), ("UNIQUE", 0)] {
+            let (change, named) = defined(&brief, &format!("ALTER TABLE brief ADD {rank} (a, b)"));
+            let TableChange::Bind(rows, key) = change else {
+                panic!("{rank}: {change:?}");
+            };
+            let lax = named.table(rows).unwrap().lax(&key);
+            let lax: Vec<_> = lax.map(|column| Some(column.property())).collect();
+            assert_eq!(lax, vec![named.property(&name("a")); lacks], "{rank}");
+        }
+    }
+
+    #[test]
     fn edges_have_the_columns_with_them_that_they_had_first() {
         let (people, _) = done(&Catalog::default(), PERSON);
         let met = "CREATE EDGE TABLE met (FROM person TO person, day DATE STORAGE INLINE)";
