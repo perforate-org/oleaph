@@ -145,8 +145,12 @@ impl Graph for Ring {
         })
     }
 
-    async fn paged(&self, _: &[Page]) -> Result<Vec<Paged>, Infallible> {
-        Ok(Vec::new())
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        let page = |page: &Page| Paged {
+            mark: Mark::default(),
+            entries: vec![(Vec::new(), Vec::new()); usize::try_from(page.most).unwrap()],
+        };
+        Ok(pages.iter().map(page).collect())
     }
 
     async fn numbers(&self, _: Sequence, count: usize) -> Result<Vec<i64>, Infallible> {
@@ -259,13 +263,12 @@ fn a_page_of_an_index_of_edges_tells_nothing_and_not_to_go_by_it() {
         order: Order::Ascending,
         most: 9,
     };
-    let pages = [page.clone(), page];
+    let mark = view.catalog().mark();
+    let pages = [page.clone(), Page::nothing(one.vgp()), page];
     let told = viewed.paged(&pages).now_or_never().unwrap().unwrap();
-    assert_eq!(told.len(), pages.len());
-    for nothing in told {
-        assert_eq!(nothing.entries, []);
-        assert_ne!(nothing.mark, view.catalog().mark(), "it is of no use");
-    }
+    assert!(told.iter().all(|page| page.entries.is_empty()));
+    let of_use: Vec<_> = told.iter().map(|page| page.mark == mark).collect();
+    assert_eq!(of_use, [false, true, false], "a mark alone tells nothing");
 }
 
 #[test]

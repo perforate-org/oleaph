@@ -418,12 +418,23 @@ impl<G: Graph> Graph for Viewed<'_, G> {
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
-        // An index of edges tells of those whose ends are hidden.
-        let none = Paged {
-            mark: self.unknown(),
-            entries: Vec::new(),
-        };
-        Ok(vec![none; pages.len()])
+        // An index of edges tells of those whose ends are hidden. Who asks for
+        // no entry wants to know whether the catalog is the newest.
+        let of_marks = pages.iter().filter(|page| page.most == 0);
+        let of_marks: Vec<_> = of_marks.map(|page| Page::nothing(page.partition)).collect();
+        let mut marked = Vec::new();
+        if !of_marks.is_empty() {
+            marked = self.graph.paged(&of_marks).await?;
+        }
+        let mut marks = marked.into_iter().map(|page| page.mark);
+        let told = pages.iter().map(|page| {
+            let mark = if page.most == 0 { marks.next() } else { None };
+            Paged {
+                mark: mark.unwrap_or_else(|| self.unknown()),
+                entries: Vec::new(),
+            }
+        });
+        Ok(told.collect())
     }
 }
 
