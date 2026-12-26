@@ -10,6 +10,9 @@
 //! holds, and indexes those that differ. A shard that is
 //! no longer searchable drops its index.
 //!
+//! The graph is not indexed: its records are values too, but a search does
+//! not know who may see what of them.
+//!
 //! Each round leaves a part in the index, whose passages are found by their
 //! words. Embedding them, for searches to find them by meaning, and merging
 //! the parts take long, so both go on beside the rounds ([`Tidying`]), and
@@ -35,7 +38,7 @@ use oleaph_index::{Embedded, Encoder, Index, IndexError};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{AnyMedium, Keys, Searchable, Version};
+use oleaph_storage::{AnyMedium, Keys, Searchable, Version, group};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 /// How often this node brings its indexes up to its replicas.
@@ -410,14 +413,16 @@ struct Unkept;
 /// What a round takes from a replica's state, given what changed: every
 /// key, or the changed keys with their values now. A key the shard does not
 /// hold has none here, though the state may keep it on its way between two
-/// shards. `None` when the state's medium fails.
+/// shards; nor has one that tells of the graph, as a search does not ask who
+/// may see what of it. `None` when the state's medium fails.
 fn take(state: &oleaph_shard::ShardStateOn<AnyMedium>, followed: Followed) -> Option<Taken> {
     let (kv, held) = (state.kv(), state.shard().keys());
+    let is_read = |key: &[u8]| held.contains(key) && !group::tells_of_graph(key);
     let changes = match &followed {
         Followed::Keys(keys) => keys
             .iter()
             .map(|key| {
-                let value = if held.contains(key) {
+                let value = if is_read(key) {
                     kv.get(key)?.map(Cow::into_owned)
                 } else {
                     None
@@ -428,7 +433,7 @@ fn take(state: &oleaph_shard::ShardStateOn<AnyMedium>, followed: Followed) -> Op
             .ok()?,
         Followed::Everything | _ => kv
             .iter()
-            .filter(|entry| entry.as_ref().map_or(true, |(key, _)| held.contains(key)))
+            .filter(|entry| entry.as_ref().map_or(true, |(key, _)| is_read(key)))
             .map(|entry| {
                 entry
                     .ok()
@@ -492,7 +497,10 @@ mod tests {
     use oleaph_infer::{Digest, Embedder, ModelFile};
     use oleaph_raft::Followed;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
-    use oleaph_storage::{AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch};
+    use oleaph_storage::group::Slot;
+    use oleaph_storage::{
+        AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch, group,
+    };
 
     use super::{Indexes, Round, SAVE_EVERY, remove_saved, take};
 
@@ -521,6 +529,29 @@ mod tests {
         );
         let (_, everything, _) = take(&state(), Followed::Everything).unwrap();
         assert_eq!(everything, [(a, Some(one))], "of every key");
+    }
+
+    #[test]
+    fn what_tells_of_the_graph_is_not_indexed() {
+        let record = group::reserved(Slot::FIRST, b"R\0\0\0\x01");
+        // A person's name and city, as their vertex's record has them: text.
+        let aki = "\x02\0\x01\0\x02\0\x03\0\x08\0AkiKyoto";
+        let keys = [b"a".to_vec(), record, group::catalog(), group::grants()];
+        let batch = keys
+            .iter()
+            .fold(WriteBatch::new(), |batch, key| batch.put(key.clone(), aki));
+        let mut kv = KvStateOn::<AnyMedium>::default();
+        let applied = kv.apply(Version::new(1), Command::Kv(batch));
+        assert!(matches!(applied, Ok(Outcome::Committed(_))), "{applied:?}");
+        let state = ShardStateOn::new(Shard::first(), kv);
+
+        let (_, everything, _) = take(&state, Followed::Everything).unwrap();
+        let of_a = (b"a".to_vec(), Some(aki.as_bytes().to_vec()));
+        assert_eq!(everything, [of_a.clone()]);
+        let (_, changes, _) = take(&state, Followed::Keys(keys.to_vec())).unwrap();
+        assert_eq!(changes.len(), keys.len(), "an index drops what it had");
+        let valued: Vec<_> = changes.into_iter().filter(|(_, v)| v.is_some()).collect();
+        assert_eq!(valued, [of_a]);
     }
 
     /// The indexes saved under `dir`, and the one of the first shard, with a

@@ -452,6 +452,7 @@ HTTP(outcall)と publish はまだできない。
 ノードは `--http <addr> --http-search <名前空間>` で、その名前空間の検索(`GET /<名前空間>/_search?q=…`)と
 質問(`POST /<名前空間>/_ask`)に HTTP で答える。`--http-search` は名前空間ごとに 1 回ずつ書く。
 検索はどの文章も見せうるし、だれが聞いたかは確かめないので、書かなければ 403 で断る。
+グラフの頂点と辺のプロパティは検索の対象にならない。
 
 ### グラフに GQL と SQL で問い合わせる
 
@@ -501,7 +502,8 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - 取り消しに返事が返った後に始まった問い合わせは、必ず取り消した後の許しで答える(`specs/grants`)。
 - App は、呼んだ人に見えるものだけを読む問いを選べる(Rust は `query.for_caller().gql(…)`、JavaScript は
   `db.forCaller.gql(…)`)。ふつうの `gql` は、名前空間が App に許したグラフの全部を読む。
-- 書き込める人のクライアント(PostgreSQL の入口も)と、`_search`、`_ask` には効かない。応答の時間から、隠したものがあると推し量られることもある。
+- 書き込める人のクライアント(PostgreSQL の入口も)には効かない。`_search` と `_ask` は、だれにも
+  グラフの中身を見せない。応答の時間から、隠したものがあると推し量られることもある。
 
 書けるクライアント(ドライバと `oleaph-query`)からは、索引を作り、消せる。
 
