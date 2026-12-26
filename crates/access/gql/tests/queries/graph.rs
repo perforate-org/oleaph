@@ -2,6 +2,7 @@
 
 mod defined;
 mod edited;
+mod within;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -300,6 +301,12 @@ impl Held {
     /// comes to nothing, the graph is as it was.
     pub(crate) fn define(&mut self, text: &str) -> Result<(), Failed> {
         defined::define(self, text)
+    }
+
+    /// Carries out `texts` at once, some of which say what there may
+    /// be: what each query answers. When one fails, the graph is as it was.
+    pub(crate) fn within(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
+        within::within(self, texts)
     }
 
     /// How many nodes carry `label`.

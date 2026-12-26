@@ -92,7 +92,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
 }
 
 /// What an index is to be of, by the numbers of `catalog`.
-fn numbered(catalog: &Catalog, of: &Labeled, by: &[Wanted]) -> (Carriers, By) {
+pub(super) fn numbered(catalog: &Catalog, of: &Labeled, by: &[Wanted]) -> (Carriers, By) {
     let by = by.iter().map(|one| one.sorted(catalog).unwrap());
     (of.carriers(catalog).unwrap(), By::new(by).unwrap())
 }
@@ -248,6 +248,6 @@ fn make_true(held: &mut Held, changes: &Changes) -> Result<(), Failed> {
 }
 
 /// The mark that tells what the table of `rows` is at.
-fn since(catalog: &Catalog, rows: Rows) -> Mark {
+pub(super) fn since(catalog: &Catalog, rows: Rows) -> Mark {
     catalog.table(rows).unwrap().since()
 }
