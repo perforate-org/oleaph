@@ -134,7 +134,16 @@ pub fn put_addr(out: &mut Vec<u8>, addr: SocketAddr) {
 mod tests {
     use std::io;
 
-    use super::{put_bytes, put_sized};
+    use super::{Reader, put_bytes, put_count, put_sized};
+
+    #[test]
+    fn a_count_is_read_as_it_was_written() {
+        let mut out = Vec::new();
+        put_count(&mut out, 0x0102_0304).unwrap();
+        assert_eq!(Reader::new(&out).read::<u32>().unwrap(), 0x0102_0304);
+        let _many = put_count(&mut out, usize::MAX).unwrap_err();
+        assert_eq!(out.len(), 4, "nothing is written of what does not fit");
+    }
 
     #[test]
     fn what_writes_itself_goes_behind_its_length_as_bytes_do() {

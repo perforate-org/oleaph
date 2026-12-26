@@ -67,7 +67,7 @@ fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
     let wanted = |seen: &[Selected]| {
         let permits = seen.iter().cloned();
         let permits = permits.map(|of| Permit::new(of, Right::See));
-        View::new(&permits.collect(), &catalog).wanted(GraphRead::Degree(out))
+        super::wanted(&catalog.visible(&permits.collect()), GraphRead::Degree(out))
     };
     let knows = Selected::Edges(knows);
     let count = Some(GraphRead::Degree(out));

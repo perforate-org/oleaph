@@ -50,7 +50,7 @@ use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::details::Details;
 use crate::spread::list::Place;
-use crate::spread::viewed::{View, Viewed};
+use crate::spread::viewed::Viewed;
 
 const DONE: u8 = 1;
 const WANTING: u8 = 2;
@@ -498,7 +498,8 @@ impl Mark {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fragment {
     asked: Asked,
-    /// What is seen of the graph, if not all of it.
+    /// What is seen of the graph, if not all of it, and the mark of
+    /// the indexes that the query goes by.
     seen: Option<Visible>,
     list: Place,
     rows: Vec<(Vgp, Placed)>,
@@ -619,8 +620,9 @@ pub struct Going {
     unmarked: Option<Vgp>,
     /// What it says of the indexes.
     indexes: Option<mark::Mark>,
-    /// What is seen of the graph, if not all of it.
-    view: Option<View>,
+    /// What is seen of the graph, if not all of it, and the mark of
+    /// the indexes that the query goes by.
+    seen: Option<(Visible, mark::Mark)>,
     trail: Trail,
 }
 
@@ -678,7 +680,7 @@ impl Going {
         Ok(Self {
             unmarked: first,
             indexes: None,
-            view: seen.map(|seen| asked.view(seen)),
+            seen: seen.map(|visible| (visible, asked.mark())),
             trail: Trail {
                 steps: list.of(plan.steps),
                 returned,
@@ -709,10 +711,10 @@ impl Going {
         if let Some(partition) = self.unmarked.take() {
             self.indexes = marked(graph, partition).await?;
         }
-        let Some(view) = &self.view else {
+        let Some((visible, mark)) = &self.seen else {
             return self.trail.go((graph, BTreeSet::new), most).await;
         };
-        let viewed = Viewed::part(view, graph);
+        let viewed = Viewed::part(visible, *mark, graph);
         self.trail.go((&viewed, || viewed.doubted()), most).await
     }
 

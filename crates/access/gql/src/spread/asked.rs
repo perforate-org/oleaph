@@ -7,12 +7,11 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use crate::catalog::Catalog;
-use crate::catalog::visible::Visible;
+use crate::catalog::mark::Mark;
 use crate::parsed::text::{Language, Text};
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::row::{put_value, read_value};
-use crate::spread::viewed::View;
 
 /// A query's text, the values of its parameters, and the numbers of the
 /// names in it. Whoever has them comes to the same plan, step for step, so
@@ -43,9 +42,9 @@ impl Asked {
         }
     }
 
-    /// The graph, of which `visible` is seen, by the names in it.
-    pub(crate) fn view(&self, visible: Visible) -> View {
-        View::known(visible, self.names.clone())
+    /// The mark of the indexes that its plan may go by.
+    pub(crate) const fn mark(&self) -> Mark {
+        self.names.mark()
     }
 
     /// Its plan.

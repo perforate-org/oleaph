@@ -44,37 +44,60 @@ impl View {
         Self { visible, catalog }
     }
 
-    /// What is `visible` of a graph, all of whose names in `catalog` are of
-    /// something that is.
-    pub(super) const fn known(visible: Visible, catalog: Catalog) -> Self {
-        Self { visible, catalog }
-    }
-
     /// The names of what is seen.
     #[must_use]
     pub const fn catalog(&self) -> &Catalog {
         &self.catalog
     }
+}
 
-    /// What is to be read of the graph for `read`: `None` when that finds
-    /// nothing, whatever there is.
-    fn wanted(&self, read: GraphRead) -> Option<GraphRead> {
-        let (label, wanted) = match read {
-            // Which of them are seen is for the vertices to say.
-            GraphRead::Degree(of) if !self.visible.has_all_nodes() => {
-                (Some(of.label()), GraphRead::Neighbors(of))
-            }
-            GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
-                (Some(of.label()), read)
-            }
-            GraphRead::Between(ends) => (Some(ends.label()), read),
-            GraphRead::Property(..) | GraphRead::Labels(_) => (None, read),
-            GraphRead::Incident(vertex, _) => (None, GraphRead::Incident(vertex, u32::MAX)),
-            // Whatever else there is to read, nobody said who may.
-            GraphRead::Room(_) | _ => return None,
-        };
-        let is_seen = label.is_none_or(|label| self.visible.has_edges(label));
-        is_seen.then_some(wanted)
+/// What is to be read of a graph for `read`, where that is `visible`: `None`
+/// when that finds nothing, whatever there is.
+fn wanted(visible: &Visible, read: GraphRead) -> Option<GraphRead> {
+    let (label, wanted) = match read {
+        // Which of them are seen is for the vertices to say.
+        GraphRead::Degree(of) if !visible.has_all_nodes() => {
+            (Some(of.label()), GraphRead::Neighbors(of))
+        }
+        GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
+            (Some(of.label()), read)
+        }
+        GraphRead::Between(ends) => (Some(ends.label()), read),
+        GraphRead::Property(..) | GraphRead::Labels(_) => (None, read),
+        GraphRead::Incident(vertex, _) => (None, GraphRead::Incident(vertex, u32::MAX)),
+        // Whatever else there is to read, nobody said who may.
+        GraphRead::Room(_) | _ => return None,
+    };
+    let is_seen = label.is_none_or(|label| visible.has_edges(label));
+    is_seen.then_some(wanted)
+}
+
+/// What is known of the indexes of a graph that is seen in part.
+#[derive(Debug, Clone, Copy)]
+enum Names<'v> {
+    /// Those that are seen.
+    Seen(&'v Catalog),
+    /// The mark of those that a query goes by. A part of a graph has none
+    /// of them whole, so whoever asks there does without.
+    Marked(Mark),
+}
+
+impl Names<'_> {
+    /// A mark of indexes that nobody knows who goes by these names.
+    const fn unknown(self) -> Mark {
+        match self {
+            Self::Seen(catalog) => catalog.mark(),
+            Self::Marked(mark) => mark,
+        }
+        .next()
+    }
+
+    /// Whether all of `stretches` are of indexes that are seen.
+    fn have(self, stretches: &[Stretch]) -> bool {
+        match self {
+            Self::Seen(catalog) => stretches.iter().all(|at| catalog.has_stretch(at)),
+            Self::Marked(_) => false,
+        }
     }
 }
 
@@ -87,10 +110,11 @@ impl View {
 ///
 /// A part of a graph does not say whether the vertices at the other ends of
 /// its edges are hidden, where they lie elsewhere. They are taken for seen
-/// there, and it is told which those were ([`Viewed::doubted`]).
+/// there, and it is told which those were.
 #[derive(Debug)]
 pub struct Viewed<'v, G: Graph> {
-    view: &'v View,
+    visible: &'v Visible,
+    names: Names<'v>,
     graph: &'v G,
     /// Whether the graph read nothing because that lies elsewhere.
     is_elsewhere: fn(&G::Error) -> bool,
@@ -208,17 +232,22 @@ impl<'v, G: Graph> Viewed<'v, G> {
         const fn never<E>(_: &E) -> bool {
             false
         }
-        Self::judging(view, graph, never)
+        Self::judging((&view.visible, Names::Seen(&view.catalog)), graph, never)
     }
 
-    const fn judging(view: &'v View, graph: &'v G, is_elsewhere: fn(&G::Error) -> bool) -> Self {
+    const fn judging(
+        (visible, names): (&'v Visible, Names<'v>),
+        graph: &'v G,
+        is_elsewhere: fn(&G::Error) -> bool,
+    ) -> Self {
         let met = Mutex::new(Met {
             nodes: BTreeMap::new(),
             elsewhere: BTreeSet::new(),
             doubted: BTreeSet::new(),
         });
         Self {
-            view,
+            visible,
+            names,
             graph,
             is_elsewhere,
             met,
@@ -238,7 +267,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
     /// What is seen of it.
     pub(super) const fn visible(&self) -> &'v Visible {
-        &self.view.visible
+        self.visible
     }
 
     /// What `of` says of what is met.
@@ -289,7 +318,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
     /// As [`Self::look`], of vertices that need no look when all are seen.
     async fn judge(&self, vertices: BTreeSet<GlobalVertexId>) -> Result<(), G::Error> {
-        if self.view.visible.has_all_nodes() {
+        if self.visible.has_all_nodes() {
             return Ok(());
         }
         self.look(vertices).await
@@ -297,7 +326,10 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
     /// What each of `reads` finds.
     async fn findings(&self, reads: &[GraphRead]) -> Result<Vec<Finding>, G::Error> {
-        let wanted: Vec<_> = reads.iter().map(|read| self.view.wanted(*read)).collect();
+        let wanted: Vec<_> = reads
+            .iter()
+            .map(|read| wanted(self.visible, *read))
+            .collect();
         let asks: Vec<_> = wanted.iter().flatten().copied().map(AnyRead::new).collect();
         let named = reads.iter().flat_map(|read| {
             let other = if let GraphRead::Between(ends) = read {
@@ -341,7 +373,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
         found: Option<Result<Option<Found>, Refusal>>,
     ) -> Finding {
         if let Some(vertex) = read.vertex()
-            && !met.sees(&self.view.visible, vertex)?
+            && !met.sees(self.visible, vertex)?
         {
             let vgp = vertex.vgp();
             let failure = Failure::Missing;
@@ -353,7 +385,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
             return Ok(Found::nothing(read));
         }
         match found {
-            Some(Ok(Some(found))) => met.shown(&self.view.visible, read, found),
+            Some(Ok(Some(found))) => met.shown(self.visible, read, found),
             Some(Err(refusal)) => Err(refusal),
             Some(Ok(None)) | None => Ok(Found::nothing(read)),
         }
@@ -365,7 +397,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
             .nodes
             .get(&vertex)
             .and_then(|labels| labels.as_ref().ok());
-        labels.is_some_and(|labels| self.view.visible.node_shows(labels, property))
+        labels.is_some_and(|labels| self.visible.node_shows(labels, property))
     }
 
     /// What is to be read of `record`, which the graph keeps as `kept`.
@@ -378,7 +410,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
         let is_read = |property: PropertyId| {
             record.edge_label().map_or_else(
                 || self.reads(met, record.beside(), property),
-                |label| self.view.visible.edge_shows(label, property),
+                |label| self.visible.edge_shows(label, property),
             )
         };
         let properties = kept.iter().map(|(property, _)| property);
@@ -386,22 +418,17 @@ impl<'v, G: Graph> Viewed<'v, G> {
         let shown = hidden.fold(kept.clone(), |shown, property| shown.without(property));
         (!shown.is_empty()).then(|| shown.to_bytes())
     }
-
-    /// A mark of indexes that nobody knows who goes by the view: they do
-    /// without.
-    const fn unknown(&self) -> Mark {
-        self.view.catalog.mark().next()
-    }
 }
 
 impl<'v, E, G: Graph<Error = Apart<E>>> Viewed<'v, G> {
-    /// `graph`, a part of the whole, to whoever sees what `view` says of it.
-    pub(super) const fn part(view: &'v View, graph: &'v G) -> Self {
+    /// `graph`, a part of the whole, to whoever sees what is `visible` of it
+    /// and goes by indexes of that `mark`.
+    pub(super) const fn part(visible: &'v Visible, mark: Mark, graph: &'v G) -> Self {
         /// Whether `why` says so.
         const fn is_elsewhere<E>(why: &Apart<E>) -> bool {
             matches!(why, Apart::Elsewhere(_))
         }
-        Self::judging(view, graph, is_elsewhere)
+        Self::judging((visible, Names::Marked(mark)), graph, is_elsewhere)
     }
 }
 
@@ -438,27 +465,27 @@ impl<G: Graph> Graph for Viewed<'_, G> {
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, G::Error> {
         if let Some(label) = label {
-            return if self.view.visible.has_nodes(label) {
+            return if self.visible.has_nodes(label) {
                 self.graph.vertices(Some(label)).await
             } else {
                 Ok(Vec::new())
             };
         }
-        if self.view.visible.has_all_nodes() {
+        if self.visible.has_all_nodes() {
             return self.graph.vertices(None).await;
         }
-        let labels = self.view.visible.node_labels();
+        let labels = self.visible.node_labels();
         let listed = labels.map(|seen| self.graph.vertices(Some(seen)));
         let listed: BTreeSet<_> = try_join_all(listed).await?.into_iter().flatten().collect();
         Ok(listed.into_iter().collect())
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, G::Error> {
-        if stretches.iter().all(|at| self.view.catalog.has_stretch(at)) {
+        if self.names.have(stretches) {
             return self.graph.listing(stretches).await;
         }
         Ok(Listing {
-            mark: self.unknown(),
+            mark: self.names.unknown(),
             entries: vec![Vec::new(); stretches.len()],
         })
     }
@@ -466,7 +493,7 @@ impl<G: Graph> Graph for Viewed<'_, G> {
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
         // An index of edges tells of those whose ends are hidden.
         let none = Paged {
-            mark: self.unknown(),
+            mark: self.names.unknown(),
             entries: Vec::new(),
         };
         Ok(vec![none; pages.len()])
