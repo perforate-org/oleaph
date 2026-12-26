@@ -13,12 +13,12 @@ use crate::apps::Spending;
 use crate::apps::{self, Installing};
 use crate::namespace::durability::Durability;
 use crate::namespace::mix::Mix;
+use crate::namespace::signing;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
-use crate::signing;
 use crate::{MetaError, Result};
 
 /// How many times a transaction that another one overtook is run again.
@@ -323,10 +323,21 @@ async fn try_install(
             Ok(()) | Err(Unadmitted::Uninterpreted) => {}
             Err(unadmitted) => return Ok(Installing::Unadmitted(namespace, unadmitted)),
         }
+        for part in body.chunks(Install::PART) {
+            retried(|| keep_part(meta, part)).await?;
+        }
     }
     apps::record(&mut txn, namespace.id(), install);
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
+}
+
+/// Has `meta` keep `part` of an app's body.
+async fn keep_part(meta: &impl Replicated, part: &[u8]) -> Result<()> {
+    let mut txn = meta.begin().await?;
+    apps::keep_part(&mut txn, part)?;
+    let _version = txn.commit().await?;
+    Ok(())
 }
 
 /// What [`protect`] did.
@@ -486,9 +497,14 @@ mod tests {
     use std::future::ready;
 
     use futures_util::FutureExt as _;
-    use oleaph_storage::{Abort, TxnId};
+    use oleaph_consensus::Replicated as _;
+    use oleaph_shard::{Shard, ShardState};
+    use oleaph_storage::{Abort, Digest, Install, KvState, TxnId};
 
-    use super::{ATTEMPTS, retried};
+    use super::{ATTEMPTS, install, retried};
+    use crate::alone::Alone;
+    use crate::apps::{Installing, module};
+    use crate::namespace::{Namespace, NamespaceName};
     use crate::{MetaError, Result};
 
     fn aborted() -> MetaError {
@@ -509,6 +525,24 @@ mod tests {
         })
         .now_or_never();
         (outcome.expect("ready at once"), made.get())
+    }
+
+    #[test]
+    fn an_app_installs_with_every_part_of_its_body() {
+        let meta = Alone::new(ShardState::new(Shard::first(), KvState::default()));
+        let body = vec![7; Install::PART + 1];
+        let digest = Digest::component(&body);
+        let app = Install::App {
+            app: "shop".parse().unwrap(),
+            body: body.clone(),
+        };
+        let installed = install(&meta, &NamespaceName::default_name(), &app).now_or_never();
+        assert_eq!(
+            installed.unwrap().unwrap(),
+            Installing::Installed(Namespace::founding())
+        );
+        let kept = meta.read(|state| module(state.kv(), digest)).now_or_never();
+        assert_eq!(kept.unwrap().unwrap().unwrap(), Some(body));
     }
 
     #[test]

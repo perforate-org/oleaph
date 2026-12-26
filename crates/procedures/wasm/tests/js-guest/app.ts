@@ -3,7 +3,7 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, sockets, t } from "@oleaph/app";
+import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
@@ -222,6 +222,42 @@ export const { call, catalog } = procedures(
         }
       });
       return shown(failures);
+    },
+    /** What a bucket's methods make of an object, which it puts, in turn; vouches by the first argument. */
+    objects(call) {
+      const pictures = db.bucket("pictures");
+      const refusal = (ask: () => unknown) => {
+        try {
+          return ask();
+        } catch (error) {
+          return error instanceof Refused ? error.refusal : `${error}`;
+        }
+      };
+      const none = refusal(() => pictures.head("a"));
+      pictures.create();
+      const body = new TextEncoder().encode("hello");
+      const put = pictures.put("a", body, { contentType: "text/plain", metadata: { By: "ann" } });
+      pictures.put("b", body);
+      const listed = (listing?: Parameters<typeof pictures.list>[0]) => pictures.list(listing).map(([key]) => key);
+      const seen = {
+        none,
+        put: { ...put, etag: put.etag.length },
+        head: pictures.head("b")?.contentType,
+        get: new TextDecoder().decode(pictures.get("a")),
+        missing: [pictures.head("c") ?? null, pictures.get("c") ?? null],
+        again: refusal(() => pictures.put("a", body, { ifAbsent: true })),
+        listed: [listed(), listed({ prefix: "b" }), listed({ after: "a" }), listed({ limit: 1 })],
+        short: refusal(() => pictures.vouch(new Uint8Array(31), { prefix: "", access: "read", until: 1n })),
+      };
+      const until = db.now() + 60_000n;
+      pictures.vouch(call.arg(0), { prefix: "a", access: "write", until, holder: Uint8Array.of(1) });
+      pictures.vouch(new Uint8Array(32), { prefix: "a", access: "read", until });
+      pictures.revoke(new Uint8Array(32));
+      pictures.open("a", until);
+      pictures.open("b", until);
+      pictures.close("b");
+      pictures.delete("b");
+      return shown(seen);
     },
     /** What a query says of dates and times, by the `Temporal` the build adds. */
     dated() {

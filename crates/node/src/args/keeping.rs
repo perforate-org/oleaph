@@ -118,7 +118,7 @@ pub struct Places {
 }
 
 impl Places {
-    fn new(list: Option<PathBuf>, seal: Option<PathBuf>) -> Result<Self, UsageError> {
+    pub(super) fn new(list: Option<PathBuf>, seal: Option<PathBuf>) -> Result<Self, UsageError> {
         Ok(Self {
             list: Listed::new(list.ok_or(UsageError::Missing("<places>"))?),
             seal: seal.ok_or(UsageError::Missing("--seal"))?,
