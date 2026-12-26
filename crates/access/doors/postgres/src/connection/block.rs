@@ -65,20 +65,7 @@ impl<S: Shards> Client<'_, S> {
         }
     }
 
-    /// The answer to `text`, which only reads.
-    async fn read(
-        &self,
-        namespace: NamespaceId,
-        text: Text,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<Answer, Unanswered> {
-        match self {
-            Self::Whole(queries) => queries.read(namespace, text, parameters).await,
-            Self::Reads(reads) => reads.read(namespace, text, parameters).await,
-        }
-    }
-
-    /// The same, as of a moment.
+    /// The answer to `text`, which only reads, as of a moment.
     async fn read_at(
         &self,
         at: (NamespaceId, Deadline),
@@ -218,12 +205,17 @@ impl<'a, S: Shards> Block<'a, S> {
         }
         if self.open.is_none() && company == Company::Alone {
             return match &self.client {
-                Client::Whole(queries) if verb != Verb::Select => {
+                Client::Whole(queries) => {
+                    // One that gives rows may change something on the way.
                     let asked = queries.ask(self.namespace, text.clone(), parameters);
-                    Ok(asked.await?)
+                    if verb == Verb::Select {
+                        entry.unless_stopped(asked).await
+                    } else {
+                        Ok(asked.await?)
+                    }
                 }
-                Client::Whole(_) | Client::Reads(_) => {
-                    let asked = self.client.read(self.namespace, text.clone(), parameters);
+                Client::Reads(reads) => {
+                    let asked = reads.read(self.namespace, text.clone(), parameters);
                     entry.unless_stopped(asked).await
                 }
             };
