@@ -71,6 +71,16 @@ impl Tenancy {
         }
     }
 
+    /// The same, opened in `second` of the directory's clock: from then on it
+    /// pays for itself, and for what it holds.
+    #[must_use]
+    pub fn opened(self, second: u64) -> Self {
+        Self {
+            usage: Usage::opened(second),
+            ..self
+        }
+    }
+
     /// Who may write to it, in order.
     pub fn writers(&self) -> impl Iterator<Item = Principal> + '_ {
         self.writers.iter().copied()

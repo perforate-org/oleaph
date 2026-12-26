@@ -25,7 +25,9 @@
 /// needs to remember neither the namespaces it opened nor the ones it
 /// erased.
 ///
-/// - Opened: the directory gives the namespace a number none had before.
+/// - Opened: the directory gives the namespace a number none had before. In
+///   the code its owner asks, or anyone for them, and where the directory
+///   names openers only those; here it opens one for whomever, whenever.
 /// - Moved: the directory asks the shard that holds the namespace to give
 ///   it, and the other to expect it. The giver takes no more writes to it
 ///   and keeps it as it is, for anyone to bring to the taker. Until the
@@ -56,15 +58,16 @@
 /// be added to its record once for all the writes of a block.
 ///
 /// Writes are paid for ahead: each costs a credit, and so does each key held
-/// at a tick. A namespace keeps enough aside to hold its keys for `Keep`
+/// at a tick. What the shard keeps of a namespace itself is held as well, as
+/// `Frame` keys are, so that an empty one is paid for too. A namespace keeps enough aside to hold all that for `Keep`
 /// ticks more, and a write that would leave less is refused: so once it runs
 /// out, its owner has that long to read it all. The code bills for what was
 /// held when it next writes, and lets one that only removes use what it keeps
 /// (`oleaph_bft::Prices`). The cashier signs how much was paid in all, not how
 /// much more, so what they signed may come twice, late, or out of order.
 ///
-/// One that ran out of all of it, and still holds keys, costs its shard what
-/// nobody pays. Whoever likes has the shard see to it, by its own clock: first
+/// One that ran out of all of it costs its shard what nobody pays, and keeps
+/// its name from others, though it may be empty. Whoever likes has the shard see to it, by its own clock: first
 /// the shard writes down that the namespace owes, which its owner can read;
 /// `Grace` ticks later, if it still does, that it ended. That is for good: it
 /// takes no more pay, so nothing that was paid for is ever erased, however old
@@ -102,6 +105,8 @@ module tenancies {
   /// shard may make past theirs together.
   const Share: int
   const Spare: int
+  /// As how many keys what a shard keeps of a namespace itself counts.
+  const Frame: int
   /// For how many ticks what a namespace keeps aside holds its keys.
   const Keep: int
   /// How many ticks after its shard wrote down that it owes one ends.
@@ -242,14 +247,16 @@ module tenancies {
       { ...h, tenants: h.tenants.set(number, { ...tenant, left: tenant.left - 1 }) }
     else { ...h, spare: h.spare - 1 }
 
+  /// What a namespace that has the keys `held` holds, itself included.
+  pure def weight(held: Set[int]): int = held.size() + Frame
+
   /// Whether `tenant` has a credit for a write of `key`, and as many as it
   /// keeps aside after.
   pure def affords(tenant: Tenant, key: int): bool =
-    tenant.paid - tenant.cost > tenant.data.keys().union(Set(key)).size() * Keep
+    tenant.paid - tenant.cost > weight(tenant.data.keys().union(Set(key))) * Keep
 
-  /// Whether `tenant` holds what nobody pays for.
-  pure def owes(tenant: Tenant): bool =
-    tenant.data != Map() and tenant.paid <= tenant.cost
+  /// Whether nobody pays for what `tenant` holds.
+  pure def owes(tenant: Tenant): bool = tenant.paid <= tenant.cost
 
   /// Shard `s`, in state `h`, once its block holds `w`, with id `id`, for
   /// the namespace `number`.
@@ -552,7 +559,7 @@ module tenancies {
         tenants: h.tenants.keys().mapBy(n =>
           val t = h.tenants.get(n)
           {
-            ...t, left: Share, cost: t.cost + t.data.keys().size(), idle: t.idle + 1,
+            ...t, left: Share, cost: t.cost + weight(t.data.keys()), idle: t.idle + 1,
             waited: if (t.standing == "owing") t.waited + 1 else t.waited,
             broke: if (owes(t)) t.broke + 1 else 0,
           }),
@@ -774,7 +781,7 @@ module tenancies {
     val tenants = shards.get(s).tenants
     tenants.keys().forall(n =>
       val t = tenants.get(n)
-      t.idle <= Keep implies t.paid - t.cost >= t.data.keys().size() * (Keep - t.idle)))
+      t.used > 0 and t.idle <= Keep implies t.paid - t.cost >= weight(t.data.keys()) * (Keep - t.idle)))
 
   /// Whether `t`, if it ended, owed for as long as it was to.
   pure def fair(t: Tenant): bool =
@@ -847,7 +854,7 @@ module tenancies {
 module s2n3 {
   import tenancies(
     Owners = Set("ann", "bob"), Names = Set("x", "y"), MaxKey = 2,
-    Shared = 2, Share = 1, Spare = 1, Keep = 2, Grace = 2, Sums = Set(4, 7, 30),
+    Shared = 2, Share = 1, Spare = 1, Frame = 1, Keep = 2, Grace = 2, Sums = Set(6, 12, 30),
     MostNamespaces = 3, MostMoves = 3, MostWrites = 5,
   ).*
 
@@ -929,31 +936,31 @@ module s2n3 {
       .then(send(write("ann", 1, 1, 1)))
       .then(take(1, 0, 1))
       .expect(taken == List() and safety)
-      .then(deposit(1, 1, 4))
+      .then(deposit(1, 1, 6))
       .then(take(1, 0, 1))
       .expect(taken.length() == 1 and safety)
-      // It has three left: too few to keep four for two keys.
+      // It has five left: too few to keep six for two keys and itself.
       .then(take(1, 1, 1))
       .expect(taken.length() == 1 and safety)
       .then(take(1, 2, 1))
       .expect(taken.length() == 2 and not(noneBroke) and safety)
       .then(tick(1))
       .then(tick(1))
-      .expect(shards.get(1).tenants.get(1).cost == 4 and safety)
+      .expect(shards.get(1).tenants.get(1).cost == 6 and safety)
 
   /// What the cashier says is what was paid in all.
   run paidMoreTest =
     init
       .then(open("x", "ann", 1))
       .then(runs(1))
-      .then(deposit(1, 1, 4))
-      .then(deposit(1, 1, 7))
-      .expect(shards.get(1).tenants.get(1).paid == 7 and safety)
+      .then(deposit(1, 1, 6))
+      .then(deposit(1, 1, 12))
+      .expect(shards.get(1).tenants.get(1).paid == 12 and safety)
 
   /// What the cashier said before pays nothing more, and less than that takes
   /// nothing back.
   run paidOnceTest = sharedTest.then(deposit(1, 1, 30)).fail()
-  run paidLateTest = sharedTest.then(deposit(1, 1, 7)).fail()
+  run paidLateTest = sharedTest.then(deposit(1, 1, 12)).fail()
 
   /// Ann's namespace holds a key for which nothing is left, and shard 1 wrote
   /// it down.
@@ -962,7 +969,7 @@ module s2n3 {
       .then(open("x", "ann", 1))
       .then(runs(1))
       .then(send(write("ann", 1, 1, 1)))
-      .then(deposit(1, 1, 4))
+      .then(deposit(1, 1, 6))
       .then(take(1, 0, 1))
       .then(tick(1))
       .then(tick(1))
@@ -970,19 +977,33 @@ module s2n3 {
       .then(due(1, 1))
       .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
 
-  /// It does not owe while anything is left, or while it holds nothing.
+  /// It does not owe while anything is left.
   run owesLaterTest =
     init
       .then(open("x", "ann", 1))
       .then(runs(1))
       .then(send(write("ann", 1, 1, 1)))
-      .then(deposit(1, 1, 4))
+      .then(deposit(1, 1, 6))
       .then(take(1, 0, 1))
       .then(tick(1))
       .then(tick(1))
       .then(due(1, 1))
       .fail()
-  run owesNothingTest = init.then(open("x", "ann", 1)).then(runs(1)).then(due(1, 1)).fail()
+
+  /// An empty one that nobody pays for goes the same way, and its name with it.
+  run emptyOwesTest = init.then(open("x", "ann", 1)).then(runs(1)).then(due(1, 1))
+    .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
+  run emptyLapsesTest =
+    emptyOwesTest.then(tick(1)).then(tick(1)).then(due(1, 1)).then(lapse(1)).then(runs(1))
+      .then(bury(1)).then(open("x", "bob", 1))
+      .expect(directory.get(1).stage == "gone" and directory.get(2).owner == "bob" and safety)
+  run emptyPaidTest =
+    init.then(open("x", "ann", 1)).then(runs(1)).then(deposit(1, 1, 6)).then(tick(1))
+      .then(due(1, 1)).fail()
+  run emptyRunsOutTest =
+    init.then(open("x", "ann", 1)).then(runs(1)).then(deposit(1, 1, 2)).then(tick(1))
+      .then(tick(1)).then(due(1, 1))
+      .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
 
   /// It ends two ticks later, and is erased then, though its owner never asked.
   run endedTest = owingTest.then(tick(1)).then(tick(1)).then(due(1, 1))
@@ -994,9 +1015,9 @@ module s2n3 {
 
   /// What was paid until then keeps it, and it owes anew after that, for as
   /// long again.
-  run redeemedTest = owingTest.then(tick(1)).then(tick(1)).then(deposit(1, 1, 7))
+  run redeemedTest = owingTest.then(tick(1)).then(tick(1)).then(deposit(1, 1, 12))
     .expect(shards.get(1).tenants.get(1).standing == "good" and safety)
-  run paidTooLittleTest = owingTest.then(tick(1)).then(tick(1)).then(deposit(1, 1, 5))
+  run paidTooLittleTest = owingTest.then(tick(1)).then(tick(1)).then(deposit(1, 1, 9))
     .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)
   run owingAgainTest = redeemedTest.then(tick(1)).then(due(1, 1))
     .expect(shards.get(1).tenants.get(1).standing == "owing" and safety)

@@ -12,7 +12,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
@@ -51,7 +51,10 @@
 //! or erases one with all it holds, as whoever owns it: it signs with its
 //! caller key, and only the same key reads and writes the namespace. It
 //! takes the charters of the directory that lists such namespaces and of
-//! the shards they are on, as does whoever uses one after.
+//! the shards they are on, as does whoever uses one after. `open-for` opens
+//! it for someone else, by the principal that `oleaph key <dir> --caller`
+//! prints there: where the directory's charter has `opener` lines, only those
+//! it names open any.
 //!
 //! `oleaph redis` joins the cluster as a client does, and serves the keys
 //! of `--namespace`, or else of `default`, to Redis clients at
@@ -283,7 +286,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::Credits;
-use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
+use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
 use oleaph_http::Door;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
@@ -595,6 +598,8 @@ impl Lodger {
 pub enum Lodges {
     /// It is opened.
     Open,
+    /// It is opened for this principal, whose it then is.
+    OpenFor(Principal),
     /// It is moved to this shard, which others share too.
     Move(ShardId),
     /// Its shard is told that so much was paid for it in all.
@@ -933,7 +938,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1296,6 +1301,11 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 joins.name("open", args.next())?;
                 Lodges::Open
             }
+            "open-for" => {
+                joins.name("open-for", args.next())?;
+                let owner = args.next().ok_or(UsageError::Missing("open-for <name>"))?;
+                Lodges::OpenFor(read("open-for", &owner, |owner| owner.parse().ok())?)
+            }
             "move" => {
                 joins.name("move", args.next())?;
                 let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
@@ -1319,7 +1329,7 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
     }
     Ok(Lodger {
         lodges: told.ok_or(UsageError::Missing(
-            "namespace (open | move | pay | balance | erase)",
+            "namespace (open | open-for | move | pay | balance | erase)",
         ))?,
         joining: joins.joining()?,
     })
