@@ -8,6 +8,7 @@
 
 import { type Shape, sorted, unsorted, whole } from "./integer.ts";
 import { DecodeError } from "./decode-error.ts";
+import { Writer } from "./frame.ts";
 import { NodeId } from "./node.ts";
 
 const ZERO = 0x00;
@@ -33,6 +34,17 @@ export class Reader {
     return taken;
   }
 
+  /** The bytes up to the next `byte`, which is read past. */
+  until(byte: number): Uint8Array {
+    const at = this.#bytes.indexOf(byte, this.#at);
+    if (at === -1) {
+      throw new DecodeError("the key is cut short");
+    }
+    const before = this.#bytes.subarray(this.#at, at);
+    this.#at = at + 1;
+    return before;
+  }
+
   /** Whether every byte was read. */
   get done(): boolean {
     return this.#at === this.#bytes.length;
@@ -42,11 +54,11 @@ export class Reader {
 /** How keys lie as bytes. */
 export interface KeyLayout<T> {
   /** Appends the bytes of `value` to `out`. */
-  encode(value: T, out: number[]): void;
+  encode(value: T, out: Writer): void;
   /** The value `bytes` hold, all of them. */
   decode(bytes: Uint8Array): T;
   /** Appends the bytes that every key which starts with `start` does. */
-  encodeStart(start: KeyStart<T>, out: number[]): void;
+  encodeStart(start: KeyStart<T>, out: Writer): void;
 }
 
 /** How keys lie that end themselves, so that they may be part of a tuple. */
@@ -63,9 +75,9 @@ export type KeyStart<K> = K extends string | Uint8Array
     : K;
 
 function part<T>(
-  put: (value: T, out: number[]) => void,
+  put: (value: T, out: Writer) => void,
   read: (reader: Reader) => T,
-  putStart: (start: KeyStart<T>, out: number[]) => void = (start, out) => put(start as T, out),
+  putStart: (start: KeyStart<T>, out: Writer) => void = (start, out) => put(start as T, out),
 ): PartLayout<T> {
   return {
     encode: put,
@@ -83,38 +95,35 @@ function part<T>(
 }
 
 /** Appends `bytes`, escaping each zero and ending them. */
-export function putEscaped(bytes: Uint8Array, out: number[]): void {
+export function putEscaped(bytes: Uint8Array, out: Writer): void {
   putUnended(bytes, out);
-  out.push(ZERO, END);
+  out.byte(ZERO).byte(END);
 }
 
 /** Appends `bytes`, escaping each zero: more may follow. */
-function putUnended(bytes: Uint8Array, out: number[]): void {
-  for (const byte of bytes) {
-    if (byte === ZERO) {
-      out.push(ZERO, ESCAPED_ZERO);
-    } else {
-      out.push(byte);
-    }
+function putUnended(bytes: Uint8Array, out: Writer): void {
+  // Whole runs at a time: an app pays for each step an engine takes.
+  let from = 0;
+  for (let at = bytes.indexOf(ZERO); at !== -1; at = bytes.indexOf(ZERO, from)) {
+    out.raw(bytes.subarray(from, at)).byte(ZERO).byte(ESCAPED_ZERO);
+    from = at + 1;
   }
+  out.raw(bytes.subarray(from));
 }
 
+/** Reads what {@link putEscaped} laid out: a view of the key, unless it holds a zero. */
 function readEscaped(reader: Reader): Uint8Array {
-  const bytes: number[] = [];
+  let read: Writer | undefined;
   for (;;) {
-    const [byte] = reader.take(1);
-    if (byte !== ZERO) {
-      bytes.push(byte as number);
-      continue;
-    }
+    const run = reader.until(ZERO);
     const [next] = reader.take(1);
-    if (next === ESCAPED_ZERO) {
-      bytes.push(ZERO);
-    } else if (next === END) {
-      return Uint8Array.from(bytes);
-    } else {
+    if (next === END) {
+      return read === undefined ? run : read.raw(run).frame;
+    }
+    if (next !== ESCAPED_ZERO) {
       throw new DecodeError("a zero is not escaped");
     }
+    read = (read ?? new Writer()).raw(run).byte(ZERO);
   }
 }
 
@@ -137,14 +146,14 @@ export const text: PartLayout<string> = part(
 /** Bytes. */
 export const bytes: PartLayout<Uint8Array> = part(
   (value, out) => putEscaped(value, out),
-  readEscaped,
+  (reader) => readEscaped(reader).slice(),
   (start, out) => putUnended(start, out),
 );
 
 /** A truth: false before true. */
 export const bool: PartLayout<boolean> = part(
   (value, out) => {
-    out.push(value ? 1 : 0);
+    out.byte(value ? 1 : 0);
   },
   (reader) => {
     const [byte] = reader.take(1);
@@ -159,7 +168,7 @@ function integer(width: number, signed: boolean): PartLayout<bigint> {
   const shape: Shape = { width, signed };
   return part(
     (value, out) => {
-      out.push(...sorted(value, shape));
+      out.raw(sorted(value, shape));
     },
     (reader) => unsorted(reader.take(width), shape),
   );
@@ -227,10 +236,10 @@ export function tuple<T extends unknown[]>(
 /** Bytes as they are, unescaped: a key of its own, never part of a tuple. */
 export const raw: KeyLayout<Uint8Array> = {
   encode(value, out) {
-    out.push(...value);
+    out.raw(value);
   },
   encodeStart(start, out) {
-    out.push(...start);
+    out.raw(start);
   },
   decode(bytes) {
     return bytes.slice();

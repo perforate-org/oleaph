@@ -222,6 +222,9 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
     if may.fuel() != might.fuel() {
         changes.push(Install::Fuel(may.fuel()));
     }
+    if may.read_fuel() != might.read_fuel() {
+        changes.push(Install::ReadFuel(may.read_fuel()));
+    }
     if may.heap() != might.heap() {
         changes.push(Install::Heap(may.heap()));
     }

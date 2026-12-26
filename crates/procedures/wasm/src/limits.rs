@@ -76,6 +76,19 @@ impl Limits {
         )
     }
 
+    /// What of it calls may take that only their callers wait for: three
+    /// quarters, so that a shard, which applies nothing while it waits for a
+    /// call, finds room at once, even for one of [`Heap::MOST`] in the memory
+    /// of [`Limits::default`].
+    pub(crate) fn for_callers(self) -> Self {
+        let instances = self.instances.get();
+        let rest = instances.saturating_sub(instances.div_ceil(4));
+        Self {
+            memory: self.memory.saturating_sub(self.memory.div_ceil(4)),
+            instances: NonZeroU32::new(rest).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+
     /// The bytes the calls that run at once may hold together.
     #[must_use]
     pub const fn memory(&self) -> usize {
