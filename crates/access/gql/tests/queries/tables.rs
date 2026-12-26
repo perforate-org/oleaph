@@ -1,5 +1,6 @@
 //! The graph as tables: SQL whose answers are written out.
 
+mod functions;
 mod recursive;
 
 use std::collections::BTreeMap;

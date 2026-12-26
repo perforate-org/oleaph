@@ -603,8 +603,12 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   演算子と、`jsonb_set` や `jsonb_agg` などの関数がある。GQL では型を `JSON` と書き、中の値を
   `n.doc.title` のように読む。`UNIQUE` と `PRIMARY KEY` にはできず、行を返す関数
   (`jsonb_array_elements` など)と `jsonpath` はまだない。
-- まだ支えていないもの: 認証と TLS、`pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
-  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
+- 数(`round`、`trunc`、`greatest` など)、文字列(`concat`、`substring`、`split_part`、
+  `regexp_replace`、`lpad` など)、日時(`date_trunc`、`extract` など)のよく使う関数があり、
+  PostgreSQL と同じ答えを返す。`::text` や `||` で文字列にした値の書き方も同じになる。
+  `to_char`、`format`、`md5`、`random` などはまだない。
+- `psql` の `\d` や ORM が表の形を読むシステム表(`pg_catalog` と `information_schema`)にも答える。
+- まだ支えていないもの: 認証と TLS、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 

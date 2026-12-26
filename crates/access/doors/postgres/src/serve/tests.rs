@@ -146,6 +146,15 @@ fn a_column_says_how_long_its_values_are() {
                     "SELECT 1 AS a, 2147483648 AS b",
                     "gives [a:23 b:20], (1 2147483648), SELECT 1, idle",
                 ),
+                (
+                    "INSERT INTO p VALUES ('it', 12.5, 'so')",
+                    "INSERT 0 1, idle",
+                ),
+                (
+                    "SELECT round(b), (b * 2)::text, concat(b, true), left(c, 1) FROM p",
+                    "gives [round:1700(2490372) text:25 concat:25 left:25], (13 25.00 12.50t s), \
+                     SELECT 1, idle",
+                ),
             ],
         )
         .await;
