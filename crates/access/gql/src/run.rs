@@ -428,33 +428,8 @@ impl<'run, G: Graph> Run<'run, G> {
             .collect();
         let mut out = Vec::new();
         for row in rows {
-            let mut seen = Seen::default();
-            let mut kept = |found| match fixpoint.repeats {
-                Repeats::Kept => found,
-                Repeats::Dropped => seen.only_new(&slots, found),
-            };
-            let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
-            let first = first.await?.into_iter().map(|found| {
-                let columns = fixpoint.columns.iter();
-                Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
-            });
-            let mut newest = kept(first.collect());
-            loop {
-                if newest.is_empty() {
-                    break;
-                }
-                let columns = fixpoint.columns.iter();
-                let columns = columns.map(|(name, [_, slot])| (name, *slot));
-                let list = branch::listed(&columns, &newest);
-                out.extend(
-                    newest
-                        .iter()
-                        .map(|found| branch::filled(&row, &slots, found)),
-                );
-                out = within_bounds(out)?;
-                let began = vec![row.with(fixpoint.newest, list)];
-                newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
-            }
+            out.extend(self.grown(within, fixpoint, (&slots, &row)).await?);
+            out = within_bounds(out)?;
         }
         Ok(out)
     }
@@ -478,6 +453,40 @@ impl<'run, G: Graph> Run<'run, G> {
         }
         self.known.facts_mut().look_back();
         Ok(out)
+    }
+
+    /// `row` with each row that `fixpoint` makes of it, whose columns lie in
+    /// `slots`.
+    async fn grown(
+        &mut self,
+        within: &impl Within<G>,
+        fixpoint: &Fixpoint,
+        (slots, row): (&[Slot], &Row),
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut seen = Seen::default();
+        let mut kept = |found| match fixpoint.repeats {
+            Repeats::Kept => found,
+            Repeats::Dropped => seen.only_new(slots, found),
+        };
+        let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
+        let first = first.await?.into_iter().map(|found| {
+            let columns = fixpoint.columns.iter();
+            Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
+        });
+        let mut newest = kept(first.collect());
+        let mut out = Vec::new();
+        loop {
+            if newest.is_empty() {
+                return Ok(out);
+            }
+            let columns = fixpoint.columns.iter();
+            let columns = columns.map(|(name, [_, slot])| (name, *slot));
+            let list = branch::listed(&columns, &newest);
+            out.extend(newest.iter().map(|found| branch::filled(row, slots, found)));
+            out = within_bounds(out)?;
+            let began = vec![row.with([(fixpoint.newest, list)])];
+            newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
+        }
     }
 
     /// The first few of what becomes of `rows` and those that come after them.
@@ -643,9 +652,9 @@ const fn entries(value: &Value) -> Option<&[Value]> {
 }
 
 /// `rows` without the lists that `unnested` has them leave.
-fn left_behind(unnested: Unnested, mut rows: Vec<Row>) -> Vec<Row> {
+fn left_behind(unnested: Unnested, mut rows: Cow<'_, [Row]>) -> Cow<'_, [Row]> {
     if let Unnested::Spent(slot) = unnested {
-        for row in &mut rows {
+        for row in rows.to_mut() {
             row.put(slot, Value::Null);
         }
     }
