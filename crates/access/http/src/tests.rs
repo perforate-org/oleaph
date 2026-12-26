@@ -165,6 +165,9 @@ impl Apps for Echo {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
             }
+            if let Some(response) = objects::pointing(&args) {
+                return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
+            }
             let headers = vec![
                 ("x-handled".into(), b"yes".to_vec()),
                 ("set-cookie".into(), b"a=1".to_vec()),
