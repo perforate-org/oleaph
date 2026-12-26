@@ -19,6 +19,7 @@ mod lookup;
 pub(crate) mod shown;
 pub(crate) mod wanted;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ use self::branch::Marked;
 use self::changed::Changes;
 use self::facts::Facts;
 use self::fault::Fault;
-use self::known::Known;
+use self::known::{Known, kept};
 use self::lookup::paged::Ahead;
 use self::lookup::{near, paged, walk};
 use self::wanted::{Wanted, last};
@@ -173,6 +174,11 @@ impl<'run, G: Graph> Run<'run, G> {
         change::conform::conform(&mut self.known).await
     }
 
+    /// The graph that it reads.
+    pub(crate) const fn graph(&self) -> &'run G {
+        self.known.parts().0
+    }
+
     /// The graph as it knows it.
     pub(crate) const fn known(&mut self) -> &mut Known<'run, G> {
         &mut self.known
@@ -207,12 +213,33 @@ impl<'run, G: Graph> Run<'run, G> {
         began: Vec<Row>,
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         Box::pin(async move {
-            let mut rows = began.clone();
+            let mut rows = Cow::Borrowed(began.as_slice());
             for step in steps {
-                rows = within_bounds(self.step(step, rows, &began, &Here).await?)?;
+                rows = Cow::Owned(self.within(step, rows, &began).await?);
             }
-            Ok(rows)
+            Ok(rows.into_owned())
         })
+    }
+
+    /// What `rows` come to after `step`, which takes each by itself: the same
+    /// as alone, but for the order, as long as none of them fails.
+    pub(crate) async fn together(
+        &mut self,
+        step: &Step,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        self.within(step, Cow::Borrowed(rows), &[]).await
+    }
+
+    /// As [`Self::step`], all of the graph read from here, unless it is too
+    /// many rows.
+    async fn within(
+        &mut self,
+        step: &Step,
+        rows: Cow<'_, [Row]>,
+        began: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        within_bounds(self.step(step, rows, began, &Here).await?)
     }
 
     /// What `rows` come to after `step`, one of several that began with
@@ -220,18 +247,19 @@ impl<'run, G: Graph> Run<'run, G> {
     pub(crate) async fn step(
         &mut self,
         step: &Step,
-        rows: Vec<Row>,
+        rows: Cow<'_, [Row]>,
         began: &[Row],
         within: &impl Within<G>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
-            Step::Seek(slot, id) => self.seek(*slot, id, rows).await,
+            Step::Seek(slot, id) => self.seek(*slot, id, rows.into_owned()).await,
             Step::Lookup(slot, label, lookup) => {
-                lookup::lookup(&mut self.known, (*slot, *label), lookup, rows).await
+                lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows).await
             }
             Step::Along(hop, lookup) => {
-                let (mut found, others) = lookup::along(&mut self.known, hop, lookup, rows).await?;
+                let (mut found, others) =
+                    lookup::along(&mut self.known, hop, lookup, &rows).await?;
                 let others = self.scan(hop.from, Listed::Every, &others).await?;
                 found.extend(walk::hop(&mut self.known, hop, &others).await?);
                 Ok(found)
@@ -241,11 +269,11 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Page(hop, lookup, paging) => {
                 paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
             }
-            Step::Leading(leading) => self.leading(within, leading, rows).await,
+            Step::Leading(leading) => self.leading(within, leading, rows.into_owned()).await,
             Step::Filter(conditions) => self.known.filter(conditions, rows).await,
             Step::Let(slot, value) => {
-                let mut rows = rows;
                 let values = self.each_value(value, &rows).await?;
+                let mut rows = rows.into_owned();
                 for (row, held) in rows.iter_mut().zip(values) {
                     row.put(*slot, held);
                 }
@@ -259,14 +287,11 @@ impl<'run, G: Graph> Run<'run, G> {
                 let lists = self.each_value(list, &rows).await?;
                 unnest(*entry, *number, &rows, &lists)
             }
-            Step::DistinctEdges(slots) => Ok(rows
-                .into_iter()
-                .filter(|row| is_trail(row, slots))
-                .collect()),
+            Step::DistinctEdges(slots) => Ok(trails(rows, slots)),
             Step::Optional(branch) => Ok(self
                 .branch(within, 0, branch, &rows)
                 .await?
-                .or_unmatched(rows)),
+                .or_unmatched(rows.into_owned())),
             Step::Pair { left, right, fills } => {
                 let left = self.branch(within, 0, left, &rows).await?;
                 let right = self.branch(within, 1, right, &rows).await?;
@@ -278,7 +303,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 unmatched,
             } => {
                 let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
-                self.each(within, steps, rows, beside).await
+                self.each(within, steps, rows.into_owned(), beside).await
             }
             Step::Fold { by, folds, times } => {
                 if !is_within_bounds(group::held(folds, *times, &rows)?) {
@@ -290,17 +315,20 @@ impl<'run, G: Graph> Run<'run, G> {
             }
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
-            Step::Sort(keys) => self.sort(keys, rows).await,
-            Step::Change(change) => change::change(&mut self.known, change, rows).await,
+            Step::Sort(keys) => self.sort(keys, rows.into_owned()).await,
+            Step::Change(change) => {
+                change::change(&mut self.known, change, rows.into_owned()).await
+            }
             Step::Merge(pattern, merge) => {
                 let found = self.branch(within, 0, pattern, &rows).await?;
-                let (matched, unmatched) = found.apart(rows);
+                let (matched, unmatched) = found.apart(rows.into_owned());
                 change::merge(&mut self.known, merge, matched, unmatched).await
             }
             Step::Slice { skip, most } => {
                 let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
                 let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
-                Ok(rows.into_iter().skip(skip).take(most).collect())
+                let rows = rows.into_owned().into_iter();
+                Ok(rows.skip(skip).take(most).collect())
             }
             Step::Combine { how, with, columns } => {
                 let others = within.steps(self, 0, with, began.to_vec()).await?;
@@ -309,7 +337,12 @@ impl<'run, G: Graph> Run<'run, G> {
                     Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
                 });
                 let slots: Vec<_> = columns.iter().map(|(here, _)| *here).collect();
-                Ok(group::combine(*how, &slots, rows, others.collect()))
+                Ok(group::combine(
+                    *how,
+                    &slots,
+                    rows.into_owned(),
+                    others.collect(),
+                ))
             }
         }
     }
@@ -396,8 +429,9 @@ impl<'run, G: Graph> Run<'run, G> {
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
-            found
-                .extend(vertices.map(|vertex| row.with(slot, Element::Node(*vertex).into_value())));
+            found.extend(
+                vertices.map(|vertex| row.with([(slot, Element::Node(*vertex).into_value())])),
+            );
             found = within_bounds(found)?;
         }
         Ok(found)
@@ -420,7 +454,9 @@ impl<'run, G: Graph> Run<'run, G> {
             .await?;
         let rows = rows.into_iter().zip(found);
         Ok(rows
-            .filter_map(|(row, vertex)| Some(row.with(slot, Element::Node(vertex?).into_value())))
+            .filter_map(|(row, vertex)| {
+                Some(row.with([(slot, Element::Node(vertex?).into_value())]))
+            })
             .collect())
     }
 
@@ -519,7 +555,7 @@ fn unnest<E>(
             None => return Err(Fault::NotAList.into()),
         };
         for (at, value) in (0_i64..).zip(entries) {
-            let mut unnested = row.with(entry, value.clone());
+            let mut unnested = row.with([(entry, value.clone())]);
             if let Some((slot, first)) = number {
                 unnested.put(slot, Value::Int64(at.saturating_add(first)));
             }
@@ -527,6 +563,12 @@ fn unnest<E>(
         }
     }
     Ok(out)
+}
+
+/// Those of `rows` that have no edge twice in `slots`.
+fn trails(rows: Cow<'_, [Row]>, slots: &[Slot]) -> Vec<Row> {
+    let are_trails = rows.iter().map(|row| is_trail(row, slots)).collect();
+    kept(rows, are_trails)
 }
 
 /// Whether no edge comes twice among those that `row` has in `slots`.

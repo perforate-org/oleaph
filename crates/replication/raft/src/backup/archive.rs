@@ -474,7 +474,7 @@ impl<C: Config, Clock: Fn() -> Deadline> Round<'_, C, Clock> {
             return Err(Broken::Foreign(shard));
         }
         same(replica, &mark)?;
-        while mark.last() < applied {
+        while mark.last().next().is_some_and(|next| applied >= next) {
             let entries = match replica.trailed(mark.last(), PAGE) {
                 Some(Trailed::Entries(entries)) => entries,
                 Some(Trailed::Gone(before)) => {

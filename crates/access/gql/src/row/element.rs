@@ -114,7 +114,7 @@ impl Edge {
     }
 
     /// The end of it across from `vertex`: itself, for a loop.
-    pub(crate) fn across(self, vertex: GlobalVertexId) -> GlobalVertexId {
+    fn across(self, vertex: GlobalVertexId) -> GlobalVertexId {
         if vertex == self.from {
             self.to
         } else {
