@@ -146,7 +146,7 @@ impl Outline {
     /// [`Broken`]: with [`Fault::Gone`] when it writes something of what is
     /// not there, with [`Fault::Unnamed`] when it goes by a number that the
     /// catalog gave no name, with [`Fault::Breach`] when it would not keep to a
-    /// table, and as [`Edited::changes`](crate::Edited::changes).
+    /// table, and as [`Draft::conclude`](crate::Draft::conclude).
     pub async fn changes<G: Graph>(
         &self,
         graph: &G,
