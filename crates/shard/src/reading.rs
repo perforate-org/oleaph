@@ -7,6 +7,16 @@ use crate::shard::Shard;
 use crate::sketch::{Look, Sketch};
 use crate::weight::Weight;
 
+/// What a read reads of a shard's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Source {
+    /// The state itself: the shard applies nothing while the read runs.
+    State,
+    /// A copy, which the read has as long as it likes.
+    Copy,
+}
+
 /// What a read sees of a shard's state: the shard, its keys and its graph,
 /// as they are while the read runs.
 #[derive(Debug)]
@@ -17,6 +27,7 @@ pub struct Reading<'s, M> {
     past: &'s Past,
     /// What applies to the shard from now on applies past this moment.
     pledged: Deadline,
+    source: Source,
 }
 
 impl<M> Clone for Reading<'_, M> {
@@ -41,7 +52,24 @@ impl<'s, M> Reading<'s, M> {
             graph,
             past,
             pledged: Deadline::ZERO,
+            source: Source::State,
         }
+    }
+
+    /// The same, of a copy of the shard's state.
+    #[must_use]
+    pub const fn copied(self) -> Self {
+        Self {
+            source: Source::Copy,
+            ..self
+        }
+    }
+
+    /// What it reads: a read of the shard's state itself holds up its
+    /// writes.
+    #[must_use]
+    pub const fn source(self) -> Source {
+        self.source
     }
 
     /// The same of a shard whose leader sees to it that every command from
@@ -196,5 +224,19 @@ impl<'s, M> Reading<'s, M> {
         } else {
             Err(Unsettled::Forgotten)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reading, Source};
+    use crate::state::ShardState;
+
+    #[test]
+    fn a_read_knows_a_copy_from_the_state_itself() {
+        let state = ShardState::default();
+        let reading = Reading::from(&state);
+        assert_eq!(reading.source(), Source::State);
+        assert_eq!(reading.copied().source(), Source::Copy);
     }
 }

@@ -31,7 +31,7 @@ use oleaph_storage::{
     View, Window, run_apart,
 };
 
-use super::held;
+use super::held_apart;
 use crate::remote::{REHEARSE, REHEARSED, Reply, put_count};
 
 /// The most bytes of keys and values a call across shards reads on the
@@ -103,16 +103,16 @@ impl Rehearse {
     }
 
     /// The answer of `replica`, whose clock says `clock`.
-    pub(crate) async fn answer(&self, replica: &impl Replicated, clock: Deadline) -> Reply {
+    pub(crate) async fn answer(self, replica: &impl Replicated, clock: Deadline) -> Reply {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        held(
+        held_apart(
             replica,
             // What the shard does not hold, the answer says it lacks.
             |_keys| true,
             |reply| reply,
-            |state| {
+            move |state| {
                 let (kv, keys) = (state.kv(), state.shard().keys());
                 Ok(match kv.view(self.at) {
                     Ok(view) => {
@@ -143,7 +143,7 @@ impl Rehearse {
     {
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
         let kept = match kv.resolve(&self.call) {
-            Ok(kept) => kept,
+            Ok(kept) => kept.aside(),
             Err(abort) => return Ok(aborted(abort)),
         };
         let Some(digest) = kept.digest() else {
@@ -598,7 +598,7 @@ mod tests {
     }
 
     fn asked(replica: &Fake, rehearse: &Rehearse) -> Reply {
-        let answer = rehearse.answer(replica, Deadline::from_millis(NOW));
+        let answer = rehearse.clone().answer(replica, Deadline::from_millis(NOW));
         answer.now_or_never().unwrap()
     }
 

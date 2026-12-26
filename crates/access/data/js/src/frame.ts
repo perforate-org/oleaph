@@ -51,6 +51,13 @@ export class Writer {
     return this;
   }
 
+  /** Bytes as they are. */
+  raw(value: ArrayLike<number>): this {
+    const at = this.#place(value.length);
+    this.#bytes.set(value, at);
+    return this;
+  }
+
   /** An unsigned integer of 32 bits. */
   unsigned(value: number): this {
     const at = this.#place(4);

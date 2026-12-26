@@ -12,8 +12,8 @@ use oleaph_shard::ShardId;
 use super::{Budget, Hearing, Write, handed_on};
 use crate::client::Missed;
 use crate::client::agree::Asks;
-use crate::client::time::Time;
 use crate::remote::{Reply, Request};
+use crate::shards::time::Time;
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, watch};
 
 /// What a write is handed in through.

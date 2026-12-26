@@ -2839,6 +2839,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-aside"
+version = "0.0.1"
+dependencies = [
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-bft"
 version = "0.0.1"
 dependencies = [
@@ -3117,6 +3125,7 @@ dependencies = [
  "criterion",
  "lara-graph",
  "oleaph-codec",
+ "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
  "proptest",
@@ -3361,6 +3370,7 @@ name = "oleaph-net"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "oleaph-aside",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-codec",
@@ -3578,6 +3588,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "futures-util",
+ "oleaph-aside",
  "oleaph-cft",
  "oleaph-codec",
  "oleaph-consensus",
