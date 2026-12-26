@@ -404,10 +404,10 @@ fn a_column_beside_its_vertex_is_read_where_it_may_be() {
     let some = |property| vec![see(nodes("person")), read(nodes("person"), property)];
     let both = "MATCH (p:person) RETURN p.year, p.price ORDER BY p.year, p.price";
     let years = [vec![int(2020), Value::Null], vec![Value::Null; 2]];
-    let told = gql(asked.held(), &some("year"), both);
+    let found = gql(asked.held(), &some("year"), both);
     assert!(
-        told.len() == 2 && years.iter().all(|row| told.contains(row)),
-        "{told:?}"
+        found.len() == 2 && years.iter().all(|row| found.contains(row)),
+        "{found:?}"
     );
     let prices = [7, 8].map(|price| vec![Value::Null, int(price)]);
     assert_eq!(gql(asked.held(), &some("price"), both), prices);
