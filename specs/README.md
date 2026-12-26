@@ -10,6 +10,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `glance/glance.qnt` | トランザクションを使わないふつうの読みが、シャード横断トランザクションと並んで最新の値を読むこと(`crates/access/client` の `across/glance.rs`・`resolve.rs`、`crates/storage` の `KvState::beside`・`KvState::fate`): プライマリで確定し、まだ知らされていないシャードの古い値を返さない。CFT シャードのリーダーは、読むキーに書く準備済みの部分のロックを値に添えて返し、読み手はそのプライマリに結果を尋ねる。確定していればシャードに知らせて読み直す |
 | `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`)と、ある時刻への復元(`Rewind`) |
+| `grants/grants.qnt` | だれに何が見えるかが変わる間に、だれに何を答えるか(`crates/access/gql/grants` の `Grants` と `crates/access/query` の `Queries::look`): 問い合わせは前に読んだ許しですぐに読み始め、同じ時刻の許しも読んで、同じだったときだけ答える。違えば答えを捨て、読んだ許しで聞き直す。答えたものは、聞いた後のある時刻に、本当にあってその人に見えたものになる |
 | `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ。アプリの呼び出しがシャードをまたいで読んだグラフ(`Apart`・`Sightings`)は、準備のときに同じ値かを確かめ、決定まで変えさせない。頂点のラベルとプロパティの変更(`OwnChange`)も、前の値を読んだものとして同じ規則で待つ |
 | `numbers/numbers.qnt` | アプリの呼び出しがシャードをまたいで足す頂点の番号(`crates/disk/graph` の `Apart::make`・`Partitions::numbers`・`partitions/reserved.rs`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`): 呼び出しは走ったときに番号を知らされ、区画は準備のときにその番号がまだ次の番号なら頂点でないノードを置いて取っておき、コミットで頂点にし、中止なら消す。取っておいた番号は代理頂点にも他の頂点にも渡らない |
 | `pages/pages.qnt` | ノードが取っておいて配り直す App のページ(ISR。`crates/access/http` の `pages/slot.rs`): 配る前に、ページが持つタグの番号と入っている App の版を読み直し、合わなければ描き直す。見に来る前に答えの返った変更は、必ずページに出る。後から来た人は前に始まった確認や描き直しに相乗りせず、ある人のために描いたページが他の人に見えることもない |
@@ -273,6 +274,29 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   `crates/replication/raft/src/backup/rewind/tests.rs` の乱択試験が、レプリカの過去の読みと比べる。
 - 落とした情報: 時計から離れすぎたコミットの拒否(`Abort::Skewed`)、保持する版の下限
   (`Unsettled::Forgotten`)。
+
+## `grants/grants.qnt`
+
+ある時刻の状態を読めること(`snapshot`)の上に、見る人ごとの許しだけを足す。
+
+### grants: モデル
+
+- 時計は 1 つで、書き込みは今の時刻に効く。過ぎた時刻の状態は変わらない。
+- 読み手は、前に読んだ許しを覚えている。問い合わせは今の時刻を選び、覚えている許しでグラフを読み、
+  同じ時刻の許しも読む。二つの読みの間には、何が書かれてもよい。
+- 読んだ許しが覚えていたものと同じなら答える。違えば答えを捨て、新しい時刻と読んだ許しで聞き直す。
+
+### grants: 保証すること(`safety`、不変条件)
+
+- 答えたものは、問い合わせが始まった後のある時刻に、グラフにあり、かつその人に見えたものである。
+  見えなくなった後に書かれたものも、見えるようになる前にしかなかったものも答えない。
+
+### grants: 保証しないこと
+
+- **終わること**: 許しが変わり続ければ、聞き直しも続く。コードは決まった回数であきらめる。
+- **応答の時間**: 隠したものがあるかどうかで、かかる時間は変わりうる。
+- **有限の範囲だけ**: 読み手 2 人、時刻 6 まで。`quint verify` は 3 ステップまで。実装は
+  `crates/access/query/tests/queries/granted.rs` が、許しの置き場所をシャードの間で移しながら確かめる。
 
 ## `edges/edges.qnt`
 

@@ -7,6 +7,7 @@ use oleaph_graph::Refusal;
 use oleaph_storage::Abort;
 
 use crate::catalogs;
+use crate::grants::Ungranted;
 
 /// Why a query could not be carried out, the client's errors among it.
 pub type Broken = oleaph_gql::Broken<Error>;
@@ -21,6 +22,9 @@ pub enum Unanswered {
     /// The names of the namespace could not be read.
     #[error(transparent)]
     Catalog(#[from] catalogs::Error),
+    /// Who sees what could not be read, or did not change.
+    #[error(transparent)]
+    Ungranted(#[from] Ungranted),
     /// It came to nothing as it ran.
     #[error(transparent)]
     Broken(#[from] Broken),

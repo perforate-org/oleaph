@@ -238,6 +238,11 @@ ael.Component("gql") {
     statement = "A query from its text to its answer, over any graph that its caller can read: it depends on no shard and no client."
 }
 
+ael.Component("grants") {
+    title = "Grants"
+    statement = "Who sees what of a namespace's graph. Without a word of it all is seen; from the first grant on, only what is granted, wherever a query runs."
+}
+
 ael.Component("query") {
     title = "Query layer"
     statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
@@ -373,6 +378,7 @@ impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")]
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**"), impl.glob("crates/procedures/engine/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
+impl.Bind(ref.component("grants")) { owns = [impl.glob("crates/access/gql/grants/**")] }
 impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }
