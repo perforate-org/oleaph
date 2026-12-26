@@ -10,7 +10,7 @@ use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Wat
 use oleaph_resp::{Keyspace, Local};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Abort, Answer, Call, Deadline, Ends, Fuel, Kept, KeyValue, Lifetime, Lives, Op, Script,
+    Abort, Allowance, Answer, Call, Deadline, Ends, Kept, KeyValue, Lifetime, Lives, Op, Script,
     Session, Span, Version, When, WriteBatch,
 };
 use parking_lot::{Mutex, MutexGuard};
@@ -395,7 +395,7 @@ impl<S: Shards + Send + 'static> Keyspace for Space<S> {
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
         self.on(&[], |view, now| {
             let (reply, batch, _asked, stopped) = call
-                .run(now, view, &Kept::new(None, Fuel::DEFAULT))
+                .run(now, view, &Kept::new(None, Allowance::DEFAULT))
                 .map_err(|unread| Error::Failed(unread.to_string()))?
                 .map_err(Error::Refused)?
                 .into_parts();

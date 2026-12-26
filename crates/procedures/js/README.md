@@ -333,4 +333,5 @@ are, so a call that only reads (a `GET`, a query) fails to write with
 `EROFS`. Each call reads and writes these records through `oleaph:db`;
 a file is one value, read whole. `fs` answers in callback, promise and
 `Sync` forms; there are no descriptors (`open`, `read`), links or `cp`.
-A response is at most 1 MiB, and so is a file served whole.
+A response is at most 4 MiB unless the namespace says otherwise, and so is a
+file served whole.

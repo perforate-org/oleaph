@@ -120,7 +120,10 @@ pub(crate) fn lower(
     Ok(Lowered {
         plan: Plan {
             steps: match purpose {
-                Purpose::Read => ranked(narrow(early(steps, &columns)), catalog),
+                Purpose::Read => {
+                    let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
+                    ranked(narrow(early(steps, &slots)), catalog)
+                }
                 // They would keep for later what a change makes untrue.
                 Purpose::Change(_) => steps,
             },

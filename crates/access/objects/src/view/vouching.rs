@@ -25,7 +25,7 @@ use crate::catalog::{Catalog, Filling, Refused, voucher_key};
 use crate::entry::{Entry, Moment, Upload};
 use crate::name::{BucketName, ObjectKey};
 use crate::store::{Failed, Found, Put, Store, When};
-use crate::voucher::{Access, Secret, Voucher, VoucherId};
+use crate::voucher::{Access, Claimant, Voucher, VoucherId};
 
 /// The vouchers of a [`Catalog`].
 #[derive(Debug)]
@@ -79,7 +79,7 @@ impl<'c, S: Store> Vouchers<'c, S> {
 
     /// Opens the object at `key` in `bucket` to anyone, to read, until
     /// `until`, as a public bucket does each of its objects: a request
-    /// that names no voucher reads it then ([`Vouchers::redeem_opened`]).
+    /// that names no voucher reads it then ([`Claimant::Anyone`]).
     /// Opened again, it is open until the new `until`.
     ///
     /// # Errors
@@ -105,39 +105,37 @@ impl<'c, S: Store> Vouchers<'c, S> {
         self.revoke(bucket, VoucherId::opening(key)).await
     }
 
-    /// Redeems `secret` to do `asked` with the object at `key` in
-    /// `bucket`, at `now`, for `signer`, whoever signed the request if
-    /// anyone did: what it may do then, as the app that owns the bucket.
+    /// The object at `key` in `bucket` as `claimant` reaches it to do
+    /// `asked`, at `now`: what it may do then, as the app that owns the
+    /// bucket, or as itself when it is an app. What an app may not reach
+    /// is told once it is read, with [`Refused::Owned`].
     ///
     /// # Errors
     ///
-    /// [`Refused::Unvouched`] when the bucket holds no voucher for the
-    /// secret that lets it, [`Refused::Corrupt`], or the store failed.
+    /// [`Refused::Unvouched`] when the bucket holds no voucher that lets
+    /// the claimant, [`Refused::Corrupt`], or the store failed.
     pub async fn redeem(
         &self,
         at: (&BucketName, &ObjectKey),
-        secret: &Secret,
         asked: Access,
-        signer: (Option<&Principal>, SystemTime),
-    ) -> Result<Vouched<'c, S>, Refused> {
-        self.redeemed(at, secret.id(), asked, signer).await
-    }
-
-    /// Redeems no voucher to read the object at `key` in `bucket` at
-    /// `now`: what anyone may do then, if [`Vouchers::open`] opened it.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused::Unvouched`] when it is not open, [`Refused::Corrupt`],
-    /// or the store failed.
-    pub async fn redeem_opened(
-        &self,
-        (bucket, key): (&BucketName, &ObjectKey),
+        claimant: Claimant<'_>,
         now: SystemTime,
     ) -> Result<Vouched<'c, S>, Refused> {
-        let id = VoucherId::opening(key);
-        self.redeemed((bucket, key), id, Access::Read, (None, now))
-            .await
+        match claimant {
+            Claimant::Holder(secret, signer) => {
+                self.redeemed(at, secret.id(), asked, (signer, now)).await
+            }
+            Claimant::Anyone => {
+                let id = VoucherId::opening(at.1);
+                self.redeemed(at, id, asked, (None, now)).await
+            }
+            Claimant::App(app) => Ok(Vouched {
+                store: self.catalog.store(),
+                owner: Some(app.clone()),
+                at: (at.0.clone(), at.1.clone()),
+                access: asked,
+            }),
+        }
     }
 
     /// Redeems the voucher `id` to do `asked` with the object at `key` in
@@ -176,8 +174,9 @@ impl<'c, S: Store> Vouchers<'c, S> {
     }
 }
 
-/// What a redeemed voucher lets: [`Vouchers::redeem`]. It reaches only
-/// the object it was redeemed for, as the app that owns its bucket.
+/// What [`Vouchers::redeem`] lets. It reaches only the object it was
+/// redeemed for, as the app that owns its bucket, or the app that claimed
+/// it.
 #[derive(Debug)]
 pub struct Vouched<'c, S> {
     store: &'c S,
