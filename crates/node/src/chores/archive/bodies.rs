@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Chunk, ChunkName, Client, Direct, Shards};
 use oleaph_consensus::NodeId;
-use oleaph_net::{Quic, Wall};
+use oleaph_net::{Near, Wall};
 use oleaph_objects::{Catalog, Depot, Keys, Marking, Store};
 use oleaph_raft::{Archive, Broken, Held};
 use oleaph_shard::NamespaceId;
@@ -19,7 +19,7 @@ const WHOLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The chunks a node keeps, and what names them.
 #[derive(Debug, Clone)]
-pub struct Bodies<S = Arc<Client<Quic, Wall>>> {
+pub struct Bodies<S = Arc<Client<Near, Wall>>> {
     depot: Arc<Depot>,
     /// Reads the catalogs that name them.
     client: S,
@@ -73,6 +73,12 @@ impl<S: Shards> Bodies<S> {
         let mut due = self.depot.fresh();
         let sent = async {
             due.extend(self.lacking(&held, reach).await?);
+            if !due.is_empty() {
+                // Its keepers may be others than when this client learned them
+                // last, and one that does not know that it is the first of
+                // them passes the chunk over.
+                let _shards = self.client.refresh().await;
+            }
             due.retain(|(namespace, name)| {
                 let keepers = Direct::new(&self.client).seats(*namespace, None, *name);
                 let first = keepers.map(|keepers| keepers.first());
@@ -105,6 +111,8 @@ impl<S: Shards> Bodies<S> {
                     let held = held.clone();
                     blocking(move || held.put(namespace, chunk.as_bytes())).await?;
                 }
+                // Of one just put, the others may not have their pieces yet.
+                Ok(None) if self.keeps(namespace, name).await? => continue,
                 // One swept since is named by nothing.
                 Ok(None) => {}
                 Err(error) => {
@@ -115,6 +123,13 @@ impl<S: Shards> Bodies<S> {
             let _sent = due.remove(&(namespace, name));
         }
         had
+    }
+
+    /// Whether this node keeps any part of the chunk of `namespace` named
+    /// `name`.
+    async fn keeps(&self, namespace: NamespaceId, name: ChunkName) -> Result<bool, Broken> {
+        let depot = Arc::clone(&self.depot);
+        blocking(move || Ok(!depot.shares(namespace, name)?.is_empty())).await
     }
 
     /// The chunk of `namespace` named `name`, from this node if it keeps it
@@ -183,6 +198,8 @@ impl<S: Shards> Bodies<S> {
             Those::Of(ours) => ours,
             Those::Every(ours) => hashes.keys().copied().chain(ours).collect(),
         };
+        // Who keeps them may have changed since the last look.
+        let _shards = self.client.refresh().await;
         for namespace in namespaces {
             let there = hashes.remove(&namespace).unwrap_or_default();
             let catalog = Catalog::new(Keys::of(&self.client, namespace));
@@ -268,7 +285,7 @@ pub async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, SystemTime};
 
     use oleaph_client::{Call, Chunk, ChunkName, Direct, Reply, Request, Shards, Share, Sharing};
@@ -356,9 +373,11 @@ mod tests {
     }
 
     /// A cluster whose keepers are nodes 1 to `keepers`, each of which has
-    /// all of the chunk that `gives` is.
+    /// all of the chunk that `gives` is. Who they are is not known until it is
+    /// asked for.
     struct Keeping {
         layouts: Arc<Layouts>,
+        learned: OnceLock<()>,
         gives: Option<Chunk>,
     }
 
@@ -369,7 +388,18 @@ mod tests {
             let keepers: Vec<Keeper> = keepers.collect();
             let layouts = Layouts::default().next(&keepers, &BTreeSet::new());
             let layouts = Arc::new(layouts.unwrap_or_default());
-            Arc::new(Self { layouts, gives })
+            Arc::new(Self {
+                layouts,
+                learned: OnceLock::new(),
+                gives,
+            })
+        }
+
+        /// The first keeper of the chunk `name` of `namespace`.
+        async fn first(&self, namespace: NamespaceId, name: ChunkName) -> NodeId {
+            let _shards = self.refresh().await;
+            let seats = Direct::new(self).seats(namespace, None, name);
+            seats.unwrap().first().unwrap()
         }
     }
 
@@ -383,6 +413,7 @@ mod tests {
         }
 
         async fn refresh(&self) -> Vec<Shard> {
+            let _first = self.learned.get_or_init(|| ());
             Vec::new()
         }
 
@@ -399,7 +430,8 @@ mod tests {
         }
 
         fn layouts(&self) -> Arc<Layouts> {
-            Arc::clone(&self.layouts)
+            let known = self.learned.get().map(|()| Arc::clone(&self.layouts));
+            known.unwrap_or_default()
         }
 
         fn nodes(&self) -> BTreeSet<NodeId> {
@@ -407,11 +439,14 @@ mod tests {
         }
 
         async fn ask_one(&self, _node: NodeId, request: Request) -> Option<Reply> {
-            let Request::Share(_, Sharing::Give(_, part)) = request else {
+            let Request::Share(_, sharing) = request else {
                 return None;
             };
             let gives = self.gives.as_ref()?;
-            Some(Reply::Shares(Share::of(gives, [part])))
+            Some(Reply::Shares(match sharing {
+                Sharing::Give(_, part) => Share::of(gives, [part]),
+                _ => Vec::new(),
+            }))
         }
     }
 
@@ -467,19 +502,15 @@ mod tests {
         let ours = NamespaceId::new(1);
         let chunk = Chunk::new(b"in pieces".to_vec()).unwrap();
         let name = chunk.name();
-        let cluster = Keeping::new(6, Some(chunk.clone()));
-        let first = Direct::new(&cluster)
-            .seats(ours, None, name)
-            .unwrap()
-            .first()
-            .unwrap();
+        let cluster = || Keeping::new(6, Some(chunk.clone()));
+        let first = cluster().first(ours, name).await;
         let mut senders = Vec::new();
         for id in (1..=6).map(NodeId::new) {
             let depot = Depot::open(root.path().join(id.get().to_string())).unwrap();
             let _from_now_on = depot.fresh();
             let piece = Share::of(&chunk, ["4+2.0".parse().unwrap()]);
             depot.hold(ours, &piece[0]).unwrap();
-            let bodies = Bodies::new(Arc::new(depot), Arc::clone(&cluster));
+            let bodies = Bodies::new(Arc::new(depot), cluster());
             let before = held.hashes().unwrap().len();
             // It holds no shard of the namespace.
             let of = (id, BTreeSet::new());
@@ -502,18 +533,14 @@ mod tests {
         depot.hold(ours, &piece[0]).unwrap();
         let round = async |gives| {
             let giving = Keeping::new(6, gives);
-            let of = (
-                Direct::new(&giving)
-                    .seats(ours, None, late.name())
-                    .unwrap()
-                    .first()
-                    .unwrap(),
-                BTreeSet::new(),
-            );
+            let of = (giving.first(ours, late.name()).await, BTreeSet::new());
             let bodies = Bodies::new(Arc::clone(&depot), giving);
             bodies.send(archive.clone(), of, Reach::Fresh).await
         };
         assert!(round(None).await.is_err());
+        // They answer, and have none of it yet.
+        assert!(round(Some(chunk.clone())).await.is_ok());
+        assert!(held.get(ours, late.name().as_bytes()).unwrap().is_none());
         assert!(round(Some(late.clone())).await.is_ok());
         assert!(held.get(ours, late.name().as_bytes()).unwrap().is_some());
     }
@@ -533,8 +560,7 @@ mod tests {
         depot.hold(ours, &piece[0]).unwrap();
         // None of them would give a piece of it.
         let keeping = Keeping::new(6, None);
-        let seats = Direct::new(&keeping).seats(ours, None, chunk.name());
-        let of = (seats.unwrap().first().unwrap(), BTreeSet::new());
+        let of = (keeping.first(ours, chunk.name()).await, BTreeSet::new());
         let bodies = Bodies::new(Arc::clone(&depot), keeping);
         let sent = bodies.send(archive, of, Reach::Fresh).await;
         assert!(sent.is_ok() && depot.fresh().is_empty());

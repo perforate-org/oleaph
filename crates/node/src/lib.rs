@@ -423,6 +423,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         shared,
         anchors,
         chunks,
+        me,
         said: restored,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
@@ -445,7 +446,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
-        within(&settings, &store, &server, &anchors)?,
+        within(&settings, me.clone(), (&store, &server), &anchors)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
     let mut archives = tokio::time::interval(archive::LOOKS);
@@ -454,9 +455,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .map(|kept| {
             let archive = kept.place().open()?;
             let births = settings.dir().join(REPLICAS);
-            let client = Arc::new(anchors.give(client(&store, &quic)));
-            let bodies = archive::bodies::Bodies::new(chunks.depot(), client);
-            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
+            let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
+            let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
+            Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
         .transpose()?;
     let mut reaping = reap::Reaping::default();
@@ -848,24 +849,26 @@ fn inside(
     server: &Server,
     anchors: &Anchors,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    let entry = settings
-        .peers()
-        .iter()
-        .cloned()
-        .chain([(settings.id(), me)])
-        .collect();
-    nearby(settings.id(), entry, server, anchors)
+    nearby(settings.id(), entries(settings, me), server, anchors)
 }
 
-/// A client like [`inside`]'s, entering at the nodes `store` knows of.
+/// A client like [`inside`]'s, entering at the nodes `store` knows of too.
+/// It may know of none yet: a node that was not added does not.
 fn within(
     settings: &Settings,
-    store: &Store,
-    serving: &Serving,
+    me: Peer,
+    (store, serving): (&Store, &Serving),
     anchors: &Anchors,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    let entry = store.inbox().memberships().nodes();
+    let mut entry = entries(settings, me);
+    entry.extend(store.inbox().memberships().nodes());
     nearby(settings.id(), entry, &serving.server, anchors)
+}
+
+/// The nodes `settings` name, and this one, reached as `me`.
+fn entries(settings: &Settings, me: Peer) -> BTreeMap<NodeId, Peer> {
+    let peers = settings.peers().iter().cloned();
+    peers.chain([(settings.id(), me)]).collect()
 }
 
 /// A client that reaches the cluster from inside node `me`, through
@@ -1062,6 +1065,8 @@ struct Opened {
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
+    /// Where the others reach it, and by which key they know it.
+    me: Peer,
     /// What to say of what it was restored from.
     said: Vec<String>,
 }
@@ -1147,7 +1152,7 @@ async fn open(
     let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
-    begin(settings, &store, me)?;
+    begin(settings, &store, me.clone())?;
     Ok(Opened {
         store,
         quic,
@@ -1168,6 +1173,7 @@ async fn open(
         shared: shared(&kept),
         anchors,
         chunks,
+        me,
         said,
     })
 }

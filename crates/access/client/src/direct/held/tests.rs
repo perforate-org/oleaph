@@ -313,6 +313,13 @@ fn a_read_hands_the_chunk_to_the_replicas_that_lack_it() {
 }
 
 #[test]
+fn a_client_that_knows_no_node_cannot_tell_that_none_has_a_chunk() {
+    let world = World::new(&[], 0, Layouts::default());
+    let got = Direct::new(&world).chunk(HERE, None, chunk(1).name());
+    assert_eq!(got.now_or_never().unwrap(), Err(Error::Unanswered));
+}
+
+#[test]
 fn a_chunk_no_replica_has_is_asked_of_the_other_nodes() {
     let wanted = chunk(1);
     let name = wanted.name();

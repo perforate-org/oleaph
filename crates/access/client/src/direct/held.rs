@@ -263,13 +263,19 @@ impl<S: Shards> Direct<'_, S> {
     /// only one that has it still.
     async fn everywhere(self, namespace: NamespaceId, gathered: &mut Gathered) -> Sought {
         let any = Sharing::Any(gathered.name());
-        let mut answers = stream::iter(self.shards.nodes())
+        let nodes = self.shards.nodes();
+        // One that knows no node yet cannot tell.
+        let mut sought = if nodes.is_empty() {
+            Sought::Unanswered
+        } else {
+            Sought::Nowhere
+        };
+        let mut answers = stream::iter(nodes)
             .map(|node| {
                 self.shards
                     .ask_one(node, Request::Share(namespace, any.clone()))
             })
             .buffer_unordered(SOUGHT_AT_ONCE);
-        let mut sought = Sought::Nowhere;
         while let Some(answer) = answers.next().await {
             let given = match answer {
                 Some(Reply::Shares(given)) => given,
