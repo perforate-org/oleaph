@@ -18,7 +18,7 @@ use oleaph_storage::{
     Command, End, FieldedState, KvOp, Limit, Order, Span, Version, Window, WriteBatch,
 };
 
-use super::{Account, Disallowed, Proofs, Roll, Standing, Tenancy, Tenant, Usage};
+use super::{Account, Disallowed, Proofs, Roll, Standing, Stored, Tenancy, Tenant, Usage};
 use crate::rejection::{Faulty as _, Undone};
 
 const HERE: u8 = 1;
@@ -248,6 +248,22 @@ impl Residence {
             residence,
             Some(Self::Here { tenancy, .. }) if tenancy.standing() == Standing::Ended
         )
+    }
+
+    /// What a namespace holds on a shard, if `record`, the shard's record of
+    /// it, says that it is there.
+    #[must_use]
+    pub fn holding(record: &[u8]) -> Option<Stored> {
+        match Self::from_bytes(record).ok()? {
+            Self::Here { tenancy, .. } => Some(tenancy.usage().stored()),
+            Self::Given(..) | Self::Awaited(_) => None,
+        }
+    }
+
+    /// The same, of `tenant` on `shard`, as `proofs` show it.
+    #[must_use]
+    pub fn shown_holding(proofs: &Proofs<'_>, shard: ShardId, tenant: Tenant) -> Option<Stored> {
+        Self::holding(&proofs.value(shard, &tenant.record())?)
     }
 
     /// The same, once the namespace used `usage`, and was billed as `billed`

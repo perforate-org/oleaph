@@ -23,8 +23,9 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::Ceiling;
 
-use super::declaration::{Capacity, Declaration, Label, Place};
+use super::declaration::{Capacity, Declaration};
 use super::lapse::Lapses;
+use crate::nodes::place::{Label, Place};
 
 /// What a signature on requirements is over, after the domain.
 const REQUIREMENTS: &[u8] = b"oleaph-registry requirements";

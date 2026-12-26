@@ -544,7 +544,7 @@ mod tests {
             .sure();
         assert_eq!(
             outcome,
-            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
+            Outcome::Prepared(Stamp::new(Version::new(1), Deadline::ZERO)),
             "prepared"
         );
         let (head, chunks) = parts(&state, Cut::DEFAULT);

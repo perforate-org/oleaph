@@ -378,7 +378,7 @@ mod tests {
             state
                 .apply(Version::new(2), Command::Prepare(prepare))
                 .sure(),
-            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
+            Outcome::Prepared(Stamp::new(Version::new(1), Deadline::ZERO)),
             "prepared"
         );
         let Outcome::Aborted(Abort::Locked { key, .. }) = state

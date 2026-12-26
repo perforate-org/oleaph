@@ -89,7 +89,7 @@ pub enum Unbrought {
 /// what is on its way there, from the shards that gave it, and that some there
 /// are not paid for; to a directory, what it waits for of its namespaces, from
 /// their shards, that some ended there, that one of those became busy or full,
-/// and that one is busy and another is not.
+/// and that one is busy, or about to be full, and another is not.
 /// To any other shard, nothing.
 ///
 /// # Errors
@@ -124,7 +124,8 @@ pub async fn carry(
             let lapsed = bringing.lapsed(&seen).await?;
             let weighed = bringing.weighed(&seen).await?;
             let relieved = bringing.relief(&seen).await?;
-            let brought = [learnt, lapsed, weighed, relieved];
+            let unloaded = bringing.unloading(&seen, now).await?;
+            let brought = [learnt, lapsed, weighed, relieved, unloaded];
             Ok(brought.into_iter().fold(0, usize::saturating_add))
         }
         Keeps::Data | Keeps::Registry | _ => Ok(0),
@@ -166,6 +167,14 @@ struct Seen {
     burden: Option<Burden>,
     /// Those that ended there.
     ended: BTreeSet<Tenant>,
+}
+
+/// What each of the shards of `seen` carries, of those that say so.
+fn burdens(seen: &[Seen]) -> Vec<(ShardId, Burden)> {
+    let burdens = seen
+        .iter()
+        .filter_map(|seen| Some((seen.shard, seen.burden?)));
+    burdens.collect()
 }
 
 /// A member that brings its shard what others prove.
@@ -328,10 +337,7 @@ impl Bringing<'_> {
     async fn weighed(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
         let now = Time::of(SystemTime::now());
         let mut brought: usize = 0;
-        let burdens = seen
-            .iter()
-            .filter_map(|seen| Some((seen.shard, seen.burden?)));
-        for (shard, burden) in burdens {
+        for (shard, burden) in burdens(seen) {
             let read = self
                 .replica
                 .read(move |state| Tenants::is_news(state.kv(), shard, burden));
@@ -364,11 +370,7 @@ impl Bringing<'_> {
     /// is about say anew.
     async fn relief(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
         let now = Time::of(SystemTime::now());
-        let burdens = seen
-            .iter()
-            .filter_map(|seen| Some((seen.shard, seen.burden?)));
-        let burdens: Vec<_> = burdens.collect();
-        let Some((from, to)) = Tenants::relief(&burdens) else {
+        let Some((from, to)) = Tenants::relief(&burdens(seen)) else {
             return Ok(0);
         };
         let said = |shard| self.said(shard, now);
@@ -376,6 +378,43 @@ impl Bringing<'_> {
             return Ok(0);
         };
         let ask = Ask::Relieve(from, to).to_bytes()?;
+        Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
+    }
+
+    /// Has the directory move a namespace from the fullest of its shards, if
+    /// that is about to be full, to the one that holds the least, on proofs of
+    /// what both carry and of what that one holds: how many it moves. It looks
+    /// for the one to move among some of them each turn.
+    ///
+    /// As [`Bringing::relief`], this goes by what was `seen` first.
+    async fn unloading(&self, seen: &[Seen], now: Deadline) -> Result<usize, Unbrought> {
+        let Some(((from, laden), (to, roomy))) = Tenants::unloading(&burdens(seen)) else {
+            return Ok(0);
+        };
+        let slice = (turn(now).unwrap_or(0), MOST);
+        let read = self
+            .replica
+            .read(move |state| Tenants::staying(state.kv(), from, slice));
+        let staying = read.await??;
+        let records = staying.iter().map(|tenant| alone(&tenant.record(), from));
+        let records: Vec<_> = records.collect::<Result<_, _>>()?;
+        let (_, entries) = self.proven(from, &records, Deadline::ZERO).await?;
+        let holding = |tenant: &Tenant| {
+            let key = tenant.record();
+            let (_, record) = entries.iter().find(|(held, _)| *held == key)?;
+            Some((*tenant, Residence::holding(record)?.bytes()))
+        };
+        let held: Vec<_> = staying.iter().filter_map(holding).collect();
+        let Some(tenant) = Tenants::lightest((laden, roomy), &held) else {
+            return Ok(0);
+        };
+        let time = Time::of(SystemTime::now());
+        let windows = [alone(Burden::KEY, from)?, alone(&tenant.record(), from)?];
+        let (own, _) = self.proven(from, &windows, Burden::since(time)).await?;
+        let Some(grounds) = own.and(self.said(to, time).await?) else {
+            return Ok(0);
+        };
+        let ask = Ask::Unload(tenant, to).to_bytes()?;
         Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
     }
 

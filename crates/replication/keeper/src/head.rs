@@ -5,9 +5,10 @@ use std::io;
 use std::sync::Arc;
 
 use oleaph_client::ChunkName;
-use oleaph_objects::{BucketName, Moment, ObjectKey};
+use oleaph_objects::{Moment, ObjectKey};
 
 use crate::name::PageName;
+use crate::page::Identity;
 use crate::page::{Object, Page, Placement};
 use crate::place::Shelf;
 use crate::state::State;
@@ -28,12 +29,8 @@ const FOLLOWING: usize = 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Holds {
-    /// The namespace of the bucket it is of.
-    pub namespace: String,
-    /// The bucket.
-    pub bucket: BucketName,
-    /// When the bucket was made: another of the same name is another bucket.
-    pub created: Moment,
+    /// What it is of.
+    pub of: Identity,
     /// The moment it is of.
     pub through: Moment,
     /// How many objects it holds.
@@ -117,9 +114,7 @@ impl Head {
     pub(crate) fn holds(&self) -> Holds {
         let state = &self.state;
         Holds {
-            namespace: state.of.namespace.clone(),
-            bucket: state.of.bucket.clone(),
-            created: state.of.created,
+            of: state.of.clone(),
             through: state.through,
             objects: u64::try_from(state.objects.len()).unwrap_or(u64::MAX),
             bytes: state.bytes(),
@@ -228,7 +223,8 @@ mod tests {
 
     use super::{FOLLOWED, FOLLOWING, Head, QUIET};
     use crate::name::{FileName, PageName};
-    use crate::page::{Identity, Laid, Object, Page, Placement};
+    use crate::page::Identity;
+    use crate::page::{Laid, Object, Page, Placement};
     use crate::state::State;
 
     /// Objects by key, each of a chunk that `chunk` tells from others.
@@ -250,7 +246,7 @@ mod tests {
             len: 1,
         };
         State {
-            of: Identity {
+            of: Identity::Bucket {
                 namespace: "app".to_owned(),
                 bucket: "photos".parse().unwrap(),
                 created: Moment::from_millis(0),

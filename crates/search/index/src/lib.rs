@@ -10,11 +10,19 @@
 //! A document is a value: its text is the value itself when it is UTF-8,
 //! or the strings of a JSON object or array, one paragraph each. The text
 //! is cut into passages ([`MAX_PASSAGE_CHARS`] characters at most, at
-//! sentence ends where it can), and each passage is indexed twice: its
-//! words for BM25 in concorde segments, and, when the index has an
-//! [`Embedder`], its embedding and late-interaction vectors, which
-//! [`Index::embed`] adds later, as the model is slow. [`Index::search`] ranks
-//! by both, fuses the scores and reranks by late interaction.
+//! sentence ends where it can). Words are indexed by document, for BM25 to
+//! rank whole documents, and by passage, to find the one to show, in
+//! concorde segments; and, when the index has an [`Embedder`], each passage
+//! has its embedding and late-interaction vectors, which [`Index::embed`]
+//! adds later, as the model is slow. [`Index::search`] ranks by both, fuses
+//! the scores and reranks by late interaction.
+//!
+//! A word is indexed by its stem, without the accents of Latin letters, and
+//! Chinese, Japanese and Korean by pairs of characters. What a JSON object
+//! is called, the strings in its `title`, `name`, `headline` or `subject`,
+//! counts beside its whole text. A search also looks for the words that the
+//! query's last word starts, as it may still be typed, and for those that
+//! an unknown or rare word was likely mistyped for.
 //!
 //! The numbers, booleans and short strings in the fields of a JSON object
 //! are its facts, kept by value beside the words, and a search may keep to

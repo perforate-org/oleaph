@@ -65,6 +65,9 @@ const CATALOG: &[u8] = b"catalog";
 /// tells it from others: the slot is that of both.
 const NUMBERS: &[u8] = b"numbers";
 
+/// As [`CATALOG`], of who sees what of the graph.
+const GRANTS: &[u8] = b"grants";
+
 /// What the keys that a partition's slot keeps beside the graph begin with
 /// past it, as `oleaph-data` lays them out: the records of nodes and of
 /// edges, the mark of the indexes, and the entries of those of each node's
@@ -348,6 +351,14 @@ pub fn catalog() -> Vec<u8> {
     reserved(Slot::of(CATALOG), CATALOG)
 }
 
+/// The key a namespace keeps under who sees what of its graph. It does not
+/// lie [beside the graph](is_beside_graph): whoever is let at that is not to
+/// say, or to learn, who else sees what.
+#[must_use]
+pub fn grants() -> Vec<u8> {
+    reserved(Slot::of(GRANTS), GRANTS)
+}
+
 /// The key a namespace keeps how many numbers of `sequence` were given under,
 /// by what tells it from others.
 #[must_use]
@@ -507,6 +518,14 @@ mod tests {
     }
 
     #[test]
+    fn who_sees_what_lies_in_a_slot_apart_from_the_graph() {
+        let grants = super::grants();
+        assert_eq!(slot(&grants), Some(Slot::of(super::GRANTS)));
+        assert_ne!(grants, super::catalog());
+        assert!(!super::is_beside_graph(&grants));
+    }
+
+    #[test]
     fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
         let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
         for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0"] {
@@ -521,6 +540,7 @@ mod tests {
             own(b"Y"),
             own(b""),
             own(b"catalog"),
+            super::grants(),
             key(b"R", b"R"),
             [&super::catalog()[..], b"s"].concat(),
             [&numbers[..], b"s"].concat(),

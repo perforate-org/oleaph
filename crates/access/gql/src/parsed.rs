@@ -1,6 +1,7 @@
 //! A query as its text says it, before its names mean anything.
 
 pub(crate) mod defining;
+pub(crate) mod granting;
 pub(crate) mod indexing;
 mod kept;
 mod returned;
@@ -23,6 +24,7 @@ use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
+use self::granting::Granting;
 use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::returned::Scales;
@@ -62,7 +64,14 @@ pub enum Unfit {
     /// are. That is no part of a transaction, nor of several queries at once.
     #[error("a text that asks the system goes by itself")]
     System(SystemQuery),
+    /// It is no query: it says who sees what of the graph from now on, which
+    /// is for one who may write to say, as of an [index](Self::Indexing).
+    #[error("a text that grants or revokes goes by itself, from one who may write")]
+    Granting(Granting),
 }
+
+/// What is refused where a transaction is declared `READ ONLY`.
+const READ_ONLY: &str = "a change in a READ ONLY transaction";
 
 /// The queries that were asked last. A panic leaves it whole.
 static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
@@ -342,6 +351,13 @@ impl Body {
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
+        let granting = granting::granting(&block).transpose()?;
+        if is_read_only && granting.is_some() {
+            return Err(refuse(READ_ONLY).into());
+        }
+        if let Some(granting) = granting {
+            return Err(Unfit::Granting(granting));
+        }
         let ending = ending(&block);
         let planned = if is_keyed(&block) {
             Self::Keyed(Box::new(block), ending)
@@ -353,7 +369,7 @@ impl Body {
             }))
         };
         if is_read_only && planned.is_edit() {
-            return Err(refuse("a change in a READ ONLY transaction").into());
+            return Err(refuse(READ_ONLY).into());
         }
         Ok(planned)
     }

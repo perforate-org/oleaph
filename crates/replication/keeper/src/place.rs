@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::io;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
-use oleaph_objects::PlaceName;
+use oleaph_objects::{Moment, PlaceName};
 use oleaph_seal::Keyring;
 use oleaph_vault::Ranged;
 
@@ -16,6 +17,7 @@ use crate::sealed::{Reading, damaged, frame};
 
 pub(crate) mod audit;
 pub(crate) mod pruning;
+pub(crate) mod tending;
 pub(crate) mod visit;
 
 /// How many bytes are read back at once of a file that was put.
@@ -26,13 +28,40 @@ const CHECKED: u64 = 1 << 20;
 pub struct Files {
     name: PlaceName,
     vault: Arc<dyn Ranged>,
+    /// See [`Self::period`].
+    every: Duration,
 }
 
 impl Files {
     /// Those of the place called `name`, which `vault` holds.
     #[must_use]
     pub fn new(name: PlaceName, vault: Arc<dyn Ranged>) -> Self {
-        Self { name, vault }
+        Self {
+            name,
+            vault,
+            every: Duration::ZERO,
+        }
+    }
+
+    /// The same, but a bucket is copied there no more often than once in
+    /// `period`: each copy may cost a fee.
+    #[must_use]
+    pub const fn every(mut self, period: Duration) -> Self {
+        self.every = period;
+        self
+    }
+
+    /// How long after a copy the next one is made there, at the least.
+    #[must_use]
+    pub const fn period(&self) -> Duration {
+        self.every
+    }
+
+    /// Whether a bucket that was copied there as of `last` is to be again as
+    /// of `now`.
+    pub(crate) fn is_due(&self, last: Moment, now: Moment) -> bool {
+        let since = now.millis().saturating_sub(last.millis());
+        Duration::from_millis(since) >= self.every
     }
 
     /// The place's name.
@@ -44,6 +73,22 @@ impl Files {
     /// Where they are.
     pub(crate) fn vault(&self) -> &dyn Ranged {
         self.vault.as_ref()
+    }
+
+    /// Returns once everyone finds what was put there, and nothing of what was
+    /// removed.
+    pub(crate) fn settle(&self) -> io::Result<()> {
+        self.vault.settle()
+    }
+
+    /// Until when what lies there is paid for, if that is known.
+    ///
+    /// # Errors
+    ///
+    /// When the place cannot be asked.
+    pub async fn paid(&self) -> io::Result<Option<SystemTime>> {
+        let vault = Arc::clone(&self.vault);
+        aside(move || vault.paid()).await?
     }
 
     /// The file `sheet` in `folder`, that of a copy, as it lies there: `None`
@@ -295,6 +340,10 @@ mod tests {
         fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
             gives(folder)?;
             self.0.part(folder, name, range)
+        }
+
+        fn settle(&self) -> io::Result<()> {
+            self.0.settle()
         }
     }
 

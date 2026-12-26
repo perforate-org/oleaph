@@ -175,6 +175,8 @@ pub mod __bindings {
     });
 }
 
+#[cfg(feature = "gql")]
+pub use call::ForCaller;
 pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};

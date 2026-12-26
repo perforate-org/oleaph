@@ -9,6 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 use oleaph_client::{Answered, Error, Hit, Quality, Search};
+use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
@@ -213,6 +214,7 @@ impl Apps for Shop {
     async fn query(
         &self,
         _namespace: NamespaceId,
+        _caller: Option<&Principal>,
         _query: Query,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Err(oleaph_query::Error::Client(Error::Unanswered).into())

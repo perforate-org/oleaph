@@ -3,7 +3,7 @@
  * `oleaph-js build` puts it into an app that imports this.
  */
 
-import { type Code, type Failure, query as queryHost } from "oleaph:db/gql@0.1.0";
+import { type Code, type Eyes, type Failure, query as queryHost } from "oleaph:db/gql@0.1.0";
 
 import type { QueryParameter, QueryResult } from "@oleaph/data";
 import { type Ask, asks, Reader } from "@oleaph/data/wire";
@@ -30,11 +30,11 @@ function isFailure(payload: unknown): payload is Failure {
   return typeof payload === "object" && payload !== null && "code" in payload && "message" in payload;
 }
 
-/** What the namespace's graph answers to an ask, its failure thrown as a `GraphError`. */
-export function answered<T>({ frame, read }: Ask<T>): T {
+/** What the namespace's graph answers to an ask, as `eyes` see it, its failure thrown as a `GraphError`. */
+export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
   let answer: Uint8Array;
   try {
-    answer = host.query(frame);
+    answer = host.query(frame, eyes);
   } catch (error) {
     const payload = typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
     if (isFailure(payload)) {
@@ -78,3 +78,25 @@ export function gql(query: string, parameters: Readonly<Record<string, QueryPara
 export function sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
   return answered(asks.sql(query, parameters));
 }
+
+/**
+ * Queries of the graph as whoever made the call may see it, by what `GRANT`
+ * gave them: `db.gql` and `db.sql` see all that the namespace grants the app.
+ *
+ * ```ts
+ * const { rows } = db.forCaller.gql("MATCH (p:Post) RETURN p.title AS title");
+ * ```
+ *
+ * They only read, and are answered as if there were nothing else: what is
+ * hidden is in no count and on no path, and its names are as names that nobody
+ * wrote. One who proved nothing sees what is granted to `PUBLIC`. All of the
+ * graph is seen where the namespace never granted anything.
+ */
+export const forCaller = {
+  gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
+    return answered(asks.gql(query, parameters), "caller");
+  },
+  sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
+    return answered(asks.sql(query, parameters), "caller");
+  },
+} as const;

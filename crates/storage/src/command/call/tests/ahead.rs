@@ -136,8 +136,9 @@ fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
     command(state, 3, Command::Ahead(Box::new(ahead)))
 }
 
+/// What a part told that it prepared comes to: it makes no version.
 fn prepared() -> Outcome {
-    Outcome::Prepared(Stamp::new(Version::new(3), Deadline::ZERO))
+    Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO))
 }
 
 /// The part the shard holds prepared.

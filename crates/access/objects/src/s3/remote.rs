@@ -3,45 +3,15 @@
 use std::fmt;
 use std::io;
 use std::str::FromStr;
-use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use http_body_util::{BodyExt as _, Full};
 use hyper::body::Bytes;
 use hyper::header::{HOST, HeaderMap, HeaderValue, RANGE};
 use hyper::{Method, Request, StatusCode, Uri};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
-use rustls::{ClientConfig, RootCertStore};
-use tokio::runtime::{Builder, Runtime};
-use tokio::time::timeout;
+use oleaph_fetch::Fetcher;
 
 use crate::s3::sigv4::{Signed, listed};
 use crate::s3::text::{aws_encode, unxml};
-
-/// How long a server may take to answer a request with no body, and between
-/// one piece of its answer and the next.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// How long each whole MiB of a request's body may take to send, besides.
-const SENDING: Duration = Duration::from_secs(1);
-
-/// How long a request with a body of `len` bytes may go unanswered.
-fn patience(len: usize) -> Duration {
-    let mebibytes = u32::try_from(len >> 20).unwrap_or(u32::MAX);
-    PATIENCE.saturating_add(SENDING.saturating_mul(mebibytes))
-}
-
-/// How long to wait before each time a request is sent again, when it
-/// failed for a reason that may pass.
-const PAUSES: [Duration; 4] = [
-    Duration::from_millis(100),
-    Duration::from_millis(400),
-    Duration::from_millis(1_600),
-    Duration::from_millis(6_400),
-];
 
 /// The region a request is for unless told, which servers other than AWS
 /// take whatever theirs is.
@@ -165,17 +135,14 @@ pub struct Listing {
 
 /// The objects of a bucket at an S3 server elsewhere, under a prefix.
 ///
-/// Each call waits for the server, from a thread that may block: requests
-/// run on a thread of its own. One that fails for a reason that may pass,
+/// Each call waits for the server, from a thread that may block. One that fails for a reason that may pass,
 /// such as a lost connection or an overloaded server, is sent again a few
 /// times.
 #[derive(Debug)]
 pub struct Remote {
     address: Address,
     credentials: Credentials,
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
-    /// There until it is dropped.
-    runtime: Option<Runtime>,
+    fetcher: Fetcher,
 }
 
 /// A request to a bucket.
@@ -201,30 +168,10 @@ impl Remote {
     ///
     /// When its thread cannot start, or TLS refuses its configuration.
     pub fn new(address: Address, credentials: Credentials) -> io::Result<Self> {
-        let runtime = Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("s3")
-            .enable_all()
-            .build()?;
-        let roots = RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let config = ClientConfig::builder_with_provider(provider.into())
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let connector = HttpsConnectorBuilder::new()
-            .with_tls_config(config)
-            .https_or_http()
-            .enable_http1()
-            .build();
         Ok(Self {
             address,
             credentials,
-            client: Client::builder(TokioExecutor::new()).build(connector),
-            runtime: Some(runtime),
+            fetcher: Fetcher::new("s3")?,
         })
     }
 
@@ -371,55 +318,16 @@ impl Remote {
         }
     }
 
-    /// What the server answers `wanted`, sent again while it fails for a
-    /// reason that may pass.
+    /// What the server answers `wanted`.
     fn ask(&self, wanted: &Wanted) -> io::Result<Answer> {
-        let mut pauses = PAUSES.iter();
-        loop {
-            let answered = self.send(wanted);
-            let may_pass = answered.as_ref().map_or(true, |(status, _)| {
-                status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
-            });
-            match pauses.next() {
-                Some(pause) if may_pass => std::thread::sleep(*pause),
-                Some(_) | None => return answered,
-            }
-        }
-    }
-
-    /// Sends `wanted` once: what the server answers.
-    fn send(&self, wanted: &Wanted) -> io::Result<Answer> {
-        let request = self.request(wanted)?;
-        let answering = self.client.request(request);
-        let sending = patience(wanted.body.len());
-        let answering = async move {
-            let response = timeout(sending, answering).await?;
-            let response = response.map_err(io::Error::other)?;
-            let status = response.status();
-            let mut answer = response.into_body();
-            let mut body = Vec::new();
-            while let Some(frame) = timeout(PATIENCE, answer.frame()).await? {
-                let frame = frame.map_err(io::Error::other)?;
-                body.extend_from_slice(frame.data_ref().map_or(&[], |piece| piece));
-            }
-            Ok((status, body))
-        };
-        let (answered, answer) = mpsc::sync_channel(1);
-        let runtime = self.runtime.as_ref();
-        let _asking = runtime.map(|runtime| {
-            runtime.spawn(async move {
-                // Whoever asked waits until it is here.
-                let _heard = answered.send(answering.await);
-            })
-        });
-        answer
-            .recv()
-            .map_err(io::Error::other)?
-            .map_err(|error: io::Error| self.failed(wanted, &causes(&error)))
+        // Each time it is sent, it is signed anew: a signature ages.
+        let answered = self.fetcher.ask(|| self.request(wanted));
+        let answer = answered.map_err(|error| self.failed(wanted, &error.to_string()))?;
+        Ok((answer.status(), answer.into_body()))
     }
 
     /// `wanted` as it is sent, signed.
-    fn request(&self, wanted: &Wanted) -> io::Result<Request<Full<Bytes>>> {
+    fn request(&self, wanted: &Wanted) -> io::Result<Request<Bytes>> {
         let names = std::iter::once(self.address.bucket.as_str())
             .chain(wanted.key.split('/').filter(|_| !wanted.key.is_empty()));
         let path = names.fold(String::new(), |path, name| {
@@ -442,11 +350,11 @@ impl Remote {
             &wanted.body,
             SystemTime::now(),
         )
-        .map_err(|_| self.failed(wanted, "it cannot be signed"))?;
+        .map_err(|_| io::Error::other("it cannot be signed"))?;
         let mut request = Request::builder()
             .method(wanted.method.clone())
             .uri(uri)
-            .body(Full::new(wanted.body.clone()))
+            .body(wanted.body.clone())
             .map_err(io::Error::other)?;
         *request.headers_mut() = headers;
         Ok(request)
@@ -466,16 +374,6 @@ impl Remote {
             "{} {server}/{bucket}/{}: {reason}",
             wanted.method, wanted.key
         ))
-    }
-}
-
-impl Drop for Remote {
-    /// Leaves its thread to end by itself, as a thread that must not block
-    /// may drop it.
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
     }
 }
 
@@ -523,17 +421,11 @@ fn tags<'xml>(xml: &'xml str, name: &str) -> impl Iterator<Item = &'xml str> {
     })
 }
 
-/// `error` and what caused it, in words.
-fn causes(error: &dyn std::error::Error) -> String {
-    std::iter::successors(error.source(), |cause| cause.source())
-        .fold(error.to_string(), |said, cause| format!("{said}: {cause}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Address, Credentials, Illegible, Listing, NotAnAddress, causes, patience};
+    use super::{Address, Credentials, Illegible, Listing, NotAnAddress};
 
     #[test]
     fn an_address_names_a_bucket_and_a_prefix() {
@@ -603,17 +495,5 @@ mod tests {
         ] {
             assert_eq!(listing.extend(bad, "p&q/"), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn a_large_body_has_the_time_it_takes() {
-        assert_eq!(patience((1 << 20) - 1), Duration::from_secs(60));
-        assert_eq!(patience(256 << 20), Duration::from_secs(60 + 256));
-    }
-
-    #[test]
-    fn an_error_says_what_caused_it() {
-        let deep = std::io::Error::other(NotAnAddress);
-        assert_eq!(causes(&deep), NotAnAddress.to_string());
     }
 }

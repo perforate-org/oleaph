@@ -1,7 +1,8 @@
-//! What a page of a copy says: what a bucket held at a moment, whole or as
+//! What a page of a copy says: what the original held at a moment, whole or as
 //! what changed since the page before it, and where the chunks lie.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -25,45 +26,90 @@ const PARTS: u8 = 2;
 type Result<T, E = DecodeError> = std::result::Result<T, E>;
 
 /// The folder that a place holds the copies in.
-pub(crate) const COPIES: &str = "bucket";
+pub(crate) const COPIES: &str = "copy";
 
 /// The folder of the copy called `copy`.
 pub(crate) fn folder_of(copy: &str) -> String {
     format!("{COPIES}/{copy}")
 }
 
-/// Which bucket a copy is of. One made later under the same name is another.
+const BUCKET: u8 = 0;
+const ARCHIVE: u8 = 1;
+
+/// What a copy is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Identity {
-    pub namespace: String,
-    pub bucket: BucketName,
-    pub created: Moment,
+#[non_exhaustive]
+pub enum Identity {
+    /// A bucket.
+    Bucket {
+        /// The namespace it is of.
+        namespace: String,
+        /// The bucket.
+        bucket: BucketName,
+        /// When it was made: another of the same name is another bucket.
+        created: Moment,
+    },
+    /// An archive of a cluster, or of a member of one.
+    Archive {
+        /// What whoever copies it calls it.
+        name: String,
+    },
 }
 
 impl Identity {
-    /// The folder its copy lies in, which does not say which bucket it is of
-    /// to whoever cannot guess the names and the moment.
+    /// The folder its copy lies in, which does not say what it is of to whoever
+    /// cannot guess the names and the moment.
     pub(crate) fn folder(&self) -> io::Result<String> {
         let mut named = Vec::new();
         self.encode(&mut named)?;
-        let hash = blake3::derive_key("oleaph 2026-12 kept bucket", &named);
+        let hash = blake3::derive_key("oleaph 2026-12 kept copy", &named);
         let (folder, _) = hash.split_at(16);
         Ok(folder_of(&hex(folder)))
     }
 
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        put_bytes(out, self.namespace.as_bytes())?;
-        put_bytes(out, self.bucket.as_bytes())?;
-        out.extend_from_slice(&self.created.millis().to_le_bytes());
-        Ok(())
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Bucket {
+                namespace,
+                bucket,
+                created,
+            } => {
+                out.push(BUCKET);
+                put_bytes(out, namespace.as_bytes())?;
+                put_bytes(out, bucket.as_bytes())?;
+                out.extend_from_slice(&created.millis().to_le_bytes());
+                Ok(())
+            }
+            Self::Archive { name } => {
+                out.push(ARCHIVE);
+                put_bytes(out, name.as_bytes())
+            }
+        }
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self> {
-        Ok(Self {
-            namespace: text(reader)?,
-            bucket: read(reader)?,
-            created: Moment::from_millis(reader.read()?),
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            BUCKET => Self::Bucket {
+                namespace: text(reader)?,
+                bucket: read(reader)?,
+                created: Moment::from_millis(reader.read()?),
+            },
+            ARCHIVE => Self::Archive {
+                name: text(reader)?,
+            },
+            tag => return Err(DecodeError::Tag(tag)),
         })
+    }
+}
+
+impl fmt::Display for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bucket {
+                namespace, bucket, ..
+            } => write!(f, "{bucket} of {namespace}"),
+            Self::Archive { name } => write!(f, "the archive of {name}"),
+        }
     }
 }
 
@@ -387,7 +433,7 @@ mod tests {
             let mut placed = placed;
             placed.sort_by_key(|(_, placed)| placed.bundle);
             Page {
-                of: Identity { namespace, bucket: "photos".parse().unwrap(), created },
+                of: Identity::Bucket { namespace, bucket: "photos".parse().unwrap(), created },
                 through,
                 parent: parent.map(|file| PageName::new(before, file)),
                 objects: objects

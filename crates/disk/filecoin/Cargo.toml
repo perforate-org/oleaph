@@ -1,0 +1,31 @@
+[package]
+name = "oleaph-filecoin"
+description = "Files kept on Filecoin, by a provider whose proofs a chain checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+data-encoding.workspace = true
+getrandom.workspace = true
+hyper.workspace = true
+k256.workspace = true
+oleaph-codec.workspace = true
+oleaph-fetch.workspace = true
+oleaph-vault.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
