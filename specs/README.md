@@ -1017,6 +1017,8 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   投票者(`eligible`)。後者がないと、自分を外す未コミットの変更を持つレプリカが立候補もせず、
   ログの遅れた投票者全員に投票を断って、誰もリーダーになれなくなる。
   learner はログを受け取るが投票しない。
+  リーダーはメンバーでないレプリカの確認を読まず、メンバーから外したレプリカについて知っていた
+  こと(持つ番号・世代・印)を忘れる(`appends`)。後で戻ったレプリカは新しい相手として扱う。
 - 時刻: 全レプリカが読む一つの時計 `now` を `pass` が進める。フォロワーはリーダーから最後に聞いてから
   (または再起動してから)少なくとも `Patience` 待つ(`deadline`)。リーダーは追記に時刻を押し(`stamp`)、
   フォロワーは受け取った最新の印を確認に付けて返す。過半数の印が `Patience` より新しく、自分の任期の
@@ -1080,8 +1082,8 @@ pre-vote と選挙の往復が要るので 2 倍の手数)・
 `traces/n3-later-term.itf.json` は後の任期のリーダーが前の任期の項目を自分の項目と一緒に
 コミットする実行、`traces/m4-changed-voters.itf.json` は投票者の変更がコミットされる実行、
 `traces/n3-installed-snapshot.itf.json` はフォロワーがリーダーのスナップショットでログを置き換える
-実行、`traces/m4-handed.itf.json` はリーダーが投票者にリーダーを譲り、他の投票者がそれを選ぶ実行で、
-次で作り直す。
+実行、`traces/m4-handed.itf.json` はリーダーが投票者にリーダーを譲り、他の投票者がそれを選ぶ実行、
+`traces/m4-took-back.itf.json` はリーダーが外した投票者をメンバーに戻す実行で、次で作り直す。
 
 ```sh
 quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
@@ -1092,6 +1094,8 @@ quint run --backend typescript --main n3 --step progress --invariant installedSn
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/n3-installed-snapshot.itf.json raft.qnt
 quint run --backend typescript --main m4 --init ledInit --step progress --invariant ledByHandover \
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/m4-handed.itf.json raft.qnt
+quint run --backend typescript --main m4 --init ledInit --step progress --invariant tookBackAVoter \
+  --mbt --max-samples 6000 --max-steps 80 --out-itf traces/m4-took-back.itf.json raft.qnt
 ```
 
 ### raft: 感度分析
@@ -1102,7 +1106,7 @@ quint run --backend typescript --main m4 --init ledInit --step progress --invari
 受け取ったスナップショットがディスクに載らない、遅れたスナップショットが後ろの項目を消す、
 スナップショットの中から追記を送る、クラッシュがスナップショットのコミットを忘れる)は `n3` の、メンバー変更の変異体(joint の決定に新の
 過半数だけを要る、前の変更のコミット前に変える、自分の任期のコミット前に変える、joint を飛ばす、
-learner が立候補する、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
+learner が立候補する、外したレプリカのことを覚えている、メンバーでないレプリカの確認を読む、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
 pre-vote の変異体(古いログに「する」と答える、待っているフォロワーが投票の依頼を読む・pre-vote に
 「する」と答える、後の任期・クラッシュで待つのをやめる、立候補できないレプリカが待ち続ける、
 聞かずに立候補する、立候補者が pre-vote を数える、後の任期の拒否を取らない、拒否が聞かれた任期を運ぶ)と
