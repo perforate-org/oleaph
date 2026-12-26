@@ -16,7 +16,7 @@ use oleaph_bft::{
 };
 use oleaph_codec::Order as Way;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Algorithm, Principal, SigningKey};
+use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Ask, Phase, Tenants};
@@ -29,7 +29,7 @@ use parking_lot::Mutex;
 use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reach, Reply, Request};
-use crate::signed::Signer;
+use crate::signed::{Admitted, Signer, admitted};
 use crate::terms::{claim, status, told};
 use crate::{Client, Coordinator, Direct, Error, Shards as _, Time, Transacted, Unresolved};
 
@@ -51,9 +51,26 @@ struct Town {
     lost: AtomicU32,
 }
 
-/// The network: the town, as anyone reaches it.
+/// The network: the town, as whoever its members let in reaches it, or as a
+/// guest of theirs does that showed the chain it speaks with.
 #[derive(Debug, Clone)]
-struct Roads(Arc<Town>);
+struct Roads(Arc<Town>, Option<Chain>);
+
+impl Roads {
+    /// `call` if the members of `shard` answer it.
+    fn admitted(&self, shard: ShardId, call: &Call) -> Result<Call, Reply> {
+        if self.1.is_none() {
+            return Ok(call.clone());
+        }
+        let shows = |spans: &[Span]| {
+            let ledgers = self.0.ledgers.lock();
+            ledgers[&shard].shows(self.1.as_ref(), ATTESTED, spans)
+        };
+        match admitted(call.clone(), shows, |order| Order::decode(order).is_ok())? {
+            Admitted::Reads(call) | Admitted::Waits(call) => Ok(call),
+        }
+    }
+}
 
 impl Town {
     fn new() -> Arc<Self> {
@@ -191,6 +208,10 @@ impl Reach for Roads {
         if matches!(call, Call::Successions(_)) {
             return sits(node);
         }
+        let call = &match self.admitted(*shard, call) {
+            Ok(call) => call,
+            Err(told) => return Ok(told),
+        };
         let one_less = |left: u32| left.checked_sub(1);
         if *shard == EAST
             && self
@@ -273,16 +294,21 @@ fn standing() -> Standing {
 
 /// A client of `town` that signs as `seed`'s key, given each charter.
 fn client(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
-    Client::new(
-        Roads(Arc::clone(town)),
-        Noon,
-        BTreeMap::new(),
-        u64::from(seed),
-    )
-    .listing(DIRECTORY, standing())
-    .sharing(EAST, standing())
-    .sharing(WEST, standing())
-    .signing(Signer::key(key(seed)))
+    comes(Roads(Arc::clone(town), None), seed)
+}
+
+/// The same, as a guest of the members, who do not know it.
+fn guest(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
+    let chain = Chain::direct(key(seed).verifying_key());
+    comes(Roads(Arc::clone(town), Some(chain)), seed)
+}
+
+fn comes(roads: Roads, seed: u8) -> Client<Roads, Noon> {
+    Client::new(roads, Noon, BTreeMap::new(), u64::from(seed))
+        .listing(DIRECTORY, standing())
+        .sharing(EAST, standing())
+        .sharing(WEST, standing())
+        .signing(Signer::key(key(seed)))
 }
 
 /// What `future` comes to, which waits at most for the writes made at the
@@ -423,11 +449,17 @@ fn a_client_finds_a_namespace_by_its_name_alone() {
 fn a_client_without_the_shard_s_charter_reads_nothing_there() {
     let town = Town::new();
     let _shop = ready(client(&town, 1).open(&name("shop"))).unwrap();
-    let astray = Client::new(Roads(town), Noon, BTreeMap::new(), 9).listing(DIRECTORY, standing());
+    let astray =
+        Client::new(Roads(town, None), Noon, BTreeMap::new(), 9).listing(DIRECTORY, standing());
     let found = ready(astray.resolve(&name("shop")));
     assert_eq!(found, Err(Unresolved::Unanchored), "no one to believe");
     let opened = ready(astray.open(&name("mine")));
     assert_eq!(opened, Err(Unopened::Unsigned), "nor whose it would be");
+    let astray = astray.signing(Signer::key(key(1)));
+    let told = ready(astray.tenancy(&name("shop"))).err();
+    assert_eq!(told, Some(Unopened::Unanchored));
+    let paid = ready(astray.pay(&name("shop"), Credits::new(1)));
+    assert_eq!(paid, Err(Unopened::Unanchored));
 }
 
 #[test]
@@ -465,6 +497,74 @@ fn a_namespace_opened_for_another_is_that_one_s_alone() {
     assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()));
     let seen = ready(bob.resolve(&name("shop"))).unwrap();
     assert!(put(&bob, seen, "a", "ash").is_err(), "nor written to");
+}
+
+#[test]
+fn a_guest_does_with_its_own_what_anyone_does_and_sees_no_other_s() {
+    let town = Town::charging();
+    asked(&town, &Ask::Share(WEST));
+    let [ann, bob, till] = [1, 2, STEWARD].map(|seed| guest(&town, seed));
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    for again in ["shop"; 2] {
+        assert_eq!(ready(till.pay(&name(again), Credits::new(9))), Ok(()));
+        assert_eq!(
+            ready(ann.pay(&name(again), Credits::new(99))),
+            Err(Unopened::Unentrusted)
+        );
+        assert_eq!(
+            ready(bob.pay(&name(again), Credits::new(99))),
+            Err(Unopened::Unentrusted)
+        );
+    }
+    put(&ann, shop, "a", "ale").unwrap();
+    let keys = [b"a".to_vec(), b"b".to_vec(), b"a".to_vec()];
+    let read = |by: &Client<_, _>, id| ready(Direct::new(by).get_all(id, &keys));
+    let ale = Some(b"ale".to_vec());
+    assert_eq!(read(&ann, shop).unwrap(), [ale.clone(), None, ale.clone()]);
+    let (_, tenancy) = ready(ann.tenancy(&name("shop"))).unwrap();
+    assert_eq!(tenancy.account().paid(), Credits::new(9));
+
+    let seen = ready(bob.resolve(&name("shop"))).unwrap();
+    let why = Abort::Barred(Barred::Unallowed);
+    let read = read(&bob, seen);
+    assert!(
+        matches!(&read, Err(Error::Refused(abort)) if *abort == why),
+        "{read:?}"
+    );
+    assert!(put(&bob, seen, "a", "ash").is_err(), "nor written to");
+    assert_eq!(
+        ready(bob.tenancy(&name("shop"))).err(),
+        Some(Unopened::Taken)
+    );
+
+    // It follows its own where that goes, also once nothing of it is left.
+    assert_eq!(ready(steward(&town).rehouse(&name("shop"), WEST)), Ok(()));
+    run_errands(&town);
+    let left = Residence::of(town.ledgers.lock()[&EAST].kv(), SHOP).unwrap();
+    assert_eq!(left, None, "the shard forgot it");
+    assert_eq!(get(&ann, shop, b"a"), ale);
+    put(&ann, shop, "a", "axe").unwrap();
+    let (shard, _) = ready(ann.tenancy(&name("shop"))).unwrap();
+    assert_eq!(shard, WEST);
+}
+
+#[test]
+fn a_guest_whose_namespace_is_not_there_yet_is_told_to_wait() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = guest(&town, 1);
+    let bytes = Ask::Open(name("shop")).to_bytes().unwrap();
+    let listed = ready(ann.submit(DIRECTORY, bytes, None)).unwrap();
+    assert!(super::committed(&listed).is_some(), "{listed:?}");
+    assert_eq!(
+        ready(ann.tenancy(&name("shop"))).err(),
+        Some(Unopened::Pending)
+    );
+    let strange = ready(guest(&town, 2).tenancy(&name("shop"))).err();
+    assert_eq!(strange, Some(Unopened::Taken), "not its own to wait for");
+    let shop = ready(ann.resolve(&name("shop"))).unwrap();
+    let read = ready(Direct::new(&ann).get(shop, b"a"));
+    assert!(!matches!(&read, Err(Error::Refused(_)) | Ok(_)), "{read:?}");
 }
 
 #[test]

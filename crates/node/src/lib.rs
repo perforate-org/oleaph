@@ -1090,13 +1090,11 @@ async fn open(
     speak_lua();
     speak_wasm(settings.dir())?;
     let member = Member::new(settings.id(), secret);
-    let bootstrap: BTreeMap<_, _> = settings
-        .peers()
-        .iter()
-        .map(|(id, peer)| (*id, peer.key().clone()))
-        .collect();
-    let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap)?
-        .with_clients(settings.clients().to_vec());
+    let peers = settings.peers().iter();
+    let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
+    let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap.collect())?
+        .with_clients(settings.clients().to_vec())
+        .with_guests(settings.guests());
     let quic = endpoint.transport();
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();

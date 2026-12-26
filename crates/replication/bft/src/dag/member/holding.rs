@@ -9,8 +9,9 @@ use std::io;
 use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
+use oleaph_crypto::Chain;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, Split};
-use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request, Span};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
@@ -21,7 +22,7 @@ use crate::checkpoint::Height;
 use crate::dag::Message;
 use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
-use crate::rejection::Fault;
+use crate::rejection::{Fault, Undone};
 use crate::replica::{
     Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
     Turn, Unbrought, Unlisted, moment,
@@ -279,5 +280,16 @@ impl Holding {
         ledger
             .credence(&Asked::default())
             .vouches(ledger.kv(), call, moment(now))
+    }
+
+    /// Whether a guest that holds the last key of `chain` may read `spans` at
+    /// `now`, by the state after the last height it applied.
+    pub(super) fn shows(
+        &self,
+        chain: Option<&Chain>,
+        now: Time,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        self.ledger().shows(chain, now, spans)
     }
 }

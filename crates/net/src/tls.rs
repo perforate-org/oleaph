@@ -37,7 +37,7 @@ use rustls::{
     SignatureScheme,
 };
 
-use crate::roster::Roster;
+use super::roster::Roster;
 
 /// The ALPN protocol id: the version of the message encoding.
 pub(crate) const ALPN: &[u8] = b"oleaph-raft/1";
@@ -89,6 +89,12 @@ impl Identity {
             provider,
             key: Arc::new(key),
         })
+    }
+
+    /// The public half of the key.
+    #[cfg(feature = "bft")]
+    pub(crate) fn key(&self) -> Option<VerifyingKey> {
+        presented_key(self.key.cert.first()?)
     }
 
     /// The configuration for accepting connections from replicas `roster`

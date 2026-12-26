@@ -13,7 +13,7 @@ use oleaph_storage::{Deadline, Version, Window};
 use super::agree::Asks;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands};
-use super::tenant::{At, Home, Lodges, Unresolved};
+use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
 use super::{Client, Missed, Time};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
@@ -71,8 +71,15 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         shard: ShardId,
         (committee, at): &At,
         key: Vec<u8>,
-    ) -> Option<Option<Vec<u8>>> {
-        self.held((shard, committee), *at, key).await
+    ) -> Result<Option<Vec<u8>>, Unresolved> {
+        match self
+            .read(committee, Call::Get { at: *at, key }, shard)
+            .await
+        {
+            Some(Reply::Value(value)) => Ok(value),
+            Some(Reply::Refused(UNALLOWED)) => Err(Unresolved::Kept),
+            _ => Err(Unresolved::Unanswered),
+        }
     }
 
     async fn proof(&self, shard: ShardId, window: Window) -> Option<Grounds> {

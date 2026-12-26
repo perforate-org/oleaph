@@ -8,16 +8,17 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::dag::{Config, Keyring, Member, Voter};
 use oleaph_bft::{
     Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
-    Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting, SignedIngress, Tenure,
-    Terms, Vouchers,
+    Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Rules, Setting, SignedIngress,
+    Tenure, Terms, Undone, Vouchers,
 };
-use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Status, Time as _};
+use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Signer, Status, Time as _};
 use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
@@ -27,8 +28,8 @@ use oleaph_net::{
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, Face, KvState, Outcome, Prepare, Primary,
-    RequestHead, Span, Stage, TxnId, Unreadable, Version, WriteBatch,
+    Abort, Barred, Command, Deadline, Decide, Decision, Draft, Face, FieldedState, KvState,
+    Outcome, Prepare, Primary, RequestHead, Span, Stage, TxnId, Unreadable, Version, WriteBatch,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -40,6 +41,9 @@ const SHARD: ShardId = ShardId::new(40);
 
 /// The client's seed.
 const CLIENT: u64 = 9;
+
+/// How many guests' connections a node takes.
+const GUESTS: NonZeroU32 = NonZeroU32::new(1).unwrap();
 
 fn secret(id: u64) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id).unwrap(); 32])
@@ -141,6 +145,16 @@ const FIRST: [u64; 4] = [1, 2, 3, 4];
 /// Starts node `id` on `endpoint`, with the charter's committee
 /// [`FIRST`] at `peers`.
 fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Peer>) -> Node {
+    started(dir, id, (endpoint, |ledger| ledger), peers)
+}
+
+/// [`start`], where the replica's ledger is as `made` makes it.
+fn started(
+    dir: &TempDir,
+    id: u64,
+    (endpoint, made): (Endpoint, impl FnOnce(Ledger) -> Ledger),
+    peers: &BTreeMap<NodeId, Peer>,
+) -> Node {
     let committee = committee_of(&FIRST);
     let domain = Domain::of(SHARD, &committee);
     let charter: BTreeMap<NodeId, Peer> = peers
@@ -179,7 +193,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         bft,
         options,
         Voter::new(config, keyring),
-        ledger,
+        made(ledger),
         PACE.rank(),
     )
     .unwrap();
@@ -202,6 +216,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let client = secret(CLIENT).public_key(KeyPurpose::Transport);
     let server = endpoint
         .with_clients(vec![client])
+        .with_guests(Some(GUESTS))
         .with_bft(replicas.clone())
         .serve(store.inbox())
         .unwrap();
@@ -393,6 +408,113 @@ async fn signed() {
 
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
     assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_hands_in_what_it_signed_and_reads_what_the_rules_show() {
+    tokio::time::timeout(TEST_TIMEOUT, hosted())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+/// Rules by which whoever says whom it speaks for reads a key, and writes.
+#[derive(Debug)]
+struct Welcome;
+
+/// The key a guest reads under [`Welcome`].
+const HERS: &str = "hers";
+
+impl Rules for Welcome {
+    fn read(
+        &self,
+        _kv: &FieldedState,
+        _signed: (Principal, Deadline),
+        command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>> {
+        Ok(Command::decode(command).map_err(Disallowed::new)?)
+    }
+
+    fn shows(
+        &self,
+        _kv: &FieldedState,
+        guest: Option<Principal>,
+        spans: &[Span],
+    ) -> Result<(), Undone<Disallowed>> {
+        let shown = Span::only(HERS.as_bytes());
+        if guest.is_some() && spans.iter().all(|span| *span == shown) {
+            return Ok(());
+        }
+        Err(Disallowed::new("not hers").into())
+    }
+}
+
+async fn hosted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoints, peers) = bind(4);
+    let ruled = |ledger: Ledger| ledger.ruled(Arc::new(Welcome));
+    let nodes: BTreeMap<_, _> = endpoints
+        .into_iter()
+        .map(|(id, endpoint)| (id, started(&dir, id, (endpoint, ruled), &peers)))
+        .collect();
+    let guest = |id| {
+        Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(id), BTreeMap::new())
+            .unwrap()
+            .transport()
+    };
+    let key = secret(CLIENT + 1).signing_key(KeyPurpose::Caller);
+    let ann = guest(CLIENT + 1).introduced(&Signer::key(key.clone()));
+    let unallowed = Reply::Refused(Abort::Barred(Barred::Unallowed));
+
+    let command = Command::Kv(WriteBatch::new().put(HERS, "v"));
+    let command = command.encode().unwrap().payload().to_vec();
+    let expiry = nodes[&2].replica.now().after(LIFETIME);
+    let sender = Principal::of(&key.verifying_key());
+    let order = |by: &SigningKey| {
+        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command.clone());
+        let shard = Shard::whole(NamespaceId::DEFAULT, SHARD);
+        Call::Submit(Order::Command(SignedIngress::sign(by, &shard, ingress)).encode())
+    };
+    // The first is told with whom she speaks for, the next without.
+    for _ in 0..2 {
+        let settled = ask(&ann, &nodes, 2, order(&key)).await;
+        assert!(
+            matches!(
+                settled,
+                Reply::Status(Status::Applied(Outcome::Committed(_)))
+            ),
+            "{settled:?}"
+        );
+    }
+    let latest = |of: &str| Call::Latest(vec![of.as_bytes().to_vec()]);
+    let read = ask(&ann, &nodes, 2, latest(HERS)).await;
+    assert!(
+        matches!(&read, Reply::Values(_, values) if *values == [Some(b"v".to_vec())]),
+        "{read:?}"
+    );
+    let forger = secret(CLIENT).signing_key(KeyPurpose::Caller);
+    for refused in [
+        order(&forger),
+        Call::Submit(b"junk".to_vec()),
+        latest("his"),
+        Call::Procedures,
+    ] {
+        let told = ask(&ann, &nodes, 2, refused.clone()).await;
+        assert_eq!(told, unallowed, "{refused:?}");
+    }
+    let peer = nodes[&2].replica.members().peer(NodeId::new(2)).cloned();
+    let peer = peer.unwrap();
+    let status = ann.reach(NodeId::new(2), &peer, &Request::Map).await;
+    assert_eq!(status.unwrap(), unallowed, "a node's own affairs");
+
+    // One is here already.
+    let begin = Request::Shard(SHARD, Call::Begin);
+    let late = guest(CLIENT + 2).reach(NodeId::new(2), &peer, &begin).await;
+    assert!(late.is_err(), "{late:?}");
+    let known = ask(&client(), &nodes, 2, latest("his")).await;
+    assert!(matches!(known, Reply::Values(..)), "{known:?}");
+    // One who does not say whom it speaks for.
+    let nameless = ask(&guest(CLIENT + 2), &nodes, 3, Call::Begin).await;
+    assert_eq!(nameless, unallowed, "who is it?");
 }
 
 /// A client inside a node asks it to run an app beside whatever else the
