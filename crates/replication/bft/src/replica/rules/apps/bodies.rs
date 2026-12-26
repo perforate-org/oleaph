@@ -35,8 +35,9 @@ use crate::wire::{put_count, read_count};
 /// checkpoint hands one on as one chunk.
 const PART: usize = Install::PART;
 
-/// The most bytes the parts no list named yet hold together.
-const LOOSE: usize = 67_108_864;
+/// The most bytes the parts no list named yet hold together: two bodies as
+/// large as one may be.
+const LOOSE: usize = 134_217_728;
 
 /// How long a part no list named is kept, in nanoseconds of the ledger's
 /// clock: an hour.

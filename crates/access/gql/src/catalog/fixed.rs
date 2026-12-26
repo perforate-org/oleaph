@@ -119,20 +119,13 @@ impl Fixed {
             (Self::Uint64, Value::Uint64(value)) => *value,
             (Self::Float32, Value::Float32(value)) => {
                 let bits = value.to_bits();
-                (if bits >> 31 == 0 {
-                    bits | 1 << 31
-                } else {
-                    !bits
-                })
-                .into()
+                let turned = if bits >> 31 == 0 { 1 << 31 } else { u32::MAX };
+                (bits ^ turned).into()
             }
             (Self::Float64, Value::Float64(value)) => {
                 let bits = value.to_bits();
-                if bits >> 63 == 0 {
-                    bits | 1 << 63
-                } else {
-                    !bits
-                }
+                let turned = if bits >> 63 == 0 { 1 << 63 } else { u64::MAX };
+                bits ^ turned
             }
             (Self::Time, Value::Time(nanos)) | (Self::LocalTime, Value::LocalTime(nanos)) => {
                 (*nanos >> 48 == 0).then_some(*nanos)?
@@ -244,6 +237,7 @@ pub(super) fn decode_column(reader: &mut Reader<'_>) -> Result<(PropertyId, Fixe
 
 #[cfg(test)]
 pub(super) mod tests {
+    use leaph_gql::parser::parse_value_type;
     use leaph_gql::value::cmp::compare_values;
     use proptest::prelude::*;
 
@@ -300,6 +294,37 @@ pub(super) mod tests {
             prop_assert_eq!(kept.bytes().len(), usize::from(fixed.width()));
             let read = fixed.read(&kept).unwrap();
             prop_assert_eq!(read.to_binary_bytes(), one.to_binary_bytes());
+        }
+    }
+
+    #[test]
+    fn each_type_of_a_fixed_width_has_its_values() {
+        for (kind, fixed) in [
+            ("BOOL", Fixed::Bool),
+            ("INT8", Fixed::Int8),
+            ("INT16", Fixed::Int16),
+            ("INT32", Fixed::Int32),
+            ("INT64", Fixed::Int64),
+            ("UINT8", Fixed::Uint8),
+            ("UINT16", Fixed::Uint16),
+            ("UINT32", Fixed::Uint32),
+            ("UINT64", Fixed::Uint64),
+            ("FLOAT32", Fixed::Float32),
+            ("FLOAT64", Fixed::Float64),
+            ("DATE", Fixed::Date),
+            ("TIME", Fixed::Time),
+            ("LOCAL TIME", Fixed::LocalTime),
+            ("DATETIME", Fixed::DateTime),
+            ("LOCAL DATETIME", Fixed::LocalDateTime),
+            ("TIMESTAMP", Fixed::LocalDateTime),
+            ("ZONED DATETIME", Fixed::ZonedDateTime),
+        ] {
+            let of = |text: &str| Fixed::of(&parse_value_type(text).unwrap());
+            assert_eq!(of(kind), Some(fixed), "{kind}");
+            assert_eq!(of(&format!("{kind} NOT NULL")), Some(fixed), "{kind}");
+        }
+        for kind in ["STRING", "ZONED TIME", "DECIMAL(10, 2)", "INT128"] {
+            assert_eq!(Fixed::of(&parse_value_type(kind).unwrap()), None, "{kind}");
         }
     }
 
