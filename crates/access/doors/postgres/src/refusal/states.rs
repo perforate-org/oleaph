@@ -250,6 +250,7 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,
+            ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
@@ -434,6 +435,7 @@ mod tests {
             (Wrong::NumericOverflow, State::OutOfRange),
             (Wrong::NumericPrecisionOverflow, State::OutOfRange),
             (Wrong::NonFiniteNumeric, State::OutOfRange),
+            (Wrong::UnknownTimeZone, State::BadSetting),
             (Wrong::InvalidValue, State::Mistyped),
             (Wrong::IncomparableValues, State::Mistyped),
             (Wrong::UnsupportedNumericConversion, State::Mistyped),

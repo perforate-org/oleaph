@@ -49,6 +49,50 @@ const ANSWERS: &[(&str, &str)] = &[
         "date_trunc('month', timestamp '2026-08-17 13:45:56')",
         "2026-08-01 00:00:00",
     ),
+    (
+        "(timestamptz '2024-07-01 12:00:00+00' at time zone 'Asia/Tokyo')::text",
+        "2024-07-01 21:00:00",
+    ),
+    (
+        "(timestamp '2024-07-01 12:00:00' at time zone 'america/new_york')::text",
+        "2024-07-01 16:00:00+00",
+    ),
+    (
+        "(timestamp '2024-03-10 02:30:00' at time zone 'America/New_York')::text",
+        "2024-03-10 07:30:00+00",
+    ),
+    (
+        "(timestamp '2024-11-03 01:30:00' at time zone 'America/New_York')::text",
+        "2024-11-03 06:30:00+00",
+    ),
+    (
+        "('2024-07-01 12:00:00' at time zone 'PST')::text",
+        "2024-07-01 04:00:00",
+    ),
+    (
+        "(date '2024-07-01' at time zone '<+09>-9')::text",
+        "2024-07-01 09:00:00",
+    ),
+    (
+        "(time '12:00' at time zone 'Asia/Tokyo')::text",
+        "21:00:00+09",
+    ),
+    (
+        "(timestamptz '2024-07-01 12:00:00+00' at time zone interval '5 hours 30 minutes')::text",
+        "2024-07-01 17:30:00",
+    ),
+    (
+        "timezone('MSK', timestamptz '2012-07-01 00:00:00+00')::text",
+        "2012-07-01 04:00:00",
+    ),
+    (
+        "date_trunc('day', timestamptz '2024-07-01 20:00:00+00', 'Asia/Tokyo')::text",
+        "2024-07-01 15:00:00+00",
+    ),
+    (
+        "extract(hour from timestamptz '2024-07-01 20:00:00+00' at time zone 'Asia/Tokyo')",
+        "5",
+    ),
     ("date_part('isodow', date '2026-08-17')", "1"),
     ("extract(quarter from date '2026-08-17')", "3"),
     ("extract(epoch from interval '1 day 01:00')", "90000"),

@@ -616,6 +616,9 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   入っている値は `CAST` と同じように変わる(`USING` はまだない)。列の型を変える文と、変更を並べた
   文は、入っている行が多い表(約 6 万行から)ではできない。
 - `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
+- `AT TIME ZONE 'Asia/Tokyo'`・`timezone(…)` と、`date_trunc` の 3 つめの引数で、よその時刻に直せる。
+  タイムゾーンの規則は Oleaph DB に組み込んだものを使うので、どのノードも同じ答えになる。
+  `SET TIME ZONE` で変えられるのは `UTC` へだけ。
 - 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
   `jsonb`、日付と時刻、`interval` と、それらの配列。
 - `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの
