@@ -1,0 +1,96 @@
+//! An edge as a graph has it.
+
+use oleaph_graph::{Change, EdgeIntent, EdgeValue, Ends};
+
+use crate::catalog::index::entry::Numbered;
+use crate::catalog::layout::packed;
+
+/// An edge with what it carries, which tells it from those alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a graph has no others")]
+pub enum Bond {
+    /// One without properties. It carries nothing: any of those alike will do.
+    Bare(Ends),
+    /// One that carries the number by which the graph keeps its properties.
+    Numbered(Numbered),
+    /// One that carries its properties, as this value. No other alike does.
+    Packed(Ends, EdgeValue),
+}
+
+impl Bond {
+    /// The vertices that it is between, and the label that the graph has it
+    /// under.
+    #[must_use]
+    pub const fn ends(&self) -> Ends {
+        match self {
+            Self::Bare(ends) | Self::Numbered(Numbered { ends, .. }) | Self::Packed(ends, _) => {
+                *ends
+            }
+        }
+    }
+
+    /// It, as the entries of indexes tell of it; `None` for one without
+    /// properties, which has none.
+    #[must_use]
+    pub fn numbered(&self) -> Option<Numbered> {
+        match self {
+            Self::Bare(_) => None,
+            Self::Numbered(edge) => Some(*edge),
+            Self::Packed(ends, value) => Some(Numbered {
+                ends: *ends,
+                number: packed(value)?,
+            }),
+        }
+    }
+
+    /// The change that adds it, whatever others there are: `None` for one that
+    /// no graph can have.
+    #[must_use]
+    pub fn added(&self) -> Option<Change> {
+        self.change(Change::AddEdge, |ends, value| Change::AddEdgeWithValue {
+            ends,
+            value,
+        })
+    }
+
+    /// The change that takes it away, likewise.
+    #[must_use]
+    pub fn removed(&self) -> Option<Change> {
+        self.change(Change::RemoveEdge, |ends, value| {
+            Change::RemoveEdgeWithValue { ends, value }
+        })
+    }
+
+    /// What adds it to a graph that has none like it where none may be,
+    /// likewise.
+    #[must_use]
+    pub fn link(&self) -> Option<EdgeIntent> {
+        let link = self.added()?.intent()?;
+        Some(match self {
+            Self::Bare(_) | Self::Numbered(_) => link,
+            Self::Packed(..) => link.alone(),
+        })
+    }
+
+    /// What takes it out of the graph, likewise.
+    #[must_use]
+    pub fn unlink(&self) -> Option<EdgeIntent> {
+        self.removed()?.intent()
+    }
+
+    /// The change to its ends that `bare` makes for one that carries nothing,
+    /// and `carrying` with what another carries.
+    fn change(
+        &self,
+        bare: fn(Ends) -> Change,
+        carrying: fn(Ends, EdgeValue) -> Change,
+    ) -> Option<Change> {
+        Some(match self {
+            Self::Bare(ends) => bare(*ends),
+            Self::Numbered(Numbered { ends, number }) => {
+                carrying(*ends, EdgeValue::of(number).ok()?)
+            }
+            Self::Packed(ends, value) => carrying(*ends, *value),
+        })
+    }
+}

@@ -69,7 +69,7 @@ fn settle(held: &mut Held, rows: Rows, columns: &[Column]) -> Result<(), Failed>
         }
     }
     let catalog = &held.catalog;
-    let changes = match rows {
+    let adapted = match rows {
         Rows::Nodes(_) => now(adapt(&*held, (catalog, rows), Part::Nodes(&held.nodes))),
         Rows::Edges(label) => {
             let ends = now(ends_from(&*held, label, &held.nodes))?;
@@ -77,7 +77,7 @@ fn settle(held: &mut Held, rows: Rows, columns: &[Column]) -> Result<(), Failed>
             now(adapt(&*held, (catalog, rows), Part::Edges(&ends)))
         }
     };
-    make_true(held, &changes?);
+    make_true(held, &adapted?.into_changes());
     held.catalog = held.catalog.settle(rows, since(&held.catalog, rows))?;
     held.mark = held.catalog.mark();
     Ok(())
@@ -97,7 +97,7 @@ fn index(held: &mut Held, rows: Rows, column: &Column) -> Result<(), Failed> {
         Carriers::Nodes(_) => now(fill(&*held, building, &held.nodes))?,
         carriers @ (Carriers::Edges(_) | Carriers::EdgesAt(..)) => {
             let edges = now(numbered_edges(&*held, carriers, &held.nodes))?;
-            now(fill_edges(&*held, building, &edges))?
+            now(fill_edges(&*held, (&held.catalog, building), &edges))?
         }
     };
     make_true(held, &changes);

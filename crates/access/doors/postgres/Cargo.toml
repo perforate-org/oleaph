@@ -23,7 +23,6 @@ oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "macros"] }
 
 [dev-dependencies]

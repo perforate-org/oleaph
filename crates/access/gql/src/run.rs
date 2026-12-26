@@ -33,6 +33,7 @@ use self::lookup::paged::Ahead;
 use self::lookup::{near, paged, walk};
 use self::wanted::{Wanted, last};
 use crate::catalog::Catalog;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Leading, Listed, Repeats, Slot, Step};
@@ -120,10 +121,18 @@ pub(crate) struct Run<'run, G> {
 }
 
 impl<'run, G: Graph> Run<'run, G> {
-    /// A query of `graph` that has read nothing.
-    pub(crate) fn new(graph: &'run G) -> Self {
+    /// A query of `graph` that has read nothing. Edges have their properties
+    /// with them as `layouts` say.
+    pub(crate) fn new(graph: &'run G, layouts: Layouts) -> Self {
         Self {
-            known: Known::new(graph),
+            known: Known::new(graph, layouts),
+        }
+    }
+
+    /// One of `part`, a part of the same graph, that has read nothing.
+    pub(crate) fn apart<'part, P: Graph>(&self, part: &'part P) -> Run<'part, P> {
+        Run {
+            known: Known::with(part, self.known.facts().apart()),
         }
     }
 
@@ -201,16 +210,16 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Along(hop, lookup) => {
                 let (mut found, others) = lookup::along(&mut self.known, hop, lookup, rows).await?;
                 let others = self.scan(hop.from, Listed::Every, &others).await?;
-                found.extend(walk::hop(self.known.parts(), hop, &others).await?);
+                found.extend(walk::hop(&mut self.known, hop, &others).await?);
                 Ok(found)
             }
-            Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
+            Step::Hop(hop) => walk::hop(&mut self.known, hop, &rows).await,
             Step::Near(hop, lookup) => near::near(&mut self.known, hop, lookup, &rows).await,
             Step::Page(hop, lookup, paging) => {
                 paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
             }
             Step::Leading(leading) => self.leading(within, leading, rows).await,
-            Step::Filter(conditions) => self.filter(conditions, rows).await,
+            Step::Filter(conditions) => self.known.filter(conditions, rows).await,
             Step::Let(slot, value) => {
                 let mut rows = rows;
                 let values = self.each_value(value, &rows).await?;
@@ -389,26 +398,6 @@ impl<'run, G: Graph> Run<'run, G> {
         let rows = rows.into_iter().zip(found);
         Ok(rows
             .filter_map(|(row, vertex)| Some(row.with(slot, Element::Node(vertex?).into_value())))
-            .collect())
-    }
-
-    /// Those of `rows` for which each of `conditions` is true.
-    async fn filter(
-        &mut self,
-        conditions: &[Expr],
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let kept = self
-            .known
-            .settle(|sight| {
-                rows.iter()
-                    .map(|row| sight.all(conditions, row))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await?;
-        let rows = rows.into_iter().zip(kept);
-        Ok(rows
-            .filter_map(|(row, is_kept)| is_kept.then_some(row))
             .collect())
     }
 

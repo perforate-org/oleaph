@@ -60,7 +60,7 @@ impl From<Result<Applied, Error>> for Answer {
 impl From<Result<EdgeIntent, Refusal>> for Answer {
     fn from(result: Result<EdgeIntent, Refusal>) -> Self {
         match result.map(|intent| intent.act()) {
-            Ok(Act::Link(_)) => Self::Applied(Applied::Linked),
+            Ok(Act::Link(..)) => Self::Applied(Applied::Linked),
             Ok(Act::Unlink(_)) => Self::Applied(Applied::Unlinked(Removed::Gone)),
             Err(Refusal::Absent) => Self::Applied(Applied::Unlinked(Removed::Absent)),
             Err(refusal) => Self::Refused(refusal),
@@ -188,6 +188,7 @@ mod tests {
             Just(Refusal::ReservedLabel),
             Just(Refusal::ReservedProperty),
             Just(Refusal::Absent),
+            Just(Refusal::Present),
             vertices().prop_map(Refusal::Ghost),
             vertices().prop_map(Refusal::Scattered),
             vertices().prop_map(Refusal::Crowded),

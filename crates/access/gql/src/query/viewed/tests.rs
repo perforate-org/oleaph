@@ -3,6 +3,7 @@ use std::convert::Infallible;
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_graph::{
     AnyProperty, AnyRead, Ask, Ends, Failure, Found, GlobalVertexId, GraphRead, Neighbors,
@@ -14,6 +15,8 @@ use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+use crate::catalog::table::preset::{Sequence, Uuids};
+use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 
@@ -142,8 +145,20 @@ impl Graph for Ring {
         })
     }
 
-    async fn paged(&self, _: &[Page]) -> Result<Vec<Paged>, Infallible> {
-        Ok(Vec::new())
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        let page = |page: &Page| Paged {
+            mark: Mark::default(),
+            entries: vec![(Vec::new(), Vec::new()); usize::try_from(page.most).unwrap()],
+        };
+        Ok(pages.iter().map(page).collect())
+    }
+
+    async fn numbers(&self, _: Sequence, count: usize) -> Result<Vec<i64>, Infallible> {
+        Ok((40..).take(count).collect())
+    }
+
+    fn uuids(&self, _: Uuids, count: usize) -> Result<Vec<Uuid>, Infallible> {
+        Ok(vec![Uuid::from_bytes([7; 16]); count])
     }
 }
 
@@ -248,11 +263,33 @@ fn a_page_of_an_index_of_edges_tells_nothing_and_not_to_go_by_it() {
         order: Order::Ascending,
         most: 9,
     };
-    let pages = [page.clone(), page];
+    let mark = view.catalog().mark();
+    let pages = [page.clone(), Page::nothing(one.vgp()), page];
     let told = viewed.paged(&pages).now_or_never().unwrap().unwrap();
-    assert_eq!(told.len(), pages.len());
-    for nothing in told {
-        assert_eq!(nothing.entries, []);
-        assert_ne!(nothing.mark, view.catalog().mark(), "it is of no use");
-    }
+    assert!(told.iter().all(|paged| paged.entries.is_empty()));
+    let of_use: Vec<_> = told.iter().map(|paged| paged.mark == mark).collect();
+    assert_eq!(of_use, [false, true, false], "a mark alone tells nothing");
+    let alone = [Page::nothing(one.vgp())];
+    let alone = viewed.paged(&alone);
+    assert_eq!(alone.now_or_never().unwrap().unwrap()[0].mark, mark);
+}
+
+#[test]
+fn what_nobody_else_has_is_of_the_graph() {
+    let one = GlobalVertexId::from_bits(1).unwrap();
+    let serial = "CREATE TABLE t (no SERIAL)";
+    let (catalog, rows) = done(&Catalog::default(), serial);
+    let columns = catalog.table(rows).unwrap().columns();
+    let sequence = columns[0].sequence(rows).unwrap();
+    let view = View::new(&Allowed::default(), &catalog);
+    let ring = Ring {
+        spy: NodeLabel::new(1),
+        person: NodeLabel::new(1),
+        knows: [Ends::new(one, EdgeLabel::new(1), one); 3],
+    };
+    let viewed = Viewed::new(&view, &ring);
+    let numbers = viewed.numbers(sequence, 2).now_or_never().unwrap();
+    assert_eq!(numbers, Ok(vec![40, 41]));
+    let uuid = Uuid::from_bytes([7; 16]);
+    assert_eq!(viewed.uuids(Uuids::Random, 1), Ok(vec![uuid]));
 }

@@ -3,9 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use oleaph_client::{Basis, Shards};
 use oleaph_gql::{Catalog, Text};
 use oleaph_grants::Grants;
 use oleaph_shard::NamespaceId;
+
+use crate::numbers::{Numbering, Numbers};
 
 /// How many statements are known to have been looked at, at most.
 const MOST_SHAPED: usize = 4096;
@@ -23,6 +26,8 @@ pub struct Known {
     grants: Latest<Grants>,
     /// The statements whose types the newest catalog was read for.
     shaped: Mutex<BTreeSet<(NamespaceId, String)>>,
+    /// The numbers for new rows that were taken already.
+    numbers: Numbers,
 }
 
 impl Known {
@@ -33,7 +38,17 @@ impl Known {
             catalogs: Latest::nothing(),
             grants: Latest::nothing(),
             shaped: Mutex::new(BTreeSet::new()),
+            numbers: Numbers::none(),
         }
+    }
+
+    /// The graph of `basis`, on `shards`, which gives new rows their numbers.
+    pub(crate) const fn numbering<'a, 'shards, S: Shards>(
+        &'a self,
+        shards: &'shards S,
+        basis: &'a Basis<'shards, S>,
+    ) -> Numbering<'a, 'shards, S> {
+        Numbering::new(shards, basis, &self.numbers)
     }
 
     /// The names known of `namespace`, which are none at first.

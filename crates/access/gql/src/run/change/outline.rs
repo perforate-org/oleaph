@@ -23,7 +23,7 @@ use crate::catalog::Catalog;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
 use crate::row::put_count;
-use crate::run::changed::{Changes, is_new, new_vertex};
+use crate::run::changed::{Changes, Unlinked, is_new, new_vertex};
 use crate::run::facts::{Facts, Read, Want};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
@@ -45,6 +45,13 @@ pub struct Outline {
     unlinked: Vec<(Ends, Option<u64>)>,
     /// Edges by the numbers they carry.
     revised: Vec<(Ends, u64, Record)>,
+}
+
+/// The edge that `unlinked` says: its ends, under the label that the graph has
+/// it by, and the number that it carries.
+fn told(unlinked: &Unlinked) -> (Ends, Option<u64>) {
+    let edge = &unlinked.edge;
+    (edge.ends(), edge.numbered().map(|told| told.number))
 }
 
 /// A vertex to add.
@@ -83,7 +90,7 @@ impl Outline {
             (Ends::new(from, ends.label(), to), linked.record.clone())
         });
         let unlinked = changes.unlinked.iter();
-        let unlinked = unlinked.filter(|unlinked| stays(unlinked.ends));
+        let unlinked = unlinked.filter(|unlinked| stays(unlinked.edge.ends()));
         let revised = changes.revised.iter().map(|revised| {
             let edge = revised.edge;
             (edge.ends, edge.number, revised.record.to.clone())
@@ -102,7 +109,7 @@ impl Outline {
             rewritten: rewritten.collect(),
             removed: changes.removed.clone(),
             linked: linked.collect(),
-            unlinked: unlinked.map(|edge| (edge.ends, edge.number)).collect(),
+            unlinked: unlinked.map(told).collect(),
             revised: revised.collect(),
         }
     }

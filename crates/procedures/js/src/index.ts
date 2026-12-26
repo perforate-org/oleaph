@@ -11,16 +11,29 @@ export {
   DecodeError,
   defineMap,
   Float,
+  Json,
   NodeId,
   QueryResult,
   t,
   Temporal,
   TypedMap,
+  Uuid,
   wholeMap,
   ZonedTime,
 } from "@oleaph/data";
 export type { Bounds, DataType, KeyPartType, KeyType, RangeOptions, ValueType } from "@oleaph/data";
-export type { Direction, Edge, EdgeOptions, NewNode, Node, Path, QueryParameter, QueryValue, TemporalValue } from "@oleaph/data";
+export type {
+  Direction,
+  Edge,
+  EdgeOptions,
+  JsonValue,
+  NewNode,
+  Node,
+  Path,
+  QueryParameter,
+  QueryValue,
+  TemporalValue,
+} from "@oleaph/data";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";

@@ -4,6 +4,7 @@
  */
 
 import { DecodeError } from "./decode-error.ts";
+import { Writer } from "./frame.ts";
 import { type KeyLayout, type KeyStart, putEscaped } from "./key.ts";
 import type { KeyType, ValueType } from "./type.ts";
 import type { ValueLayout } from "./value.ts";
@@ -91,12 +92,11 @@ export class TypedMap<K, V> {
 
   /** This map within the plot `plot`, whose keys always share a shard. */
   inPlot<P>(type: KeyType<P>, plot: P): TypedMap<K, V> {
-    const key: number[] = [];
+    const key = new Writer();
     type.key.encode(plot, key);
-    const prefix: number[] = [PLOT];
-    putEscaped(Uint8Array.from(key), prefix);
-    prefix.push(...this.#prefix);
-    return new TypedMap(Uint8Array.from(prefix), this.#key, this.value);
+    const prefix = new Writer().byte(PLOT);
+    putEscaped(key.frame, prefix);
+    return new TypedMap(prefix.raw(this.#prefix).frame.slice(), this.#key, this.value);
   }
 
   /** The prefix of its keys. */
@@ -106,9 +106,9 @@ export class TypedMap<K, V> {
 
   /** The bytes of `key` in this map. */
   key(key: K): Uint8Array {
-    const bytes = [...this.#prefix];
+    const bytes = new Writer().raw(this.#prefix);
     this.#key.encode(key, bytes);
-    return Uint8Array.from(bytes);
+    return bytes.frame.slice();
   }
 
   /** The key `bytes` hold, if they lie in this map. */
@@ -131,9 +131,10 @@ export class TypedMap<K, V> {
       if ([gte, gt, lte, lt].some((bound) => bound !== undefined)) {
         throw new TypeError("a prefix is given with another bound");
       }
-      const start = [...this.#prefix];
-      this.#key.encodeStart(prefix, start);
-      return { start: Uint8Array.from(start), end: past(Uint8Array.from(start)) };
+      const bytes = new Writer().raw(this.#prefix);
+      this.#key.encodeStart(prefix, bytes);
+      const start = bytes.frame.slice();
+      return { start, end: past(start) };
     }
     const start =
       gt !== undefined ? this.#after(gt) : gte !== undefined ? this.key(gte) : this.prefix;
@@ -147,7 +148,7 @@ export class TypedMap<K, V> {
   }
 
   #after(key: K): Uint8Array {
-    return Uint8Array.from([...this.key(key), 0]);
+    return new Writer().raw(this.key(key)).byte(0).frame.slice();
   }
 }
 
@@ -161,9 +162,9 @@ export class TypedMap<K, V> {
  * Every program that defines it alike reads and writes the same data.
  */
 export function defineMap<K, V>(name: string, key: KeyType<K>, value: ValueType<V>): TypedMap<K, V> {
-  const prefix: number[] = [];
+  const prefix = new Writer();
   putEscaped(utf8.encode(name), prefix);
-  return new TypedMap(Uint8Array.from(prefix), key.key, value.value);
+  return new TypedMap(prefix.frame.slice(), key.key, value.value);
 }
 
 /** The map of every key there is, those of the named maps included. */

@@ -1,6 +1,7 @@
 //! One run of a query at another node, which whoever sent it can settle.
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_gql::Carrying;
 use oleaph_graph::Vgp;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::Slot;
@@ -34,6 +35,7 @@ pub struct Errand {
     home: Slot,
     deadline: Deadline,
     settling: Settling,
+    carrying: Carrying,
 }
 
 /// What a sender heard of its errand.
@@ -77,6 +79,7 @@ impl Errand {
             home: home.unwrap_or_else(|| draw(shards)),
             deadline: shards.now().after(LOCK_TTL),
             settling: tries.settling(),
+            carrying: tries.carrying(),
         }
     }
 
@@ -94,6 +97,11 @@ impl Errand {
     /// Where the others go.
     pub(super) const fn settling(&self) -> Settling {
         self.settling
+    }
+
+    /// What the edges that it adds carry.
+    pub(super) const fn carrying(&self) -> Carrying {
+        self.carrying
     }
 
     /// What its transaction goes by.
@@ -141,6 +149,10 @@ impl Errand {
             Settling::Beside => BESIDE,
             Settling::Around => AROUND,
         });
+        out.push(match self.carrying {
+            Carrying::Properties => PROPERTIES,
+            Carrying::Number => NUMBER,
+        });
     }
 
     /// Reads what [`Errand::encode`] wrote off the front of `reader`.
@@ -159,6 +171,11 @@ impl Errand {
                 AROUND => Settling::Around,
                 other => return Err(DecodeError::Tag(other)),
             },
+            carrying: match reader.read::<u8>()? {
+                PROPERTIES => Carrying::Properties,
+                NUMBER => Carrying::Number,
+                other => return Err(DecodeError::Tag(other)),
+            },
         })
     }
 }
@@ -167,6 +184,10 @@ impl Errand {
 const BESIDE: u8 = 0;
 /// The tag of [`Settling::Around`].
 const AROUND: u8 = 1;
+/// The tag of [`Carrying::Properties`].
+const PROPERTIES: u8 = 0;
+/// The tag of [`Carrying::Number`].
+const NUMBER: u8 = 1;
 
 #[cfg(test)]
 mod tests {
@@ -175,10 +196,14 @@ mod tests {
     use super::*;
 
     fn errand() -> impl Strategy<Value = Errand> {
-        let settling = prop_oneof![Just(Settling::Beside), Just(Settling::Around)];
+        let how = (
+            prop_oneof![Just(Settling::Beside), Just(Settling::Around)],
+            prop_oneof![Just(Carrying::Properties), Just(Carrying::Number)],
+        );
         let home = any::<u16>().prop_filter_map("no partition", Slot::new);
-        (any::<u128>(), any::<u32>(), home, any::<u64>(), settling).prop_map(
-            |(id, namespace, home, deadline, settling)| Errand {
+        (any::<u128>(), any::<u32>(), home, any::<u64>(), how).prop_map(
+            |(id, namespace, home, deadline, (settling, carrying))| Errand {
+                carrying,
                 id: TxnId::new(id),
                 namespace: NamespaceId::new(namespace),
                 home,
@@ -209,13 +234,17 @@ mod tests {
             home: Slot::FIRST,
             deadline: Deadline::from_millis(9),
             settling: Settling::Around,
+            carrying: Carrying::Number,
         };
         let mut bytes = Vec::new();
         errand.encode(&mut bytes);
-        if let Some(settling) = bytes.last_mut() {
-            *settling = 9;
+        for back in 1..=2 {
+            let mut other = bytes.clone();
+            if let Some(tag) = other.iter_mut().nth_back(back - 1) {
+                *tag = 9;
+            }
+            let read = Errand::decode(&mut Reader::new(&other));
+            assert_eq!(read, Err(DecodeError::Tag(9)), "no such way");
         }
-        let read = Errand::decode(&mut Reader::new(&bytes));
-        assert_eq!(read, Err(DecodeError::Tag(9)), "no such settling");
     }
 }

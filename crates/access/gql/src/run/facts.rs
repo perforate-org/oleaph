@@ -18,8 +18,9 @@ use crate::catalog::Catalog;
 use crate::catalog::index::Indexes;
 use crate::catalog::index::entry::{Numbered, Seen};
 use crate::catalog::index::readable::Readable;
+use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
-use crate::catalog::numbers::with_properties;
+use crate::catalog::numbers::Form;
 use crate::catalog::table::rules::{self, Breach};
 use crate::catalog::table::{Orphan, Rows, Tables};
 use crate::plan::{Along, Hop, Taken};
@@ -64,6 +65,8 @@ pub(crate) struct Facts {
     indexes: Indexes,
     /// What the changes are to keep to.
     tables: Tables,
+    /// How edges have their properties with them.
+    layouts: Layouts,
     /// What was written and not yet held against the tables.
     touched: Touched,
     /// What the graph says of its indexes, once that is read.
@@ -106,6 +109,8 @@ impl Read {
         missing: BTreeSet<Want>,
     ) -> Result<Self, Broken<G::Error>> {
         let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
+        // What an edge has with it is known with the edge.
+        let mut carried = Vec::new();
         let mut doubted = BTreeSet::new();
         for want in missing {
             match want {
@@ -114,7 +119,10 @@ impl Read {
                     doubted.extend([vertex]);
                 }
                 Want::Labels(vertex) => labels.extend([vertex]),
-                Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
+                Want::Record(owner) => match place(owner) {
+                    Some(record) => records.push((owner, record)),
+                    None => carried.push((owner, None)),
+                },
             }
         }
         let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
@@ -125,7 +133,7 @@ impl Read {
         Ok(Self {
             labels: labels.into_iter().zip(found).collect(),
             doubted,
-            records: owners.into_iter().zip(held).collect(),
+            records: owners.into_iter().zip(held).chain(carried).collect(),
         })
     }
 
@@ -147,7 +155,7 @@ impl Read {
 }
 
 /// Where the graph keeps the properties of `owner`; `None` for an edge that
-/// has none there.
+/// has none or has them with it.
 pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
     match owner {
         Owner::Node(vertex) => Some(RecordOf::vertex(vertex)),
@@ -156,13 +164,38 @@ pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
 }
 
 impl Facts {
+    /// Nothing, of a graph whose edges have their properties with them as
+    /// `layouts` say.
+    pub(super) fn laid(layouts: Layouts) -> Self {
+        Self {
+            layouts,
+            ..Self::default()
+        }
+    }
+
+    /// Whether some of the edges `taken` may be there by another number than
+    /// the catalog says, once none are by that one: a table that stores
+    /// columns inline and is dropped takes its number with it.
+    pub(super) fn may_go_by_another(&self, taken: &Taken) -> bool {
+        match taken {
+            Taken::Of(label) => self.layouts.get(*label).is_some(),
+            Taken::Fitting(_) => !self.layouts.is_empty(),
+            Taken::None => false,
+        }
+    }
+
+    /// Nothing, of a graph whose edges have them as those of this one do.
+    pub(super) fn apart(&self) -> Self {
+        Self::laid(self.layouts.clone())
+    }
+
     /// Nothing, where changes keep the entries of the indexes in `catalog`
     /// and keep to its tables.
     pub(super) fn keeping(catalog: &Catalog) -> Self {
         Self {
             indexes: catalog.indexes().clone(),
             tables: catalog.tables().clone(),
-            ..Self::default()
+            ..Self::laid(catalog.layouts())
         }
     }
 
@@ -388,7 +421,7 @@ impl Facts {
     /// All that was changed.
     pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.changed.all(
-            &self.indexes,
+            (&self.indexes, &self.layouts),
             |vertex| self.labels(vertex),
             |owner| self.record(owner),
         )
@@ -492,7 +525,11 @@ impl Facts {
 
     /// The record of `owner`, if it is known.
     pub(super) fn record(&self, owner: Owner) -> Option<&Record> {
-        let bare = || place(owner).is_none().then_some(&self.bare);
+        let is_bare = match owner {
+            Owner::Node(_) => false,
+            Owner::Edge(edge) => edge.told().is_none(),
+        };
+        let bare = || is_bare.then_some(&self.bare);
         self.records.get(&owner).or_else(bare)
     }
 
@@ -515,10 +552,26 @@ impl Facts {
             }
         }
         for (owner, bytes) in records {
-            let record = bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes);
-            let _none = self.records.insert(owner, record?);
+            let record = match self.carried(owner)? {
+                Some(record) => record,
+                None => bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes)?,
+            };
+            let _none = self.records.insert(owner, record);
         }
         Ok(())
+    }
+
+    /// The properties of `owner`, if it is an edge that has them with it.
+    fn carried(&self, owner: Owner) -> Result<Option<Record>, Fault> {
+        let Owner::Edge(edge) = owner else {
+            return Ok(None);
+        };
+        let Some(number) = edge.packed() else {
+            return Ok(None);
+        };
+        let layout = self.layouts.get(edge.label());
+        let record = layout.and_then(|layout| layout.unpack(number));
+        record.map(Some).ok_or(Fault::Unlaid)
     }
 
     /// What is not known of `vertices` and has to be, for the entries of
@@ -702,7 +755,9 @@ async fn read<G: Graph>(
                     .flat_map(|way| vertices.iter().map(move |vertex| (*vertex, *way, number)));
                 sides.collect()
             };
-            let with = with_properties(*label).map(all).unwrap_or_default();
+            let with = [Form::Numbered, Form::Packed];
+            let with = with.iter().filter_map(|form| form.label(*label));
+            let with = with.flat_map(all).collect();
             try_join(bare(graph, all(*label)), numbered(graph, with)).await?
         }
         Taken::Fitting(_) => {
@@ -710,7 +765,7 @@ async fn read<G: Graph>(
                 .await?
                 .into_iter()
                 .filter(|(vertex, edge)| is_taken(*edge, *vertex, ways, taken))
-                .partition(|(_, edge)| edge.number().is_some());
+                .partition(|(_, edge)| edge.told().is_some());
             // The numbers of these are still to be read.
             let sides = with.iter().flat_map(|(vertex, edge)| {
                 let by = ways.iter().filter(|way| way.takes(*edge, *vertex));
@@ -775,13 +830,23 @@ async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<
     let mut edges = Hops::new();
     for ((vertex, way, label), others) in sides.into_iter().zip(found) {
         for (other, carried) in others? {
-            let number = carried.and_then(|value| value.read::<u64>());
+            let number = carried.and_then(|value| number(label, &value));
             let number = number.ok_or(Broken::Unnumbered)?;
             let ends = way.edge(vertex, label, other);
             edges.extend(ends.map(|ends| (vertex, Edge::new(ends, number))));
         }
     }
     Ok(edges)
+}
+
+/// The number that an edge under `label`, one of those with properties, carries
+/// as `value`.
+fn number(label: EdgeLabel, value: &EdgeValue) -> Option<u64> {
+    match Form::of(label)? {
+        Form::Bare => None,
+        Form::Numbered => value.read(),
+        Form::Packed => packed(value),
+    }
 }
 
 /// The edges of `graph` between each two that `all` say, by their label, as
@@ -792,8 +857,9 @@ async fn between<G: Graph>(
     all: impl Iterator<Item = Ends>,
 ) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
     let asked = all.flat_map(|ends| {
-        let labels = [Some(ends.label()), with_properties(ends.label())];
-        let labels = labels.into_iter().flatten();
+        let given = Form::ALL.map(|form| form.label(ends.label()));
+        let of_program = Form::of(ends.label()).is_none().then_some(ends.label());
+        let labels = given.into_iter().chain([of_program]).flatten();
         labels.map(move |label| (ends, Ends::new(ends.from(), label, ends.to())))
     });
     let asked: Vec<_> = asked.collect();
@@ -811,7 +877,7 @@ async fn between<G: Graph>(
         // Those without properties are told apart by their place.
         let number_of = |(nth, value): (u64, Option<EdgeValue>)| match value {
             None if held == ends => Some(nth),
-            value => value.and_then(|value| value.read::<u64>()),
+            value => value.and_then(|value| number(held.label(), &value)),
         };
         let numbers = (0..).zip(carried).map(number_of);
         let between = numbers.map(|number| Some(Edge::new(held, number?)));
@@ -843,16 +909,21 @@ mod tests {
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::{Edge, Facts, Owner, Want};
+    use crate::catalog::Catalog;
     use crate::catalog::index::{Indexes, Sharing};
     use crate::catalog::name::Name;
-    use crate::catalog::numbers::with_properties;
+    use crate::catalog::numbers::Form;
+    use crate::catalog::table::Rows;
+    use crate::catalog::table::tests::done;
+    use crate::plan::Taken;
+    use crate::plan::expr::Labels;
 
     #[test]
     fn only_edges_of_an_index_are_to_be_known_and_only_once() {
         let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
-        let [known, other] = [0x8000, 0x8002].map(EdgeLabel::new);
+        let [known, other] = [0x8000, 0x8004].map(EdgeLabel::new);
         let edge = |label, number| {
-            let with = with_properties(label).unwrap();
+            let with = Form::Numbered.label(label).unwrap();
             Edge::new(Ends::new(vertex(1), with, vertex(2)), number)
         };
         let of = (known.into(), PropertyId::new(1));
@@ -866,5 +937,27 @@ mod tests {
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+
+    #[test]
+    fn edges_may_go_by_another_number_where_some_have_columns_with_them() {
+        let person = "CREATE TABLE person (no INTEGER PRIMARY KEY)";
+        let (people, _) = done(&Catalog::default(), person);
+        let edges = "CREATE EDGE TABLE met (FROM person TO person, at INTEGER STORAGE INLINE)";
+        let (catalog, rows) = done(&people, edges);
+        let Rows::Edges(met) = rows else {
+            panic!("{rows:?} are no edges");
+        };
+        let taken = [
+            Taken::Of(met),
+            Taken::Of(EdgeLabel::new(met.id() + 4)),
+            Taken::Fitting(Labels::Any),
+            Taken::None,
+        ];
+        let may = |facts: &Facts| taken.each_ref().map(|taken| facts.may_go_by_another(taken));
+        let facts = Facts::laid(catalog.layouts());
+        assert_eq!(may(&facts), [true, false, true, false]);
+        assert_eq!(may(&facts.apart()), may(&facts));
+        assert_eq!(may(&Facts::laid(people.layouts())), [false; 4]);
     }
 }

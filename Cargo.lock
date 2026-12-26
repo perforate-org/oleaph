@@ -3514,7 +3514,6 @@ dependencies = [
  "openraft-rt-sim",
  "parking_lot",
  "proptest",
- "serde_json",
  "tokio",
 ]
 
@@ -3547,6 +3546,7 @@ name = "oleaph-query"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "getrandom 0.4.3",
  "lara-graph",
  "leaph-gql",
  "oleaph-client",

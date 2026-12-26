@@ -5,13 +5,16 @@ use std::sync::Arc;
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
-use oleaph_graph::Ends;
+use oleaph_graph::{Ends, Vgp};
 
+use crate::catalog::mark::Mark;
 use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
 use crate::row::Row;
 use crate::row::element::{Edge, Element, Walk};
+use crate::run::changed::is_nowhere;
 use crate::run::facts::Facts;
-use crate::run::graph::Graph;
+use crate::run::graph::{Graph, Page};
+use crate::run::known::Known;
 use crate::run::{Broken, within_bounds};
 
 /// A walk that a row takes.
@@ -23,16 +26,18 @@ struct Taking {
 
 /// A row for each place that `hop` leads each of `rows` to.
 pub(in crate::run) async fn hop<G: Graph>(
-    (graph, facts): (&G, &Facts),
+    known: &mut Known<'_, G>,
     hop: &Hop,
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
+    let (graph, facts) = known.parts();
     // A row whose vertex is NULL leads nowhere.
     let starts = rows.iter().enumerate().filter_map(|(row, held)| {
         let walk = Walk::at(Element::node(held.get(hop.from))?);
         Some(Taking { row, walk })
     });
     let starts: Vec<_> = starts.collect();
+    let near: BTreeSet<_> = starts.iter().map(|start| start.walk.end().vgp()).collect();
     let taken = match &hop.reach {
         Reach::One if let Some((to, label)) = straight(hop) => {
             across((graph, facts), (rows, to), label, starts).await?
@@ -44,7 +49,23 @@ pub(in crate::run) async fn hop<G: Graph>(
         let row = rows.get(taking.row)?;
         landed(hop, row, taking.walk)
     });
-    Ok(landed.collect())
+    let landed: Vec<_> = landed.collect();
+    if landed.is_empty() && facts.may_go_by_another(&hop.taken) {
+        let marks = marks(graph, near).await?;
+        known.meet(marks);
+    }
+    Ok(landed)
+}
+
+/// The newest mark of `partitions`, of those that are there.
+async fn marks<G: Graph>(
+    graph: &G,
+    partitions: BTreeSet<Vgp>,
+) -> Result<Option<Mark>, Broken<G::Error>> {
+    let old = partitions.into_iter().filter(|vgp| !is_nowhere(*vgp));
+    let pages: Vec<_> = old.map(Page::nothing).collect();
+    let pages = graph.paged(&pages).await.map_err(Broken::Unread)?;
+    Ok(pages.iter().map(|page| page.mark).max())
 }
 
 /// A row for each way that `hop` takes `edge`, of `row` with the vertex that it

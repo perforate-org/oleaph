@@ -26,11 +26,15 @@ use leaph_gql::value::{ExtensionBinaryDecode, ExtensionValue, ValueBinaryError};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-use crate::catalog::numbers::{as_named, with_properties};
+use crate::catalog::bond::Bond;
+use crate::catalog::index::entry::Numbered;
+use crate::catalog::layout::Layouts;
+use crate::catalog::numbers::{Form, as_named};
 
 /// An edge: its ends, its label, and which of the edges alike it is. One
-/// that the graph keeps properties of carries a number that says so. Those
-/// without any carry nothing, so any order of them will do.
+/// that has properties carries a number, which says where the graph keeps them
+/// or what they are. Those without any carry nothing, so any order of them will
+/// do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Edge {
     from: GlobalVertexId,
@@ -77,9 +81,36 @@ impl Edge {
         as_named(self.label)
     }
 
-    /// The number it carries, if the graph keeps properties of it.
+    /// The number it carries, if the graph keeps its properties by that.
     pub(crate) fn number(self) -> Option<u64> {
-        (with_properties(self.label) == Some(self.label)).then_some(self.nth)
+        (Form::of(self.label) == Some(Form::Numbered)).then_some(self.nth)
+    }
+
+    /// The number it carries, if that is its properties.
+    pub(crate) fn packed(self) -> Option<u64> {
+        (Form::of(self.label) == Some(Form::Packed)).then_some(self.nth)
+    }
+
+    /// The number it carries, if it has properties.
+    pub(crate) fn told(self) -> Option<Numbered> {
+        let number = self.number().or_else(|| self.packed())?;
+        Some(Numbered {
+            ends: self.ends(),
+            number,
+        })
+    }
+
+    /// It with what it carries, where the edges of labels have their properties
+    /// with them as `layouts` say; `None` when they do not say of its.
+    pub(crate) fn bond(self, layouts: &Layouts) -> Option<Bond> {
+        let ends = self.ends();
+        if let Some(number) = self.packed() {
+            let layout = layouts.get(self.label())?;
+            return Some(Bond::Packed(ends, layout.value(number)?));
+        }
+        Some(self.number().map_or(Bond::Bare(ends), |number| {
+            Bond::Numbered(Numbered { ends, number })
+        }))
     }
 
     /// The end of it across from `vertex`: itself, for a loop.
@@ -469,13 +500,18 @@ pub(crate) mod tests {
     fn an_edge_with_properties_has_the_label_of_those_without() {
         let vertex = GlobalVertexId::from_bits(1).unwrap();
         let edge = |label| Edge::new(Ends::new(vertex, EdgeLabel::new(label), vertex), 7);
-        for (label, named, number) in [
-            (3, 3, None),
-            (0x8002, 0x8002, None),
-            (0x8003, 0x8002, Some(7)),
+        for (label, named, number, packed) in [
+            (3, 3, None, None),
+            (0x8004, 0x8004, None, None),
+            (0x8005, 0x8004, Some(7), None),
+            (0x8006, 0x8004, None, Some(7)),
         ] {
             assert_eq!(edge(label).label(), EdgeLabel::new(named));
             assert_eq!(edge(label).number(), number);
+            assert_eq!(edge(label).packed(), packed);
+            let told = edge(label).told();
+            assert_eq!(told.map(|told| told.number), number.or(packed));
+            assert!(told.is_none_or(|told| told.ends == edge(label).ends()));
             assert_eq!(edge(label).ends().label(), EdgeLabel::new(label));
         }
     }

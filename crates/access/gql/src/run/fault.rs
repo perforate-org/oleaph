@@ -49,6 +49,9 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// Two rows for one vertex that is there, or would be.
+    #[error("ON CONFLICT DO UPDATE comes to one node twice")]
+    Twice,
     /// A pattern to match or make that has a property which is NULL.
     #[error("MERGE of a property that is NULL would match nothing")]
     NoMatch,
@@ -77,6 +80,10 @@ pub enum Fault {
     /// A value that another vertex or edge has, where only one may.
     #[error("another has this value, and only one may")]
     Taken,
+    /// An edge that carries its properties in a way that is newer than the
+    /// catalog the query goes by.
+    #[error("an edge has its properties with it in a way that the catalog does not say")]
+    Unlaid,
     /// Something that does not keep to what is declared of its label.
     #[error("{0}")]
     Breach(Breach),

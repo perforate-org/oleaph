@@ -334,6 +334,7 @@ mod tests {
             (Broken::TooMany.into(), Code::QueryFailed),
             (breach(Why::Null(property)), Code::ConstraintViolation),
             (breach(Why::Undeclared(property)), Code::ConstraintViolation),
+            (breach(Why::Fixed(property)), Code::ConstraintViolation),
             (breach(Why::Ends), Code::ConstraintViolation),
             (breach(Why::Leaving), Code::ConstraintViolation),
             (

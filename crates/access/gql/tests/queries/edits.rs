@@ -8,7 +8,7 @@ use oleaph_gql::{
 use oleaph_graph::Refusal;
 
 use crate::graph::{Failed, Held};
-use crate::sought;
+use crate::lookups::sought;
 use crate::written::{people, shown};
 
 /// Edits with what they answer, and a query of the graph after each with

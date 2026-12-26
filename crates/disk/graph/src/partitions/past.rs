@@ -241,7 +241,7 @@ impl Past {
     /// newest.
     pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: &Effect) {
         let (done, value): (fn(Side) -> Done, _) = match (intent.act(), effect.applied()) {
-            (Act::Link(value), Applied::Linked) => (Done::Added, value),
+            (Act::Link(value, _), Applied::Linked) => (Done::Added, value),
             (Act::Unlink(_), Applied::Unlinked(Removed::Gone)) => (Done::Removed, effect.took()),
             _ => return,
         };

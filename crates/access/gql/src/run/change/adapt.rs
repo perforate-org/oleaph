@@ -9,7 +9,8 @@ use oleaph_graph::{Ends, GlobalVertexId};
 use super::kept;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
-use crate::catalog::table::{Rows, Table};
+use crate::catalog::table::preset::{Mint, Sequence};
+use crate::catalog::table::{Column, Rows, Table};
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
@@ -34,7 +35,39 @@ pub enum Part<'a> {
 /// What the columns of a table that have a default have by it.
 type Presets = Vec<(PropertyId, Vec<u8>)>;
 
-/// The changes that have each in `part` that is a row of the table of `rows`
+/// What the columns of a table have made for its rows.
+#[derive(Debug, Default)]
+struct Mints {
+    /// What rows get where they have nothing.
+    given: BTreeMap<Owner, Presets>,
+    /// The greatest number that a row has already, by what numbers them.
+    greatest: BTreeMap<Sequence, i64>,
+}
+
+/// What it takes to have some of a graph keep to a table.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct Adapted {
+    changes: Changes,
+    greatest: BTreeMap<Sequence, i64>,
+}
+
+impl Adapted {
+    /// What is to change.
+    #[must_use]
+    pub fn into_changes(self) -> Changes {
+        self.changes
+    }
+
+    /// The greatest number that a row has already where the table numbers
+    /// them, which the sequence knows nothing of.
+    #[must_use]
+    pub const fn greatest(&self) -> &BTreeMap<Sequence, i64> {
+        &self.greatest
+    }
+}
+
+/// What has each in `part` that is a row of the table of `rows`
 /// in `catalog` keep to it, by what `graph` has.
 ///
 /// Its values become ones of the types of the columns, and it gets the
@@ -48,9 +81,9 @@ pub async fn adapt<G: Graph>(
     graph: &G,
     (catalog, rows): (&Catalog, Rows),
     part: Part<'_>,
-) -> Result<Changes, Broken<G::Error>> {
+) -> Result<Adapted, Broken<G::Error>> {
     if catalog.table(rows).is_none_or(Table::is_leaving) {
-        return Ok(Changes::default());
+        return Ok(Adapted::default());
     }
     let presets = presets(catalog, rows)?;
     let mut known = Known::with(graph, Facts::keeping(catalog));
@@ -68,16 +101,21 @@ pub async fn adapt<G: Graph>(
             edges.into_values().flatten().map(Owner::Edge).collect()
         }
     };
+    let mints = mint(&mut known, (catalog, rows), &owners).await?;
     let adapted = known.settle(|sight| {
-        let all = owners
-            .iter()
-            .map(|owner| adapted(sight, *owner, (rows, &presets)));
+        let all = owners.iter().map(|owner| {
+            let made = mints.given.get(owner).into_iter().flatten();
+            adapted(sight, *owner, (rows, presets.iter().chain(made)))
+        });
         all.collect::<Result<Vec<_>, _>>()
     });
     for (owner, record) in adapted.await?.into_iter().flatten() {
         known.facts_mut().rewrite(owner, record);
     }
-    Ok(known.facts().changes()?)
+    Ok(Adapted {
+        changes: known.facts().changes()?,
+        greatest: mints.greatest,
+    })
 }
 
 /// The two ends of each edge of `label` that leaves one of `vertices`, by
@@ -101,20 +139,67 @@ pub async fn ends_from<G: Graph>(
         .collect())
 }
 
-/// The defaults of the new columns of the table of `rows`, as `catalog` has
-/// it: a row that has nothing in one of the others was to have nothing.
-fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
-    let table = catalog.table(rows);
-    let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
-    let new = table.into_iter().flat_map(|table| {
+/// What is made for those of `owners` which are rows of the table of `rows`
+/// and lack it, as `catalog` has it.
+async fn mint<G: Graph>(
+    known: &mut Known<'_, G>,
+    (catalog, rows): (&Catalog, Rows),
+    owners: &BTreeSet<Owner>,
+) -> Result<Mints, Broken<G::Error>> {
+    let mut mints = Mints::default();
+    let columns = new(catalog, rows);
+    let columns = columns.filter_map(|column| Some((column, column.mint(rows)?)));
+    for (column, mint) in columns {
+        let property = column.property();
+        let all = known.settle(|sight| {
+            let held = owners.iter().filter_map(|owner| {
+                let row = row(sight, *owner, rows).transpose()?;
+                Some(row.map(|(_, held)| (*owner, held.get(property).map(<[u8]>::to_vec))))
+            });
+            held.collect::<Result<Vec<_>, _>>()
+        });
+        let (having, lacking): (Vec<_>, Vec<_>) =
+            all.await?.into_iter().partition(|(_, held)| held.is_some());
+        if let Mint::Number(sequence) = mint {
+            let having = having.into_iter().filter_map(|(_, held)| held);
+            let greatest = having.filter_map(|held| column.number(&held)).max();
+            let greatest = greatest.map(|greatest| (sequence, greatest));
+            mints.greatest.extend(greatest);
+        }
+        if lacking.is_empty() {
+            continue;
+        }
+        let (graph, _) = known.parts();
+        let made = super::minted(graph, mint, lacking.len()).await?;
+        for ((owner, _), value) in lacking.into_iter().zip(made) {
+            let bytes = kept(&value)?;
+            let given = mints.given.entry(owner).or_default();
+            given.extend(bytes.map(|bytes| (property, bytes)));
+        }
+    }
+    Ok(mints)
+}
+
+/// The columns of the table of `rows` that are new, as `catalog` has it: a row
+/// that has nothing in one of the others was to have nothing.
+fn new(catalog: &Catalog, rows: Rows) -> impl Iterator<Item = &Column> {
+    catalog.table(rows).into_iter().flat_map(|table| {
         let columns = table.columns().iter();
         columns.filter(|column| table.is_new(column.property()))
-    });
-    for column in new {
-        let preset = column.preset();
+    })
+}
+
+/// The defaults of the new columns of the table of `rows`, as `catalog` has
+/// it, but for what is made for each row.
+fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
+    let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
+    for column in new(catalog, rows) {
+        let Some(preset) = column.preset() else {
+            continue;
+        };
         // It could be computed as it was declared, unless it says what time
         // it is: that a row was there before says nothing of when.
-        let preset = preset.and_then(|preset| lower::preset(preset, catalog, &nothing).ok());
+        let preset = lower::preset(preset, catalog, &nothing).ok();
         let value = preset.as_ref().map(constant).transpose()?;
         let bytes = value.as_ref().map(kept).transpose()?.flatten();
         presets.extend(bytes.map(|bytes| (column.property(), bytes)));
@@ -122,13 +207,12 @@ fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     Ok(presets)
 }
 
-/// `owner` with what it is to keep, unless it is no row of the table of
-/// `rows`, whose defaults are `presets`, or as it is to be.
-fn adapted(
-    sight: &Sight<'_>,
+/// `owner` and what it keeps, unless it is no row of the table of `rows`.
+fn row<'s>(
+    sight: &'s Sight<'_>,
     owner: Owner,
-    (rows, presets): (Rows, &Presets),
-) -> Result<Option<(Owner, Record)>, Fault> {
+    rows: Rows,
+) -> Result<Option<(Seen<'s>, &'s Record)>, Fault> {
     let facts = sight.facts();
     if let Owner::Node(vertex) = owner
         && facts.has(vertex) != Some(true)
@@ -145,16 +229,25 @@ fn adapted(
         (Rows::Edges(label), Seen::Edge(carried, _)) => label == carried,
         (Rows::Nodes(_), Seen::Edge(..)) | (Rows::Edges(_), Seen::Node(..)) => false,
     };
-    if !is_row {
+    Ok(is_row.then_some((now, held)))
+}
+
+/// `owner` with what it is to keep, unless it is no row of the table of
+/// `rows`, whose defaults are `presets`, or as it is to be.
+fn adapted<'p>(
+    sight: &Sight<'_>,
+    owner: Owner,
+    (rows, presets): (Rows, impl Iterator<Item = &'p (PropertyId, Vec<u8>)>),
+) -> Result<Option<(Owner, Record)>, Fault> {
+    let Some((now, held)) = row(sight, owner, rows)? else {
         return Ok(None);
-    }
-    let missing = presets.iter();
-    let missing = missing.filter(|(property, _)| held.get(*property).is_none());
+    };
+    let missing = presets.filter(|(property, _)| held.get(*property).is_none());
     let values = held
         .iter()
         .map(|(property, value)| (property, value.to_vec()));
     let whole = Record::of(values.chain(missing.cloned())).map_err(|_| Fault::NotKept)?;
-    let whole = facts.adapted(rows, (now, whole))?;
+    let whole = sight.facts().adapted(rows, (now, whole))?;
     if let Owner::Edge(edge) = owner {
         super::conform::joins(sight, edge)??;
     }

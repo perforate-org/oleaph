@@ -10,9 +10,10 @@
 //! follows, whose entries the first byte limits, from the last if its
 //! highest bit is set. `l` gives a number to the name of a label of nodes,
 //! or `e` to one of edges, that follows, and `m` makes the changes of the
-//! outline that follows. `w` asks what time it is. Anything else asks
-//! nothing: how many queries the instance was asked, this one included, and
-//! the query.
+//! outline that follows. `w` asks what time it is, `d` for a drawn number,
+//! and `q` for as many numbers as the first byte says of the sequence that
+//! follows. Anything else asks nothing: how many queries the instance was
+//! asked, this one included, and the query.
 
 use std::cell::Cell;
 
@@ -109,6 +110,11 @@ impl Guest for Engine {
                 };
                 host::learn(&[named]).map(|()| "learnt".to_owned())
             }
+            b'q' => {
+                let (count, sequence) = rest.split_first().expect("how many");
+                host::numbers(sequence, u32::from(*count)).map(|first| first.to_string())
+            }
+            b'd' => host::draw().map(|drawn| format!("{drawn:?}")),
             b'w' => Ok(host::now().to_string()),
             b'm' => host::change(rest).map(|placed| format!("{placed:?}")),
             _ => Ok(format!("{} {}", ASKED.get(), String::from_utf8_lossy(&asked))),

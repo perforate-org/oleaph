@@ -27,7 +27,8 @@ pub(crate) enum State {
     WrongObject,
     /// A column that the database keeps by itself.
     Generated,
-    /// A place in the select list that it does not have.
+    /// A place in the select list that it does not have, or columns that are
+    /// not what is asked of them where they are named.
     BadPosition,
     /// Something else needs it.
     Depended,

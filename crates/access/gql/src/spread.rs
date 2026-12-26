@@ -218,7 +218,7 @@ impl<G: Parted> Trip<'_, G> {
             }
             let mut sorted = Sorted::default();
             let nowhere = Nowhere(PhantomData);
-            let here = advance(&nowhere, self.steps, ahead);
+            let here = advance(run.apart(&nowhere), self.steps, ahead);
             sorted.add(here.await.map_err(Broken::Unread)?);
             let mut wanting = std::mem::take(&mut sorted.wanting);
             sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));

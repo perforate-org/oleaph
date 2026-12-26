@@ -19,10 +19,16 @@
 /// the first may still be at it. What they saw is of that one alone, so each
 /// remembers with which catalog theirs began.
 ///
+/// Where a table keeps columns with its edges (`STORAGE INLINE`), its label
+/// takes another number once it went, for nobody to take the edges of the next
+/// one apart as those of the first. Whoever looks by the old number finds
+/// nothing, and then reads the mark.
+///
 /// A column that is added to a table comes about like the table: `Declared`
 /// stands for the table with it, `Absent` for the one without. Edges with a
 /// label are as vertices with one, each in the partition of the vertex it
-/// leaves. That a transaction is as good as one step is what `specs/txn` and
+/// leaves; one that carries columns is in that of its other end as well, whose
+/// mark is read and raised alike. That a transaction is as good as one step is what `specs/txn` and
 /// `specs/snapshot` check, and that no two rows have the same key is what
 /// `specs/indexes` does.
 ///
@@ -77,6 +83,8 @@ module tables {
   var marks: int -> int
   /// What each vertex is.
   var is: str -> int
+  /// The version by which each vertex that has the label got it.
+  var gotBy: str -> int
   /// The version that began what each client is at, 0 for nothing; the
   /// partitions it looked at for it, and the vertices it made keep to it.
   var tasks: str -> { begun: int, seen: Set[int], made: Set[str] }
@@ -103,6 +111,7 @@ module tables {
     known' = Clients.mapBy(_ => 0),
     marks' = Partitions.mapBy(_ => 0),
     is' = first,
+    gotBy' = Vertices.mapBy(_ => 0),
     tasks' = Clients.mapBy(_ => Idle),
   }
 
@@ -117,6 +126,7 @@ module tables {
     catalogs' = catalogs,
     marks' = marks,
     is' = is,
+    gotBy' = gotBy,
     tasks' = tasks,
   }
 
@@ -129,6 +139,7 @@ module tables {
       allows(catalogs[by], is.get(v), turned),
       marks' = marks.set(p, by),
       is' = is.set(v, turned),
+      gotBy' = if (is.get(v) == Other) gotBy.set(v, by) else gotBy,
       catalogs' = catalogs,
       known' = known,
       tasks' = tasks,
@@ -142,6 +153,7 @@ module tables {
     catalogs' = catalogs,
     known' = known,
     is' = is,
+    gotBy' = gotBy,
     tasks' = tasks,
   }
 
@@ -160,6 +172,7 @@ module tables {
       known' = known,
       marks' = marks,
       is' = is,
+    gotBy' = gotBy,
     }
   }
 
@@ -174,6 +187,7 @@ module tables {
       is.get(v) != Broken,
       marks' = marks.set(p, known.get(c)),
       is' = is.set(v, if (is.get(v) == Loose) Kept else is.get(v)),
+      gotBy' = gotBy,
       tasks' = tasks.set(c, task.with("made", task.made.union(Set(v)))),
       catalogs' = catalogs,
       known' = known,
@@ -210,6 +224,7 @@ module tables {
       { begun: catalog + 1, seen: Set(), made: Set() } else Idle),
     marks' = marks,
     is' = is,
+    gotBy' = gotBy,
   }
 
   /// `c` goes on with what another began.
@@ -224,6 +239,7 @@ module tables {
     known' = known,
     marks' = marks,
     is' = is,
+    gotBy' = gotBy,
   }
 
   /// `c` changes the catalog for another table.
@@ -234,6 +250,7 @@ module tables {
     known' = known.set(c, catalog + 1),
     marks' = marks,
     is' = is,
+    gotBy' = gotBy,
     tasks' = tasks,
   }
 
@@ -264,13 +281,25 @@ module tables {
     (phase == Leaving and isAt(c) and tasks.get(c).seen == Partitions) implies
       Vertices.forall(v => is.get(v) == Other))
 
+  /// The number of the label by `version`: one that goes with its table is
+  /// never given again.
+  def number(version: int): int =
+    catalogs.indices().filter(n => n > 0 and n <= version
+      and catalogs[n] == Absent and catalogs[n - 1] == Leaving).size()
+
+  /// Whoever looks for rows by another number than they go by, and so finds
+  /// none, learns from the mark of the partition that the catalog is old.
+  val noneIsMissed = Clients.forall(c => Vertices.forall(v =>
+    (is.get(v) != Other and number(gotBy.get(v)) != number(known.get(c)))
+      implies marks.get(PartitionOf.get(v)) > known.get(c)))
+
   /// Marks and what clients know are of catalogs that were.
   val noneIsAhead = and {
     Partitions.forall(p => marks.get(p) <= catalog),
     Clients.forall(c => known.get(c) <= catalog),
   }
 
-  val safety = and { eachKeepsToIt, noneIsLeft, noneIsAhead }
+  val safety = and { eachKeepsToIt, noneIsLeft, noneIsMissed, noneIsAhead }
 
   // ------------------------------------------------------------------
   // Witnesses: states worth reaching, as invariants that do not hold. The
@@ -372,6 +401,12 @@ module many {
     .expect(safety and not(isGone))
     .then(learn("B")).then(write("B", "v", Broken))
     .expect(safety)
+  /// "B" has not heard that it went, let alone of the next one.
+  run whoLooksForAnotherTableIsToldTest = leaving(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(advance("A", Absent)).then(advance("A", Declared))
+    .then(write("A", "v", Kept))
+    .expect(safety and number(gotBy.get("v")) != number(known.get("B")))
   run aTableWithRowsStaysTest = leaving(Some)
     .then(look("A", 1))
     .fail()

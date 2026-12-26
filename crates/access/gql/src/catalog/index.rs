@@ -28,7 +28,6 @@ use self::entry::{Layout, Numbered, Place, Seen, Stretch, Unordered, Upkeep};
 use self::readable::Readable;
 use super::mark::Mark;
 use super::name::Name;
-use super::numbers::with_properties;
 use super::visible::Visible;
 
 /// The number of an index: none has it again, for the entries of one that
@@ -240,10 +239,10 @@ impl Index {
     /// The edge that its entry at `key`, which keeps `value`, tells of.
     #[must_use]
     pub fn edge(&self, key: &[u8], value: &[u8]) -> Option<Numbered> {
-        let label = with_properties(self.of.edges()?)?;
+        let label = self.of.edges()?;
         match self.layout() {
             Layout::Whole(sharing) => entry::edge(label, sharing, key, value),
-            Layout::At(end) => entry::near(label, end, key),
+            Layout::At(end) => entry::near(label, end, (key, value)),
         }
     }
 

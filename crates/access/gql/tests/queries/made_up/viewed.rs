@@ -336,3 +336,49 @@ fn a_hidden_name_is_as_one_that_nobody_wrote() {
     let has = |property| view.catalog().property(&name(property)).is_some();
     assert_eq!(["name", "salary", "since"].map(has), [true, false, false]);
 }
+
+/// Two who met twice, which keeps what is `INLINE` with the edge, and once
+/// more alike, which has it apart.
+fn met() -> crate::asked::Asked {
+    let mut asked = crate::asked::Asked::default();
+    asked.does("CREATE TABLE person (no INTEGER PRIMARY KEY)");
+    asked.does(
+        "CREATE EDGE TABLE met (FROM person TO person, \
+         year INTEGER STORAGE INLINE, price INTEGER STORAGE INLINE)",
+    );
+    asked.writes("INSERT (:person {no: 1}), (:person {no: 2})");
+    let edge = |price: u8| format!("(a)-[:met {{year: 2020, price: {price}}}]->(b)");
+    let edges = [7, 7, 8].map(edge).join(", ");
+    let ends = "MATCH (a:person {no: 1}), (b:person {no: 2})";
+    asked.writes(&format!("{ends} INSERT {edges}"));
+    asked
+}
+
+#[test]
+fn a_column_beside_its_edge_is_read_where_it_may_be() {
+    let asked = met();
+    let some = |property| {
+        vec![
+            see(nodes("person")),
+            see(edges("met")),
+            read(edges("met"), property),
+        ]
+    };
+    let both = "MATCH ()-[m:met]->() RETURN m.year, m.price ORDER BY m.year, m.price";
+    let int = Value::Int32;
+    let years = vec![vec![int(2020), Value::Null]; 3];
+    assert_eq!(gql(asked.held(), &some("year"), both), years);
+    let prices = [7, 7, 8].map(|price| vec![Value::Null, int(price)]);
+    assert_eq!(gql(asked.held(), &some("price"), both), prices);
+    let by_price = "MATCH ()-[m:met]->() WHERE m.price = 7 RETURN COUNT(*)";
+    let count = |allowed: &[Permit]| gql(asked.held(), allowed, by_price);
+    assert_eq!(count(&some("year")), [[Value::Int64(0)]]);
+    assert_eq!(count(&some("price")), [[Value::Int64(2)]]);
+    // The whole edge says no more than its parts.
+    let whole = "MATCH ()-[m:met]->() RETURN m";
+    let told = gql(asked.held(), &some("year"), whole);
+    assert_eq!(told.len(), 3);
+    assert!(!format!("{told:?}").contains("price"), "{told:?}");
+    let hidden = [see(nodes("person")), see(Selected::AllNodes)];
+    assert_eq!(gql(asked.held(), &hidden, whole), Vec::<Vec<_>>::new());
+}

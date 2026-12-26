@@ -255,3 +255,29 @@ fn what_a_program_says_keeps_to_the_tables() {
         assert!(told.starts_with(why), "{text}: {told}");
     }
 }
+
+#[test]
+fn edges_that_carry_their_properties_are_told_of() {
+    let mut held = linked();
+    let table = "CREATE EDGE TABLE \"SINCE\" \
+                 (FROM \"Person\" TO \"Person\", year INT STORAGE INLINE)";
+    for text in ["CREATE TABLE \"Person\" (name TEXT, age INT)", table] {
+        held.define(text)
+            .unwrap_or_else(|failed| panic!("{text}: {failed}"));
+    }
+    let of = "MATCH (a {name: 'Ada'}), (b {name: 'Bob'}) INSERT (a)-[:SINCE {year: 1}]->(b)";
+    let other = "MATCH ()-[e:SINCE]->() SET e.year = 2";
+    for text in [of, of, other, "MATCH ()-[e:SINCE]->() DELETE e"] {
+        let before = held.clone();
+        let changes = wrote(&mut held, text);
+        let outline = Outline::of(&changes);
+        assert_eq!(
+            Outline::decode(&bytes(&outline)).as_ref(),
+            Ok(&outline),
+            "{text}"
+        );
+        let told = before.told(&outline);
+        assert!(told.is_ok(), "{text}: {told:?}");
+        assert!(!told.unwrap().is_empty(), "{text}");
+    }
+}

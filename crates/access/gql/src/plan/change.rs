@@ -5,11 +5,15 @@ use oleaph_data::PropertyId;
 
 use super::Slot;
 use super::expr::Expr;
+use crate::catalog::table::preset::Mint;
 
 /// A change, made for all rows at once: whatever it computes is of the
 /// graph before any row changed it.
 #[derive(Debug, Clone)]
 pub(crate) enum Change {
+    /// Something of its own for each row in each of these places, as beside
+    /// it.
+    Mint(Vec<(Slot, Mint)>),
     /// A new vertex for each row.
     Node {
         /// Where the row has it from now on.
@@ -47,17 +51,40 @@ pub(crate) enum Change {
 /// Green et al., "Updating Graph Databases with Cypher", VLDB 2019).
 #[derive(Debug, Clone)]
 pub(crate) struct Merge {
-    /// The vertices of the row that what is made goes between.
-    pub ends: Vec<Slot>,
-    /// What the row has it made with. None of these may be NULL: what is
-    /// made would match nothing.
-    pub with: Vec<Expr>,
+    /// What tells what is made for one row from what is for another.
+    pub apart: Apart,
     /// Makes it: changes that add something, each with its place.
     pub new: Vec<(Slot, Change)>,
     /// What is written then of the rows with a match.
     pub on_match: Vec<(Slot, Rewrite)>,
     /// And of the others.
     pub on_create: Vec<(Slot, Rewrite)>,
+}
+
+/// What tells what a [`Merge`] makes for one row from what it makes for others.
+#[derive(Debug, Clone)]
+pub(crate) enum Apart {
+    /// All that it is made with, so that rows that want the same share it.
+    Whole {
+        /// The vertices of the row that it goes between.
+        ends: Vec<Slot>,
+        /// Its properties. None of these may be NULL: what is made would
+        /// match nothing.
+        with: Vec<Expr>,
+    },
+    /// Its unique properties, no one of which a row may share with another. A
+    /// NULL is shared with none.
+    Keys(Vec<Expr>, Met),
+}
+
+/// What becomes of a row that has a match, or shares a key with one before.
+#[derive(Debug, Clone)]
+pub(crate) enum Met {
+    /// It is gone.
+    Dropped,
+    /// What it met, the vertex in this place, is written, and it stays, if it
+    /// meets these conditions; else it is gone. No two rows may meet one.
+    Written(Slot, Vec<Expr>),
 }
 
 /// What is written of one vertex or edge.
