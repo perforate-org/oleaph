@@ -47,10 +47,18 @@ impl Row {
         }
     }
 
-    /// The row and `value` in `slot`.
-    pub(crate) fn with(&self, slot: Slot, value: Value) -> Self {
-        let mut row = self.clone();
-        row.put(slot, value);
+    /// The row and each of `values` in its place.
+    pub(crate) fn with(&self, values: impl IntoIterator<Item = (Slot, Value)>) -> Self {
+        let values = values.into_iter();
+        // Rows are made by the thousand, so each asks for its memory once,
+        // as if all of these came after what it has.
+        let (_, more) = values.size_hint();
+        let length = self.0.len().saturating_add(more.unwrap_or_default());
+        let mut row = Self(Vec::with_capacity(length));
+        row.0.extend_from_slice(&self.0);
+        for (slot, value) in values {
+            row.put(slot, value);
+        }
         row
     }
 
