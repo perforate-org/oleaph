@@ -312,7 +312,7 @@ use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
-use oleaph_crypto::Trust;
+use oleaph_crypto::{Principal, Trust};
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
@@ -496,15 +496,18 @@ pub trait Apps: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
     /// Whether anyone who reaches the server may read `namespace` as
-    /// `door` lets them, which can show them all of it and lets them change
-    /// none of it.
+    /// `door` lets them, which changes none of it. By queries they see what
+    /// they were granted of its graph, or all of it where nobody ever granted
+    /// anything; a search can show them all of it.
     fn is_open(&self, namespace: NamespaceId, door: Door) -> bool;
 
     /// The answer of `namespace` to `query`, which is refused if it would
-    /// change the graph: nobody checks who asks.
+    /// change the graph, for `caller`, who signed it, or `None` when nobody
+    /// did: what they may not see is not there.
     fn query(
         &self,
         namespace: NamespaceId,
+        caller: Option<&Principal>,
         query: Query,
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
@@ -703,7 +706,8 @@ async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Ans
         },
         Asked::Query { namespace, request } => match apps.namespace(&namespace).await {
             Some(id) if apps.is_open(id, Door::Queries) => {
-                Answer::queried(apps.query(id, request).await)
+                let caller = signing.as_ref().map(Signing::sender);
+                Answer::queried(apps.query(id, caller, request).await)
             }
             Some(_) => Answer::closed(&namespace, Door::Queries),
             None => Answer::unnamed(&namespace),
