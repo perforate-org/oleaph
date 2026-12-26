@@ -41,6 +41,9 @@ pub struct Report {
 /// of another's. One remembers what it read of the copies, so one that runs
 /// on reads little.
 ///
+/// A place where each copy costs a fee may have one less often than a round
+/// comes ([`Files::every`](crate::Files::every)).
+///
 /// Each round reads back a little of what lies at the places, and puts what
 /// was lost there again ([`Finding`]).
 #[derive(Debug)]
@@ -84,6 +87,16 @@ impl<S: Store> Keeper<S> {
         Ok(reports)
     }
 
+    /// Until when each place is paid for, of those that know.
+    pub async fn paid(&self) -> Vec<(PlaceName, io::Result<SystemTime>)> {
+        let mut known = Vec::new();
+        for (name, place) in &self.places {
+            let paid = place.files().paid().await.transpose();
+            known.extend(paid.map(|paid| (name.clone(), paid)));
+        }
+        known
+    }
+
     /// Copies `bucket` to `places`.
     async fn copy(
         &mut self,
@@ -96,12 +109,8 @@ impl<S: Store> Keeper<S> {
             bucket: bucket.clone(),
             created: record.created(),
         };
-        let Ended {
-            held,
-            failed,
-            found,
-        } = match self.kept(&of, places, now).await {
-            Ok(ended) => ended,
+        let (rested, ended) = match self.kept(&of, places, now).await {
+            Ok(kept) => kept,
             Err(why) => {
                 let why = why.to_string();
                 let failed = |place: &PlaceName| {
@@ -115,10 +124,15 @@ impl<S: Store> Keeper<S> {
                 };
             }
         };
+        let Ended {
+            held,
+            failed,
+            found,
+        } = ended;
         let failed = failed.into_iter();
-        let mut done: Vec<_> = failed
-            .map(|(place, trouble)| (place, Err(trouble)))
-            .collect();
+        let failed = failed.map(|(place, trouble)| (place, Err(trouble)));
+        let rested = rested.into_iter().map(|(place, last)| (place, Ok(last)));
+        let mut done: Vec<_> = failed.chain(rested).collect();
         for (place, head) in held {
             let copied = self.note((bucket, &place), &head, now).await;
             done.push((place, copied));
@@ -130,19 +144,30 @@ impl<S: Store> Keeper<S> {
         }
     }
 
-    /// Has the copies of the bucket `of` at `places` hold what it holds.
+    /// Has the copies of the bucket `of` at `places` hold what it holds, but
+    /// those that are not due yet, of which it tells what they held last.
     async fn kept(
         &mut self,
         of: &Identity,
         places: &BTreeSet<PlaceName>,
         now: SystemTime,
-    ) -> Result<Ended, Trouble> {
+    ) -> Result<(Vec<(PlaceName, Copied)>, Ended), Trouble> {
         let folder = of.folder()?;
         let copying = Copying::of(&self.catalog);
         let as_of = Moment::of(now);
-        let mut ours = Vec::new();
+        let (mut rested, mut ours) = (Vec::new(), Vec::new());
         for place in places.iter().filter_map(|place| self.places.get(place)) {
             let last = copying.copied(&of.bucket, place.name()).await?;
+            let last = match last {
+                // One of another bucket of that name says nothing of this one.
+                Some(last)
+                    if last.bucket == of.created && !place.files().is_due(last.through, as_of) =>
+                {
+                    rested.push((place.name().clone(), last));
+                    continue;
+                }
+                last => last,
+            };
             let drawn = last.map(|last| Drawn::between(last.through, as_of));
             ours.push((place.clone(), drawn));
         }
@@ -155,13 +180,13 @@ impl<S: Store> Keeper<S> {
             }
         }
         let Some(ring) = ring else {
-            return Ok(lines.end());
+            return Ok((rested, lines.end()));
         };
         let contents = Contents::of(&self.catalog);
         let gathering = Gathering::new(&contents, (of.clone(), as_of), (lines, folder), ring);
         let ended = gathering.gather().await?.end();
         known.extend(ended.held.iter().cloned());
-        Ok(ended)
+        Ok((rested, ended))
     }
 
     /// Notes in the catalog what the copy of a bucket at a place, whose head is

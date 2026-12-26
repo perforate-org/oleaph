@@ -90,6 +90,11 @@ impl Burden {
     /// before a namespace used any of the shard.
     pub const KEY: &'static [u8] = SPARE_USED;
 
+    /// From which percent of what all namespaces may hold on a shard it is
+    /// about to be full: its directory moves some away, and what each may hold
+    /// shrinks with the room that is left.
+    pub const LADEN: u8 = 90;
+
     /// What `shard` proves of itself. `None` when `proofs` hold no proof of
     /// that shard and of this.
     #[must_use]
@@ -146,6 +151,31 @@ impl Burden {
         self.room.held
     }
 
+    /// The same, once a namespace that holds `bytes` left it.
+    #[must_use]
+    pub const fn without(self, bytes: u64) -> Self {
+        let Room { held, most } = self.room;
+        let held = held.saturating_sub(bytes);
+        Self {
+            room: Room { held, most },
+            ..self
+        }
+    }
+
+    /// The same, once a namespace that holds `bytes` came from a shard that
+    /// carries `giver`. One where nothing was ever held does not say how much
+    /// may be: then it is taken to be as much as there.
+    #[must_use]
+    pub const fn with(self, bytes: u64, giver: Self) -> Self {
+        let Room { held, most } = self.room;
+        let held = held.saturating_add(bytes);
+        let most = if most == 0 { giver.room.most } else { most };
+        Self {
+            room: Room { held, most },
+            ..self
+        }
+    }
+
     /// Whether they used `percent` of what they might have in that minute, or
     /// more, and anything at all.
     #[must_use]
@@ -173,6 +203,22 @@ struct Room {
     /// As [`Burden::held`].
     held: u64,
     most: u64,
+}
+
+impl Room {
+    /// How much a namespace may hold that may hold `each` where there is room:
+    /// of that, as large a part as is left of what there is past
+    /// [`Burden::LADEN`].
+    fn part(self, each: u64) -> u64 {
+        let laden = u128::from(self.most).saturating_mul(Burden::LADEN.into());
+        let laden = laden.checked_div(100).unwrap_or_default();
+        let last = u128::from(self.most).saturating_sub(laden);
+        let left = u128::from(self.most.saturating_sub(self.held)).min(last);
+        let part = u128::from(each).saturating_mul(left);
+        // No more than `each`, as `left` is no more than `last`.
+        let part = part.checked_div(last).unwrap_or_default();
+        u64::try_from(part).unwrap_or(each)
+    }
 }
 
 /// What a shard keeps of what its namespaces used past their shares, and of
@@ -229,6 +275,12 @@ impl Tally {
             room: Room { held, most },
             ..self
         }
+    }
+
+    /// How much a namespace may hold there now that may hold `each` where there
+    /// is room.
+    pub(super) fn part(self, each: u64) -> u64 {
+        self.room.part(each)
     }
 
     /// What was used in its second.
@@ -298,7 +350,7 @@ impl Tally {
 
 #[cfg(test)]
 mod tests {
-    use super::{Strain, Tally, Tenant};
+    use super::{Growth, Strain, Tally, Tenant};
 
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
@@ -326,6 +378,19 @@ mod tests {
             [Strain::default(); 3]
         );
         assert_eq!(next.at(60, 3).minute(), 2, "a clock that goes back");
+    }
+
+    #[test]
+    fn what_each_may_hold_shrinks_with_the_last_tenth() {
+        let part = |held| {
+            let tally = Tally::default().within(1000);
+            tally.grown(Growth::new(held, 0)).part(200)
+        };
+        let cases = [(0, 200), (900, 200), (901, 198), (950, 100), (999, 2)];
+        for (held, wanted) in cases {
+            assert_eq!(part(held), wanted, "{held}");
+        }
+        assert_eq!([1000, 1001].map(part), [0, 0], "full");
     }
 
     #[test]

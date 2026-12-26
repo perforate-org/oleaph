@@ -325,6 +325,79 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (node_key, client_key) = (key_of(dir.path()), key_of(afar.path()));
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let web = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"));
+    // The meta shard elects its leader a moment after the node starts.
+    drop(ask_for(
+        &mut console,
+        "controllers default",
+        1,
+        "ok: ns0 cft's controllers are none",
+    ));
+    let members = console.ask("members", 4);
+    let addr = members
+        .lines()
+        .nth(1)
+        .and_then(|voter| voter.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("an address: {members}"));
+    let peer = format!("1={addr},{node_key}");
+    let afar = afar.path().to_str().unwrap();
+    let installs = |change: &[&str]| {
+        once(
+            "apps",
+            &[["--dir", afar, "--peer", &peer].as_slice(), change].concat(),
+        )
+    };
+    let install = ["install", "shop", GUEST];
+    let (early, stranger) = installs(&install);
+    assert!(!early, "no controller yet: {stranger}");
+    assert!(stranger.contains("no controller of default"), "{stranger}");
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        &format!("ok: ns0 cft's controllers are {client_key}"),
+    ));
+    let (installed, shown) = installs(&install);
+    assert!(installed, "{shown}");
+    assert!(
+        shown.starts_with("ok: default's shards install it"),
+        "{shown}"
+    );
+    let echoed = http_until(
+        &mut console,
+        (web, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(echoed.ends_with("\r\n\r\na"), "{echoed}");
+    let (told, reserved) = installs(&["fuel", "1"]);
+    assert!(!told, "the operator's to say: {reserved}");
+    assert!(
+        reserved.contains("only default's operator says that"),
+        "{reserved}"
+    );
+    drop(ask_for(&mut console, "controllers default none", 1, "ok"));
+    let (removed, past) = installs(&["uninstall", "shop"]);
+    assert!(!removed, "a controller no more: {past}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// A server on this machine that answers one request with `price`, and
 /// hands back the request it read.
 fn price_server() -> (u16, std::thread::JoinHandle<String>) {
@@ -717,6 +790,71 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     );
     let added = http(addr, "POST", "/default/site/count", "");
     assert!(added.ends_with("\r\n\r\n1"), "calls are not moved: {added}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Answers, until the test ends, whoever asks for a `TXT` record at the
+/// address it returns: that `_oleaph.site.example` says `site.default`, and
+/// that there is no other name.
+fn name_server() -> std::net::SocketAddr {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(std::thread::spawn(move || {
+        let mut asked = [0; 512];
+        while let Ok((_, from)) = socket.recv_from(&mut asked) {
+            let (id, rest) = asked.split_first_chunk::<2>().unwrap();
+            // Past the counts, the name asked for ends with the root's label.
+            let (_, rest) = rest.split_first_chunk::<10>().unwrap();
+            let name = rest.split(|byte| *byte == 0).next().unwrap();
+            let is_known = name.eq_ignore_ascii_case(b"\x07_oleaph\x04site\x07example");
+            let mut answer = id.to_vec();
+            // An answer to a recursive question, of one record or `NXDOMAIN`.
+            answer.extend([0x81, if is_known { 0x80 } else { 0x83 }]);
+            answer.extend([0, 1, 0, u8::from(is_known), 0, 0, 0, 0]);
+            answer.extend([name, b"\0\0\x10\0\x01"].concat());
+            if is_known {
+                answer.extend(b"\xc0\x0c\0\x10\0\x01\0\0\0\x3c\0\x0d\x0csite.default");
+            }
+            let _sent = socket.send_to(&answer, from).unwrap();
+        }
+    }));
+    addr
+}
+
+#[test]
+fn an_app_answers_at_a_domain_that_names_it_and_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = name_server().to_string();
+    let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    args.extend(["--http", "127.0.0.1:0", "--http-apps", "http://apps.test"]);
+    args.extend(["--http-domains", &names]);
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let mut origin = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            origin = http_to(addr, "site.default.apps.test", ("GET", "/domain"), "");
+            origin.ends_with("\r\n\r\nnone")
+        }),
+        "{origin}"
+    );
+    let own = http_to(addr, "Site.example", ("GET", "/domain"), "");
+    assert!(own.ends_with("\r\n\r\nsite.example"), "{own}");
+    let served = http(addr, "GET", "/_domains?domain=site.example", "");
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+    let unserved = http(addr, "GET", "/_domains?domain=else.example", "");
+    assert!(unserved.starts_with("HTTP/1.1 404 "), "{unserved}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

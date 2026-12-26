@@ -379,10 +379,11 @@ impl Index {
     ///
     /// BM25 ranks documents for its words, whole, and each is found by the
     /// passage that has most of them. When the index embeds, the passages
-    /// nearest the query's embedding are found too, each with its document's
-    /// rank by words, and a document may then be found by several; the two
-    /// are fused by their normalized scores, and when the model has a
-    /// late-interaction head, the best are reranked by it.
+    /// nearest the query's embedding are found too, and a document may then be
+    /// found by several. Each passage found is scored by its nearness and
+    /// its document's rank by words together, or by words alone until it is
+    /// embedded; and when the model has a late-interaction head, the best are
+    /// reranked by it.
     ///
     /// The last word stands for those it starts as well, unless a space ends
     /// the query; and a word that no document has, or few beside another

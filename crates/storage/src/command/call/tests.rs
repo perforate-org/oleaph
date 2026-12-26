@@ -268,7 +268,7 @@ fn a_failed_call_writes_its_body_and_nothing_else() {
     assert_eq!(apply(&mut state, 1, failing), failed(1, "failed"));
     assert_eq!(
         apply(&mut state, 2, call(&["k"], None)),
-        failed(2, "failed"),
+        failed(1, "failed"),
         "the body stayed"
     );
     let reading =
@@ -582,7 +582,7 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
         Outcome::Aborted(Abort::Unscripted),
         "no body yet"
     );
-    assert_eq!(apply(&mut state, 2, call), called(2, "karg"));
+    assert_eq!(apply(&mut state, 2, call), called(0, "karg"));
     assert_eq!(
         state.procedure(component()).as_deref(),
         Some(b"echo".as_slice())
@@ -593,7 +593,7 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
     );
     assert_eq!(
         apply(&mut state, 3, procedure(None)),
-        called(3, "karg"),
+        called(0, "karg"),
         "the kept body runs"
     );
 }

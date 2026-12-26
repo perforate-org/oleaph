@@ -189,7 +189,7 @@ impl Signing {
             .and_then(|expiry| expiry.parse().ok())
             .map(Deadline::from_millis)
             .ok_or(Forged::Malformed)?;
-        let host = crate::hosted::host(uri, headers).unwrap_or_default();
+        let host = host(uri, headers).unwrap_or_default();
         let head = RequestHead::new(
             (method.as_str(), host, target_of(uri)),
             covered(headers)?,
@@ -244,6 +244,17 @@ impl Signing {
             }
         }
     }
+}
+
+/// The host a request to `uri` with `headers` names: the URI's authority
+/// when it is in absolute form, or else its `Host` header.
+pub(crate) fn host<'request>(
+    uri: &'request Uri,
+    headers: &'request HeaderMap,
+) -> Option<&'request str> {
+    uri.authority()
+        .map(hyper::http::uri::Authority::as_str)
+        .or_else(|| headers.get(HOST).and_then(|host| host.to_str().ok()))
 }
 
 /// The path and query of `uri`, which a request's caller signs.

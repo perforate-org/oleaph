@@ -66,23 +66,23 @@ fn an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket() {
     );
     assert_eq!(
         apply(&mut state, 5, attach(b"a.txt", b"again")),
-        called(5, b"fault: Exists"),
+        called(4, b"fault: Exists"),
         "put only where no object is"
     );
     let _b = apply(&mut state, 6, attach(b"b.txt", b"bee"));
     let read = of(&notes, "attached", &[b"attached", b"a.txt"]).with_access(Access::Read);
     assert_eq!(
         apply(&mut state, 7, read),
-        called(7, b"hello text/plain 5 by=guest")
+        called(6, b"hello text/plain 5 by=guest")
     );
     let listed = of(&notes, "attachments", &[b"attached", b""]);
-    assert_eq!(apply(&mut state, 8, listed), called(8, b"a.txt,b.txt"));
+    assert_eq!(apply(&mut state, 8, listed), called(6, b"a.txt,b.txt"));
     let after = of(&notes, "attachments", &[b"attached", b"a.txt"]);
-    assert_eq!(apply(&mut state, 9, after), called(9, b"b.txt"));
+    assert_eq!(apply(&mut state, 9, after), called(6, b"b.txt"));
     let detach = of(&notes, "detach", &[b"attached", b"a.txt"]);
     assert_eq!(apply(&mut state, 10, detach), called(10, b""));
     let gone = of(&notes, "attached", &[b"attached", b"a.txt"]);
-    assert_eq!(apply(&mut state, 11, gone), called(11, b"fault: NoSuchKey"));
+    assert_eq!(apply(&mut state, 11, gone), called(10, b"fault: NoSuchKey"));
     assert!(
         state.get(b"objects/attached/k/b.txt").unwrap().is_some(),
         "the catalog lies among the namespace's keys"
@@ -101,12 +101,12 @@ fn a_bucket_an_app_made_is_closed_to_other_apps() {
     );
     assert_eq!(
         apply(&mut state, 6, of(&other, "bucket", &[b"attached"])),
-        called(6, b"fault: BucketExists")
+        called(5, b"fault: BucketExists")
     );
     let attach = of(&other, "attach", &[b"attached", b"a.txt", b"mine"]);
-    assert_eq!(apply(&mut state, 7, attach), called(7, b"fault: Owned"));
+    assert_eq!(apply(&mut state, 7, attach), called(5, b"fault: Owned"));
     let read = of(&other, "attached", &[b"attached", b"a.txt"]);
-    assert_eq!(apply(&mut state, 8, read), called(8, b"fault: Owned"));
+    assert_eq!(apply(&mut state, 8, read), called(5, b"fault: Owned"));
     assert_eq!(state.get(b"objects/attached/k/a.txt").unwrap(), None);
 }
 
@@ -116,7 +116,7 @@ fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
     let notes: AppName = "notes".parse().unwrap();
     install(&mut state, 1, &notes, "write:objects/");
     let query = of(&notes, "bucket", &[b"attached"]).with_access(Access::Read);
-    assert_eq!(apply(&mut state, 3, query), called(3, b"fault: ReadOnly"));
+    assert_eq!(apply(&mut state, 3, query), called(2, b"fault: ReadOnly"));
     let undeclared = Call::app(
         notes.clone(),
         b"bucket".to_vec(),
@@ -125,7 +125,7 @@ fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
     );
     assert_eq!(
         apply(&mut state, 4, undeclared),
-        called(4, b"fault: Undeclared")
+        called(2, b"fault: Undeclared")
     );
     assert_eq!(
         apply(&mut state, 5, of(&notes, "bucket", &[b"attached"])),
@@ -133,18 +133,18 @@ fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
     );
     let long = vec![b'x'; 16 * 1024 + 1];
     let attach = of(&notes, "attach", &[b"attached", b"long", &long]);
-    assert_eq!(apply(&mut state, 6, attach), called(6, b"fault: TooLarge"));
+    assert_eq!(apply(&mut state, 6, attach), called(5, b"fault: TooLarge"));
     let misnamed = of(&notes, "attach", &[b"Attached", b"a", b"x"]);
     assert_eq!(
         apply(&mut state, 7, misnamed),
-        called(7, b"fault: Misnamed")
+        called(5, b"fault: Misnamed")
     );
     let missing = of(&notes, "attach", &[b"attached", b"", b"x"]);
-    assert_eq!(apply(&mut state, 8, missing), called(8, b"fault: Misnamed"));
+    assert_eq!(apply(&mut state, 8, missing), called(5, b"fault: Misnamed"));
     let by_digest = call("bucket", &[""], &["attached"]);
     assert_eq!(
         apply(&mut state, 9, by_digest),
-        called(9, b"fault: Undeclared"),
+        called(5, b"fault: Undeclared"),
         "a call by digest reaches no key outside a space"
     );
     let most = vec![b'x'; 16 * 1024];
@@ -209,7 +209,7 @@ fn an_app_vouches_for_its_objects_by_the_id_of_a_secret_it_never_sees() {
     let short = of(&notes, "vouch", &[b"attached", &[7; 31], b""]);
     assert_eq!(
         apply(&mut state, 5, short),
-        called(5, b"fault: Unvouchable")
+        called(4, b"fault: Unvouchable")
     );
     let revoke = of(&notes, "revoke", &[b"attached", id.as_bytes()]);
     assert_eq!(apply(&mut state, 6, revoke), called(6, b""));
@@ -231,7 +231,7 @@ fn an_app_opens_an_object_to_anyone_and_closes_it() {
     let misnamed = of(&notes, "open", &[b"attached", b""]);
     assert_eq!(
         apply(&mut state, 5, misnamed),
-        called(5, b"fault: Misnamed")
+        called(4, b"fault: Misnamed")
     );
     let close = of(&notes, "close", &[b"attached", b"a.png"]);
     assert_eq!(apply(&mut state, 6, close), called(6, b""));

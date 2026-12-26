@@ -928,3 +928,127 @@ fn a_shard_is_not_relieved_by_one_that_is_nearly_full() {
         }
     }
 }
+
+/// Has the directory move `tenant` from the shard of `laden` to that of
+/// `roomy`, as both prove what they hold.
+fn unload(directory: &mut Side, (laden, roomy): (&Side, &Side), tenant: Tenant) -> Settled {
+    let ask = Ask::Unload(tenant, roomy.ledger.shard().id());
+    let proofs = [
+        laden.proof(Burden::KEY),
+        laden.proof(&tenant.record()),
+        roomy.proof(Burden::KEY),
+    ];
+    directory.settle(&owner(), ask.to_bytes().unwrap(), proofs)
+}
+
+/// What `east` and `west` say they carry.
+fn burdens(east: &Side, west: &Side) -> [(ShardId, Burden); 2] {
+    [east, west].map(|side| (side.ledger.shard().id(), burden(side)))
+}
+
+fn stays(settled: &Settled, tenant: Tenant) {
+    let why = format!("no proof shows that {tenant} is to make room by moving");
+    assert_eq!(refusal(settled), why, "stays");
+}
+
+/// `EAST` holds 900 of its 1000 bytes: `SHOP` 200 of them, `BLOG` 40 and
+/// `NEWS` the rest.
+fn laden() -> [Side; 3] {
+    let [mut directory, mut east, mut west] = small();
+    let opened = ["blog", "wiki", "news"].map(|name| opens(&mut directory, name));
+    assert_eq!(opened, [EAST, WEST, EAST], "in turn");
+    run(&directory, &mut east, 1);
+    run(&directory, &mut east, 2);
+    for (tenant, all) in [(SHOP, 200), (BLOG, 240), (NEWS, 900)] {
+        fill(&mut east, tenant, (all, 1));
+    }
+    west.clock = east.clock;
+    [directory, east, west]
+}
+
+const NEWS: Tenant = Tenant::new(5);
+
+#[test]
+fn a_namespace_moves_off_a_shard_that_is_about_to_be_full() {
+    let [mut directory, mut east, mut west] = laden();
+    let between = Tenants::unloading(&burdens(&east, &west)).unwrap();
+    assert_eq!(<[_; 2]>::from(between), burdens(&east, &west));
+    stays(&unload(&mut directory, (&east, &east), SHOP), SHOP);
+    stays(&unload(&mut directory, (&east, &west), GAME), GAME);
+    let without = ask(&mut directory, &Ask::Unload(SHOP, WEST), None);
+    stays(&without, SHOP);
+    done(&unload(&mut directory, (&east, &west), SHOP));
+    assert!(matches!(listed(&directory).phase(), Phase::Moving(to) if to.to() == WEST));
+
+    // Until it settled, none goes after it.
+    stays(&unload(&mut directory, (&east, &west), BLOG), BLOG);
+    run(&directory, &mut west, 1);
+    run(&directory, &mut west, 2);
+    run(&directory, &mut east, 3);
+    let awaited = awaited(&west).unwrap();
+    assert_eq!(awaited.by().other(), EAST);
+    done(&land(&east, &mut west));
+    done(&learn(&mut directory, &west));
+    assert_eq!(burden(&west).held(), 200);
+    run(&directory, &mut east, 4);
+    assert_eq!(burden(&east).held(), 700);
+    assert_eq!(Tenants::unloading(&burdens(&east, &west)), None);
+}
+
+#[test]
+fn a_shard_makes_room_from_nine_tenths_where_there_is_ample() {
+    // What EAST holds, and WEST, of 1000 bytes each; SHOP holds all of EAST.
+    let cases = [
+        ((899, 50), false),
+        ((900, 50), true),
+        ((900, 799), true),
+        ((900, 800), false),
+    ];
+    for ((shop, game), is_laden) in cases {
+        let [mut directory, mut east, mut west] = small();
+        fill(&mut east, SHOP, (shop, 1));
+        fill(&mut west, GAME, (game, 1));
+        let between = Tenants::unloading(&burdens(&east, &west));
+        assert_eq!(between.is_some(), is_laden, "{shop} {game}");
+        let settled = unload(&mut directory, (&east, &west), SHOP);
+        // As much as all of it finds no ample room.
+        stays(&settled, SHOP);
+    }
+    // SHOP holds 200 bytes: WEST is to be under 800 with them.
+    for (game, is_moved) in [(599, true), (600, false)] {
+        let [mut directory, east, mut west] = laden();
+        fill(&mut west, GAME, (game, 1));
+        let settled = unload(&mut directory, (&east, &west), SHOP);
+        if is_moved {
+            done(&settled);
+        } else {
+            stays(&settled, SHOP);
+        }
+    }
+}
+
+#[test]
+fn the_least_that_makes_ample_room_moves() {
+    let [_, east, west] = laden();
+    let [(_, full), (_, empty)] = burdens(&east, &west);
+    let lightest = |held: &[(Tenant, u64)]| Tenants::lightest((full, empty), held);
+    let all = [(SHOP, 200), (BLOG, 40), (NEWS, 660), (GAME, 101)];
+    assert_eq!(lightest(&all), Some(GAME), "under 800 without it");
+    let short = [(BLOG, 40), (GAME, 100), (NEWS, 800), (SHOP, 0)];
+    assert_eq!(lightest(&short), Some(GAME), "the most that fits");
+    assert_eq!(lightest(&[(NEWS, 800), (SHOP, 0)]), None);
+}
+
+#[test]
+fn the_directory_tells_some_of_those_that_stay_on_a_shard_each_turn() {
+    let [mut directory, east, west] = laden();
+    let staying = |side: &Side, slice| Tenants::staying(side.ledger.kv(), EAST, slice).unwrap();
+    assert_eq!(staying(&directory, (7, 9)), [SHOP, BLOG, NEWS]);
+    let turns = [0, 1, 2].map(|turn| staying(&directory, (turn, 2)));
+    assert_eq!(turns, [vec![SHOP, BLOG], vec![NEWS], vec![SHOP, BLOG]]);
+    assert_eq!(staying(&directory, (1, 0)), [BLOG], "one at least");
+    done(&unload(&mut directory, (&east, &west), SHOP));
+    assert_eq!(staying(&directory, (0, 9)), [BLOG, NEWS], "one leaves");
+    let none = Tenants::staying(directory.ledger.kv(), DIRECTORY, (3, 2)).unwrap();
+    assert_eq!(none, []);
+}

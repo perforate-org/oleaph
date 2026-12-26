@@ -3,13 +3,14 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
-use oleaph_consensus::{NodeId, Replicated, Transaction as _};
+use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Install, Language, Unadmitted};
 use oleaph_wal::Protection;
 
 use crate::announcement::Announcement;
 use crate::apps::Spending;
+use crate::apps::controllers::{self, Controllers, Installer, Leave};
 use crate::apps::{self, Installing};
 use crate::namespace::durability::Durability;
 use crate::namespace::mix::Mix;
@@ -61,7 +62,7 @@ async fn try_allocate(meta: &impl Replicated) -> Result<ShardId> {
 }
 
 /// Takes the next shard id in `txn`.
-fn take_id(txn: &mut impl oleaph_consensus::Transaction) -> Result<ShardId> {
+fn take_id(txn: &mut impl Transaction) -> Result<ShardId> {
     let next = next_id(txn.get(NEXT)?.as_deref())?;
     let after = next.get().checked_add(1).ok_or(MetaError::Exhausted)?;
     txn.put(NEXT, after.to_le_bytes());
@@ -300,13 +301,25 @@ pub async fn install(
     name: &NamespaceName,
     install: &Install,
 ) -> Result<Installing> {
-    retried(|| try_install(meta, name, install)).await
+    install_as(meta, name, install, Installer::Operator).await
+}
+
+/// As [`install`], for `installer`, which may be no controller of the
+/// namespace.
+pub(crate) async fn install_as(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    install: &Install,
+    installer: Installer<'_>,
+) -> Result<Installing> {
+    retried(|| try_install(meta, name, install, installer)).await
 }
 
 async fn try_install(
     meta: &impl Replicated,
     name: &NamespaceName,
     install: &Install,
+    installer: Installer<'_>,
 ) -> Result<Installing> {
     let mut txn = meta.begin().await?;
     let Some(namespace) = recorded(&mut txn, name)? else {
@@ -314,6 +327,11 @@ async fn try_install(
     };
     if namespace.assurance() != Assurance::Cft {
         return Ok(Installing::Uninstalled(namespace));
+    }
+    match installer.leave(&mut txn, namespace.id(), install)? {
+        Leave::Given => {}
+        Leave::Uncontrolled => return Ok(Installing::Uncontrolled(namespace)),
+        Leave::Reserved => return Ok(Installing::Reserved(namespace)),
     }
     if let Install::App { body, .. } = install {
         let sizes = apps::sizes(&mut txn, namespace.id())?;
@@ -338,6 +356,77 @@ async fn keep_part(meta: &impl Replicated, part: &[u8]) -> Result<()> {
     apps::keep_part(&mut txn, part)?;
     let _version = txn.commit().await?;
     Ok(())
+}
+
+/// What [`control`] or [`controllers`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Controlling {
+    /// These are the namespace's controllers from now on.
+    Controlled(Namespace, Controllers),
+    /// A Byzantine fault tolerant namespace's controllers are those its
+    /// charter names. Nothing changed.
+    Chartered(Namespace),
+    /// There is no namespace of this name. Nothing changed.
+    Unknown(NamespaceName),
+}
+
+/// Has `them`, and no one else, control the namespace called
+/// `name`, through `meta`, the meta shard's leader.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn control(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    them: &Controllers,
+) -> Result<Controlling> {
+    retried(|| try_control(meta, name, them)).await
+}
+
+async fn try_control(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    them: &Controllers,
+) -> Result<Controlling> {
+    let mut txn = meta.begin().await?;
+    let namespace = match crash_tolerant(&mut txn, name)? {
+        Ok(namespace) => namespace,
+        Err(other) => return Ok(other),
+    };
+    controllers::record(&mut txn, namespace.id(), them);
+    let _version = txn.commit().await?;
+    Ok(Controlling::Controlled(namespace, them.clone()))
+}
+
+/// The controllers of the namespace called `name`, as `meta`, the meta
+/// shard's leader, records them.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn controllers(meta: &impl Replicated, name: &NamespaceName) -> Result<Controlling> {
+    let mut txn = meta.begin().await?;
+    let namespace = match crash_tolerant(&mut txn, name)? {
+        Ok(namespace) => namespace,
+        Err(other) => return Ok(other),
+    };
+    let them = controllers::read(&mut txn, namespace.id())?;
+    Ok(Controlling::Controlled(namespace, them))
+}
+
+/// The crash fault tolerant namespace called `name`, or why its
+/// controllers are not recorded here.
+fn crash_tolerant(
+    txn: &mut impl Transaction,
+    name: &NamespaceName,
+) -> Result<std::result::Result<Namespace, Controlling>> {
+    Ok(match recorded(txn, name)? {
+        None => Err(Controlling::Unknown(name.clone())),
+        Some(namespace) if namespace.assurance() == Assurance::Cft => Ok(namespace),
+        Some(namespace) => Err(Controlling::Chartered(namespace)),
+    })
 }
 
 /// What [`protect`] did.
@@ -396,7 +485,7 @@ async fn try_protect(
 
 /// The namespace called `name`, as `txn` reads its record.
 pub(crate) fn recorded(
-    txn: &mut impl oleaph_consensus::Transaction,
+    txn: &mut impl Transaction,
     name: &NamespaceName,
 ) -> Result<Option<Namespace>> {
     if *name == NamespaceName::default_name() {
