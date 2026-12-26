@@ -1,7 +1,8 @@
 //! Namespaces that share a shard, opened and erased from the console.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
 
 use super::{Console, alone, awaited, client, key_of, once, principal_of};
 
@@ -303,10 +304,10 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// How long a node may take to see that a shard is busy, which it counts a
-/// minute at a time: one that never does fails the test well before a
-/// mutation test's clock runs out.
-const SEES_BUSY: Duration = Duration::from_secs(200);
+/// How many rounds of errands, of ten seconds, a node may take to see that a
+/// shard is busy, which it counts a minute at a time: one that never does fails
+/// the test well before a mutation test's clock runs out.
+const SEES_BUSY: usize = 30;
 
 #[test]
 fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
@@ -321,13 +322,23 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
 
     // Both write as much as the shard lets them, and more.
     let busy = |shown: &str| shown.matches("s91 open").count() == names.len();
-    let began = Instant::now();
-    while busy(&console.ask("tenants 90", names.len())) {
-        assert!(began.elapsed() < SEES_BUSY, "nobody moves either");
-        for name in names {
-            let _busy = ask(ann.path(), &charters, (name, &["put", "a", "apple"]));
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (who, told) = (ann.path(), &charters);
+    let write = move || {
+        while stopped.try_recv() == Err(TryRecvError::Empty) {
+            for name in names {
+                let _busy = ask(who, told, (name, &["put", "a", "apple"]));
+            }
         }
-    }
+    };
+    let relieved = |asked: &mut Console| !busy(&asked.ask("tenants 90", names.len()));
+    let is_relieved = thread::scope(|writers| {
+        let _writer = writers.spawn(write);
+        // Dropped once it is, or fails, which stops the writer.
+        let _stop = stop;
+        console.rounds_within("errand", SEES_BUSY, relieved)
+    });
+    assert!(is_relieved, "nobody moves either");
     let moved = awaited(
         &mut console,
         "errand",
