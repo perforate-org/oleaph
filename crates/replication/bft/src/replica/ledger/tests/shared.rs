@@ -104,7 +104,7 @@ fn commands_gather_only_under_rules_that_read_them_apart() {
         fn read(
             &self,
             _kv: &oleaph_storage::FieldedState,
-            _sender: Principal,
+            _signed: (Principal, oleaph_storage::Deadline),
             _command: &[u8],
         ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
             Ok(put(SHOP, b"a"))

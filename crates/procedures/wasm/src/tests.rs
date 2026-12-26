@@ -6,9 +6,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Access, Body, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, Kind, KvState,
-    Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued, Version,
-    catalog, interpret_with,
+    Access, Allowance, Body, Call, Command, Deadline, Digest, Fuel, Heap, Install, Interpreted,
+    Kind, KvState, Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued,
+    Version, catalog, interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -361,7 +361,20 @@ fn a_call_burns_no_more_fuel_than_its_shard_gives() {
 
 #[test]
 fn a_procedure_holds_no_more_memory_than_it_may() {
-    let Outcome::Called { reply, .. } = run("grow", &[], &[]) else {
+    // It asks for 64 MiB more than it begins with.
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call("grow", &[], &[])),
+        called(1, &[0]),
+        "within the default"
+    );
+    let _less = state
+        .apply(
+            Version::new(2),
+            Command::Install(Install::Heap(Heap::new(64).unwrap())),
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = apply(&mut state, 3, call("grow", &[], &[])) else {
         panic!("a call that trapped still replies");
     };
     assert!(
@@ -400,10 +413,9 @@ fn limits_say_what_they_were_given() {
     let limits = Limits::new(8, NonZeroU32::new(9).unwrap());
     assert_eq!((limits.memory(), limits.instances().get()), (8, 9));
     let default = Limits::default();
-    assert_eq!(
-        (default.memory(), default.instances().get()),
-        (32 << 20, 64),
-        "32 MiB, 64 at once"
+    assert!(
+        default.memory() >= 2 << 30 && default.instances().get() >= 64,
+        "at least 2 GiB, and 64 at once: {default:?}"
     );
 }
 
@@ -684,7 +696,7 @@ fn an_app_publishes_once_its_call_applies() {
 #[test]
 fn a_component_says_its_procedures_cards() {
     interpreting();
-    let body = Body::new(Digest::component(GUEST), GUEST, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(GUEST), GUEST, Allowance::DEFAULT);
     let cards = catalog(Language::Wasm, body).unwrap();
     let summary: Vec<_> = cards
         .iter()
@@ -735,14 +747,22 @@ fn a_component_says_its_procedures_cards() {
 #[test]
 fn what_is_no_component_or_stalls_says_no_cards() {
     interpreting();
-    let nothing = Body::new(Digest::component(b"nothing"), b"nothing", Fuel::DEFAULT);
+    let nothing = Body::new(
+        Digest::component(b"nothing"),
+        b"nothing",
+        Allowance::DEFAULT,
+    );
     assert_eq!(
         catalog(Language::Wasm, nothing),
         Err(Uncatalogued::Unread(
             "ERR the body is not a component of oleaph:db procedures".to_owned()
         ))
     );
-    let starved = Body::new(Digest::component(GUEST), GUEST, Fuel::new(10));
+    let starved = Body::new(
+        Digest::component(GUEST),
+        GUEST,
+        Allowance::DEFAULT.burning(Fuel::new(10)),
+    );
     assert_eq!(
         catalog(Language::Wasm, starved),
         Err(Uncatalogued::Unread(
