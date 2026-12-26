@@ -199,6 +199,10 @@ fn a_reference_is_added_to_rows_that_were_there_among_other_things() {
         asked
             .sql_fails("DELETE FROM person WHERE id = 2", "buyer")
             .await;
+        // One more index than anybody asked for finds who is named.
+        let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+        assert_eq!(catalog.unserved(), []);
+        assert_eq!(catalog.indexes().iter().count(), 5);
     });
 }
 
