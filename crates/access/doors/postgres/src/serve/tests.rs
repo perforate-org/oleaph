@@ -1,6 +1,7 @@
 //! Clients of a server over a simulated cluster, and what they are told.
 
 mod client;
+mod guarded;
 
 use self::client::{Asks, Client, over};
 
@@ -655,11 +656,11 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
         fill(&mut client).await;
         client.send(Asks::default().query("SELECT k FROM t")).await;
         let mut other = Client::dialed(server);
-        other.cancel(&client).await;
+        other.cancel(client.key()).await;
         assert_eq!(client.until(b'Z').await, "error 57014, idle");
         // Nothing runs, so there is nothing to stop.
         let mut late = Client::dialed(server);
-        late.cancel(&client).await;
+        late.cancel(client.key()).await;
         let told = client.sql("SELECT count(*) AS c FROM t").await;
         assert_eq!(told, "gives [c:20], (2), SELECT 1, idle");
     });

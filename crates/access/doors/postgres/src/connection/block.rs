@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use leaph_sql::{Access, Session, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::Answer;
-use oleaph_query::{Queries, Saved, Text, Transaction, Value};
+use oleaph_gql::{Answer, Parsed, Shape};
+use oleaph_query::{Queries, Reads, Saved, Text, Transaction, Unanswered, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
@@ -19,6 +19,7 @@ use oleaph_system::SETTINGS;
 use super::prepared::Prepared;
 use super::settings::Settings;
 use crate::cancel::Entry;
+use crate::guests::Rights;
 use crate::refusal::{Refusal, State};
 use crate::reply::Standing;
 
@@ -35,11 +36,60 @@ pub(super) enum Company {
 #[derive(Debug)]
 pub(super) struct Block<'a, S> {
     shards: &'a S,
-    queries: Queries<'a, S>,
+    client: Client<'a, S>,
     namespace: NamespaceId,
     /// What statements are told that ask about the connection.
     session: BTreeMap<String, Value>,
     open: Option<Open<'a, S>>,
+}
+
+/// The queries that a client may ask.
+#[derive(Debug)]
+pub(super) enum Client<'a, S> {
+    /// Any.
+    Whole(Queries<'a, S>),
+    /// Those that change nothing, of what it was granted to see.
+    Reads(Reads<'a, S>),
+}
+
+impl<S: Shards> Client<'_, S> {
+    /// As [`Queries::shape`], as far as the client sees what is declared.
+    pub(super) async fn shape(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+    ) -> Result<Shape, Unanswered> {
+        match self {
+            Self::Whole(queries) => queries.shape(namespace, parsed).await,
+            Self::Reads(reads) => reads.shape(namespace, parsed).await,
+        }
+    }
+
+    /// The answer to `text`, which only reads.
+    async fn read(
+        &self,
+        namespace: NamespaceId,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        match self {
+            Self::Whole(queries) => queries.read(namespace, text, parameters).await,
+            Self::Reads(reads) => reads.read(namespace, text, parameters).await,
+        }
+    }
+
+    /// The same, as of a moment.
+    async fn read_at(
+        &self,
+        at: (NamespaceId, Deadline),
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        match self {
+            Self::Whole(queries) => queries.read_at(at, text, parameters).await,
+            Self::Reads(reads) => reads.read_at(at, text, parameters).await,
+        }
+    }
 }
 
 /// A transaction that is not over.
@@ -74,16 +124,20 @@ enum Work<'a, S> {
 }
 
 impl<'a, S: Shards> Block<'a, S> {
-    /// None yet, of a connection to `namespace` on `shards`, which asks by
-    /// `queries`. What is asked about the connection, `session` says.
-    pub(super) const fn new(
+    /// None yet, of a connection to `namespace` on `shards`, which asks those
+    /// of `queries` that it has `rights` to. What is asked about the
+    /// connection, `session` says.
+    pub(super) fn new(
         (shards, namespace): (&'a S, NamespaceId),
-        queries: Queries<'a, S>,
+        (queries, rights): (Queries<'a, S>, Rights),
         session: BTreeMap<String, Value>,
     ) -> Self {
         Self {
             shards,
-            queries,
+            client: match rights {
+                Rights::Whole => Client::Whole(queries),
+                Rights::Reads(who) => Client::Reads(Reads::new(queries, who)),
+            },
             namespace,
             session,
             open: None,
@@ -96,7 +150,7 @@ impl<'a, S: Shards> Block<'a, S> {
     ///
     /// When there are more, or it means nothing.
     pub(super) async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
-        Prepared::of((&self.queries, self.namespace), text, told).await
+        Prepared::of((&self.client, self.namespace), text, told).await
     }
 
     /// How it is, as the client is told.
@@ -152,26 +206,36 @@ impl<'a, S: Shards> Block<'a, S> {
         self.check()?;
         let parameters = &*self.told(text, parameters, settings);
         let does = Does::of(verb);
+        if does != Does::Read && matches!(self.client, Client::Reads(_)) {
+            let said =
+                format!("permission denied: you may read here, and {verb} changes something");
+            return Err(Refusal::new(State::Forbidden, said));
+        }
         if does == Does::Declare {
             // It goes by itself, after what came with it before.
             self.settle().await?;
         }
         if self.open.is_none() && (company == Company::Alone || does == Does::Declare) {
-            let asked = self.queries.ask(self.namespace, text.clone(), parameters);
-            return if does == Does::Read {
-                entry.unless_stopped(asked).await
-            } else {
-                Ok(asked.await?)
+            return match &self.client {
+                Client::Whole(queries) if does != Does::Read => {
+                    let asked = queries.ask(self.namespace, text.clone(), parameters);
+                    Ok(asked.await?)
+                }
+                Client::Whole(_) | Client::Reads(_) => {
+                    let asked = self.client.read(self.namespace, text.clone(), parameters);
+                    entry.unless_stopped(asked).await
+                }
             };
         }
         let open = self
             .open
             .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
         if let Work::Nothing(access) = open.work {
-            open.work = if access == Access::ReadOnly {
-                Work::Reads(self.shards.now())
-            } else {
-                Work::Changes(Box::new(Transaction::new(&self.queries, self.namespace)))
+            open.work = match &self.client {
+                Client::Whole(queries) if access != Access::ReadOnly => {
+                    Work::Changes(Box::new(Transaction::new(queries, self.namespace)))
+                }
+                Client::Whole(_) | Client::Reads(_) => Work::Reads(self.shards.now()),
             };
         }
         match &mut open.work {
@@ -181,7 +245,7 @@ impl<'a, S: Shards> Block<'a, S> {
             }
             Work::Reads(moment) if does == Does::Read => {
                 let at = (self.namespace, *moment);
-                let asked = self.queries.read_at(at, text.clone(), parameters);
+                let asked = self.client.read_at(at, text.clone(), parameters);
                 entry.unless_stopped(asked).await
             }
             Work::Reads(_) | Work::Nothing(_) => {

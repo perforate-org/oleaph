@@ -5,10 +5,15 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures_util::future::{join_all, select};
+use leaph_gql::type_check::Type;
+use oleaph_client::Error::Contended;
+use oleaph_client::Shards as _;
 use oleaph_crypto::Principal;
-use oleaph_query::{Mistaken, Queries, Text, Unanswered, Unfit, Ungranted, Value};
+use oleaph_gql::Parsed;
+use oleaph_query::{Mistaken, Queries, Reads, Text, Unanswered, Unfit, Ungranted, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
+use oleaph_storage::Deadline;
 use oleaph_storage::group::Slot;
 use openraft_rt_sim::SimRuntime;
 
@@ -172,6 +177,121 @@ fn who_sees_what_is_for_one_who_may_write_to_say() {
         assert!(is_nobody, "{nobody:?}");
         let count = Text::gql("MATCH (n) RETURN count(*) AS n");
         assert_eq!(counted(&queries, None, count).await, [Value::Int64(0)]);
+    });
+}
+
+/// What someone counts by `text` of the graph as it was at `moment`.
+async fn counted_at(
+    reads: &Reads<'_, Cluster>,
+    moment: Deadline,
+    text: &Text,
+) -> Result<Vec<Value>, Unanswered> {
+    let none = BTreeMap::new();
+    let answer = reads.read_at((HERE, moment), text.clone(), &none).await?;
+    Ok(answer.rows()[0].clone())
+}
+
+#[test]
+fn a_moment_is_told_while_who_sees_it_stays() {
+    SimRuntime::with_seed(68).block_on(async {
+        let cluster = cluster(68).await;
+        say(&cluster, PEOPLE).await.unwrap();
+        let queries = Queries::new(&cluster);
+        let [mine, public] =
+            [Some(someone(1)), None].map(|who| Reads::new(Queries::new(&cluster), who));
+        let nodes = &Text::gql("MATCH (n) RETURN count(*) AS n, count(n.ill) AS ill");
+        let counts = |some: [i64; 2]| some.map(Value::Int64).to_vec();
+        let is_changed = |told: &Result<_, _>| {
+            matches!(
+                told,
+                Err(Unanswered::Ungranted(Ungranted::Client(Contended)))
+            )
+        };
+        let first = cluster.now();
+        say(&cluster, "INSERT (:Person)").await.unwrap();
+        for reads in [&mine, &public] {
+            let told = counted_at(reads, first, nodes).await.unwrap();
+            assert_eq!(told, counts([3, 2]), "nobody ever said");
+        }
+
+        say(
+            &cluster,
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC",
+        )
+        .await
+        .unwrap();
+        let ill = format!(
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES Person {{ill}} TO PRINCIPAL '{}'",
+            someone(1)
+        );
+        say(&cluster, &ill).await.unwrap();
+        for reads in [&mine, &public] {
+            let told = counted_at(reads, first, nodes).await;
+            assert!(is_changed(&told), "it was another time: {told:?}");
+        }
+        let second = cluster.now();
+        say(&cluster, "INSERT (:Person)").await.unwrap();
+        let sees = [(&mine, [3, 2], [4, 2]), (&public, [3, 0], [4, 0])];
+        for (reads, then, now) in sees {
+            // By what is known, and by what is not.
+            for _ in 0..2 {
+                let told = counted_at(reads, second, nodes).await.unwrap();
+                assert_eq!(told, counts(then));
+            }
+            let told = reads.read(HERE, nodes.clone(), &BTreeMap::new()).await;
+            assert_eq!(told.unwrap().rows(), [counts(now)]);
+        }
+
+        // Then it was a secret, and now it is none.
+        let shown = ill.replace(&format!("PRINCIPAL '{}'", someone(1)), "PUBLIC");
+        say(&cluster, &shown).await.unwrap();
+        let told = counted_at(&public, second, nodes).await;
+        assert!(is_changed(&told), "{told:?}");
+        let none = BTreeMap::new();
+        let trusted = queries.read_at((HERE, second), nodes.clone(), &none);
+        assert_eq!(trusted.await.unwrap().rows(), [counts([4, 2])]);
+    });
+}
+
+#[test]
+fn what_a_query_gives_is_told_as_far_as_it_is_seen() {
+    SimRuntime::with_seed(69).block_on(async {
+        let cluster = cluster(69).await;
+        let queries = Queries::new(&cluster);
+        let [mine, public] =
+            [Some(someone(1)), None].map(|who| Reads::new(Queries::new(&cluster), who));
+        let none = BTreeMap::new();
+        let table = "CREATE TABLE t (k INT PRIMARY KEY, name TEXT, ill INT)";
+        let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
+        let named = &Parsed::of(Text::sql("SELECT name FROM t")).unwrap();
+        let ill = &Parsed::of(Text::sql("SELECT ill FROM t")).unwrap();
+        for parsed in [named, ill] {
+            let whole = queries.shape(HERE, parsed).await.unwrap();
+            assert_ne!(whole.columns[0].value_type, Type::Unknown);
+            for reads in [&mine, &public] {
+                let told = reads.shape(HERE, parsed).await.unwrap();
+                assert_eq!(format!("{told:?}"), format!("{whole:?}"));
+            }
+        }
+        let to = format!("PRINCIPAL '{}'", someone(1));
+        for (what, whom) in [("k, name", "PUBLIC"), ("ill", &to)] {
+            for text in [
+                format!("GRANT MATCH ON GRAPH CURRENT_GRAPH NODES t TO {whom}"),
+                format!("GRANT READ ON GRAPH CURRENT_GRAPH NODES t {{{what}}} TO {whom}"),
+            ] {
+                say(&cluster, &text).await.unwrap();
+            }
+        }
+        for (reads, parsed, is_seen) in [
+            (&mine, named, true),
+            (&mine, ill, true),
+            (&public, named, true),
+            (&public, ill, false),
+        ] {
+            let shape = reads.shape(HERE, parsed).await;
+            assert_eq!(shape.is_ok(), is_seen, "{shape:?}");
+        }
+        assert!(queries.shape(HERE, ill).await.is_ok(), "it is there");
     });
 }
 
