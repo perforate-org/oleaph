@@ -270,12 +270,17 @@ impl<'run, G: Graph> Run<'run, G> {
                 self.each(within, steps, rows, beside).await
             }
             Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows).await,
-            Step::Fold { by, folds, times } => {
-                if !is_within_bounds(group::held(folds, *times, &rows)?) {
+            Step::Fold {
+                by,
+                sets,
+                folds,
+                times,
+            } => {
+                if !is_within_bounds(group::held((folds, sets), *times, &rows)?) {
                     return Err(Broken::TooMany);
                 }
                 self.known
-                    .settle(|sight| group::fold(sight, by, folds, *times, &rows))
+                    .settle(|sight| group::fold(sight, (by, sets), folds, *times, &rows))
                     .await
             }
             Step::Window(window) => window::window(&mut self.known, window, &rows).await,

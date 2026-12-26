@@ -111,7 +111,7 @@ impl From<&SqlError> for State {
                 ..
             } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
-            SqlError::UngroupedColumn(_) => Self::Ungrouped,
+            SqlError::UngroupedColumn(_) | SqlError::Grouping => Self::Ungrouped,
             SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Window { .. } => Self::Window,
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
@@ -364,6 +364,7 @@ mod tests {
             (SqlError::NotLabel(some()), State::WrongObject),
             (SqlError::Number(some()), State::OutOfRange),
             (SqlError::UngroupedColumn(some()), State::Ungrouped),
+            (SqlError::Grouping, State::Ungrouped),
             (SqlError::NoWindow(some()), State::NoSetting),
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),

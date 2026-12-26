@@ -18,6 +18,8 @@ mod seek;
 mod start;
 pub(crate) mod window;
 
+use std::collections::BTreeSet;
+
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
 
@@ -302,6 +304,17 @@ pub(crate) enum Unmatched {
     Dropped,
 }
 
+/// Groupings of the same rows, each by some of the same keys: SQL's `GROUPING
+/// SETS`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sets {
+    /// Where each key is put, for it to be NULL in the groups of those that
+    /// lack it.
+    pub keys: Vec<Slot>,
+    /// The places of the keys of each.
+    pub each: Vec<BTreeSet<usize>>,
+}
+
 /// One thing a query does to its rows.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -370,6 +383,8 @@ pub(crate) enum Step {
         /// What the rows of a group have in common; one group of all when
         /// empty, even of none.
         by: Vec<Expr>,
+        /// The groupings of the same rows, where there is not the one.
+        sets: Option<Sets>,
         /// What is made of each group, and where it is put.
         folds: Vec<(Slot, Fold)>,
         /// Where a row that stands for several alike has how many.
@@ -574,9 +589,12 @@ impl Step {
                 columns.chain([fixpoint.newest]).collect()
             }
             Self::Leading(leading) => vec![leading.rest],
-            Self::Fold { folds, times, .. } => {
+            Self::Fold {
+                sets, folds, times, ..
+            } => {
                 let folds = folds.iter().map(|(slot, _)| *slot);
-                folds.chain([*times]).collect()
+                let keys = sets.iter().flat_map(|sets| &sets.keys).copied();
+                folds.chain(keys).chain([*times]).collect()
             }
             Self::Window(window) => window.places().collect(),
             Self::Alike { of, times } => of.iter().copied().chain(*times).collect(),

@@ -1,19 +1,6 @@
 //! What `PostgreSQL` answers to joins that keep the rows of either side.
 
-use crate::graph::asked::Asked;
-
-const TABLES: &[&str] = &[
-    "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, city TEXT)",
-    "CREATE TABLE city (id INTEGER PRIMARY KEY, name TEXT, size INTEGER)",
-    "CREATE EDGE TABLE lives (FROM person TO city, since INTEGER)",
-];
-
-const ROWS: &[&str] = &[
-    "INSERT INTO person VALUES
-     (1, 'ann', 30, 'oslo'), (2, 'bob', 41, 'rome'), (3, 'cid', NULL, 'pisa'), (4, 'dan', 25, NULL)",
-    "INSERT INTO city VALUES (10, 'oslo', 7), (20, 'rome', NULL), (30, 'bern', 1)",
-    "INSERT INTO lives (src, dst, since) VALUES (1, 10, 2001), (1, 20, 2002), (2, 20, 2003), (4, 30, 2004)",
-];
+use super::people;
 
 /// Queries, and what `PostgreSQL` 16 answers to each, where the edges are a table of `src` and
 /// `dst`.
@@ -178,12 +165,5 @@ const ANSWERS: &[(&str, &str)] = &[
 
 #[test]
 fn joins_keep_the_rows_that_postgresql_does() {
-    let mut asked = Asked::default();
-    for table in TABLES {
-        asked.does(table);
-    }
-    for rows in ROWS {
-        asked.changes(rows);
-    }
-    asked.agrees(ANSWERS);
+    people().agrees(ANSWERS);
 }
