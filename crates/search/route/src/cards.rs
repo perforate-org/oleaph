@@ -7,26 +7,26 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_storage::{AppName, Body, Card, Digest, Fuel, Language};
+use oleaph_storage::{Allowance, AppName, Body, Card, Digest, Language};
 
 /// An app installed where a question is asked.
 ///
 /// It names the app and the digest of its version, and carries the
-/// version's body with the fuel a call may burn there if
+/// version's body with what a call may use there if
 /// [`Router::knows`](crate::Router::knows) said its cards are not known
 /// yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     app: AppName,
     digest: Digest,
-    body: Option<(Vec<u8>, Fuel)>,
+    body: Option<(Vec<u8>, Allowance)>,
 }
 
 impl Installed {
     /// The app `app`, of the version `digest`, with its `body` if its
     /// cards are not known yet.
     #[must_use]
-    pub const fn new(app: AppName, digest: Digest, body: Option<(Vec<u8>, Fuel)>) -> Self {
+    pub const fn new(app: AppName, digest: Digest, body: Option<(Vec<u8>, Allowance)>) -> Self {
         Self { app, digest, body }
     }
 }
@@ -50,8 +50,8 @@ impl Cards {
         if let Some(cards) = self.lock().get(&digest) {
             return (app, Arc::clone(cards));
         }
-        let Some(cards) = body.and_then(|(bytes, fuel)| {
-            oleaph_storage::catalog(Language::Wasm, Body::new(digest, &bytes, fuel)).ok()
+        let Some(cards) = body.and_then(|(bytes, allowance)| {
+            oleaph_storage::catalog(Language::Wasm, Body::new(digest, &bytes, allowance)).ok()
         }) else {
             return (app, Arc::from([]));
         };

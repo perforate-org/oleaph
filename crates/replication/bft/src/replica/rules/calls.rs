@@ -16,6 +16,17 @@ use super::Disallowed;
 /// second.
 const HEIGHT_FUEL: u64 = 1_000_000_000;
 
+/// The largest body of a request a controller may let the shard's apps
+/// take, 3 MiB: the request travels in one order, which holds 4 MiB with
+/// all that is signed with it.
+const MOST_REQUEST: usize = 3 << 20;
+
+/// The fuel each whole KiB that a call replies counts for at its height. Every
+/// member keeps the reply in its receipt for minutes, so a height that
+/// burned little may not hold any number of large ones: it takes some ten
+/// MiB of them.
+const REPLY_FUEL: u64 = 100_000;
+
 /// The fuel the calls of a height burned so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Burned(u64);
@@ -29,6 +40,12 @@ impl Burned {
     /// Counts `fuel` more.
     pub(super) const fn burn(&mut self, fuel: u64) {
         self.0 = self.0.saturating_add(fuel);
+    }
+
+    /// Counts a reply of `bytes` bytes.
+    pub(super) fn reply(&mut self, bytes: usize) {
+        let whole = u64::try_from(bytes >> 10).unwrap_or(u64::MAX);
+        self.burn(whole.saturating_mul(REPLY_FUEL));
     }
 
     /// How much it is.
@@ -55,6 +72,12 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
     if matches!(install, Install::Fuel(fuel) if fuel.get() > HEIGHT_FUEL) {
         return Err(Disallowed::new(format_args!(
             "a call may burn {HEIGHT_FUEL} at most"
+        )));
+    }
+    if matches!(install, Install::Bodies(bodies) if bodies.request() > MOST_REQUEST) {
+        return Err(Disallowed::new(format_args!(
+            "the body of a request may hold {} MiB at most",
+            MOST_REQUEST >> 20
         )));
     }
     Ok(Command::Install(install))

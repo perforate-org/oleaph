@@ -74,6 +74,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
+use oleaph_storage::AppName;
 use sha2::{Digest as _, Sha256};
 
 use crate::entry::Moment;
@@ -216,6 +217,21 @@ impl Access {
     const fn lets(self, asked: Self) -> bool {
         matches!((self, asked), (Self::Write, _) | (Self::Read, Self::Read))
     }
+}
+
+/// Whom an object is asked for as.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum Claimant<'a> {
+    /// Whoever holds this secret, and the principal who signed the request,
+    /// if one did.
+    Holder(&'a Secret, Option<&'a Principal>),
+    /// Anyone, with no voucher of their own: one reaches an object opened
+    /// to all.
+    Anyone,
+    /// This app, through a server that answers for it: it needs no voucher
+    /// in a bucket of its own, or in one no app made.
+    App(&'a AppName),
 }
 
 /// Who may redeem a voucher.
