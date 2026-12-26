@@ -606,6 +606,25 @@ impl Ledger {
         Ok(())
     }
 
+    /// Writes down by how much what the shard holds for the namespaces that
+    /// share it grew by what was shown to it. That counts for none of them:
+    /// what it erased, no namespace holds any more, and what it brought counts
+    /// already where it came from.
+    fn record_moved(&mut self) -> Result<(), Fault> {
+        let grown = mem::take(&mut self.grown);
+        let Some(quota) = self.quota() else {
+            return Ok(());
+        };
+        let second = second_of(moment(self.receipts.now()));
+        let meter = Meter::new(self.state.kv(), second, quota);
+        if let Ok(batch) = Undone::apart(meter.and_then(|meter| meter.moved(&grown)))?
+            && !batch.is_empty()
+        {
+            let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
+        }
+        Ok(())
+    }
+
     /// Forgets the versions of its keys that no read sees any more, which
     /// the height's commands left to its end.
     fn forget_owed(&mut self) -> Result<(), Fault> {
@@ -1596,9 +1615,7 @@ impl Ledger {
             return Ok(Settled::Exhausted);
         };
         if is_shown {
-            // What it erased, no namespace holds any more, and what it
-            // brought counts already where it came from.
-            self.grown = Grown::default();
+            self.record_moved()?;
         }
         if installs {
             self.apps.installed(self.state.kv());
