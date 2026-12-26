@@ -113,8 +113,8 @@ impl Graph for Near {
         Ok(found.collect())
     }
 
-    async fn records(&self, all: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
-        Ok(vec![None; all.len()])
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        Ok(vec![None; records.len()])
     }
 
     async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Self::Error> {
