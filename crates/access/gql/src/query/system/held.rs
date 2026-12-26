@@ -13,7 +13,7 @@ use oleaph_graph::{Ask, Found, GlobalVertexId, GraphRead, Refusal, Vgp};
 
 use crate::catalog::index::entry::{Seen, Stretch};
 use crate::catalog::system::{Lore, Sheet, System, names, property};
-use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 
 /// The rows of one table, and what its indexes have of them.
 #[derive(Debug, Default)]
@@ -154,6 +154,8 @@ impl Held {
 
 impl Graph for Held {
     type Error = Infallible;
+
+    const DISTANCE: Distance = Distance::Near;
 
     async fn read<A: Ask + Send + Sync>(
         &self,

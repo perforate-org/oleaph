@@ -28,7 +28,7 @@ use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
-use crate::value::PropertyValue;
+use crate::value::{AnyProperty, PropertyValue};
 
 /// How many things done the past of a graph holds at most: an edge added or
 /// removed is one at each of its ends, and each takes some hundred bytes.
@@ -152,10 +152,11 @@ impl Done {
         }
     }
 
-    /// What the vertex had under `property` before it, if it changed that.
-    fn was_under(&self, property: u16) -> Option<&Option<PropertyValue>> {
-        if let Self::Valued { property: of, was } = self {
-            (*of == property).then_some(was)
+    /// The property whose value it changed, if that is what it did, and what
+    /// the vertex had under it before.
+    const fn valued(&self) -> Option<(u16, Option<PropertyValue>)> {
+        if let Self::Valued { property, was } = self {
+            Some((*property, *was))
         } else {
             None
         }
@@ -463,9 +464,11 @@ pub(super) fn undone<'a>(
         (GraphRead::Property(_, property), Found::Property(value)) => {
             // The first change not seen found what the last one seen
             // left.
-            let was = { unseen }.find_map(|done| done.was_under(property.id()));
-            *value = was.copied().unwrap_or(*value);
+            let valued = unseen.filter_map(Done::valued);
+            let was = { valued }.find(|(changed, _)| *changed == property.id());
+            *value = was.map_or(*value, |(_, was)| was);
         }
+        (GraphRead::Properties(_), Found::Properties(values)) => undo_values(unseen, values),
         (GraphRead::Labels(_), Found::Labels(labels)) => undo_labels(unseen, labels),
         (GraphRead::Incident(vertex, most), Found::Incident(edges)) => {
             let first = |side: &Side| side.is_first(*vertex);
@@ -548,6 +551,21 @@ fn undo_count<'a>(unseen: impl Iterator<Item = &'a Done>, neighbors: &Neighbors,
     }
     // Those removed first: an edge may have come and gone since.
     *degree = degree.saturating_add(removed).saturating_sub(added);
+}
+
+/// Undoes in `values`, what a vertex has now under each property, the changes
+/// `unseen` of it, oldest first.
+fn undo_values<'a>(
+    unseen: impl DoubleEndedIterator<Item = &'a Done>,
+    values: &mut Vec<(AnyProperty, PropertyValue)>,
+) {
+    let before = unseen.rev().filter_map(Done::valued);
+    // The first change not seen found what the last one seen left.
+    let before: BTreeMap<u16, Option<PropertyValue>> = before.collect();
+    values.retain(|(property, _)| !before.contains_key(&property.id()));
+    let there = before.into_iter();
+    values.extend(there.filter_map(|(id, was)| Some((AnyProperty::new(id), was?))));
+    values.sort_unstable_by_key(|(property, _)| property.id());
 }
 
 /// Undoes in `labels`, those a vertex has now, the changes `unseen` of it.

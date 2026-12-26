@@ -257,7 +257,8 @@ interface engine {
     /// The first key after them.
     end: list<u8>,
     order: order,
-    /// How many there are at most.
+    /// How many there are at most. Of none, `start` and `end` may be anything,
+    /// and the mark is all that is read.
     most: u32,
   }
   /// What the graph has where a `page` is.

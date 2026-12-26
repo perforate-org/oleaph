@@ -2,6 +2,8 @@
 
 pub(crate) mod bond;
 pub(crate) mod by;
+pub(crate) mod columns;
+mod fixed;
 pub(crate) mod index;
 pub(crate) mod layout;
 pub(crate) mod mark;
@@ -17,9 +19,10 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::{EdgeValue, Vgp};
+use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 
 use self::by::By;
+use self::columns::Cell;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{
@@ -339,9 +342,23 @@ impl Catalog {
         layout.unpack(packed(value)?)
     }
 
-    /// How the edges of each label have their properties with them.
+    /// All the properties of a vertex that has `record` beside it and `values` in
+    /// the graph; `None` where one of these is of a column that was declared
+    /// after this.
+    #[must_use]
+    pub fn whole(
+        &self,
+        record: Record,
+        values: impl IntoIterator<Item = (AnyProperty, PropertyValue)>,
+    ) -> Option<Record> {
+        let cells = values.into_iter();
+        let cells: Vec<_> = cells.map(|(of, value)| Cell::new(of, value)).collect();
+        self.layouts.whole(record, &cells)
+    }
+
+    /// How edges and vertices have properties with them.
     pub(crate) fn layouts(&self) -> Layouts {
-        self.layouts.clone()
+        self.layouts.marked(self.mark())
     }
 
     /// What is declared of the graph.
@@ -440,6 +457,22 @@ impl Catalog {
         Ok(self.tabled(tables, &self.left_by(rows, Some(property))))
     }
 
+    /// The next catalog, in which the first of `columns`, one of the table of
+    /// `rows`, is the second: this one, when it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::NoColumn`],
+    /// [`Undeclared::Nullable`] when it is of a primary key,
+    /// [`Undeclared::Referred`] and [`Undeclared::Laid`] when it is to stay of
+    /// its type, and [`Undeclared::Busy`], also when it is not the first.
+    pub fn alter(&self, rows: Rows, columns: [&Column; 2]) -> Result<Self, Undeclared> {
+        let [_, after] = columns;
+        let name = self.property_called(after.property());
+        let tables = self.after(rows, Step::Alter(columns, &name))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
     /// The next catalog, with `key` in the table of `rows` as well, which an
     /// index sees to by now: this one, when it has it.
     ///
@@ -497,16 +530,14 @@ impl Catalog {
     /// [`Undeclared::Busy`] when it is at something else by now.
     pub fn settle(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Settle(since))?;
+        let next = self.tabled(tables, &self.indexes);
         // Before, it might have come to nothing, and edges are in the way of
         // giving the number up.
-        let layouts = match (rows, tables.get(rows)) {
-            (Rows::Edges(label), Some(table)) => self.layouts.with(label, table.layout()?),
-            (Rows::Nodes(_) | Rows::Edges(_), _) => self.layouts.clone(),
+        let layouts = match (rows, next.tables.get(rows)) {
+            (Rows::Edges(label), Some(table)) => next.layouts.with(label, table.layout()?),
+            (Rows::Nodes(_) | Rows::Edges(_), _) => return Ok(next),
         };
-        Ok(Self {
-            layouts,
-            ..self.tabled(tables, &self.indexes)
-        })
+        Ok(Self { layouts, ..next })
     }
 
     /// The next catalog, in which nothing gets the label of the table of
@@ -740,6 +771,12 @@ impl Catalog {
         self.indexes.get(id).map(Index::sharing)
     }
 
+    /// Whether some index of `rows` goes by `property`.
+    pub(crate) fn is_indexed(&self, rows: Rows, property: PropertyId) -> bool {
+        let mut indexes = self.indexes.iter();
+        indexes.any(|(_, index)| rows.are(index.carriers()) && index.by().has(property))
+    }
+
     /// Whether the label of `rows` has a name.
     #[must_use]
     pub fn has(&self, rows: Rows) -> bool {
@@ -753,7 +790,8 @@ impl Catalog {
     /// The next catalog, with `tables` and `indexes`: this one, when it has
     /// these tables.
     ///
-    /// Whoever writes by an older one is to hear of it as of an index.
+    /// Whoever writes by an older one is to hear of it as of an index. That is
+    /// why vertices may have something in a new column at once.
     fn tabled(&self, tables: Tables, indexes: &Indexes) -> Self {
         if tables == self.tables {
             return self.clone();
@@ -761,6 +799,7 @@ impl Catalog {
         Self {
             version: self.version.saturating_add(1),
             indexes: Self::serving(indexes, &tables).renewed(),
+            layouts: self.layouts.with_columns(tables.columns_of_nodes()),
             tables,
             ..self.clone()
         }
@@ -1234,8 +1273,9 @@ mod tests {
                 bytes.extend_from_slice(&number.to_le_bytes());
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
-            // No edge labels, no properties, no index was ever made, no tables, no layouts.
-            bytes.extend_from_slice(&[0; 36]);
+            // No edge labels, no properties, no index was ever made, no
+            // tables, no layouts, no columns.
+            bytes.extend_from_slice(&[0; 40]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -1248,7 +1288,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 51]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 49]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 55]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 53]), Err(DecodeError::Truncated));
     }
 }

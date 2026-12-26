@@ -23,9 +23,10 @@ use crate::catalog::Catalog;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
 use crate::run::changed::{Changes, Unlinked, is_new, new_vertex};
-use crate::run::facts::{Facts, Read, Want};
+use crate::run::facts::Facts;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
+use crate::run::held::Want;
 use crate::run::known::Known;
 
 /// What queries wrote: the vertices and edges they add and take away, and
@@ -162,7 +163,7 @@ impl Outline {
             let _vertex = added.ok_or(Broken::TooMany)?;
         }
         let edges = self.edges();
-        let read = Read::of(graph, self.wants()).await?;
+        let read = known.facts().look(graph, self.wants()).await?;
         known.facts_mut().learn(read)?;
         let between = edges.iter().map(|edge| {
             let ends = edge.ends();

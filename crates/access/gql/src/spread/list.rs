@@ -81,6 +81,11 @@ fn returned(way: &[(u32, u32)], steps: &mut [Step], after: BTreeSet<Slot>) -> BT
         // What takes the next rows of an index is followed by what becomes
         // of them.
         before(&leading.steps, after)
+    } else if let Step::Fixpoint(fixpoint) = step {
+        // More rows are made of every column.
+        let columns = fixpoint.columns.iter();
+        let place = |places: &[Slot; 2]| if *nth == 0 { places[0] } else { places[1] };
+        columns.map(|(_, places)| place(places)).collect()
     } else {
         after
     };
@@ -95,7 +100,7 @@ mod tests {
 
     use super::returned;
     use crate::plan::expr::Expr;
-    use crate::plan::{Leading, Repeats, Slot, Step};
+    use crate::plan::{Fixpoint, Leading, Repeats, Slot, Step};
 
     #[test]
     fn what_takes_the_next_rows_is_followed_by_what_becomes_of_them() {
@@ -112,5 +117,21 @@ mod tests {
         let mut after = |nth| returned(&[(0, nth)], &mut steps, BTreeSet::from([there]));
         assert_eq!(after(0), BTreeSet::from([here]));
         assert_eq!(after(1), BTreeSet::from([there]));
+    }
+
+    #[test]
+    fn what_makes_more_rows_of_the_newest_is_followed_by_all_columns() {
+        let (found, column) = (Slot::FIRST, Slot::FIRST.next());
+        let fixpoint = Fixpoint {
+            first: Vec::new(),
+            step: Vec::new(),
+            columns: vec![("n".to_owned(), [found, column])],
+            newest: column.next(),
+            repeats: Repeats::Kept,
+        };
+        let mut steps = [Step::Fixpoint(Box::new(fixpoint))];
+        let mut after = |nth| returned(&[(0, nth)], &mut steps, BTreeSet::new());
+        assert_eq!(after(0), BTreeSet::from([found]));
+        assert_eq!(after(1), BTreeSet::from([column]));
     }
 }

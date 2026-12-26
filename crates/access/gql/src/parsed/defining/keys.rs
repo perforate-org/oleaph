@@ -6,7 +6,8 @@ use leaph_sql::schema::{
     Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, Rule, Uniqueness,
 };
 
-use super::{has_documents, name, refused};
+use super::column::has_documents;
+use super::{name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Direction, Nulls, Sorted};
 use crate::catalog::index::{End, Index, Sharing};

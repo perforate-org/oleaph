@@ -293,7 +293,7 @@ impl EdgeIntents {
         let Some(vertex) = read.vertex() else {
             return false;
         };
-        let own = matches!(read, GraphRead::Property(..) | GraphRead::Labels(_));
+        let own = read.is_of_its_own();
         // A vertex removed may have edges in every partition its removal
         // reaches.
         let mut removals = self.removals.iter();

@@ -8,12 +8,13 @@ use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_graph::{
-    AnyProperty, AnyRead, Ask, Ends, Failure, Found, GlobalVertexId, GraphRead, Neighbors,
-    PropertyValue, Refusal, Vgp,
+    AnyProperty, AnyRead, Ask, Ends, FIRST_NAMED, Failure, Found, GlobalVertexId, GraphRead,
+    Neighbors, PropertyValue, Refusal, Vgp,
 };
 
-use super::{Met, View, Viewed};
+use super::{Known, Met, View, Viewed};
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
@@ -83,8 +84,17 @@ fn neighbours_are_read_to_be_counted_only_where_some_are_hidden() {
     assert_eq!(wanted(&[Selected::AllNodes]), None);
 }
 
+/// Where the graph keeps properties of vertices, the first of them that of a
+/// program.
+const COLUMNS: [AnyProperty; 4] = [
+    AnyProperty::new(1),
+    AnyProperty::new(FIRST_NAMED),
+    AnyProperty::new(FIRST_NAMED + 1),
+    AnyProperty::new(FIRST_NAMED + 2),
+];
+
 /// A person, 1, who knows another, 2, and a spy, 3, who knows them too. All
-/// have the property 1.
+/// have 7 in each of [`COLUMNS`].
 #[derive(Debug)]
 struct Ring {
     spy: NodeLabel,
@@ -105,6 +115,10 @@ impl Ring {
             GraphRead::Degree(_) => Found::Degree(2),
             GraphRead::Between(_) => Found::Between(vec![None]),
             GraphRead::Property(..) => Found::Property(PropertyValue::of(&7_u64).ok()),
+            GraphRead::Properties(_) => {
+                let value = PropertyValue::of(&7_u64).unwrap();
+                Found::Properties(COLUMNS.map(|column| (column, value)).to_vec())
+            }
             GraphRead::Labels(vertex) => {
                 let label = if vertex == spy.to() {
                     self.spy
@@ -170,7 +184,7 @@ impl Graph for Ring {
 #[test]
 fn every_read_leaves_out_what_is_hidden() {
     let [person, spy, knows, name] =
-        ["Person", "Spy", "KNOWS", "name"].map(|text| Name::new(text).unwrap());
+        ["person", "Spy", "KNOWS", "name"].map(|text| Name::new(text).unwrap());
     let named = [
         Named::NodeLabel(person.clone()),
         Named::NodeLabel(spy.clone()),
@@ -178,6 +192,8 @@ fn every_read_leaves_out_what_is_hidden() {
         Named::Property(name.clone()),
     ];
     let catalog = Catalog::default().learn(&named).unwrap();
+    let inline = "CREATE TABLE person (name INT STORAGE INLINE, secret INT STORAGE INLINE)";
+    let (catalog, _) = done(&catalog, inline);
     let label = catalog.edge_label(&knows).unwrap();
     let [person_label, spy_label] = [&person, &spy].map(|of| catalog.node_label(of).unwrap());
     let vertex = |bits| GlobalVertexId::from_bits(bits).unwrap();
@@ -192,10 +208,7 @@ fn every_read_leaves_out_what_is_hidden() {
     let see = |of| Permit::new(of, Right::See);
     let permits = [
         see(Selected::Nodes(person.clone())),
-        Permit::new(
-            Selected::Nodes(person),
-            Right::Read(Extent::Property(name.clone())),
-        ),
+        Permit::new(Selected::Nodes(person), Right::Read(Extent::Property(name))),
         see(Selected::Edges(knows)),
     ];
     let view = View::new(&permits.into_iter().collect(), &catalog);
@@ -206,9 +219,8 @@ fn every_read_leaves_out_what_is_hidden() {
     };
 
     let of = Neighbors::new(one, label, Direction::Outgoing);
-    let property = |at, number| GraphRead::Property(at, AnyProperty::new(number));
-    let name = catalog.property(&name).unwrap().get();
-    let value = PropertyValue::of(&7_u64).ok();
+    let [own, seen, secret, newer] = COLUMNS;
+    let value = PropertyValue::of(&7_u64).unwrap();
     for (read, found) in [
         (GraphRead::Neighbors(of), Found::Neighbors(vec![two])),
         (GraphRead::Edges(of), Found::Edges(vec![(two, None)])),
@@ -227,8 +239,15 @@ fn every_read_leaves_out_what_is_hidden() {
             GraphRead::Incident(one, 9),
             Found::Incident(vec![ends(one, two)]),
         ),
-        (property(one, name), Found::Property(value)),
-        (property(one, name + 1), Found::Property(None)),
+        (GraphRead::Property(one, seen), Found::Property(Some(value))),
+        (GraphRead::Property(one, secret), Found::Property(None)),
+        (GraphRead::Property(one, own), Found::Property(None)),
+        // Of what lies in a column that the catalog lacks, whoever reads it
+        // is told, and learns a newer one.
+        (
+            GraphRead::Properties(one),
+            Found::Properties(vec![(seen, value), (newer, value)]),
+        ),
     ] {
         assert_eq!(find(read), Ok(found), "{read:?}");
     }
@@ -240,7 +259,8 @@ fn every_read_leaves_out_what_is_hidden() {
         GraphRead::Labels(three),
         GraphRead::Incident(three, 9),
         GraphRead::Between(ends(three, one)),
-        property(three, name),
+        GraphRead::Property(three, seen),
+        GraphRead::Properties(three),
     ] {
         assert_eq!(find(read), Err(gone), "{read:?}");
     }
@@ -353,7 +373,8 @@ impl Graph for Corner {
 fn looked(looks: &[&[u16]]) -> (Vec<bool>, Vec<usize>) {
     let visible = Catalog::default().visible(&Allowed::default());
     let corner = Corner::default();
-    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    let known = Known::new(Mark::default(), Layouts::default());
+    let viewed = Viewed::part(&visible, &known, &corner);
     let vertex = |vgp: &u16| GlobalVertexId::new(Vgp::new(*vgp), NodeId::new(0));
     let looked = looks.iter().map(|partitions| {
         let vertices = partitions.iter().map(vertex).collect();
@@ -380,7 +401,8 @@ fn a_partition_that_cannot_be_read_does_not_pass_for_one_elsewhere() {
 fn a_part_lists_no_index_and_says_not_to_go_by_it() {
     let visible = Catalog::default().visible(&Allowed::default());
     let corner = Corner::default();
-    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    let known = Known::new(Mark::default(), Layouts::default());
+    let viewed = Viewed::part(&visible, &known, &corner);
     let listing = viewed.listing(&[Stretch::default()]).now_or_never();
     let listing = listing.unwrap().unwrap();
     assert_eq!(listing.entries, [Vec::new()]);
@@ -391,6 +413,7 @@ fn a_part_lists_no_index_and_says_not_to_go_by_it() {
 fn what_is_seen_of_a_part_has_the_partitions_of_the_part() {
     let visible = Catalog::default().visible(&Allowed::default());
     let corner = Corner::default();
-    let viewed = Viewed::part(&visible, Mark::default(), &corner);
+    let known = Known::new(Mark::default(), Layouts::default());
+    let viewed = Viewed::part(&visible, &known, &corner);
     assert_eq!([1, 2].map(|vgp| viewed.has(Vgp::new(vgp))), [true, false]);
 }

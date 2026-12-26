@@ -24,8 +24,18 @@
 /// one apart as those of the first. Whoever looks by the old number finds
 /// nothing, and then reads the mark.
 ///
+/// The columns that a table keeps with its vertices outlast it: a value lies
+/// in the column of its property from the first table that keeps one there, on
+/// whatever vertex it is written, and in the vertex's record before. What was
+/// written before stays there until it is written again, so whoever knows of
+/// the column looks into the record as well. Whoever does not finds nothing of
+/// what is in the column, and then reads the mark.
+///
 /// A column that is added to a table comes about like the table: `Declared`
-/// stands for the table with it, `Absent` for the one without. Edges with a
+/// stands for the table with it, `Absent` for the one without. So does a column
+/// that is to have something in each row: `Absent` stands for the table where it
+/// was not. One that is to be of another type changes at `once`, as its values
+/// are of one type to whoever reads them. Edges with a
 /// label are as vertices with one, each in the partition of the vertex it
 /// leaves; one that carries columns is in that of its other end as well, whose
 /// mark is read and raised alike. That a transaction is as good as one step is what `specs/txn` and
@@ -42,6 +52,7 @@
 /// a `Site` that is `Live` or, for `once`, `Within` a transaction)
 /// and `crates/access/gql/src/catalog/table.rs` (`Tables`) with its
 /// `rules::check`, which is `allows`, and `rules::holds`, which is `look`.
+/// Where values lie is `Columns` in `crates/access/gql/src/catalog/layout`.
 module tables {
   /// Those who read catalogs and go by them: nodes, and whoever builds.
   const Clients: Set[str]
@@ -75,6 +86,11 @@ module tables {
   pure val Broken = 3
   pure val Kinds = Set(Other, Kept, Loose, Broken)
 
+  /// Where a vertex has its value: in its record, or in the column that is
+  /// for it.
+  pure val Record = "record"
+  pure val Column = "column"
+
   /// Whether a writer that goes by `phase` may make what is `was` be `turned`.
   /// What was there before is no fault of who changes something else of it.
   pure def allows(phase: int, was: int, turned: int): bool = and {
@@ -97,6 +113,8 @@ module tables {
   var is: str -> int
   /// The version by which each vertex that has the label got it.
   var gotBy: str -> int
+  /// Where each vertex has a value.
+  var lies: str -> Set[str]
   /// The version that began what each client is at, 0 for nothing; the
   /// partitions it looked at for it, and the vertices it made keep to it.
   var tasks: str -> { begun: int, seen: Set[int], made: Set[str] }
@@ -110,6 +128,18 @@ module tables {
   /// Whether the catalog has said the same since `version`.
   def isSince(version: int): bool =
     catalogs.indices().forall(n => n >= version implies catalogs[n] == phase)
+
+  /// Whether there is a column for the value by `version`.
+  def hasColumn(version: int): bool =
+    catalogs.indices().exists(n => n <= version
+      and Set(Declared, Settled, Leaving).contains(catalogs[n]))
+
+  /// Where the value of a vertex lies that had it at `places`, once it was
+  /// written by `version`: whoever writes takes it from where they know that
+  /// it was.
+  def written(version: int, places: Set[str]): Set[str] =
+    if (hasColumn(version)) Set(Column)
+    else places.union(Set(Record))
 
   /// Whether `c` is at what the catalog says now, and not at one before.
   def isAt(c: str): bool = {
@@ -127,6 +157,7 @@ module tables {
     marks' = Partitions.mapBy(_ => 0),
     is' = first,
     gotBy' = Vertices.mapBy(_ => 0),
+    lies' = Vertices.mapBy(_ => Set(Record)),
     tasks' = Clients.mapBy(_ => Idle),
   }
 
@@ -143,6 +174,7 @@ module tables {
     marks' = marks,
     is' = is,
     gotBy' = gotBy,
+    lies' = lies,
     tasks' = tasks,
   }
 
@@ -156,6 +188,7 @@ module tables {
       marks' = marks.set(p, by),
       is' = is.set(v, turned),
       gotBy' = if (is.get(v) == Other) gotBy.set(v, by) else gotBy,
+      lies' = lies.set(v, written(by, lies.get(v))),
       catalogs' = catalogs,
       known' = known,
       tasks' = tasks,
@@ -170,6 +203,7 @@ module tables {
     known' = known,
     is' = is,
     gotBy' = gotBy,
+    lies' = lies,
     tasks' = tasks,
   }
 
@@ -188,7 +222,8 @@ module tables {
       known' = known,
       marks' = marks,
       is' = is,
-    gotBy' = gotBy,
+      gotBy' = gotBy,
+      lies' = lies,
     }
   }
 
@@ -204,6 +239,8 @@ module tables {
       marks' = marks.set(p, known.get(c)),
       is' = is.set(v, if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
+      lies' = if (is.get(v) == Loose) lies.set(v, written(known.get(c), lies.get(v)))
+        else lies,
       tasks' = tasks.set(c, task.with("made", task.made.union(Set(v)))),
       catalogs' = catalogs,
       known' = known,
@@ -242,6 +279,7 @@ module tables {
     marks' = marks,
     is' = is,
     gotBy' = gotBy,
+    lies' = lies,
   }
 
   /// `c` commits a transaction that makes the label a table, or has the table
@@ -268,6 +306,8 @@ module tables {
       marks' = if (phase == Nameless) marks else Partitions.mapBy(_ => coming),
       is' = is.keys().mapBy(v => if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
+      // Something keeps to it from now on only if it is a table, with a column.
+      lies' = lies.keys().mapBy(v => if (is.get(v) == Loose) Set(Column) else lies.get(v)),
       tasks' = tasks.set(c, Idle),
     }
   }
@@ -285,6 +325,7 @@ module tables {
     marks' = marks,
     is' = is,
     gotBy' = gotBy,
+    lies' = lies,
   }
 
   /// `c` changes the catalog for another table.
@@ -296,6 +337,7 @@ module tables {
     marks' = marks,
     is' = is,
     gotBy' = gotBy,
+    lies' = lies,
     tasks' = tasks,
   }
 
@@ -339,13 +381,23 @@ module tables {
     (is.get(v) != Other and number(gotBy.get(v)) != number(known.get(c)))
       implies marks.get(PartitionOf.get(v)) > known.get(c)))
 
+  /// A value lies in one place: nobody leaves what they do not know of.
+  val eachLiesOnce = Vertices.forall(v => lies.get(v).size() == 1)
+
+  /// Whoever knows of no column, and so finds nothing of what is in it, learns
+  /// from the mark of the partition that the catalog is old.
+  val noneIsOverlooked = Clients.forall(c => Vertices.forall(v =>
+    (lies.get(v).contains(Column) and not(hasColumn(known.get(c))))
+      implies marks.get(PartitionOf.get(v)) > known.get(c)))
+
   /// Marks and what clients know are of catalogs that were.
   val noneIsAhead = and {
     Partitions.forall(p => marks.get(p) <= catalog),
     Clients.forall(c => known.get(c) <= catalog),
   }
 
-  val safety = and { eachKeepsToIt, noneIsLeft, noneIsMissed, noneIsAhead }
+  val safety = and { eachKeepsToIt, noneIsLeft, noneIsMissed, noneIsAhead,
+    eachLiesOnce, noneIsOverlooked }
 
   // ------------------------------------------------------------------
   // Witnesses: states worth reaching, as invariants that do not hold. The
@@ -510,5 +562,21 @@ module many {
     .then(adapt("A", "u")).then(adapt("A", "v")).then(adapt("A", "w"))
     .then(learn("B")).then(advance("B", Absent)).then(once("B", Settled))
     .then(learn("A")).then(advance("A", Settled))
+    .fail()
+
+  /// What was written before stays in the record, and what does not keep to
+  /// the table goes into its column.
+  run whatIsWrittenGoesIntoItsColumnTest = settled(Some)
+    .expect(safety and lies.get("u") == Set(Column) and lies.get("w") == Set(Record))
+    .then(write("A", "w", Kept))
+    .expect(safety and lies.get("w") == Set(Column))
+  /// The column is for its property, on whatever vertex and after the table:
+  /// "B", which knows of neither, is told and cannot write beside it.
+  run aColumnOutlastsItsTableTest = leaving(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(advance("A", Absent))
+    .then(write("A", "v", Other))
+    .expect(safety and lies.get("v") == Set(Column) and not(hasColumn(known.get("B"))))
+    .then(write("B", "v", Other))
     .fail()
 }

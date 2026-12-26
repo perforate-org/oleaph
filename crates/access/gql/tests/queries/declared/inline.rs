@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use futures_util::FutureExt as _;
 use oleaph_gql::{Bond, Broken, End, Fault, Parsed, Query, Sharing, Value};
 
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 use crate::graph::{Failed, Held};
 
 /// Two rows between which edges go that say when.
@@ -241,7 +241,6 @@ fn columns_share_the_room_of_an_edge() {
         let create = format!("CREATE EDGE TABLE wide (FROM person TO person, {column})");
         asked.sql_fails(&create, why);
     }
-    asked.sql_fails("CREATE TABLE city (no INTEGER STORAGE INLINE)", "nodes");
 }
 
 #[test]
@@ -291,4 +290,24 @@ fn who_does_not_know_how_an_edge_has_its_properties_says_so() {
     );
     let many = held.gql("MATCH ()-[m:met]->() RETURN count(*)", &none);
     assert_eq!(many.unwrap().rows(), [[Value::Int64(2)]]);
+}
+
+#[test]
+fn what_an_edge_has_with_it_stays_as_it_is_declared() {
+    let mut asked = two();
+    asked.does(
+        "CREATE EDGE TABLE rated (FROM person TO person, \
+         stars SMALLINT STORAGE INLINE, price INTEGER)",
+    );
+    for how in ["TYPE INTEGER", "SET NOT NULL"] {
+        asked.sql_fails(
+            &format!("ALTER TABLE rated ALTER COLUMN stars {how}"),
+            "stored inline already",
+        );
+    }
+    // What is in the record may be another, and so may what is only for new
+    // edges.
+    asked.does("ALTER TABLE rated ALTER COLUMN price TYPE BIGINT");
+    asked.does("ALTER TABLE rated ALTER COLUMN price SET NOT NULL");
+    asked.does("ALTER TABLE rated ALTER COLUMN stars SET DEFAULT 5");
 }

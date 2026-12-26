@@ -13,8 +13,9 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
-    Allowed, Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline,
-    Page, Paged, Parsed, RecordOf, Sequence, Stretch, Unnamed, Uuid, Uuids, View, Viewed,
+    Allowed, Answered, Broken, Catalog, Changes, Distance, Draft, Edit, Graph, Listing, Mark,
+    Named, Outline, Page, Paged, Parsed, RecordOf, Sequence, Stretch, Unnamed, Uuid, Uuids, View,
+    Viewed,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -354,6 +355,8 @@ fn held(records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
 
 impl Graph for Beside {
     type Error = Refusal;
+
+    const DISTANCE: Distance = Distance::Near;
 
     async fn read<A: Ask + Send + Sync>(
         &self,

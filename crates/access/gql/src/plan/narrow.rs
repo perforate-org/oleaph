@@ -100,6 +100,7 @@ const fn is_widening(step: &Step) -> bool {
             | Step::Optional(_)
             | Step::Pair { .. }
             | Step::Each { .. }
+            | Step::Fixpoint(_)
     )
 }
 
@@ -274,6 +275,7 @@ mod tests {
             entry: slot(2),
             list: Expr::Bound(slot(1)),
             number: None,
+            unnested: crate::plan::Unnested::Kept,
         };
         let pair = Step::Pair {
             left: branch(),

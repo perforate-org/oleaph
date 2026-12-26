@@ -1,18 +1,14 @@
 //! The statements that declare tables, change them and drop them.
 
+mod column;
 mod keys;
 mod references;
 
 use std::collections::BTreeMap;
 
-use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ValueType};
-use leaph_gql::value::uuid::Uuid;
-use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
-    AlterTable, Column as Written, ColumnDefault, Dependents as Needing, Generated, Mode,
-    Nullability, OnDelete, OnExisting, OnMissing, Rule, SchemaChange, Shape, Storage as Kept,
-    Table as Declared, TableChange as Altered,
+    AlterTable, ColumnChange, Dependents as Needing, Mode, OnDelete, OnExisting, OnMissing, Rule,
+    SchemaChange, Shape, Table as Declared, TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
@@ -20,17 +16,13 @@ use self::keys::Keys;
 use self::references::Referring;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
-use crate::catalog::layout::Layout;
+use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
 use crate::catalog::table::key::Key;
-use crate::catalog::table::preset::{Giving, Preset, Uuids};
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::source::Source;
-use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Storage, Table, Undeclared};
+use crate::catalog::table::{Column, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
-use crate::plan::given::NOW;
 use crate::plan::lower::{self, Refused};
-use crate::run::eval::constant;
 
 /// A statement that parsed, which declares something.
 #[derive(Debug)]
@@ -40,6 +32,25 @@ pub struct Defining(Box<leaph_sql::Parsed>);
 /// say that has all of [`Self::names`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition(SchemaChange);
+
+/// One of the changes that a statement declares, each of what the ones before
+/// it come to.
+#[derive(Debug, Clone, Copy)]
+pub struct Piece<'a> {
+    whole: &'a SchemaChange,
+    /// Which change of a table it is, if it is one.
+    place: usize,
+}
+
+/// How a statement is carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Pace {
+    /// Step by step, while everyone reads and writes on.
+    Staged,
+    /// All at one moment: in between nobody could make sense of it.
+    AtOnce,
+}
 
 /// What is to become of a table, by the numbers of a catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +62,8 @@ pub enum TableChange {
     Widen(Rows, Column, Vec<Key>, Vec<Reference>, Otherwise),
     /// It is to have a column less.
     Narrow(Rows, Column, Dependents, Otherwise),
+    /// Its column that is the first is to be the second.
+    Alter(Rows, Box<[Column; 2]>),
     /// It is to have one more key.
     Bind(Rows, Key),
     /// Its rows are to name others by this as well.
@@ -95,6 +108,7 @@ impl TableChange {
             | Self::Drop(_, dependents, _) => *dependents,
             Self::Make(..)
             | Self::Widen(..)
+            | Self::Alter(..)
             | Self::Bind(..)
             | Self::Refer(..)
             | Self::Index(_)
@@ -114,19 +128,6 @@ impl Defining {
     pub fn verb(&self) -> Verb {
         self.0.verb()
     }
-
-    /// What it declares, where the names there are be those in `catalog`.
-    ///
-    /// # Errors
-    ///
-    /// [`SqlError`].
-    pub fn definition(&self, catalog: &Catalog) -> Result<Definition, SqlError> {
-        if let Lowered::Schema(change) = self.0.lower(&Schema::new(catalog))? {
-            Ok(Definition(change))
-        } else {
-            Err(SqlError::SchemaStatement)
-        }
-    }
 }
 
 #[expect(
@@ -134,6 +135,20 @@ impl Defining {
     reason = "leaph may come to say more than this knows"
 )]
 impl Definition {
+    /// What `defining` declares, where the names there are be those in
+    /// `catalog`.
+    ///
+    /// # Errors
+    ///
+    /// [`SqlError`].
+    pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
+        if let Lowered::Schema(change) = defining.0.lower(&Schema::new(catalog))? {
+            Ok(Self(change))
+        } else {
+            Err(SqlError::SchemaStatement)
+        }
+    }
+
     /// The names that are to have numbers first.
     ///
     /// # Errors
@@ -170,6 +185,36 @@ impl Definition {
         Ok(names)
     }
 
+    /// How it is carried out.
+    #[must_use]
+    pub fn pace(&self) -> Pace {
+        let SchemaChange::AlterTable(alter) = &self.0 else {
+            return Pace::Staged;
+        };
+        let retypes = |change: &Altered| {
+            let Altered::AlterColumn(column) = change else {
+                return false;
+            };
+            matches!(column.said(), ColumnChange::Type(_))
+        };
+        match alter.changes() {
+            [change] if !retypes(change) => Pace::Staged,
+            _ => Pace::AtOnce,
+        }
+    }
+
+    /// Its changes, in the order they are made.
+    pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
+        let count = match &self.0 {
+            SchemaChange::AlterTable(alter) => alter.changes().len(),
+            _ => 1,
+        };
+        let whole = &self.0;
+        (0..count).map(move |place| Piece { whole, place })
+    }
+}
+
+impl Piece<'_> {
     /// The change, by the numbers of `catalog`, which has all names.
     ///
     /// # Errors
@@ -185,13 +230,17 @@ impl Definition {
 
     /// As [`Self::change`].
     fn made(&self, catalog: &Catalog) -> Result<TableChange, Unmade> {
-        match &self.0 {
+        match self.whole {
             SchemaChange::CreateTable(table) => {
                 let (rows, declared) = declared(table, catalog)?;
                 let otherwise = existing(table.existing());
                 Ok(TableChange::Make(rows, declared, otherwise))
             }
-            SchemaChange::AlterTable(alter) => altered(alter, catalog),
+            SchemaChange::AlterTable(alter) => {
+                let change = alter.changes().get(self.place);
+                let change = change.ok_or_else(|| refused("a change of nothing"))?;
+                altered((alter, change), catalog)
+            }
             SchemaChange::DropTable(drop) => {
                 let table = name(drop.table())?;
                 let otherwise = missing(drop.missing());
@@ -222,15 +271,12 @@ impl Definition {
     }
 }
 
-/// What `alter` makes of a table, by the numbers of `catalog`.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "leaph may come to say more than this knows"
-)]
-fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Unmade> {
-    let [change] = alter.changes() else {
-        return Err(refused("several changes of a table at once").into());
-    };
+/// What `change`, one that `alter` makes, makes of its table, by the numbers of
+/// `catalog`.
+fn altered(
+    (alter, change): (&AlterTable, &Altered),
+    catalog: &Catalog,
+) -> Result<TableChange, Unmade> {
     let of = name(alter.table())?;
     let held = rows(catalog, &of);
     let Some((rows, table)) = held.and_then(|rows| Some((rows, catalog.table(rows)?))) else {
@@ -241,7 +287,7 @@ fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Unmade>
     };
     match change {
         Altered::AddColumn(add) => {
-            let column = column(add.column(), catalog)?;
+            let column = column::declared(add.column(), catalog)?;
             // The rows that there are would each get their own.
             let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
             if !column.preset().is_none_or(is_timeless) {
@@ -286,6 +332,22 @@ fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Unmade>
             let dependents = dependents(drop.dependents());
             let name = name(drop.name())?;
             Ok(TableChange::Unbind(rows, name, dependents, otherwise))
+        }
+        Altered::AlterColumn(change) => {
+            let name = name(change.column())?;
+            let property = catalog.property(&name);
+            let Some(was) = property.and_then(|property| table.column(property)) else {
+                return Ok(TableChange::Astray(
+                    Undeclared::NoColumn(name),
+                    Otherwise::Fails,
+                ));
+            };
+            let now = column::altered(was, change.said(), catalog)?;
+            let is_keyed = catalog.is_indexed(rows, now.property());
+            if is_keyed && column::has_documents(now.kind()) {
+                return Err(refused("an index of a column of this type").into());
+            }
+            Ok(TableChange::Alter(rows, Box::new([was.clone(), now])))
         }
         _ => Err(refused("this change of a table").into()),
     }
@@ -352,7 +414,7 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
     let columns = table
         .columns()
         .iter()
-        .map(|written| column(written, catalog));
+        .map(|written| column::declared(written, catalog));
     let columns = columns.collect::<Result<Vec<_>, _>>()?;
     let having = |rows| -> Result<_, Unmade> {
         let keys = Keys::new(catalog, rows, (&columns, &[]));
@@ -392,90 +454,10 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
 /// Nothing, if rows such as `rows` can have the values of `column` where it is
 /// to keep them.
 fn is_placed(rows: Rows, column: &Column) -> Result<(), Refused> {
-    match (column.storage(), rows) {
+    let placed = match (column.storage(), rows) {
         (Storage::Record, _) => Ok(()),
-        (Storage::Inline, Rows::Nodes(_)) => {
-            Err(refused("a column of nodes that is stored inline"))
-        }
-        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()])
-            .map(|_| ())
-            .map_err(|why| refused(&why.to_string())),
-    }
-}
-
-/// The column that `written` declares.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "leaph may come to say more than this knows"
-)]
-fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
-    let property = catalog.property(&name(written.name())?);
-    let kind = written.value_type();
-    if !is_storable(kind) {
-        return Err(refused("a column of this type"));
-    }
-    let kind = Source::new(kind).ok_or_else(|| refused("a column of this type"))?;
-    let preset = match written.default() {
-        None => None,
-        Some(ColumnDefault::Value(value)) => Some(preset(value, written.value_type(), catalog)?),
-        Some(ColumnDefault::Generated(Generated::Serial)) => Some(Preset::number(Giving::Free)),
-        Some(ColumnDefault::Generated(Generated::Identity)) => {
-            Some(Preset::number(Giving::Identity))
-        }
-        Some(ColumnDefault::Generated(Generated::Always)) => Some(Preset::number(Giving::Refused)),
-        Some(ColumnDefault::Generated(Generated::RandomUuid)) => {
-            Some(uuids(Uuids::Random, written.value_type())?)
-        }
-        Some(ColumnDefault::Generated(Generated::TimelyUuid)) => {
-            Some(uuids(Uuids::Timely, written.value_type())?)
-        }
-        Some(_) => return Err(refused("a default that is made for each row")),
+        (Storage::Inline, Rows::Nodes(_)) => column.lies().map(|_| ()).ok_or(Unlaid::Loose),
+        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()]).map(|_| ()),
     };
-    let need = match written.nullability() {
-        Nullability::NotNull => Need::Required,
-        _ => Need::Optional,
-    };
-    let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
-    let storage = match written.storage() {
-        Kept::Inline => Storage::Inline,
-        _ => Storage::Record,
-    };
-    let column = Column::new(property, kind).needed(need);
-    let column = column.stored_in(storage);
-    Ok(column.preset_to(preset))
-}
-
-/// Whether values of `kind` are JSON documents or lists of them, which no index
-/// has a place for.
-fn has_documents(kind: &ValueType) -> bool {
-    if let ValueType::NotNull(inner)
-    | ValueType::List {
-        element_type: inner,
-        ..
-    } = kind
-    {
-        return has_documents(inner);
-    }
-    *kind == ValueType::Json
-}
-
-/// New `uuids` as the default of a column that keeps values of `kind`: UUIDs,
-/// or texts that are long enough.
-fn uuids(uuids: Uuids, kind: &ValueType) -> Result<Preset, Refused> {
-    let some = Value::Uuid(Uuid::from_bytes([0; 16]));
-    store(some, kind)
-        .map(|_| Preset::Uuid(uuids))
-        .map_err(|error| refused(&format!("a default that is {error}")))
-}
-
-/// The default `value` of a column that keeps values of `kind`.
-fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
-    let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
-    let preset = Source::new(value).ok_or_else(|| refused("a default of this form"))?;
-    let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
-    let made = constant(&lower::preset(value, catalog, &some_time)?);
-    let made = made.map_err(|fault| refuse(&fault))?;
-    let kept = store(made, kind);
-    kept.map(|_| Preset::Source(preset))
-        .map_err(|error| refuse(&error))
+    placed.map_err(|why| refused(&why.to_string()))
 }

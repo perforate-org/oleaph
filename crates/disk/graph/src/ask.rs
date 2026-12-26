@@ -64,6 +64,11 @@ asks!(
     Property(Option<PropertyValue>)
 );
 asks!(
+    PropertiesOf,
+    |self| GraphRead::Properties(self.0),
+    Properties(Vec<(AnyProperty, PropertyValue)>)
+);
+asks!(
     NodeLabels,
     |self| GraphRead::Labels(self.0),
     Labels(Vec<NodeLabel>)
@@ -146,6 +151,19 @@ impl PropertyOf {
     #[must_use]
     pub const fn new(vertex: GlobalVertexId, property: AnyProperty) -> Self {
         Self(vertex, property)
+    }
+}
+
+/// What a vertex has under each property that it has something under, by the
+/// numbers of the properties, ascending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropertiesOf(GlobalVertexId);
+
+impl PropertiesOf {
+    /// All that `vertex` has.
+    #[must_use]
+    pub const fn new(vertex: GlobalVertexId) -> Self {
+        Self(vertex)
     }
 }
 

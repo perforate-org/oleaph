@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use oleaph_gql::{
-    Catalog, Column, Defining, Dependents, IndexChange, Key, Mark, More, Otherwise, Reference,
-    Rows, Sharing, Table, TableChange, Undeclared, Unfit, Unindexed,
+    Catalog, Column, Defining, Definition, Dependents, IndexChange, Key, Mark, More, Otherwise,
+    Reference, Rows, Sharing, Table, TableChange, Undeclared, Unfit, Unindexed,
 };
 
 use crate::catalogs::Error;
@@ -38,22 +38,38 @@ impl<L: Site> Tabling<L> {
         self.indexing.into_site()
     }
 
-    /// Makes the change that `defining` says.
+    /// What `defining` says of the tables that there are.
+    pub(crate) async fn definition(
+        &mut self,
+        defining: &Defining,
+    ) -> Result<Definition, Unanswered> {
+        let catalog = self.read().await?;
+        Ok(Definition::of(defining, &catalog).map_err(Unfit::from)?)
+    }
+
+    /// Makes the changes that `definition` says, one after another.
     ///
     /// # Errors
     ///
     /// [`Unanswered`]: with [`Unanswered::Breach`] when what is there does
     /// not keep to what it declares, which is taken back then.
-    pub(crate) async fn change(&mut self, defining: &Defining) -> Result<(), Unanswered> {
-        let mut catalog = self.read().await?;
-        let definition = defining.definition(&catalog).map_err(Unfit::from)?;
+    pub(crate) async fn change(&mut self, definition: &Definition) -> Result<(), Unanswered> {
         let names = definition.names().map_err(Unfit::from)?;
         if !names.is_empty() {
-            catalog = self.with(|held| held.learn(&names)).await?;
+            let _latest = self.with(|held| held.learn(&names)).await?;
         }
-        let change = definition.change(&catalog).map_err(Unfit::from)?;
+        for piece in definition.pieces() {
+            let catalog = self.read().await?;
+            let change = piece.change(&catalog).map_err(Unfit::from)?;
+            self.one(&change).await?;
+        }
+        Ok(())
+    }
+
+    /// Makes `change`, and what is in its way go if it says so.
+    async fn one(&mut self, change: &TableChange) -> Result<(), Unanswered> {
         loop {
-            match (self.once(&change).await, change.dependents()) {
+            match (self.once(change).await, change.dependents()) {
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Referred(rows, name)))),
                     Dependents::Go,
@@ -80,6 +96,7 @@ impl<L: Site> Tabling<L> {
             TableChange::Narrow(rows, column, _, otherwise) => {
                 held(self.narrow(*rows, column).await, *otherwise)
             }
+            TableChange::Alter(rows, columns) => self.alter(*rows, columns).await,
             TableChange::Bind(rows, key) => self.bind(*rows, key).await,
             TableChange::Refer(rows, reference) => self.refer(*rows, reference).await,
             TableChange::Unbind(rows, name, _, otherwise) => {
@@ -121,10 +138,78 @@ impl<L: Site> Tabling<L> {
         self.or_back(settled, rows, back).await
     }
 
+    /// Has the column of `rows` that is the first of two be the second. Where
+    /// that asks more of the rows, whoever writes keeps to it before those are
+    /// looked at that there are.
+    async fn alter(&mut self, rows: Rows, columns: &[Column; 2]) -> Result<(), Unanswered> {
+        let [before, after] = columns;
+        let catalog = self.with(|held| held.alter(rows, [before, after])).await?;
+        let begun = since(&catalog, rows);
+        let altered = if catalog.table(rows).is_some_and(Table::is_settled) {
+            self.site().mark(&catalog).await
+        } else {
+            self.settle(rows, &[], &catalog).await
+        };
+        let back = |held: &Catalog| {
+            if since(held, rows) == begun {
+                held.alter(rows, [after, before])
+            } else {
+                Ok(held.clone())
+            }
+        };
+        self.or_back(altered, rows, back).await?;
+        if after.sequence(rows).is_some() {
+            return Ok(());
+        }
+        self.forget(rows, std::slice::from_ref(before)).await
+    }
+
     /// Has no two of `rows` have the same in the columns of `key` from here
-    /// on. The index comes first, as if someone made it by itself, so that
-    /// the table is told of what holds already.
+    /// on, and each have something there if it is the primary one.
     async fn bind(&mut self, rows: Rows, key: &Key) -> Result<(), Unanswered> {
+        let catalog = self.read().await?;
+        let table = catalog.table(rows);
+        let lax = table.into_iter().flat_map(|table| table.lax(key));
+        let lax: Vec<_> = lax
+            .map(|column| [column.clone(), column.required()])
+            .collect();
+        if let Err(error @ Undeclared::Keyed(_)) = catalog.bind(rows, key) {
+            return Err(error.into());
+        }
+        let mut bound = Ok(());
+        for columns in &lax {
+            bound = self.alter(rows, columns).await;
+            if bound.is_err() {
+                break;
+            }
+        }
+        if bound.is_ok() {
+            bound = self.bind_all(rows, key).await;
+        }
+        if bound.is_err() {
+            self.unalter(rows, &lax).await?;
+        }
+        bound
+    }
+
+    /// Has the columns of `rows` be the first of each of `altered` again, where
+    /// they are the second.
+    async fn unalter(&mut self, rows: Rows, altered: &[[Column; 2]]) -> Result<(), Unanswered> {
+        for [before, after] in altered {
+            let back = self.with(|held| held.alter(rows, [after, before])).await;
+            match back {
+                // Someone else changed it meanwhile.
+                Ok(_) | Err(Unanswered::Catalog(Error::Undeclared(_))) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// As [`Self::bind`], where each row has something in the columns that it is
+    /// to. The index comes first, as if someone made it by itself, so that the
+    /// table is told of what holds already.
+    async fn bind_all(&mut self, rows: Rows, key: &Key) -> Result<(), Unanswered> {
         let catalog = self.read().await?;
         match catalog.bind(rows, key) {
             Ok(_) | Err(Undeclared::Unkept(_)) => {}

@@ -11,8 +11,8 @@ use std::sync::{Mutex, PoisonError};
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    BadName, Broken, Carrying, Catalog, Changes, Fault, Graph, Listing, Name, Named, Newcomers,
-    Numbers, Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
+    BadName, Broken, Carrying, Catalog, Changes, Distance, Fault, Graph, Listing, Mark, Name,
+    Named, Newcomers, Numbers, Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Found, GlobalVertexId, GraphRead, Incident};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group, integer};
@@ -174,6 +174,8 @@ fn changes(session: &mut Calling<'_, '_>, outline: &Outline) -> Result<Changes, 
     changes.map_err(|broken| {
         if let Broken::Unread(unserved) = broken {
             unserved
+        } else if matches!(broken, Broken::Fault(Fault::Unlaid)) {
+            session.stop(Abort::Redrawn).into()
         } else if matches!(broken, Broken::Fault(Fault::Taken)) {
             Refusal::Taken.into()
         } else if matches!(broken, Broken::Fault(Fault::Gone)) {
@@ -306,6 +308,8 @@ impl Beside<'_, '_, '_> {
 impl Graph for Beside<'_, '_, '_> {
     type Error = Unserved;
 
+    const DISTANCE: Distance = Distance::Near;
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],
@@ -338,8 +342,20 @@ impl Graph for Beside<'_, '_, '_> {
         Err(Refusal::Declined.into())
     }
 
-    /// None, likewise.
-    async fn paged(&self, _pages: &[Page]) -> Result<Vec<Paged>, Unserved> {
-        Err(Refusal::Declined.into())
+    /// The marks alone: nothing is looked up for changes that are told.
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Unserved> {
+        if !pages.iter().all(|page| page.most == 0) {
+            return Err(Refusal::Declined.into());
+        }
+        let keys: Vec<_> = pages.iter().map(|page| Mark::key(page.partition)).collect();
+        let marks = self.on(|session| session.read_beside(&keys))?.into_iter();
+        let marks = marks.map(|mark| {
+            let mark = Mark::decode(mark.as_deref()).map_err(|_malformed| Refusal::Declined)?;
+            Ok(Paged {
+                mark,
+                entries: Vec::new(),
+            })
+        });
+        marks.collect()
     }
 }

@@ -3,7 +3,7 @@
 use oleaph_gql::Value;
 
 use super::text;
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 
 const TEAM: &str = "CREATE TABLE team (id INTEGER PRIMARY KEY, code TEXT UNIQUE)";
 const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, team INTEGER, name TEXT)";

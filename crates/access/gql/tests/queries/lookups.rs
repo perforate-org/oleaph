@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Answer, Carriers, End, Graph as _, Mark, Parsed, Query, Sharing, Value, fill, fill_edges,
-    numbered_edges,
+    Answer, Broken, Carriers, End, Fault, Graph as _, Mark, Parsed, Query, Sharing, Value, fill,
+    fill_edges, numbered_edges,
 };
 use oleaph_graph::Vgp;
 
@@ -287,7 +287,7 @@ fn an_index_is_filled_with_an_entry_of_each_node_that_has_the_property() {
     for (called, many) in [("Person_age", 3), ("Person_name", 4)] {
         let (id, _index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
         let building = catalog.building(id).unwrap().unwrap();
-        let filled = fill(&held, building, held.nodes()).now_or_never();
+        let filled = fill(&held, (catalog, building), held.nodes()).now_or_never();
         let changes = filled.unwrap().unwrap();
         let entries = changes.moved.iter().flat_map(|moved| {
             let places = moved.upkeep.gained.iter();
@@ -400,7 +400,17 @@ fn an_index_is_not_gone_by_where_the_graph_says_another_thing() {
     for ask in ASKS {
         let looks = [Mark::default(), building, newer].map(|mark| {
             let held = indexed().ready().marked(mark);
-            assert_eq!(names(&ask(&held, text, &bob()).unwrap()), "Bob");
+            let answer = ask(&held, text, &bob());
+            match answer {
+                Ok(answer) => assert_eq!(names(&answer), "Bob"),
+                // Who asks from afar hears at once that a vertex may have
+                // something in a column.
+                Err(error) => {
+                    let unlaid = Failed::Broken(Broken::Fault(Fault::Unlaid));
+                    assert_eq!(format!("{error:?}"), format!("{unlaid:?}"));
+                    assert_eq!(mark, newer);
+                }
+            }
             [held.looks(), held.scans()]
         });
         assert_eq!(looks, [[1, 1]; 3]);

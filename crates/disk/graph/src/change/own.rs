@@ -33,6 +33,7 @@ impl What {
     pub(crate) fn is_told_by(self, read: &GraphRead) -> bool {
         match read {
             GraphRead::Property(_, property) => self == Self::Property(property.id()),
+            GraphRead::Properties(_) => matches!(self, Self::Property(_)),
             GraphRead::Labels(_) => matches!(self, Self::Label(_)),
             GraphRead::Neighbors(_)
             | GraphRead::Edges(_)
@@ -203,9 +204,11 @@ mod tests {
         let edges = Neighbors::new(here, EdgeLabel::new(3), Direction::Outgoing);
         let one = set(here, 3, number(1));
         assert!(one.changes(&property(here, 3)));
+        assert!(one.changes(&GraphRead::Properties(here)));
         for read in [
             property(here, 4),
             property(beside, 3),
+            GraphRead::Properties(beside),
             GraphRead::Labels(here),
             GraphRead::Degree(edges),
         ] {
@@ -213,7 +216,11 @@ mod tests {
         }
         let [give, _] = label(here, 3);
         assert!(give.changes(&GraphRead::Labels(here)));
-        for read in [property(here, 3), GraphRead::Labels(beside)] {
+        for read in [
+            property(here, 3),
+            GraphRead::Properties(here),
+            GraphRead::Labels(beside),
+        ] {
             assert!(!give.changes(&read), "{read:?}");
         }
     }

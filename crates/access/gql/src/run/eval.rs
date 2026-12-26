@@ -10,9 +10,10 @@ use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
-use super::facts::{Facts, Want};
+use super::facts::Facts;
 use super::fault::Fault;
 use super::function;
+use super::held::Want;
 use crate::plan::Slot;
 use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::row::Row;
@@ -93,11 +94,16 @@ impl<'f> Sight<'f> {
 
     /// The record of `owner`, if it is known.
     pub(super) fn record(&self, owner: Owner) -> Result<Option<&'f Record>, Fault> {
+        self.is_there(owner)?;
+        Ok(self.or_miss(self.facts.record(owner), Want::Record(owner)))
+    }
+
+    /// Nothing, unless `owner` is gone.
+    fn is_there(&self, owner: Owner) -> Result<(), Fault> {
         match owner {
             Owner::Node(vertex) => self.facts.is_there(vertex),
             Owner::Edge(edge) => self.facts.is_linked(edge),
-        }?;
-        Ok(self.or_miss(self.facts.record(owner), Want::Record(owner)))
+        }
     }
 
     /// Asks for all of `owner` that has to be known when some of it is
@@ -283,7 +289,11 @@ impl<'f> Sight<'f> {
         let Some(number) = property.number else {
             return Ok(Value::Null);
         };
-        let kept = self.record(owner)?.and_then(|record| record.get(number));
+        self.is_there(owner)?;
+        let kept = self.facts.property(owner, number).unwrap_or_else(|want| {
+            let _new = self.missing.borrow_mut().insert(want);
+            None
+        });
         Ok(kept.map_or(Ok(Value::Null), Value::from_binary_bytes)?)
     }
 

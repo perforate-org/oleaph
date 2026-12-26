@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use oleaph_gql::{
     Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, IndexChange, Key, More, Name,
-    Named, Parsed, Phase, Refused, Rows, Sharing, TableChange, Text, Undeclared, Unfit,
+    Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared, Unfit,
     Whereabouts, Written,
 };
 
@@ -39,7 +39,7 @@ pub(super) fn within(held: &mut Held, texts: &[&str]) -> Result<Vec<Answer>, Fai
         };
         match Parsed::of(text) {
             Err(Unfit::Defining(defining)) => {
-                let definition = defining.definition(&within.catalog).map_err(Unfit::from)?;
+                let definition = Definition::of(&defining, &within.catalog).map_err(Unfit::from)?;
                 within.define(&definition)?;
             }
             parsed => answers.push(within.ask(&parsed?)?),
@@ -81,7 +81,13 @@ impl Within<'_> {
     fn define(&mut self, definition: &Definition) -> Result<(), Failed> {
         let names = definition.names().map_err(Unfit::from)?;
         self.learn(&names);
-        match definition.change(&self.catalog).map_err(Unfit::from)? {
+        definition
+            .pieces()
+            .try_for_each(|piece| self.change(&piece))
+    }
+
+    fn change(&mut self, piece: &Piece<'_>) -> Result<(), Failed> {
+        match piece.change(&self.catalog).map_err(Unfit::from)? {
             TableChange::Make(rows, table, _) => {
                 self.catalog = self.catalog.declare(rows, &table)?;
                 self.settle(rows, table.keys())
@@ -114,6 +120,7 @@ impl Within<'_> {
                 self.index(&name, (of, &by), sharing)
             }
             TableChange::Narrow(..)
+            | TableChange::Alter(..)
             | TableChange::Bind(..)
             | TableChange::Index(IndexChange::Drop { .. })
             | TableChange::Astray(..) => Err(Failed::Undefined),

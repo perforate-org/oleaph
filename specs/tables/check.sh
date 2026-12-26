@@ -29,6 +29,8 @@ if runs mutants; then
     "a table gone at once with its rows|s/          Vertices.forall\(v => is.get\(v\) == Other\),\n//"
     "a label given that has no name|s/    phase == Nameless implies turned == Other,\n    or \{\n      phase == Absent,/    or {\n      Set(Absent, Nameless).contains(phase),/"
     "what was seen of an earlier table counted|s/begun > 0 and isSince\(begun\)/begun > 0/"
+    "a column that goes with its table|s/n <= version\n      and Set\(Declared/n == version\n      and Set(Declared/"
+    "a value left where it was|s/if \(hasColumn\(version\)\) Set\(Column\)/if (hasColumn(version)) places.union(Set(Column))/"
   )
   check_mutants "$spec" many
 fi
