@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -17,6 +17,8 @@
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph kept <places> --seal <file> [--at <moment>]
 //! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph carry <places> from <place> to <place>
+//! oleaph check <places> [at <place>]... [--mend]
 //! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
@@ -63,6 +65,17 @@
 //! `oleaph bring` puts the objects of one, as of `--at` or as last copied,
 //! into a bucket: neither needs the cluster they came from. See
 //! [`oleaph_keeper`].
+//!
+//! The keeper reads a little of each copy back with every round, and puts
+//! again what the place lost: all of a small one is read in a month. `oleaph
+//! check` reads all that lies at the places, or at those it names, and with
+//! `--mend` puts what is damaged there again, as another of them has it. What
+//! is gone altogether it does not miss: `oleaph carry` puts at a place what
+//! another has and it has not, with every moment the copies go back to. So
+//! does a bucket move to another provider: `carry`, then `oleaph keep` with
+//! the new place, then a round of the keeper, then `carry` once more for what
+//! the old place got meanwhile, if its moments matter. Neither opens what it
+//! reads, so neither needs `--seal`.
 //!
 //! `oleaph daemon` runs a resident program, an unmodified Discord bot,
 //! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
@@ -142,7 +155,10 @@
 //! for one at `/<namespace>/<app>/` there. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
-//! query can read all of it, and change nothing.
+//! query can read all of it, and change nothing. `--http-search
+//! <namespace>`, once for each, answers searches of a namespace's passages
+//! at `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever
+//! asks: they can show any passage it holds.
 //!
 //! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
 //! in SQL over the graphs of namespaces, each a database by its name: see
@@ -219,6 +235,7 @@ use std::time::Duration;
 
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
+use oleaph_http::Door;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
@@ -236,6 +253,7 @@ use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
+use crate::args::tending::{Carrying, Checking};
 
 pub mod archival;
 mod http;
@@ -244,6 +262,7 @@ pub mod keeping;
 pub mod moment;
 pub mod platform;
 pub mod seating;
+pub mod tending;
 
 pub use http::Http;
 
@@ -301,6 +320,10 @@ pub enum Invocation {
     Kept(Showing),
     /// Bring a bucket back from its copies.
     Bring(Bringing),
+    /// Have a place hold the copies that another holds.
+    Carry(Carrying),
+    /// Read the copies at some places back, all of them.
+    Check(Checking),
     /// Run a resident program whose state a namespace of a cluster keeps.
     Daemon(Resident),
 }
@@ -922,6 +945,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("keeper") => Rounds::parse(args).map(Invocation::Keeper),
         Some("kept") => Showing::parse(args).map(Invocation::Kept),
         Some("bring") => Bringing::parse(args).map(Invocation::Bring),
+        Some("carry") => Carrying::parse(args).map(Invocation::Carry),
+        Some("check") => Checking::parse(args).map(Invocation::Check),
         Some("daemon") => daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
@@ -984,7 +1009,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-callers" => http.callers(&value("--http-callers")?)?,
             "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
-            "--http-gql" => http.gql(&value("--http-gql")?)?,
+            "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
+            "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
             "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),

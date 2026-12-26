@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use futures_util::future::join_all;
 use oleaph_client::{Chunk, ChunkName};
-use oleaph_objects::{Body, Copying, Entry, Moment, ObjectKey, Refused, Store};
+use oleaph_objects::{Body, Contents, Entry, Moment, ObjectKey, Refused, Store};
 use oleaph_seal::Keyring;
 
-use crate::bundle::Bundling;
-use crate::line::Lines;
+use crate::keeper::line::Lines;
+use crate::name::Kind;
 use crate::page::{Identity, Laid, Object};
-use crate::place::{Kind, aside};
+use crate::place::aside;
+use crate::sealed::bundle::Bundling;
 use crate::state::{Objects, State};
 use crate::trouble::Trouble;
 
@@ -22,7 +23,7 @@ const ABREAST: usize = 8;
 /// A bucket being read.
 #[derive(Debug)]
 pub(crate) struct Gathering<'c, S> {
-    copying: &'c Copying<'c, S>,
+    contents: &'c Contents<'c, S>,
     /// What was read so far, and where a chunk lies at one place under way at
     /// least.
     held: State,
@@ -62,7 +63,7 @@ impl<'c, S: Store> Gathering<'c, S> {
     /// The reading of the bucket `of` as of `through`, whose copies in `folder`
     /// are `lines`, and whose bundles `ring` seals.
     pub(crate) fn new(
-        copying: &'c Copying<'c, S>,
+        contents: &'c Contents<'c, S>,
         (of, through): (Identity, Moment),
         (lines, folder): (Lines, String),
         ring: Arc<Keyring>,
@@ -75,7 +76,7 @@ impl<'c, S: Store> Gathering<'c, S> {
             lacking: BTreeSet::new(),
         };
         Self {
-            copying,
+            contents,
             held,
             folder,
             ring,
@@ -91,7 +92,7 @@ impl<'c, S: Store> Gathering<'c, S> {
         let mut after = None;
         while !self.lines.is_over() {
             let entries = self
-                .copying
+                .contents
                 .objects(&self.held.of.bucket, after.as_ref())
                 .await?;
             let Some((last, _)) = entries.last() else {
@@ -113,7 +114,7 @@ impl<'c, S: Store> Gathering<'c, S> {
     async fn entries(&self, keys: Vec<ObjectKey>) -> Result<Vec<(ObjectKey, Entry)>, Refused> {
         let mut entries = Vec::new();
         for key in keys {
-            let entry = self.copying.object(&self.held.of.bucket, &key).await?;
+            let entry = self.contents.object(&self.held.of.bucket, &key).await?;
             entries.extend(entry.map(|entry| (key, entry)));
         }
         Ok(entries)
@@ -166,7 +167,7 @@ impl<'c, S: Store> Gathering<'c, S> {
         let mut wanted = Vec::new();
         let mut parts = Vec::new();
         let mut whole = Vec::new();
-        for (number, body) in self.copying.bodies(&self.held.of.bucket, entry).await? {
+        for (number, body) in self.contents.bodies(&self.held.of.bucket, entry).await? {
             let chunks = match body {
                 Body::Inline(bytes) if bytes.is_empty() => Vec::new(),
                 Body::Inline(bytes) => {
@@ -239,7 +240,7 @@ impl<'c, S: Store> Gathering<'c, S> {
             Source::Here(bytes) => Ok(Some(bytes)),
             Source::Beside(key) => {
                 let chunk = self
-                    .copying
+                    .contents
                     .chunk((&self.held.of.bucket, &key), wanted.name)
                     .await;
                 chunk.map(|chunk| chunk.map(Chunk::into_bytes))

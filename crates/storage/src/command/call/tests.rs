@@ -6,8 +6,8 @@ use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Declared, Digest, Fuel, Incoming, Interpret, Interpreted, Kept,
-    Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
+    Allowance, Body, Call, Callee, Calling, Declared, Digest, Incoming, Interpret, Interpreted,
+    Kept, Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
@@ -187,7 +187,7 @@ impl Interpret for Lines {
         match body.bytes() {
             b"fail" => return Err(b"failed".to_vec()),
             b"lines" => {
-                let lines = Body::new(body.digest(), &sent, body.fuel());
+                let lines = Body::new(body.digest(), &sent, body.allowance);
                 return match self.interpret(lines, call, session) {
                     Interpreted::Replied(reply) => Ok(Response::new(200, Vec::new(), reply)),
                     Interpreted::Failed(failure) => Err(failure),
@@ -830,7 +830,7 @@ fn why_a_body_is_unadmitted_round_trips() {
 /// one that may do nothing there.
 #[test]
 fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
-    let none = Kept::new(None, Fuel::DEFAULT);
+    let none = Kept::new(None, Allowance::DEFAULT);
     let reads = none.clone().reaching(Some(Access::Read));
     let writes = none.clone().reaching(Some(Access::Write));
     assert_ne!(none, reads);
@@ -885,7 +885,8 @@ fn a_call_away_that_fails_changes_no_graph() {
     let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
     let changes = |lines: &str| {
         let body = Some(Arc::from(lines.as_bytes()));
-        let kept = Kept::installed(body, Fuel::DEFAULT, digest(7)).reaching(Some(Access::Write));
+        let kept =
+            Kept::installed(body, Allowance::DEFAULT, digest(7)).reaching(Some(Access::Write));
         let near = &mut |read: &GraphRead| {
             let has_room = matches!(read, GraphRead::Room(_));
             let empty = has_room.then_some(Ok(Found::Room { next: 0, bytes: 0 }));

@@ -25,7 +25,7 @@ use super::{Address, Pages};
 use crate::answer::Answer;
 use crate::asked::Visit;
 use crate::tests::Kept;
-use crate::{Apps, Standing, Witness};
+use crate::{Apps, Door, Standing, Witness};
 
 const GAMES: NamespaceId = NamespaceId::new(7);
 
@@ -206,7 +206,7 @@ impl Apps for Shop {
         Err(Error::Unanswered)
     }
 
-    fn is_open(&self, _namespace: NamespaceId) -> bool {
+    fn is_open(&self, _namespace: NamespaceId, _door: Door) -> bool {
         false
     }
 

@@ -71,7 +71,7 @@ struct Scripted {
     /// How often this client looks before it knows who holds a shard.
     unplaced: Mutex<usize>,
     /// The version of each app installed, and the fuel of a call.
-    installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
+    installed: Option<(oleaph_storage::Digest, oleaph_storage::Allowance)>,
 }
 
 impl Scripted {
@@ -170,7 +170,7 @@ impl Shards for Scripted {
         &self,
         _namespace: NamespaceId,
         _app: &oleaph_storage::AppName,
-    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Fuel)> {
+    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Allowance)> {
         self.installed
     }
 
@@ -421,7 +421,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         second: Some(b"m"),
         installed: Some((
             oleaph_storage::Digest::component(b"shop 1"),
-            oleaph_storage::Fuel::DEFAULT,
+            oleaph_storage::Allowance::DEFAULT,
         )),
         ..Scripted::new([
             Reply::Misrouted(halves.left().clone()),
@@ -509,11 +509,9 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
         assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
         face
     };
+    let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
     let digest = oleaph_storage::Digest::component(b"handler");
-    assert_eq!(
-        faced(Reply::Face(digest, Face::Handler)),
-        Ok((digest, Face::Handler))
-    );
+    assert_eq!(faced(Reply::Face(digest, handler)), Ok((digest, handler)));
     assert_eq!(
         faced(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))

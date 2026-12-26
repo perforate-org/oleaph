@@ -16,8 +16,9 @@ if runs mutants; then
 
   mutants=(
     "a page before its bundles|s/      lies.keys\(\).forall\(chunk => own.looks.get\(place\).files.contains\(lies.get\(chunk\)\)\),\n//"
-    "a change before what it changes|s/      parent != None implies own.looks.get\(place\).files.contains\(parent\),\n//"
-    "a page moved before what it needs|s/    needs\(file\).subseteq\(keepers.get\(k\).looks.get\(place\).files\),\n//"
+    "a change before what it changes|s/      chain.subseteq\(own.looks.get\(place\).files\),\n//"
+    "a page moved before what it needs|s/    reach\(file\).intersect\(there.get\(from\)\).subseteq\(keepers.get\(k\).looks.get\(place\).files\),\n//"
+    "a change that looks at its parent alone|s/before.chain.union\(Set\(parent\)\)/Set(parent)/"
     "a page of the moment its reading ended|s/seen: own.seen,/seen: log.length() - 1,/"
     "a keeper that never looks again|s/ and now < own.looks.get\(place\).at \+ Round//"
     "a keeper that looks past a mark|s/      unmarked\(place\),\n      becomes/      becomes/"
@@ -43,7 +44,7 @@ if runs simulate; then
   side_by_side brisk one two
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in everyPageStays everyPageSaysAll; do
+  for witness in everyPageStays everyPageSaysAll everyFileStays; do
     step "simulation of two reaches: not $witness"
     if quint run "${backend[@]}" --main two --step briskStep --invariant "$witness" \
       --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
