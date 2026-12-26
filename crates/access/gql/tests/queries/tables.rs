@@ -2,6 +2,7 @@
 
 mod documents;
 mod functions;
+mod joins;
 mod recursive;
 mod windows;
 
