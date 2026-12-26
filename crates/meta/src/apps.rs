@@ -1711,7 +1711,7 @@ mod tests {
         );
         let cramped = holding(WriteBatch::new().put(heap_key(NamespaceId::new(2)), b"64".to_vec()));
         assert!(Apps::read(&cramped, installs).is_err(), "not a heap record");
-        let vague = holding(WriteBatch::new().put(searchable_key(NamespaceId::new(2)), vec![3]));
+        let vague = holding(WriteBatch::new().put(searchable_key(NamespaceId::new(2)), vec![4]));
         assert!(
             Apps::read(&vague, installs).is_err(),
             "not a searchable record"
