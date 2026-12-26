@@ -21,6 +21,7 @@ use self::prepared::{Asked, Prepared};
 use self::settings::{Heard, Settings, session};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
+use crate::guests::Rights;
 use crate::refusal::{Refusal, State};
 use crate::reply::{Replies, Standing};
 use crate::startup::Startup;
@@ -55,15 +56,16 @@ pub(crate) enum After {
 
 impl<'a, S: Shards> Connection<'a, S> {
     /// One to `namespace` on `shards`, of whose catalogs some are `known`,
-    /// that began as `startup` says and is stopped by `entry`.
+    /// that began as `startup` says, may do what is its `rights` and is
+    /// stopped by `entry`.
     pub(crate) fn new(
         (shards, known): (&'a S, Arc<Known>),
-        (namespace, startup): (NamespaceId, &Startup),
+        (namespace, startup, rights): (NamespaceId, &Startup, Rights),
         entry: Entry,
     ) -> Self {
         let queries = Queries::knowing(shards, known);
         Self {
-            block: Block::new((shards, namespace), queries, session(startup)),
+            block: Block::new((shards, namespace), (queries, rights), session(startup)),
             settings: Settings::default(),
             statements: BTreeMap::new(),
             portals: BTreeMap::new(),

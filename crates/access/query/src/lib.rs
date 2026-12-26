@@ -29,6 +29,6 @@ pub use oleaph_gql::{
     ZONE, frame, numbered,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::Queries;
+pub use queries::{Queries, Reads};
 pub use transaction::{Saved, Transaction};
 pub use unanswered::{Broken, Unanswered};

@@ -1,5 +1,6 @@
 //! Asking a namespace a query.
 
+mod reads;
 mod sight;
 
 use std::collections::BTreeMap;
@@ -7,7 +8,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{Either, OptionFuture, join3, select};
+use futures_util::future::{Either, OptionFuture, join3, select, try_join};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Snapshot, Tries, Unmade};
@@ -24,7 +25,8 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{Deadline, group};
 use oleaph_system::Told;
 
-use self::sight::{Reader, Sight};
+pub use self::reads::Reads;
+use self::sight::{Reader, Sight, When};
 use crate::catalogs::{self, Catalogs};
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
@@ -190,7 +192,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
         } else {
-            Box::pin(self.look(namespace, (&parsed, parameters), Reader::Trusted)).await
+            Box::pin(self.look(
+                namespace,
+                (&parsed, parameters),
+                (Reader::Trusted, When::Now),
+            ))
+            .await
         }
     }
 
@@ -253,7 +260,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || self.now());
-        Box::pin(self.look(namespace, (&parsed, parameters), Reader::Trusted)).await
+        Box::pin(self.look(
+            namespace,
+            (&parsed, parameters),
+            (Reader::Trusted, When::Now),
+        ))
+        .await
     }
 
     /// As [`Self::read`], for `caller`, who signed that they ask, or `None`,
@@ -276,7 +288,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || self.now());
         let caller = Reader::Caller(caller);
-        Box::pin(self.look(namespace, (&parsed, parameters), caller)).await
+        Box::pin(self.look(namespace, (&parsed, parameters), (caller, When::Now))).await
     }
 
     /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
@@ -295,21 +307,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
-        let (query, catalog) = match self.query(namespace, &parsed, parameters).await {
-            Err(unanswered) => {
-                return self.or_system(namespace, Err(unanswered), parameters).await;
-            }
-            Ok(found) => found,
-        };
-        let graph = || (namespace, Moment::at(self.shards, namespace, moment));
-        let answered = Box::pin(self.run(graph(), &query, &Sight::Whole(catalog))).await;
-        if !answered.as_ref().is_err_and(is_unlaid) {
-            return answered;
-        }
-        // The newest catalog knows every way in which edges ever had them.
-        let newest = self.catalog(namespace).await?;
-        let again = Query::new(&parsed, &newest, parameters)?;
-        Box::pin(self.run(graph(), &again, &Sight::Whole(newest))).await
+        let reader = (Reader::Trusted, When::Then(moment));
+        Box::pin(self.look(namespace, (&parsed, parameters), reader)).await
     }
 
     /// What `parsed`, in SQL, takes and gives, by what `namespace` declares
@@ -324,16 +323,28 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         namespace: NamespaceId,
         parsed: &Parsed,
     ) -> Result<Shape, Unanswered> {
-        let shape = parsed.shape(&self.known.get(namespace));
+        self.shape_for(namespace, parsed, Reader::Trusted).await
+    }
+
+    /// The same, as far as `reader` sees what is declared.
+    async fn shape_for(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+        reader: Reader<'_>,
+    ) -> Result<Shape, Unanswered> {
+        let grants = self.settled(namespace, reader).await?;
+        let shape = |catalog| parsed.shape(reader.sight(&grants, catalog).names());
+        let known = shape(self.known.get(namespace));
         // What was declared since may tell more. It is looked at once for
         // each statement: what is not declared is so for good, mostly.
-        let is_whole = shape.as_ref().is_ok_and(is_whole);
-        if is_whole || (shape.is_ok() && self.known.is_shaped(namespace, parsed.text())) {
-            return Ok(shape?);
+        let is_whole = known.as_ref().is_ok_and(is_whole);
+        if is_whole || (known.is_ok() && self.known.is_shaped(namespace, parsed.text())) {
+            return Ok(known?);
         }
         let newest = self.catalog(namespace).await?;
         self.known.shaped(namespace, parsed.text());
-        Ok(parsed.shape(&newest)?)
+        Ok(shape(newest)?)
     }
 
     /// What was `answered`, unless that is that the system is asked: then it
@@ -413,12 +424,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// nothing, for `reader`.
     ///
     /// It goes by what is known of the namespace, and looks meanwhile whether
-    /// that still holds. When it does not, the query runs again by what does.
+    /// that still holds. When it does not, the query runs again by what does,
+    /// as of a new moment unless it is of one that is given.
     async fn look(
         &self,
         namespace: NamespaceId,
         (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
-        reader: Reader<'_>,
+        (reader, when): (Reader<'_>, When),
     ) -> Result<Answer, Unanswered> {
         let mut catalog = self.known.get(namespace);
         let mut grants = self.known.granted(namespace);
@@ -431,14 +443,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             // nothing has, and then the answer stands.
             let is_whole = |fit: &Query| fit.unknown().is_empty();
             let is_behind = !is_newest && !query.as_ref().is_ok_and(is_whole);
-            let moment = self.shards.now();
+            let moment = when.moment(self.shards);
             let graph = || Moment::at(self.shards, namespace, moment);
             let answer = query.as_ref().ok().map(|query| {
                 let answer = self.run((namespace, graph()), query, &sight);
                 Box::pin(answer)
             });
             let granted = matches!(reader, Reader::Caller(_));
-            let granted = granted.then(|| self.granted(namespace, moment));
+            let granted = granted.then(|| self.granted_when(namespace, (when, moment)));
             let newer = is_behind.then(|| self.catalog(namespace));
             let (answer, granted, newer) = join3(
                 OptionFuture::from(answer),
@@ -458,7 +470,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                     grants = granted;
                 }
                 Ok(None) => {}
-                Err(Ungranted::Client(Error::Unsettled(_))) => is_outdated = true,
+                Err(Ungranted::Client(Error::Unsettled(_))) if when == When::Now => {
+                    is_outdated = true;
+                }
                 Err(error) => return Err(error.into()),
             }
             // Nothing is told, not even why there is no answer, before it is
@@ -487,10 +501,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                     || !query.as_ref().is_ok_and(holds));
             if is_other {
                 catalog = newest;
-            } else if !matches!(
-                answer,
-                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_))))
-            ) {
+            } else if when != When::Now || !answer.as_ref().is_err_and(is_unsettled) {
                 return answer;
             }
         }
@@ -511,38 +522,72 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// Who saw what of `namespace` at `moment`.
+    /// Who sees what of `namespace` as it was at `moment`.
+    ///
+    /// Of the past they are told what they might see then and may still see:
+    /// that is known where nothing changed about it since, and where it did,
+    /// the past is not told (`specs/grants`).
+    async fn granted_when(
+        &self,
+        namespace: NamespaceId,
+        (when, moment): (When, Deadline),
+    ) -> Result<Arc<Grants>, Ungranted> {
+        match when {
+            When::Now => self.granted(namespace, moment).await,
+            When::Then(_) => {
+                let then = self.granted_at(namespace, moment);
+                let now = self.settled(namespace, Reader::Caller(None));
+                let (then, now) = try_join(then, now).await?;
+                if then == *now {
+                    Ok(now)
+                } else {
+                    Err(Contended.into())
+                }
+            }
+        }
+    }
+
+    /// Who sees what of `namespace` now, if that is anything to `reader`.
+    async fn settled(
+        &self,
+        namespace: NamespaceId,
+        reader: Reader<'_>,
+    ) -> Result<Arc<Grants>, Ungranted> {
+        if matches!(reader, Reader::Trusted) {
+            return Ok(Arc::default());
+        }
+        for _ in 0..TRIES {
+            match self.granted(namespace, self.shards.now()).await {
+                Err(Ungranted::Client(Error::Unsettled(_))) => {}
+                granted => return granted,
+            }
+        }
+        Err(Contended.into())
+    }
+
+    /// Who saw what of `namespace` at `moment`, about now, which is what is
+    /// known of it from then on.
     async fn granted(
         &self,
         namespace: NamespaceId,
         moment: Deadline,
     ) -> Result<Arc<Grants>, Ungranted> {
-        let snapshot = Snapshot::at(self.shards, namespace, moment);
-        let held = snapshot.values([group::grants()]).await?;
-        let grants = Grants::decode(held.into_iter().next().flatten().as_deref())?;
-        let grants = Arc::new(grants);
+        let grants = Arc::new(self.granted_at(namespace, moment).await?);
         self.known.grant(namespace, &grants);
         Ok(grants)
     }
 
-    /// `parsed` by the names of `namespace`, and the names.
-    async fn query(
+    /// Who saw what of `namespace` at `moment`.
+    async fn granted_at(
         &self,
         namespace: NamespaceId,
-        parsed: &Parsed,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<(Query, Arc<Catalog>), Unanswered> {
-        let mut catalog = self.known.get(namespace);
-        let mut query = Query::new(parsed, &catalog, parameters);
-        // One that is refused may be right by what was declared since.
-        if query.as_ref().map_or_else(
-            |unfit| !is_for_good(unfit),
-            |query| !query.unknown().is_empty(),
-        ) {
-            catalog = self.catalog(namespace).await?;
-            query = Query::new(parsed, &catalog, parameters);
-        }
-        Ok((query?, catalog))
+        moment: Deadline,
+    ) -> Result<Grants, Ungranted> {
+        let snapshot = Snapshot::at(self.shards, namespace, moment);
+        let held = snapshot.values([group::grants()]).await?;
+        Ok(Grants::decode(
+            held.into_iter().next().flatten().as_deref(),
+        )?)
     }
 
     /// The answer of `graph`, that of `namespace`, to `query`, for whoever has
@@ -919,6 +964,14 @@ pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>,
     } else {
         Err(Refused::Unlearned(unlearned).into())
     }
+}
+
+/// Whether a shard no longer knew the moment that a query was of.
+const fn is_unsettled(error: &Unanswered) -> bool {
+    matches!(
+        error,
+        Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))
+    )
 }
 
 /// Whether `error` says that a catalog is too old to tell what some edges

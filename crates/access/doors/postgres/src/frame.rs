@@ -12,6 +12,10 @@ const LONGEST: usize = 64 << 20;
 /// The most bytes that the first message may have.
 const LONGEST_FIRST: usize = 10_000;
 
+/// The most bytes that a password may have: a pass by the longest keys is a
+/// third of that, and nobody was let in yet.
+const LONGEST_PASSWORD: usize = 64 << 10;
+
 /// The number that opens a connection of version 3, whose lower half is a
 /// minor version.
 const VERSION: u32 = 3 << 16;
@@ -22,8 +26,11 @@ const ENCRYPT_GSS: u32 = 80_877_104;
 /// The first message of a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum First {
-    /// It is to be encrypted. The client goes on without if it is told no.
+    /// It is to be encrypted by TLS. The client goes on without if it is told
+    /// no.
     Encrypt,
+    /// The same by the keys of Kerberos.
+    Kerberos,
     /// It cancels what another one runs.
     Cancel(Key),
     /// It is to answer queries.
@@ -135,7 +142,7 @@ pub(crate) struct Malformed;
 
 /// Something at the start of what arrived, and how many bytes it took;
 /// `None` when more of it is to come.
-type Read<T> = Result<Option<(T, usize)>, Malformed>;
+pub(crate) type Read<T> = Result<Option<(T, usize)>, Malformed>;
 
 /// The first message of a connection, of which `arrived`.
 pub(crate) fn first(arrived: &[u8]) -> Read<First> {
@@ -144,7 +151,8 @@ pub(crate) fn first(arrived: &[u8]) -> Read<First> {
     };
     let mut body = Body(body);
     let first = match body.long()? {
-        ENCRYPT_TLS | ENCRYPT_GSS => First::Encrypt,
+        ENCRYPT_TLS => First::Encrypt,
+        ENCRYPT_GSS => First::Kerberos,
         CANCEL => First::Cancel(Key {
             process: body.long()?,
             secret: body.long()?,
@@ -166,6 +174,20 @@ pub(crate) fn first(arrived: &[u8]) -> Read<First> {
         _ => return Err(Malformed),
     };
     Ok(Some((first, taken)))
+}
+
+/// The password of a client that was asked for one, of which `arrived`.
+pub(crate) fn password(arrived: &[u8]) -> Read<String> {
+    let Some((tag, rest)) = arrived.split_first() else {
+        return Ok(None);
+    };
+    if *tag != b'p' {
+        return Err(Malformed);
+    }
+    let Some((body, taken)) = body(rest, LONGEST_PASSWORD)? else {
+        return Ok(None);
+    };
+    Ok(Some((Body(body).text()?, taken.saturating_add(1))))
 }
 
 /// The next message, of which `arrived`.
@@ -294,7 +316,9 @@ impl Body<'_> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{First, Format, Kept, Key, Malformed, Message, first, message};
+    use super::{
+        First, Format, Kept, Key, LONGEST_PASSWORD, Malformed, Message, first, message, password,
+    };
 
     /// `body` after its length.
     fn framed(body: &[u8]) -> Vec<u8> {
@@ -331,9 +355,12 @@ mod tests {
         };
         assert_eq!(first(&framed(&start)), Ok(Some((started, length))));
         assert_eq!(first(&framed(&start)[..length - 1]), Ok(None));
-        for code in [80_877_103_u32, 80_877_104] {
+        for (code, what) in [
+            (80_877_103_u32, First::Encrypt),
+            (80_877_104, First::Kerberos),
+        ] {
             let asked = framed(&code.to_be_bytes());
-            assert_eq!(first(&asked), Ok(Some((First::Encrypt, 8))));
+            assert_eq!(first(&asked), Ok(Some((what, 8))));
         }
         let cancel = [80_877_102_u32, 7, 9].map(u32::to_be_bytes).concat();
         let key = Key {
@@ -341,6 +368,34 @@ mod tests {
             secret: 9,
         };
         assert_eq!(first(&framed(&cancel)), Ok(Some((First::Cancel(key), 16))));
+    }
+
+    #[test]
+    fn a_password_is_one_text_that_is_not_too_long() {
+        let said = |text: &[u8]| [&b"p"[..], &framed(text)].concat();
+        let whole = said(b"secret\0");
+        let read = Ok(Some(("secret".to_owned(), whole.len())));
+        assert_eq!(password(&whole), read);
+        let more = [&whole[..], b"Q"].concat();
+        assert_eq!(password(&more), read, "what comes next is left");
+        for length in 0..whole.len() {
+            assert_eq!(password(&whole[..length]), Ok(None), "{length}");
+        }
+        let longest = [vec![b'a'; LONGEST_PASSWORD - 5], vec![0]].concat();
+        assert!(password(&said(&longest)).is_ok_and(|one| one.is_some()));
+        let longer = [&b"a"[..], &longest].concat();
+        for none in [
+            said(&longer),
+            // It is not waited for.
+            said(&longer)[..5].to_vec(),
+            said(b""),
+            said(b"secret"),
+            said(b"\xFF\0"),
+            [&b"Q"[..], &framed(b"SELECT 1\0")].concat(),
+            b"Q".to_vec(),
+        ] {
+            assert_eq!(password(&none), Err(Malformed), "{none:?}");
+        }
     }
 
     #[test]
