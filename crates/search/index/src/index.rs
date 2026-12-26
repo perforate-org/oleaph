@@ -1,6 +1,7 @@
 //! The index: passages, their lexical index and their embeddings.
 
 mod dense;
+mod docids;
 mod error;
 mod folder;
 mod fuse;
@@ -17,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
 use oleaph_storage::Version;
 
+use crate::filter::Filter;
 use crate::passage::{CUTTING, passages};
-use crate::text::text_of;
+use crate::text::contents_of;
 
 pub use dense::Encoder;
 pub use error::IndexError;
@@ -383,7 +385,24 @@ impl Index {
     /// The model failed on the query or a passage's late-interaction
     /// vectors, or a lexical segment reads back damaged.
     pub fn search(&self, query: &str, k: usize) -> Result<Vec<Hit>, IndexError> {
-        self.snapshot().search(&self.encoder, query, k)
+        self.snapshot().search(&self.encoder, (query, None), k)
+    }
+
+    /// The `k` passages that best match `query`, as [`Index::search`] ranks
+    /// them, among those of the documents `filter` holds of: `k` as long as
+    /// there are so many, however few documents it leaves.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::search`].
+    pub fn search_where(
+        &self,
+        query: &str,
+        filter: &Filter,
+        k: usize,
+    ) -> Result<Vec<Hit>, IndexError> {
+        self.snapshot()
+            .search(&self.encoder, (query, Some(filter)), k)
     }
 
     /// The documents of `changes`, which are at `keys`, that have text, cut
@@ -394,8 +413,9 @@ impl Index {
             let Some(value) = value else {
                 continue;
             };
-            if let Some(text) = text_of(value) {
-                cut.add(key, blake3::hash(value), passages(&text))?;
+            if let Some((text, facts)) = contents_of(value) {
+                let texts = passages(&text);
+                cut.add(key, (blake3::hash(value), facts), texts);
             }
         }
         cut.embed(&self.snapshot().cut_at(keys)?.embeddings());

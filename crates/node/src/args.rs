@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -156,7 +156,10 @@
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
 //! query can read what `GRANT` let its signer see, or all of it where nobody
-//! ever granted anything, and change nothing.
+//! ever granted anything, and change nothing. `--http-search <namespace>`,
+//! once for each, answers searches of a namespace's passages at
+//! `/<namespace>/_search` and questions at `/<namespace>/_ask`, whoever asks:
+//! they can show any passage it holds, whatever was granted.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
@@ -229,6 +232,7 @@ use std::time::Duration;
 
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
+use oleaph_http::Door;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
@@ -994,7 +998,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-callers" => http.callers(&value("--http-callers")?)?,
             "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
-            "--http-gql" => http.gql(&value("--http-gql")?)?,
+            "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
+            "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),

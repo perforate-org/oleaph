@@ -4,13 +4,15 @@
 //! words:   a concorde segment of the passages' words
 //! records: each passage's record, by docid
 //! ends:    where each record ends among them, u64 each
-//! dense:   the docids of the embedded passages, u32 each, in order
-//! vectors: the embedding of each of those
+//! columns: the passages' facts by value, as [`columns`](super::columns) has them
+//! vectors: the embedding of each passage that is embedded, by docid
+//! dense:   the docids of those, u32 each
+//! codes:   the four-bit code of each of their embeddings
 //! footer:  "OLIP" | version | flags | words len u64 | records len u64
-//!          | count u32 | dense count u32 | vector len u32 | crc32c of all before it u32
-//!          | crc32c of the footer u32
+//!          | columns len u64 | count u32 | dense count u32 | vector len u32
+//!          | crc32c of all before it u32 | crc32c of the footer u32
 //! record:  value hash [32] | passages of its document u16
-//!          | text len u32 | text | late-interaction vectors u32 each
+//!          | text len u32 | text | facts len u32 | facts | late-interaction vectors u32 each
 //! ```
 //!
 //! Integers are little endian.
@@ -23,12 +25,15 @@ use blake3::Hash;
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_infer::LateVectors;
 
+use super::columns::{self, Posted};
+use super::vectors::{Vector, code_len};
+use crate::facts::Facts;
 use crate::index::error::IndexError;
 use crate::index::stored::Stored;
 
 const FORMAT: Format = Format::new(*b"OLIP", 1);
 /// The framed footer: its header, body and checksum.
-const FOOTER: u64 = 44;
+const FOOTER: u64 = 52;
 /// How much of a file is checked at a time.
 const CHECKED: usize = 1 << 20;
 
@@ -41,15 +46,18 @@ pub(in crate::index) struct Record {
     count: u16,
     /// The hash of its document's value.
     value: Hash,
+    /// What its document states.
+    facts: Facts,
 }
 
 impl Record {
-    pub(super) const fn new(text: String, (count, value): (u16, Hash)) -> Self {
+    pub(super) const fn new(text: String, (count, value): (u16, Hash), facts: Facts) -> Self {
         Self {
             text,
             late: None,
             count,
             value,
+            facts,
         }
     }
 
@@ -74,11 +82,16 @@ impl Record {
         self.value
     }
 
+    pub(super) const fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
     pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         out.extend_from_slice(self.value.as_bytes());
         out.extend_from_slice(&self.count.to_le_bytes());
         put_bytes(&mut out, self.text.as_bytes())?;
+        put_bytes(&mut out, self.facts.as_bytes())?;
         let words = self.late.iter().flat_map(LateVectors::words);
         out.extend(words.flat_map(|word| word.to_le_bytes()));
         Ok(out)
@@ -89,6 +102,7 @@ impl Record {
         let value = Hash::from_bytes(reader.read()?);
         let count = reader.read()?;
         let text = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+        let facts = Facts::from_bytes(reader.bytes()?.to_vec());
         let (words, []) = reader.rest().as_chunks::<4>() else {
             return Err(DecodeError::Truncated);
         };
@@ -98,20 +112,26 @@ impl Record {
             late: (!words.is_empty()).then(|| LateVectors::from_words(words)),
             count,
             value,
+            facts,
         })
     }
 }
 
-/// Writes to `out` the image of the part with the segment `words`, and the
-/// encoded `records` and `vectors` of its passages, by docid: a vector for
-/// each passage that is embedded.
+/// Writes to `out` the image of the part with the segment `words`, the encoded
+/// `records` of its passages and the columns of their facts, whose `terms` are
+/// in order, and `vectors`, by docid: one for each passage that is embedded.
 pub(super) fn write<'a>(
     out: &mut dyn Write,
     words: &[u8],
     records: impl Iterator<Item = Result<Cow<'a, [u8]>, IndexError>>,
-    vectors: impl Iterator<Item = Option<&'a [u8]>> + Clone,
+    terms: impl Iterator<Item = Result<Posted, IndexError>>,
+    vectors: impl Iterator<Item = Result<(u32, Vector<'a>), IndexError>>,
 ) -> Result<(), IndexError> {
-    let mut out = Summed { out, sum: 0 };
+    let mut out = Summed {
+        out,
+        sum: 0,
+        len: 0,
+    };
     out.write_all(words)?;
     let mut ends: Vec<u64> = Vec::new();
     let mut end = 0_u64;
@@ -124,23 +144,28 @@ pub(super) fn write<'a>(
     for each in &ends {
         out.write_all(&each.to_le_bytes())?;
     }
-    let vectors = (0_u32..).zip(vectors);
-    let vectors = vectors.filter_map(|(docid, vector)| Some((docid, vector?)));
-    let mut dense = 0_u32;
-    for (docid, _) in vectors.clone() {
-        dense = dense.saturating_add(1);
+    let before = out.len;
+    columns::write(&mut out, terms)?;
+    let columns = out.len.saturating_sub(before);
+    let (mut dense, mut codes) = (Vec::new(), Vec::new());
+    let mut len = 0;
+    for embedded in vectors {
+        let (docid, vector) = embedded?;
+        len = vector.row().len();
+        out.write_all(vector.row())?;
+        dense.push(docid);
+        codes.extend_from_slice(vector.code());
+    }
+    for docid in &dense {
         out.write_all(&docid.to_le_bytes())?;
     }
-    let mut vector = 0;
-    for (_, bytes) in vectors {
-        vector = bytes.len();
-        out.write_all(bytes)?;
-    }
-    let (count, vector) = (small(ends.len())?, small(vector)?);
-    let Summed { out, sum } = out;
+    out.write_all(&codes)?;
+    let (count, dense, vector) = (small(ends.len())?, small(dense.len())?, small(len)?);
+    let Summed { out, sum, .. } = out;
     let _out = FORMAT.write(out, |out| {
         out.write_all(&length(words)?.to_le_bytes())?;
         out.write_all(&end.to_le_bytes())?;
+        out.write_all(&columns.to_le_bytes())?;
         out.write_all(&count.to_le_bytes())?;
         out.write_all(&dense.to_le_bytes())?;
         out.write_all(&vector.to_le_bytes())?;
@@ -161,10 +186,11 @@ fn small(count: usize) -> io::Result<u32> {
     u32::try_from(count).map_err(io::Error::other)
 }
 
-/// A writer that keeps the checksum of what went through it.
+/// A writer that keeps the checksum and length of what went through it.
 struct Summed<'a> {
     out: &'a mut dyn Write,
     sum: u32,
+    len: u64,
 }
 
 impl Write for Summed<'_> {
@@ -172,6 +198,7 @@ impl Write for Summed<'_> {
         let written = self.out.write(buf)?;
         let through = buf.get(..written).unwrap_or(buf);
         self.sum = crc32c::crc32c_append(self.sum, through);
+        self.len = self.len.saturating_add(length(through)?);
         Ok(written)
     }
 
@@ -186,8 +213,10 @@ pub(super) struct Layout {
     words: Range<u64>,
     records: Range<u64>,
     ends: Range<u64>,
-    dense: Range<u64>,
+    columns: Range<u64>,
     vectors: Range<u64>,
+    dense: Range<u64>,
+    codes: Range<u64>,
     count: u32,
     /// The bytes of one vector, 0 when there are none.
     vector: u32,
@@ -201,6 +230,7 @@ impl Layout {
         let framed = stored.read(body..len)?;
         let mut footer = FORMAT.read(&framed)?;
         let (words, records): (u64, u64) = (footer.read()?, footer.read()?);
+        let columns: u64 = footer.read()?;
         let (count, dense): (u32, u32) = (footer.read()?, footer.read()?);
         let vector: u32 = footer.read()?;
         let sum: u32 = footer.read()?;
@@ -210,6 +240,8 @@ impl Layout {
         }
         let ends = u64::from(count).saturating_mul(8);
         let vectors = u64::from(dense).saturating_mul(u64::from(vector));
+        let code = usize::try_from(vector).map_or(usize::MAX, code_len);
+        let codes = u64::from(dense).saturating_mul(length_of(code)?);
         let dense = u64::from(dense).saturating_mul(4);
         let mut at = 0_u64;
         let mut next = |piece: u64| {
@@ -221,12 +253,14 @@ impl Layout {
             words: next(words)?,
             records: next(records)?,
             ends: next(ends)?,
-            dense: next(dense)?,
+            columns: next(columns)?,
             vectors: next(vectors)?,
+            dense: next(dense)?,
+            codes: next(codes)?,
             count,
             vector,
         };
-        if layout.vectors.end == body {
+        if layout.codes.end == body {
             Ok(layout)
         } else {
             Err(DecodeError::Invalid.into())
@@ -246,9 +280,19 @@ impl Layout {
         self.ends.clone()
     }
 
+    /// The columns of the passages' facts.
+    pub(super) fn columns(&self) -> Range<u64> {
+        self.columns.clone()
+    }
+
     /// The docids of the passages that have a vector.
     pub(super) fn dense(&self) -> Range<u64> {
         self.dense.clone()
+    }
+
+    /// The codes of the vectors, which nothing comes after.
+    pub(super) fn codes(&self) -> Range<u64> {
+        self.codes.clone()
     }
 
     pub(super) fn vectors(&self) -> Range<u64> {
@@ -284,30 +328,46 @@ mod tests {
     use oleaph_infer::LateVectors;
     use proptest::prelude::*;
 
-    use super::{CHECKED, Layout, Record, Summed, write};
+    use super::{CHECKED, Layout, Record, Summed, Vector, write};
+    use crate::facts::Facts;
     use crate::index::stored::Stored;
 
-    fn image(words: &[u8], records: &[&[u8]], vectors: &[Option<&[u8]>]) -> Vec<u8> {
+    fn image(words: &[u8], records: &[&[u8]], vectors: &[(u32, [f32; 2])]) -> Vec<u8> {
         let mut out = Vec::new();
         let records = records.iter().map(|record| Ok(Cow::Borrowed(*record)));
-        write(&mut out, words, records, vectors.iter().copied()).unwrap();
+        let terms = [Ok((b"term".to_vec(), vec![0]))];
+        let rows: Vec<(u32, Vec<u8>)> = vectors
+            .iter()
+            .map(|(docid, row)| (*docid, row.iter().flat_map(|v| v.to_le_bytes()).collect()))
+            .collect();
+        write(
+            &mut out,
+            words,
+            records,
+            terms.into_iter(),
+            rows.iter()
+                .map(|(docid, row)| Ok((*docid, Vector::coded(row)))),
+        )
+        .unwrap();
         out
     }
 
     #[test]
     fn an_image_lays_its_pieces_end_to_end() {
-        let bytes = image(b"words", &[b"one", b"four"], &[None, Some(b"ww")]);
-        assert_eq!(bytes.len(), 5 + 7 + 16 + 4 + 2 + 44);
-        assert_eq!(&bytes[28..34], b"\x01\0\0\0ww", "the second alone");
+        let bytes = image(b"words", &[b"one", b"four"], &[(1, [1.0, -1.0])]);
+        assert_eq!(bytes.len(), 5 + 7 + 16 + 56 + 8 + 4 + 5 + 52);
+        assert_eq!(&bytes[92..96], b"\x01\0\0\0", "the second alone");
         let layout = Layout::read(&Stored::Memory(bytes)).unwrap();
         let expected = Layout {
             words: 0..5,
             records: 5..12,
             ends: 12..28,
-            dense: 28..32,
-            vectors: 32..34,
+            columns: 28..84,
+            vectors: 84..92,
+            dense: 92..96,
+            codes: 96..101,
             count: 2,
-            vector: 2,
+            vector: 8,
         };
         assert_eq!(layout, expected);
     }
@@ -318,10 +378,11 @@ mod tests {
         let mut summed = Summed {
             out: &mut buffered,
             sum: 0,
+            len: 0,
         };
         summed.write_all(b"held").unwrap();
         summed.flush().unwrap();
-        assert_eq!(summed.sum, crc32c::crc32c(b"held"));
+        assert_eq!((summed.sum, summed.len), (crc32c::crc32c(b"held"), 4));
         assert_eq!(buffered.get_ref(), b"held", "none held back");
     }
 
@@ -356,8 +417,10 @@ mod tests {
             late in prop::option::of(prop::collection::vec(any::<u32>(), 1..5)),
             count: u16,
             value: [u8; 32],
+            facts: Vec<u8>,
         ) {
-            let mut record = Record::new(text, (count, value.into()));
+            let facts = Facts::from_bytes(facts);
+            let mut record = Record::new(text, (count, value.into()), facts);
             record.answer_by(late.map(LateVectors::from_words));
             prop_assert_eq!(Record::decode(&record.encode().unwrap()), Ok(record));
         }

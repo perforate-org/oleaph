@@ -20,14 +20,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use oleaph_bft::{Credits, Posted, Prices, Tenancy, Till};
+use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
-use oleaph_http::Channels;
+use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, NamespaceName};
@@ -137,10 +137,9 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
         }
         Lodges::Balance => {
             let (shard, tenancy) = client.tenancy(name).await?;
-            let prices = prices(joining.entry().charters(), shard)?;
-            let now = Deadline::of(SystemTime::now()).millis();
-            let second = Duration::from_millis(now).as_secs();
-            Ok(balance(prices, &tenancy, second))
+            let till = till(joining.entry().charters(), shard)?;
+            let second = second_of(Deadline::of(SystemTime::now()));
+            Ok(balance(till, &tenancy, second))
         }
         Lodges::Erase => {
             client.erase(name).await?;
@@ -149,33 +148,51 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     }
 }
 
-/// What the namespaces of `shard` pay there, as the one of `charters` that
+/// The seconds of a day.
+const DAY: u64 = 24 * 60 * 60;
+
+/// Where the namespaces of `shard` pay for it, as the one of `charters` that
 /// charters it says; `None` when it says nothing.
-fn prices(charters: &[PathBuf], shard: ShardId) -> Result<Option<Prices>, NodeError> {
+fn till(charters: &[PathBuf], shard: ShardId) -> Result<Option<Till>, NodeError> {
     for path in charters {
         let charter = Charter::read(path)?;
         if let Keeps::Shared(shared) = charter.keeps()
             && charter.shard() == shard
         {
-            return Ok(shared.till().map(Till::prices));
+            return Ok(shared.till());
         }
     }
     Ok(None)
 }
 
-/// What a namespace of `tenancy` has left in `second`, at `prices`, and for
-/// how long it may write; or that it pays nothing.
-fn balance(prices: Option<Prices>, tenancy: &Tenancy, second: u64) -> String {
+/// What a namespace of `tenancy` has left in `second`, where it pays at
+/// `till`, and for how long it may write, or until when it is kept; or that it
+/// pays nothing.
+fn balance(till: Option<Till>, tenancy: &Tenancy, second: u64) -> String {
     let bytes = tenancy.usage().stored().bytes();
-    let Some(prices) = prices else {
+    let Some(till) = till else {
         return format!("holds {bytes} bytes, for free");
     };
+    let prices = till.prices();
     let paid = tenancy.account().paid();
     let (left, kept) = (tenancy.left(prices, second), prices.reserve(bytes));
     let writes = writes((left, kept), tenancy.lasts(prices, second));
+    let outlook = outlook(writes, (tenancy.standing(), till), second);
     format!(
-        "{left} credits left of {paid} paid, {kept} of them kept to hold its {bytes} bytes: {writes}"
+        "{left} credits left of {paid} paid, {kept} of them kept to hold its {bytes} bytes: {outlook}"
     )
+}
+
+/// What `writes` says of a namespace, or that it was erased or will be, as it
+/// stands so in `second` and pays at `till`.
+fn outlook(writes: String, (standing, till): (Standing, Till), second: u64) -> String {
+    let over = match (standing, till.grace()) {
+        (Standing::Ended, _) => return "was not paid for, and is being erased".to_owned(),
+        (Standing::Owing(since), Some(grace)) => since.saturating_add(grace),
+        _ => return writes,
+    };
+    let days = over.saturating_sub(second).div_euclid(DAY);
+    format!("{writes}, and is erased in {days} days if it still owes then")
 }
 
 /// Whether a namespace takes writes that has so many credits `left` and keeps
@@ -187,7 +204,7 @@ fn writes((left, kept): (Credits, Credits), lasts: Option<Duration>) -> String {
     lasts.map_or_else(
         || "takes writes until it used the rest".to_owned(),
         |lasts| {
-            let days = lasts.as_secs().div_euclid(24 * 60 * 60);
+            let days = lasts.as_secs().div_euclid(DAY);
             format!("takes writes for {days} days if it makes none")
         },
     )
@@ -419,19 +436,19 @@ pub struct Serving {
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
-    /// The namespaces that anyone who reaches it may query.
-    open: BTreeSet<NamespaceName>,
+    /// The namespaces that anyone who reaches it may read, and how.
+    open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
-    /// own origins under `hosting` if given, and answers the queries of
-    /// anyone over the namespaces `open`.
+    /// own origins under `hosting` if given, and lets anyone read the
+    /// namespaces `open` as it says.
     #[must_use]
     pub const fn new(
         trust: oleaph_crypto::Trust,
         hosting: Option<oleaph_http::Hosting>,
-        open: BTreeSet<NamespaceName>,
+        open: BTreeSet<(Door, NamespaceName)>,
     ) -> Self {
         Self {
             trust,
@@ -657,9 +674,9 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    fn is_open(&self, namespace: NamespaceId) -> bool {
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool {
         let mut open = self.serving.open.iter();
-        open.any(|name| self.client.namespace(name) == Some(namespace))
+        open.any(|(opened, name)| *opened == door && self.client.namespace(name) == Some(namespace))
     }
 
     async fn query(
@@ -1175,6 +1192,7 @@ async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Spreadin
 mod tests {
     use std::net::SocketAddr;
 
+    use oleaph_bft::Prices;
     use oleaph_consensus::NodeId;
     use oleaph_meta::Gateway;
     use oleaph_resp::Cluster;
@@ -1184,7 +1202,7 @@ mod tests {
 
     use super::{
         Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
-        Published, Spread, Web, mpsc, seen, stays, writes,
+        Published, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
     };
 
     #[test]
@@ -1202,6 +1220,24 @@ mod tests {
             let wanted = format!("takes writes for {days} days if it makes none");
             assert_eq!(says(6, Some(seconds)), wanted);
         }
+    }
+
+    #[test]
+    fn a_balance_says_when_what_nobody_pays_for_is_erased() {
+        let cashier = oleaph_crypto::Principal::from_bytes(b"cat").unwrap();
+        let till = Till::new(cashier, Prices::new(1, 1, 1));
+        let erases = till.erasing_after(3);
+        let says = |stands, second| outlook("waits".to_owned(), stands, second);
+        let day = 86_400;
+        let owing = Standing::Owing(day);
+        for (second, days) in [(day, 3), (day + 1, 2), (4 * day, 0), (9 * day, 0)] {
+            let wanted = format!("waits, and is erased in {days} days if it still owes then");
+            assert_eq!(says((owing, erases), second), wanted, "{second}");
+        }
+        assert_eq!(says((Standing::Good, erases), day), "waits");
+        assert_eq!(says((owing, till), day), "waits", "it is kept");
+        let ended = says((Standing::Ended, till), day);
+        assert_eq!(ended, "was not paid for, and is being erased");
     }
 
     #[test]

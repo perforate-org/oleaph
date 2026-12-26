@@ -149,6 +149,9 @@
 //! declares, judged when it is searchable as `judged`). A key that is not
 //! UTF-8 is shown with its bad bytes replaced. The namespace must be
 //! searchable; `503` says that a shard's leader keeps no index of it.
+//! Nobody checks who asks, and a search can show any passage, so the
+//! server answers those of a namespace, and the questions below, only if
+//! it is told to ([`Apps::is_open`]), and `403` otherwise.
 //!
 //! A `POST` to a namespace's `_ask` asks the question its body holds, in
 //! UTF-8:
@@ -308,6 +311,7 @@ use crate::signed::Signing;
 use crate::socket::Opening;
 
 pub use answer::POINTER;
+pub use asked::Door;
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{Signer, Witness};
@@ -429,10 +433,11 @@ pub trait Apps: Send + Sync + 'static {
         quality: Quality,
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
-    /// Whether anyone who reaches the server may query `namespace`, which
-    /// shows them what they were granted of its graph, or all of it where
-    /// nobody ever granted anything, and lets them change none of it.
-    fn is_open(&self, namespace: NamespaceId) -> bool;
+    /// Whether anyone who reaches the server may read `namespace` as
+    /// `door` lets them, which changes none of it. By queries they see what
+    /// they were granted of its graph, or all of it where nobody ever granted
+    /// anything; a search can show them all of it.
+    fn is_open(&self, namespace: NamespaceId, door: Door) -> bool;
 
     /// The answer of `namespace` to `query`, which is refused if it would
     /// change the graph, for `caller`, who signed it, or `None` when nobody
@@ -552,7 +557,8 @@ async fn answer<A: Apps>(
             Some(address) => pages.answer(&shared, (address, &parts.headers), own).await,
             None => own.await,
         };
-        let answer = visit.sent(apps, namespace, head, answer).await;
+        let among = (apps.objects(namespace), visit.app(), apps.now());
+        let answer = fetched::sent(among, head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
@@ -600,7 +606,10 @@ async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Ans
             search,
             quality,
         } => match apps.namespace(&namespace).await {
-            Some(id) => Answer::found(apps.search(id, search, quality).await),
+            Some(id) if apps.is_open(id, Door::Searches) => {
+                Answer::found(apps.search(id, search, quality).await)
+            }
+            Some(_) => Answer::closed(&namespace, Door::Searches),
             None => Answer::unnamed(&namespace),
         },
         Asked::Ask {
@@ -608,15 +617,18 @@ async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Ans
             question,
             quality,
         } => match apps.namespace(&namespace).await {
-            Some(id) => Answer::answered(apps.ask(id, question, quality).await),
+            Some(id) if apps.is_open(id, Door::Searches) => {
+                Answer::answered(apps.ask(id, question, quality).await)
+            }
+            Some(_) => Answer::closed(&namespace, Door::Searches),
             None => Answer::unnamed(&namespace),
         },
         Asked::Query { namespace, request } => match apps.namespace(&namespace).await {
-            Some(id) if apps.is_open(id) => {
+            Some(id) if apps.is_open(id, Door::Queries) => {
                 let caller = signing.as_ref().map(Signing::sender);
                 Answer::queried(apps.query(id, caller, request).await)
             }
-            Some(_) => Answer::closed(&namespace),
+            Some(_) => Answer::closed(&namespace, Door::Queries),
             None => Answer::unnamed(&namespace),
         },
     }

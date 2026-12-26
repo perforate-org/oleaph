@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use blake3::Hash;
 
 use super::image::Record;
+use crate::facts::Facts;
 use crate::index::dense::{Dense, Encoder};
 use crate::index::error::IndexError;
 use crate::index::key;
@@ -19,21 +20,22 @@ pub(in crate::index) struct Cut {
 }
 
 impl Cut {
-    /// Adds the document at `key`, whose value hashes to `value` and whose
-    /// text is `passages`, none of them embedded.
+    /// Adds the document at `key`, whose value hashes to `value` and states
+    /// `facts`, and whose text is `passages`, none of them embedded. Those
+    /// after the first `u16::MAX`, some 20 million characters on, are left
+    /// out: one document must not keep a shard's others from the index.
     pub(in crate::index) fn add(
         &mut self,
         key: &[u8],
-        value: Hash,
+        (value, facts): (Hash, Facts),
         passages: Vec<String>,
-    ) -> Result<(), IndexError> {
-        let count = u16::try_from(passages.len()).map_err(|_| IndexError::TooManyPassages)?;
+    ) {
+        let count = u16::try_from(passages.len()).unwrap_or(u16::MAX);
         let passages = (0..count).zip(passages);
         self.passages.extend(passages.map(|(number, text)| {
-            let record = Record::new(text, (count, value));
+            let record = Record::new(text, (count, value), facts.clone());
             (key::passage(key, number), record, None)
         }));
-        Ok(())
     }
 
     /// The texts of the passages that are not embedded, each once.
@@ -103,15 +105,15 @@ mod tests {
     use blake3::Hash;
     use oleaph_infer::LateVectors;
 
-    use super::{Cut, Dense};
+    use super::{Cut, Dense, Facts, key};
 
     #[test]
     fn a_text_is_embedded_once_and_keeps_its_embedding() {
         let mut cut = Cut::default();
-        let value = Hash::from_bytes([1; 32]);
+        let value = (Hash::from_bytes([1; 32]), Facts::default());
         let texts = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
-        cut.add(b"a", value, texts(&["ship", "nerve"])).unwrap();
-        cut.add(b"b", value, texts(&["ship"])).unwrap();
+        cut.add(b"a", value.clone(), texts(&["ship", "nerve"]));
+        cut.add(b"b", value, texts(&["ship"]));
         assert_eq!(cut.unembedded(), ["nerve", "ship"], "each once");
         let made = |text: &str, row: u8| [(text.to_owned(), Dense::new(vec![row], None))].into();
         cut.embed(&made("ship", 1));
@@ -128,5 +130,18 @@ mod tests {
         assert_eq!(kept, [None, Some(&late), None]);
         let rows: Vec<Option<Vec<u8>>> = passages.into_iter().map(|(_, _, row)| row).collect();
         assert_eq!(rows, [Some(vec![1]), Some(vec![3]), Some(vec![1])]);
+    }
+
+    #[test]
+    fn a_text_too_long_to_number_is_kept_up_to_where_it_can_be() {
+        let mut cut = Cut::default();
+        let value = (Hash::from_bytes([1; 32]), Facts::default());
+        let passages = usize::from(u16::MAX) + 2;
+        cut.add(b"a", value, vec![String::new(); passages]);
+        let kept = cut.into_passages();
+        assert_eq!(kept.len(), usize::from(u16::MAX));
+        assert!(kept.iter().all(|(_, record, _)| record.count() == u16::MAX));
+        let last = kept.last().and_then(|(key, ..)| key::split(key));
+        assert_eq!(last, Some((&b"a"[..], u16::MAX - 1)));
     }
 }
