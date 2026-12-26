@@ -25,23 +25,23 @@
 //! a network that addresses contents takes as it is. Its name has the hash of
 //! its bytes, by which whoever has no key tells whether it is whole.
 
-mod bundle;
 mod copies;
-mod gathering;
 mod head;
 mod keeper;
-mod line;
 mod name;
 mod page;
 mod place;
 mod sealed;
 mod state;
+mod tending;
 mod trouble;
 
 pub use copies::{Brought, Copies, Kept};
 pub use head::Holds;
 pub use keeper::{Keeper, Report};
-pub use place::Place;
+pub use place::audit::{Finding, Mended};
+pub use place::{Files, Place};
+pub use tending::{Carried, Checked, carry, check};
 pub use trouble::Trouble;
 
 #[cfg(test)]

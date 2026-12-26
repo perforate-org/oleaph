@@ -218,6 +218,12 @@ impl Apps {
         self.burned.burn(fuel);
     }
 
+    /// Counts what a call replied, `bytes` bytes, as fuel burned at this
+    /// height.
+    pub(crate) fn reply(&mut self, bytes: usize) {
+        self.burned.reply(bytes);
+    }
+
     /// How much was at this height.
     pub(crate) const fn burned(&self) -> u64 {
         self.burned.get()

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_keeper::{Files, Place};
 use oleaph_objects::{BucketName, PlaceName};
 
 use crate::args::archival::{self, key};
@@ -70,18 +71,56 @@ impl Assigning {
     }
 }
 
-/// The file that says where the places are, and that of the keys that seal
-/// what is put there.
+/// The file that says where the places are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed(PathBuf);
+
+impl Listed {
+    /// The one at `path`.
+    pub(super) const fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    /// The files of each place, as it says them: what is sealed there stays
+    /// so.
+    ///
+    /// # Errors
+    ///
+    /// When it does not read.
+    pub fn open(&self) -> io::Result<Vec<Files>> {
+        let unread =
+            |error: String| io::Error::other(format!("places {}: {error}", self.0.display()));
+        let text = fs::read_to_string(&self.0).map_err(|error| unread(error.to_string()))?;
+        let mut places: Vec<Files> = Vec::new();
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let files = place(line).map_err(|error| unread(format!("{line:?}: {error}")))?;
+            if places.iter().any(|place| place.name() == files.name()) {
+                return Err(unread(format!("it names {} twice", files.name())));
+            }
+            places.push(files);
+        }
+        if places.is_empty() {
+            return Err(unread("it names no place".to_owned()));
+        }
+        Ok(places)
+    }
+}
+
+/// The places a file says, and the file of the keys that seal what is put
+/// there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Places {
-    list: PathBuf,
+    list: Listed,
     seal: PathBuf,
 }
 
 impl Places {
     fn new(list: Option<PathBuf>, seal: Option<PathBuf>) -> Result<Self, UsageError> {
         Ok(Self {
-            list: list.ok_or(UsageError::Missing("<places>"))?,
+            list: Listed::new(list.ok_or(UsageError::Missing("<places>"))?),
             seal: seal.ok_or(UsageError::Missing("--seal"))?,
         })
     }
@@ -91,32 +130,17 @@ impl Places {
     /// # Errors
     ///
     /// When a file does not read.
-    pub fn open(&self) -> io::Result<Vec<oleaph_keeper::Place>> {
+    pub fn open(&self) -> io::Result<Vec<Place>> {
         let ring = Arc::new(key::read(&self.seal)?);
-        let unread =
-            |error: String| io::Error::other(format!("places {}: {error}", self.list.display()));
-        let text = fs::read_to_string(&self.list).map_err(|error| unread(error.to_string()))?;
-        let mut places: Vec<oleaph_keeper::Place> = Vec::new();
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (name, files) =
-                place(line).map_err(|error| unread(format!("{line:?}: {error}")))?;
-            if places.iter().any(|place| *place.name() == name) {
-                return Err(unread(format!("it names {name} twice")));
-            }
-            places.push(oleaph_keeper::Place::new(name, files, Arc::clone(&ring)));
-        }
-        if places.is_empty() {
-            return Err(unread("it names no place".to_owned()));
-        }
-        Ok(places)
+        let places = self.list.open()?.into_iter();
+        Ok(places
+            .map(|files| Place::new(files, Arc::clone(&ring)))
+            .collect())
     }
 }
 
-/// The place that `line` says: its name, and its files.
-fn place(line: &str) -> io::Result<(PlaceName, Arc<dyn oleaph_vault::Ranged>)> {
+/// The files of the place that `line` says.
+fn place(line: &str) -> io::Result<Files> {
     let mut words = line.split_whitespace();
     let (Some(name), Some(address), keys, None) =
         (words.next(), words.next(), words.next(), words.next())
@@ -126,7 +150,8 @@ fn place(line: &str) -> io::Result<(PlaceName, Arc<dyn oleaph_vault::Ranged>)> {
         ));
     };
     let name = name.parse().map_err(io::Error::other)?;
-    Ok((name, archival::files(address, keys.map(Path::new))?))
+    let vault = archival::files(address, keys.map(Path::new))?;
+    Ok(Files::new(name, vault))
 }
 
 /// The options that a copy is read with, one at a time.
@@ -336,7 +361,7 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
-    use super::{Assigning, Bringing, Pace, Places, Rounds, Showing};
+    use super::{Assigning, Bringing, Listed, Pace, Places, Rounds, Showing};
     use crate::args::UsageError;
 
     /// What a client names to join.
@@ -432,7 +457,7 @@ mod tests {
         fs::write(path("seal"), "01".repeat(32)).unwrap();
         fs::write(path("key"), "ME hush").unwrap();
         let places = Places {
-            list: path("places"),
+            list: Listed::new(path("places")),
             seal: path("seal"),
         };
         let read = |text: &str| {
