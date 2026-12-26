@@ -39,8 +39,9 @@ if runs simulate; then
   simulate "$spec" two tight vertex calls only
 
   # Witnesses: each state worth checking is reached at random, the rarest
-  # once in some thousands of runs.
-  for reached in two/{linkedTogether,removed,toldAbsent,sawARemovedEdge} vertex/{vanished,vanishedAlone} calls/{foundAnEdge,sawTogether} only/addedAnew; do
+  # once in some thousands of runs. `addedAnew` takes three transactions in a
+  # row, too rare for that: a scenario of `only` reaches it.
+  for reached in two/{linkedTogether,removed,toldAbsent,sawARemovedEdge} vertex/{vanished,vanishedAlone} calls/{foundAnEdge,sawTogether}; do
     instance="${reached%/*}"
     witness="${reached#*/}"
     step "simulation of $instance reaches: not $witness"

@@ -71,7 +71,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     /// # Errors
     ///
     /// [`Unanswered`], with [`Unanswered::Alone`] when it makes or drops
-    /// indexes or tables, and with
+    /// indexes or tables or says who sees what, and with
     /// [`Error::Contended`](oleaph_client::Error::Contended) when the
     /// transaction is to be begun anew.
     pub async fn ask(
@@ -81,7 +81,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
         let parsed = match Parsed::of(text) {
-            Err(Unfit::Indexing(_) | Unfit::Defining(_)) => return Err(Unanswered::Alone),
+            Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_)) => {
+                return Err(Unanswered::Alone);
+            }
             parsed => parsed?,
         };
         let parameters = parsed.timed(parameters, || self.now);

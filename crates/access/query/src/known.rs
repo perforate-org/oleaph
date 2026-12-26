@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use oleaph_client::{Basis, Shards};
 use oleaph_gql::{Catalog, Text};
+use oleaph_grants::Grants;
 use oleaph_shard::NamespaceId;
 
 use crate::numbers::{Numbering, Numbers};
@@ -12,13 +13,17 @@ use crate::numbers::{Numbering, Numbers};
 /// How many statements are known to have been looked at, at most.
 const MOST_SHAPED: usize = 4096;
 
-/// The catalogs that queries have read, for the next ones.
+/// The catalogs that queries have read, and who sees what of the graphs, for
+/// the next ones.
 ///
 /// A name never changes its number, so one that is known is right for good,
-/// and a query reads a catalog again only for a name that is not in it.
+/// and a query reads a catalog again only for a name that is not in it. Who
+/// sees what may change at any time, so nobody is answered by what is known
+/// of that before it was looked at again.
 #[derive(Debug)]
 pub struct Known {
-    catalogs: Mutex<BTreeMap<NamespaceId, Arc<Catalog>>>,
+    catalogs: Latest<Catalog>,
+    grants: Latest<Grants>,
     /// The statements whose types the newest catalog was read for.
     shaped: Mutex<BTreeSet<(NamespaceId, String)>>,
     /// The numbers for new rows that were taken already.
@@ -30,7 +35,8 @@ impl Known {
     #[must_use]
     pub const fn nothing() -> Self {
         Self {
-            catalogs: Mutex::new(BTreeMap::new()),
+            catalogs: Latest::nothing(),
+            grants: Latest::nothing(),
             shaped: Mutex::new(BTreeSet::new()),
             numbers: Numbers::none(),
         }
@@ -47,13 +53,22 @@ impl Known {
 
     /// The names known of `namespace`, which are none at first.
     pub(crate) fn get(&self, namespace: NamespaceId) -> Arc<Catalog> {
-        let known = held(&self.catalogs);
-        known.get(&namespace).map(Arc::clone).unwrap_or_default()
+        self.catalogs.get(namespace)
     }
 
     /// `catalog` is the newest of `namespace`.
     pub(crate) fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
-        let _older = held(&self.catalogs).insert(namespace, Arc::clone(catalog));
+        self.catalogs.keep(namespace, catalog);
+    }
+
+    /// Who saw what of `namespace` when that was read last.
+    pub(crate) fn granted(&self, namespace: NamespaceId) -> Arc<Grants> {
+        self.grants.get(namespace)
+    }
+
+    /// `grants` say who sees what of `namespace`.
+    pub(crate) fn grant(&self, namespace: NamespaceId, grants: &Arc<Grants>) {
+        self.grants.keep(namespace, grants);
     }
 
     /// Whether the newest catalog of `namespace` was read for the types of
@@ -72,6 +87,29 @@ impl Known {
     }
 }
 
+/// The last `T` that was read of each namespace.
+#[derive(Debug)]
+struct Latest<T>(Mutex<BTreeMap<NamespaceId, Arc<T>>>);
+
+impl<T> Latest<T> {
+    const fn nothing() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    /// `read` is the newest of `namespace`.
+    fn keep(&self, namespace: NamespaceId, read: &Arc<T>) {
+        let _older = held(&self.0).insert(namespace, Arc::clone(read));
+    }
+}
+
+impl<T: Default> Latest<T> {
+    /// That of `namespace`, which is the default at first.
+    fn get(&self, namespace: NamespaceId) -> Arc<T> {
+        let known = held(&self.0);
+        known.get(&namespace).map(Arc::clone).unwrap_or_default()
+    }
+}
+
 /// What `mutex` holds. Nothing in it is ever half done.
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -81,7 +119,8 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_gql::{Catalog, Named, Text};
+    use oleaph_gql::{Catalog, Granting, Named, Permit, Right, Selected, Text, Whom};
+    use oleaph_grants::Grants;
     use oleaph_shard::NamespaceId;
 
     use super::{Known, MOST_SHAPED};
@@ -94,6 +133,20 @@ mod tests {
         let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
         known.keep(NamespaceId::DEFAULT, &read);
         assert_eq!(known.get(NamespaceId::DEFAULT), read);
+    }
+
+    #[test]
+    fn who_sees_what_is_known_once_it_was_read() {
+        let known = Known::nothing();
+        assert_eq!(*known.granted(NamespaceId::DEFAULT), Grants::default());
+        let grant = Granting::Grant {
+            to: Whom::Everyone,
+            permits: vec![Permit::new(Selected::AllNodes, Right::See)],
+        };
+        let read = Arc::new(Grants::default().after(&grant).unwrap());
+        known.grant(NamespaceId::DEFAULT, &read);
+        assert_eq!(known.granted(NamespaceId::DEFAULT), read);
+        assert_eq!(*known.granted(NamespaceId::new(7)), Grants::default());
     }
 
     #[test]

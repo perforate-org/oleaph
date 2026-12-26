@@ -806,5 +806,5 @@ module only {
       .then(tell("U1", "B"))
       .then(committing("N2"))
       .then(tell("N2", "A"))
-      .expect(Shards.forall(s => count(shards.get(s).applied) == 1) and safety)
+      .expect(Shards.forall(s => count(shards.get(s).applied) == 1) and not(addedAnew) and safety)
 }

@@ -141,17 +141,30 @@ impl Places {
 
 /// The files of the place that `line` says.
 fn place(line: &str) -> io::Result<Files> {
-    let mut words = line.split_whitespace();
-    let (Some(name), Some(address), keys, None) =
-        (words.next(), words.next(), words.next(), words.next())
-    else {
-        return Err(io::Error::other(
-            "a place is its name, its address and the file of its access key",
-        ));
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let (place, period) = match words.as_slice() {
+        [place @ .., "every", minutes] => {
+            let minutes: NonZeroU32 = minutes
+                .parse()
+                .map_err(|_| io::Error::other(format!("{minutes:?} is no number of minutes")))?;
+            (place, Some(lasting(minutes)))
+        }
+        place => (place, None),
     };
-    let name = name.parse().map_err(io::Error::other)?;
-    let vault = archival::files(address, keys.map(Path::new))?;
-    Ok(Files::new(name, vault))
+    let (name, address, keys) = match place {
+        [name, address] => (name, address, None),
+        [name, address, keys] => (name, address, Some(Path::new(keys))),
+        _ => {
+            return Err(io::Error::other(
+                "a place is its name, its address and the file of its access key",
+            ));
+        }
+    };
+    let files = archival::files(name.parse().map_err(io::Error::other)?, address, keys)?;
+    Ok(match period {
+        Some(period) => files.every(period),
+        None => files,
+    })
 }
 
 /// The options that a copy is read with, one at a time.
@@ -230,10 +243,13 @@ impl Rounds {
     }
 }
 
+/// How long `minutes` last.
+fn lasting(minutes: NonZeroU32) -> Duration {
+    Duration::from_secs(u64::from(minutes.get()).saturating_mul(60))
+}
+
 fn every(minutes: NonZeroU32) -> Pace {
-    Pace::Every(Duration::from_secs(
-        u64::from(minutes.get()).saturating_mul(60),
-    ))
+    Pace::Every(lasting(minutes))
 }
 
 /// The copies to show.
@@ -361,7 +377,7 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
-    use super::{Assigning, Bringing, Listed, Pace, Places, Rounds, Showing};
+    use super::{Assigning, Bringing, Listed, Pace, Places, Rounds, Showing, place};
     use crate::args::UsageError;
 
     /// What a client names to join.
@@ -469,6 +485,12 @@ mod tests {
         let key = path("key").display().to_string();
         let text = format!("# ours\n\nb2 https://b2.example/bucket/oleaph {key}\n nas /mnt/nas\n");
         assert_eq!(read(&text), Ok(vec!["b2".to_owned(), "nas".to_owned()]));
+        assert_eq!(read("nas /a every 5"), Ok(vec!["nas".to_owned()]));
+        assert_eq!(
+            place("nas /a every 5").unwrap().period(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(place("nas /a").unwrap().period(), Duration::ZERO);
         for (wrong, why) in [
             ("# none", "no place"),
             ("nas /a\nnas /b", "nas twice"),
@@ -478,6 +500,13 @@ mod tests {
             ("b2 https://b2.example/bucket", "needs the file"),
             ("nas /a key", "takes no access key"),
             ("b2 ftp://b2.example", "no URL"),
+            ("fil filecoin://mainnet/4 key", "no URL"),
+            ("fil filecoin://mainnet/4/db", "account that pays"),
+            (&format!("fil filecoin://mainnet/4/db {key}"), "address of"),
+            ("nas /a every", "a directory takes"),
+            ("nas /a every day", "\"day\" is no number"),
+            ("nas /a every 0", "\"0\" is no number"),
+            ("nas every 5", "a place is"),
         ] {
             let error = read(wrong).unwrap_err();
             assert!(error.contains(why), "{wrong}: {error}");

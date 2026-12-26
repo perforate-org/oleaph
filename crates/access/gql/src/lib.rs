@@ -50,6 +50,7 @@ pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, TableChange};
+pub use parsed::granting::{Granting, Whom};
 pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};

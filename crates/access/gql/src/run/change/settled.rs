@@ -282,9 +282,14 @@ mod tests {
     use std::collections::BTreeSet;
 
     use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends, GlobalVertexId, Vgp};
+    use oleaph_graph::{EdgeIntent, EdgeValue, Ends, GlobalVertexId, Vgp};
 
-    use super::{BTreeMap, Change, NodeLabel, Shift, Taken, drawn, reach, relabeling};
+    use super::{
+        BTreeMap, Bond, Carrying, Change, NodeLabel, Numbers, Record, Settled, Shift, Taken, drawn,
+        reach, relabeling,
+    };
+    use crate::catalog::mark::Mark;
+    use crate::run::changed::{Changes, Linked, new_vertex};
 
     fn vertex(vgp: u16) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4))
@@ -308,6 +313,49 @@ mod tests {
             label: gained,
         };
         assert_eq!(changes, [lost, gained]);
+    }
+
+    #[test]
+    fn an_edge_marks_the_partitions_of_both_its_ends() {
+        let changes = Changes {
+            linked: vec![Linked {
+                ends: Ends::new(vertex(3), EdgeLabel::new(2), vertex(9)),
+                record: Record::default(),
+                packed: None,
+                gained: Vec::new(),
+            }],
+            ..Changes::default()
+        };
+        let numbers = Numbers::new();
+        let settled = Settled::new(&changes, (&numbers, Carrying::Properties), &[]);
+        let marked = [3, 9].map(|vgp| Mark::key(Vgp::new(vgp)));
+        assert_eq!(settled.indexed().doubted(), marked);
+    }
+
+    #[test]
+    fn an_edge_of_a_new_vertex_is_like_no_other() {
+        let new = new_vertex(1).unwrap();
+        let value = EdgeValue::of(&7_u64).unwrap();
+        let linked = [(vertex(3), vertex(9)), (new, vertex(9)), (vertex(3), new)];
+        let linked = linked.map(|(from, to)| Linked {
+            ends: Ends::new(from, EdgeLabel::new(0x8000), to),
+            record: Record::default(),
+            packed: Some(value),
+            gained: Vec::new(),
+        });
+        let changes = Changes {
+            linked: linked.to_vec(),
+            ..Changes::default()
+        };
+        let numbers = Numbers::new();
+        let settled = Settled::new(&changes, (&numbers, Carrying::Properties), &[]);
+        let packed: Vec<_> = settled.packed().collect();
+        let between = [vertex(3), vertex(9)];
+        let old = changes.linked.first().and_then(|old| old.packed(between));
+        let [(ends, with)] = *packed else {
+            panic!("{packed:?} is not one");
+        };
+        assert_eq!(old, Some(Bond::Packed(ends, with)));
     }
 
     #[test]

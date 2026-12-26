@@ -31,7 +31,7 @@ use std::sync::Arc;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
-use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
+use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
@@ -50,6 +50,7 @@ use crate::charter::lineage::{self, Lineage};
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
+use crate::chores::install::Unrecorded;
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
@@ -82,6 +83,12 @@ pub enum NodeError {
     /// erased.
     #[error(transparent)]
     Unopened(#[from] oleaph_client::Unopened),
+    /// The meta shard was not reached, or failed.
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// The meta shard did not record what a namespace was to install.
+    #[error(transparent)]
+    Unrecorded(#[from] Unrecorded),
     /// A charter of a shard this node keeps could not be read, or is
     /// wrong.
     #[error(transparent)]
@@ -454,6 +461,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
+    let mut seating = balance::seat::Seating::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
@@ -527,6 +535,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 drop(split::grow(&store, &quic, settings.ceilings()).await);
                 // A lead or shard left as it is moves on a later check.
                 let _stepped = balancing.next(&store, &quic, &settings).await;
+                let _seated = seating.next(&store, &quic, settings.id()).await;
                 awaited.ran(Chore::Check, &mut out).await?;
                 continue;
             }
@@ -709,7 +718,8 @@ impl Serving {
 }
 
 /// What a node announces of itself to the meta shard once it runs: where
-/// it serves Redis clients, if it does, and whether it runs a judge.
+/// it serves Redis clients, if it does, whether it runs a judge, and whether
+/// it keeps pieces of chunks.
 fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement> {
     let gateway = server.redis().map(|redis| {
         Announcement::Gateway(Gateway::serving(settings.id(), redis, settings.listen()))
@@ -723,7 +733,11 @@ fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement
             ))
         },
     );
-    gateway.into_iter().chain([judge]).collect()
+    let keeper = settings.keeper().map_or_else(
+        || Announcement::NoKeeper(settings.id()),
+        |keeper| Announcement::Keeper(keeper.clone()),
+    );
+    gateway.into_iter().chain([judge, keeper]).collect()
 }
 
 /// Orders the passages of the judged searches clients ask this node to,
@@ -890,9 +904,9 @@ async fn http(
         client,
         client::Serving::new(
             http.trust().clone(),
-            http.apps().cloned(),
+            (http.apps().cloned(), http.domains()),
             http.open().clone(),
-        ),
+        )?,
         broadcasting,
     )?))
 }

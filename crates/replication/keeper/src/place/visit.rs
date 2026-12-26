@@ -101,6 +101,7 @@ impl Mark {
         getrandom::fill(&mut any).map_err(io::Error::other)?;
         let (folder, name) = (Kind::Mark.within(folder), hex(&any));
         files.vault().put(&folder, &name, &[])?;
+        files.settle()?;
         let put = tokio::time::Instant::now();
         Ok(Self { folder, name, put })
     }
@@ -116,7 +117,8 @@ impl Mark {
 
     /// Takes it off `files`, where it was put.
     pub(crate) fn leave(self, files: &Files) -> io::Result<()> {
-        files.vault().remove(&self.folder, &self.name)
+        files.vault().remove(&self.folder, &self.name)?;
+        files.settle()
     }
 }
 

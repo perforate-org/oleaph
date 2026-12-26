@@ -14,15 +14,21 @@
 //! namespace's shards are. The record is written when the node runs a
 //! judge and removed when it does not.
 //!
+//! What it records of a node that keeps pieces of chunks, a [`Keeper`],
+//! is in the keepers module.
+//!
 //! [`announce`]: crate::announce
 
+use std::io;
 use std::net::SocketAddr;
 
 use oleaph_codec::{DecodeError, Reader, put_addr};
 use oleaph_consensus::NodeId;
 
+use crate::nodes::keepers::{self, Keeper};
+
 /// A record a node keeps of itself in the meta shard, or its removal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Announcement {
     /// The node serves Redis clients, as the gateway says.
@@ -31,12 +37,18 @@ pub enum Announcement {
     Judge(JudgeNode),
     /// The node runs no judge.
     NoJudge(NodeId),
+    /// The node keeps pieces of chunks.
+    Keeper(Keeper),
+    /// The node keeps no pieces of chunks, or is to keep none any more.
+    NoKeeper(NodeId),
 }
 
 /// The tags of each kind.
 const GATEWAY: u8 = 0;
 const JUDGE: u8 = 1;
 const NO_JUDGE: u8 = 2;
+const KEEPER: u8 = 3;
+const NO_KEEPER: u8 = 4;
 
 impl Announcement {
     /// The key of its record.
@@ -45,20 +57,23 @@ impl Announcement {
             Self::Gateway(gateway) => gateway.key(),
             Self::Judge(judge) => judge_key(judge.node()),
             Self::NoJudge(node) => judge_key(*node),
+            Self::Keeper(keeper) => keepers::key(keeper.node()),
+            Self::NoKeeper(node) => keepers::key(*node),
         }
     }
 
     /// The value its record holds, or `None` when it removes the record.
-    pub(crate) fn value(&self) -> Option<Vec<u8>> {
-        match self {
+    pub(crate) fn value(&self) -> io::Result<Option<Vec<u8>>> {
+        Ok(match self {
             Self::Gateway(gateway) => Some(gateway.value()),
             Self::Judge(judge) => Some(judge.value()),
-            Self::NoJudge(_) => None,
-        }
+            Self::Keeper(keeper) => Some(keeper.value()?),
+            Self::NoJudge(_) | Self::NoKeeper(_) => None,
+        })
     }
 
     /// Writes it as `tag u8` and what it announces.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Gateway(gateway) => {
                 out.push(GATEWAY);
@@ -72,7 +87,16 @@ impl Announcement {
                 out.push(NO_JUDGE);
                 out.extend_from_slice(&node.get().to_le_bytes());
             }
+            Self::Keeper(keeper) => {
+                out.push(KEEPER);
+                keeper.encode(out)?;
+            }
+            Self::NoKeeper(node) => {
+                out.push(NO_KEEPER);
+                out.extend_from_slice(&node.get().to_le_bytes());
+            }
         }
+        Ok(())
     }
 
     /// Reads what [`Announcement::encode`] wrote off the front of `reader`.
@@ -81,6 +105,8 @@ impl Announcement {
             GATEWAY => Self::Gateway(Gateway::decode(reader)?),
             JUDGE => Self::Judge(JudgeNode::decode(reader)?),
             NO_JUDGE => Self::NoJudge(NodeId::new(reader.read()?)),
+            KEEPER => Self::Keeper(Keeper::decode(reader)?),
+            NO_KEEPER => Self::NoKeeper(NodeId::new(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -257,6 +283,8 @@ pub(crate) mod tests {
         Announcement, GATEWAYS, GATEWAYS_END, Gateway, JUDGES, JUDGES_END, JudgeNode, Model,
         judge_key,
     };
+    use crate::nodes::keepers::Keeper;
+    use crate::nodes::keepers::tests::keepers;
 
     pub(crate) fn gateways() -> impl Strategy<Value = Gateway> {
         // An address as a node listens at: no IPv6 scope or flow.
@@ -380,6 +408,8 @@ pub(crate) mod tests {
             gateways().prop_map(Announcement::Gateway),
             judges().prop_map(Announcement::Judge),
             any::<u64>().prop_map(|node| Announcement::NoJudge(NodeId::new(node))),
+            keepers().prop_map(Announcement::Keeper),
+            any::<u64>().prop_map(|node| Announcement::NoKeeper(NodeId::new(node))),
         ]
     }
 
@@ -391,19 +421,30 @@ pub(crate) mod tests {
             Announcement::Judge(judge).key(),
             Announcement::NoJudge(node).key()
         );
-        assert_eq!(Announcement::NoJudge(node).value(), None);
-        assert!(Announcement::Judge(judge).value().is_some());
+        assert_eq!(Announcement::NoJudge(node).value().unwrap(), None);
+        let kept = Announcement::Judge(judge).value().unwrap();
+        assert_eq!(kept, Some(vec![1; 32]));
         assert_eq!(
-            Announcement::decode(&mut Reader::new(&[3])),
-            Err(DecodeError::Tag(3))
+            Announcement::decode(&mut Reader::new(&[5])),
+            Err(DecodeError::Tag(5))
         );
+    }
+
+    #[test]
+    fn no_keeper_removes_what_a_keeper_records() {
+        let keeper = Keeper::new(NodeId::new(3), "20".parse().unwrap(), None);
+        let announced = Announcement::Keeper(keeper.clone());
+        let removed = Announcement::NoKeeper(keeper.node());
+        assert_eq!(announced.key(), removed.key());
+        assert_eq!(announced.value().unwrap(), Some(keeper.value().unwrap()));
+        assert_eq!(removed.value().unwrap(), None);
     }
 
     proptest! {
         #[test]
         fn announcements_roundtrip(announcement in announcements()) {
             let mut out = Vec::new();
-            announcement.encode(&mut out);
+            announcement.encode(&mut out).unwrap();
             let mut reader = Reader::new(&out);
             prop_assert_eq!(Announcement::decode(&mut reader), Ok(announcement));
             prop_assert_eq!(reader.finish(), Ok(()));

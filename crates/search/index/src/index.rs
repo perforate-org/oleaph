@@ -1,5 +1,6 @@
 //! The index: passages, their lexical index and their embeddings.
 
+mod asked;
 mod dense;
 mod docids;
 mod error;
@@ -8,6 +9,7 @@ mod fuse;
 mod held;
 mod key;
 mod part;
+mod scan;
 mod snapshot;
 mod stored;
 mod tiers;
@@ -374,11 +376,19 @@ impl Index {
         removed
     }
 
-    /// The `k` passages that best match `query`, best first: the passages
-    /// BM25 ranks highest for its words and, when the index embeds, those
-    /// nearest its embedding, fused by their normalized scores; then, when
-    /// the model has a late-interaction head, the best of them reranked by
-    /// it.
+    /// The `k` passages that best match `query`, best first.
+    ///
+    /// BM25 ranks documents for its words, whole, and each is found by the
+    /// passage that has most of them. When the index embeds, the passages
+    /// nearest the query's embedding are found too, and a document may then be
+    /// found by several. Each passage found is scored by its nearness and
+    /// its document's rank by words together, or by words alone until it is
+    /// embedded; and when the model has a late-interaction head, the best are
+    /// reranked by it.
+    ///
+    /// The last word stands for those it starts as well, unless a space ends
+    /// the query; and a word that no document has, or few beside another
+    /// like it, for those it was likely mistyped for.
     ///
     /// # Errors
     ///
@@ -413,9 +423,9 @@ impl Index {
             let Some(value) = value else {
                 continue;
             };
-            if let Some((text, facts)) = contents_of(value) {
-                let texts = passages(&text);
-                cut.add(key, (blake3::hash(value), facts), texts);
+            if let Some(contents) = contents_of(value) {
+                let texts = (contents.title().to_owned(), passages(contents.text()));
+                cut.add(key, &(blake3::hash(value), contents.into_facts()), texts);
             }
         }
         cut.embed(&self.snapshot().cut_at(keys)?.embeddings());
