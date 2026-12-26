@@ -492,6 +492,14 @@ mod tests {
     }
 
     #[test]
+    fn who_sees_what_lies_in_a_slot_apart_from_the_graph() {
+        let grants = super::grants();
+        assert_eq!(slot(&grants), Some(Slot::of(super::GRANTS)));
+        assert_ne!(grants, super::catalog());
+        assert!(!super::is_beside_graph(&grants));
+    }
+
+    #[test]
     fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
         let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
         for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0"] {
