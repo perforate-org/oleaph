@@ -43,7 +43,7 @@ const SHARD: ShardId = ShardId::new(40);
 const CLIENT: u64 = 9;
 
 /// How many guests' connections a node takes.
-const GUESTS: NonZeroU32 = NonZeroU32::new(1).unwrap();
+const GUESTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
 
 fn secret(id: u64) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id).unwrap(); 32])
@@ -462,8 +462,12 @@ async fn hosted() {
             .transport()
     };
     let key = secret(CLIENT + 1).signing_key(KeyPurpose::Caller);
-    let ann = guest(CLIENT + 1).introduced(&Signer::key(key.clone()));
     let unallowed = Reply::Refused(Abort::Barred(Barred::Unallowed));
+    let nobody = guest(CLIENT + 1);
+    let unnamed = ask(&nobody, &nodes, 2, Call::Begin).await;
+    assert_eq!(unnamed, unallowed, "who is it?");
+    // She is another to the node, on another connection.
+    let ann = nobody.clone().introduced(&Signer::key(key.clone()));
 
     let command = Command::Kv(WriteBatch::new().put(HERS, "v"));
     let command = command.encode().unwrap().payload().to_vec();
@@ -506,15 +510,12 @@ async fn hosted() {
     let status = ann.reach(NodeId::new(2), &peer, &Request::Map).await;
     assert_eq!(status.unwrap(), unallowed, "a node's own affairs");
 
-    // One is here already.
+    // Two are here already: she, and who she was.
     let begin = Request::Shard(SHARD, Call::Begin);
     let late = guest(CLIENT + 2).reach(NodeId::new(2), &peer, &begin).await;
     assert!(late.is_err(), "{late:?}");
     let known = ask(&client(), &nodes, 2, latest("his")).await;
     assert!(matches!(known, Reply::Values(..)), "{known:?}");
-    // One who does not say whom it speaks for.
-    let nameless = ask(&guest(CLIENT + 2), &nodes, 3, Call::Begin).await;
-    assert_eq!(nameless, unallowed, "who is it?");
 }
 
 /// A client inside a node asks it to run an app beside whatever else the

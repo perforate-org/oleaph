@@ -439,11 +439,11 @@ async fn connection<Knock>(
     #[cfg(feature = "bft")]
     let guest = match (&serving.guests, roster.identify(&key)) {
         (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
-        (Some(_), Some(_)) => {
+        (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
             connection.set_receive_window(quinn::VarInt::MAX);
             None
         }
-        _ => None,
+        (None, _) | (_, None) => None,
     }
     .map(Arc::new);
     loop {

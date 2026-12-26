@@ -303,7 +303,7 @@ impl Guest {
     async fn request(&self, mut recv: quinn::RecvStream) -> Option<Asked> {
         let mut asked = Asked::default();
         loop {
-            let chunk = recv.read_chunk(LONGEST, true).await.ok()?;
+            let chunk = recv.read_chunk(usize::MAX, true).await.ok()?;
             let Some(chunk) = chunk.map(|chunk| chunk.bytes) else {
                 return Some(asked);
             };
@@ -448,7 +448,10 @@ mod tests {
     async fn what_those_of_one_place_hold_is_bounded() {
         let guests = guests(100);
         let visit = guests.visit([192, 0, 2, 1].into()).unwrap();
-        let part = async |bytes| visit.room(bytes).await.unwrap();
+        let part = async |bytes| {
+            let room = timeout(Duration::from_secs(5), visit.room(bytes)).await;
+            room.expect("there is room").unwrap()
+        };
         let whole = part(1).await.and(part(ROOM_EACH - 1).await);
         assert!(visit.room_now(1).is_none(), "all it may");
         assert!(holding(&guests, 2, 1).is_some(), "others may");
