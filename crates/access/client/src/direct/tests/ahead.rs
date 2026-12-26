@@ -8,7 +8,7 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Access, Command, Deadline, Decide, Decision, Delivery, Digest, Draft, End, Fuel,
+    Abort, Access, Allowance, Command, Deadline, Decide, Decision, Delivery, Digest, Draft, End,
     Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Prepare, Primary, Span, TxnId,
     Version, WriteBatch,
 };
@@ -165,8 +165,8 @@ impl Shards for Pair {
         &self,
         _namespace: NamespaceId,
         app: &oleaph_storage::AppName,
-    ) -> Option<(Digest, Fuel)> {
-        (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Fuel::DEFAULT))
+    ) -> Option<(Digest, Allowance)> {
+        (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Allowance::DEFAULT))
     }
 
     fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {

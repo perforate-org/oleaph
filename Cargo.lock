@@ -2946,10 +2946,14 @@ dependencies = [
 name = "oleaph-index"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "concorde-rank",
  "concorde-segment",
+ "crc32c",
+ "oleaph-codec",
  "oleaph-infer",
  "oleaph-storage",
+ "oleaph-wal",
  "proptest",
  "serde_json",
  "sextant-index",

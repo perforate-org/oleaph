@@ -41,6 +41,10 @@ mod compiled;
 /// How many instructions run between counts.
 const STRIDE: u32 = 1_000;
 
+/// The fuel of that many instructions: a Lua instruction takes about as
+/// long as ten of the Wasm instructions a unit of fuel stands for.
+const STRIDE_FUEL: u64 = 10_000;
+
 /// How much garbage a kept state may hold between scripts before it is
 /// collected.
 const SLACK: usize = 256 << 10;
@@ -325,7 +329,7 @@ impl Ground {
         lua.set_hook(
             HookTriggers::new().every_nth_instruction(STRIDE),
             move |_lua, _debug| {
-                let now = counted.get().saturating_sub(u64::from(STRIDE));
+                let now = counted.get().saturating_sub(STRIDE_FUEL);
                 counted.set(now);
                 if now == 0 {
                     return Err(mlua::Error::RuntimeError(

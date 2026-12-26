@@ -12,8 +12,9 @@
 //! is cut into passages ([`MAX_PASSAGE_CHARS`] characters at most, at
 //! sentence ends where it can), and each passage is indexed twice: its
 //! words for BM25 in concorde segments, and, when the index has an
-//! [`Embedder`], its embedding and late-interaction vectors. [`Index::search`]
-//! ranks by both, fuses the scores and reranks by late interaction.
+//! [`Embedder`], its embedding and late-interaction vectors, which
+//! [`Index::embed`] adds later, as the model is slow. [`Index::search`] ranks
+//! by both, fuses the scores and reranks by late interaction.
 //!
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder
@@ -23,5 +24,5 @@ mod index;
 mod passage;
 mod text;
 
-pub use index::{Applied, Encoder, Hit, Index, IndexError};
+pub use index::{Applied, Embedded, Encoder, Hit, Index, IndexError};
 pub use passage::MAX_PASSAGE_CHARS;

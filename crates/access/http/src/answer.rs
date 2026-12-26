@@ -7,10 +7,11 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_query::{Broken, Unanswered};
-use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
+use oleaph_storage::{
+    Abort, Barred, Bodies, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE,
+};
 use oleaph_web::Unasked;
 
-use crate::MOST_BODY;
 use crate::signed::Forged;
 
 /// What a request is answered.
@@ -48,6 +49,14 @@ const HOP_BY_HOP: [&str; 8] = [
     "transfer-encoding",
     "upgrade",
 ];
+
+/// The header by which a handler has the server answer with an object in
+/// place of the response's body, as nginx has it: `/_objects/<bucket>/<key>`,
+/// percent-encoded.
+///
+/// The bucket is the app's own, or one no app made. What the request says of
+/// ranges and of the copy a browser has goes for the object.
+pub const POINTER: &str = "x-accel-redirect";
 
 impl Answer {
     /// The answer to a call that came to `called`.
@@ -189,7 +198,6 @@ impl Answer {
         Self::why(StatusCode::UNAUTHORIZED, forged.to_string())
     }
 
-    /// The answer to a request whose body is longer than [`MOST_BODY`].
     /// The answer that sends a browser to `location` for good, with the
     /// same method and body.
     pub(crate) fn moved(location: &str) -> Self {
@@ -229,10 +237,12 @@ impl Answer {
         )
     }
 
-    pub(crate) fn too_long() -> Self {
+    /// The answer to a request whose body is longer than `bodies` lets it
+    /// be.
+    pub(crate) fn too_long(bodies: Bodies) -> Self {
         Self::why(
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("a body holds at most {MOST_BODY} bytes"),
+            format!("a body holds at most {} bytes", bodies.request()),
         )
     }
 
@@ -243,6 +253,23 @@ impl Answer {
             status,
             body: Body::Object(headers, body),
         }
+    }
+
+    /// The answer, an object's, with the headers `given` by the app's
+    /// handler that points to it, which stand in place of the server's of the
+    /// same names. Without the guards against what others put: the handler
+    /// answers for it.
+    pub(crate) fn given(self, mut given: Vec<Header>) -> Self {
+        let Body::Object(mut headers, body) = self.body else {
+            return self;
+        };
+        given.retain(|(name, _)| goes_on(name));
+        headers.retain(|(ours, _)| {
+            let same = |(theirs, _): &Header| theirs.eq_ignore_ascii_case(ours);
+            !given.iter().any(same) && &**ours != "content-security-policy"
+        });
+        headers.append(&mut given);
+        Self::object(self.status, headers, body)
     }
 
     /// The answer to a request that names no namespace there is, `name`.
@@ -286,6 +313,15 @@ impl Answer {
     }
 }
 
+/// Whether a header called `name` that an app's handler gave goes on to who
+/// asked: not those of the handler's connection, nor those that speak to the
+/// node.
+fn goes_on(name: &str) -> bool {
+    let ours = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY, POINTER];
+    let mut kept_back = HOP_BY_HOP.iter().chain(&ours);
+    !kept_back.any(|kept| name.eq_ignore_ascii_case(kept))
+}
+
 /// The response of `status` with `headers` and `body` that an app's
 /// handler gave, but for the headers of its connection, those that speak to
 /// the node, and those HTTP does not allow.
@@ -296,8 +332,7 @@ fn responded(status: StatusCode, headers: Vec<Header>, body: Bytes) -> Response<
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_bytes(&value),
-        ) && !HOP_BY_HOP.contains(&name.as_str())
-            && ![CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY].contains(&name.as_str())
+        ) && goes_on(name.as_str())
         {
             let _appended = response.headers_mut().append(name, value);
         }

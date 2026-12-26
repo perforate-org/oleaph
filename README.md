@@ -381,9 +381,11 @@ QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノ�
 install default shop shop.wasm    # 入れる・版を差し替える
 uninstall default shop            # 外す
 writers default apps              # アプリの呼び出しだけが書ける(anyone で戻す)
-fuel default 1000000              # 1 回の呼び出しが燃やせる燃料(既定 1 億)
+fuel default 1000000              # 1 回の呼び出しが燃やせる燃料(既定 10 億、最大 100 億)
+memory default 256MiB             # 1 回の呼び出しが持てるメモリ(既定 128 MiB、最大 512 MiB)
+http default 2MiB 4MiB            # HTTP の要求と返信の本文の大きさ(この値が既定、それぞれ最大 32 MiB)
 outcalls default api.example.com:443 10.0.0.7:8080   # アプリが外へ呼べる宛先(none で閉じる)
-apps                              # 名前空間ごとのアプリと版、書ける者、燃料、宛先
+apps                              # 名前空間ごとのアプリと版、書ける者、燃料、メモリ、HTTP の大きさ、宛先
 ```
 
 BFT の名前空間のアプリは、charter の `controller <principal>` が名指す管理者が `oleaph apps` で

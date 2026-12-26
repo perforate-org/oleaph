@@ -100,6 +100,19 @@
 //! handler or a timer's firing, publishes on the same channels too, once
 //! its writes apply ([`Channels::announce`]).
 //!
+//! A handler's response of `200` may point to an object, by nginx's header
+//! [`POINTER`]:
+//!
+//! ```text
+//! x-accel-redirect: /_objects/<bucket>/<key>
+//! ```
+//!
+//! The server then answers with that object of the app's own buckets, or of
+//! one no app made, in place of the response's body, with the headers the
+//! handler gave. So an app carries no large file, and may still say who
+//! gets one. The object's type and `ETag` stand unless the handler gives a
+//! type, and ranges, `If-None-Match` and `HEAD` go for the object.
+//!
 //! A handler's response to a `GET` that no one signed may let the node keep
 //! it and serve it again to all who ask for the same address (ISR), by two
 //! headers, which go no further than the node:
@@ -247,7 +260,7 @@
 //! | 404 | there is no such namespace, or it has not installed the app |
 //! | 405 | another method |
 //! | 409 | other writes came first, every time it tried |
-//! | 413 | the body is longer than [`MOST_BODY`] |
+//! | 413 | the body is longer than [`Bodies`] lets it be, the namespace's or, for what names no app, [`Bodies::DEFAULT`] |
 //! | 429 | the app burned the fuel its namespace gives it for the day |
 //! | 500 | the shard failed |
 //! | 401 | the request names its caller, but its signature does not check out, or it expired ([`Signer`]) |
@@ -277,13 +290,13 @@ use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
-use oleaph_client::{Answered, Hit, Quality, Search};
+use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_crypto::Trust;
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Call, Deadline, Digest, Face, Interpreted};
+use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted};
 pub use oleaph_web::MOUNTED;
 use tokio::net::TcpListener;
 
@@ -294,13 +307,14 @@ use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
+pub use answer::POINTER;
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{Signer, Witness};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
-/// The most bytes a request's body may hold.
-pub const MOST_BODY: usize = 1 << 20;
+/// The most bytes a message to a WebSocket may hold.
+pub const MOST_MESSAGE: usize = 1 << 20;
 
 /// What a server trusts to check the chains of the callers that sign
 /// requests with, unless its [`Apps`] says otherwise.
@@ -367,9 +381,10 @@ pub trait Apps: Send + Sync + 'static {
     fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
 
     /// How `app`, as `namespace` installed it, meets the web: by its
-    /// procedures unless the server learns it has an HTTP handler.
-    fn face(&self, _namespace: NamespaceId, _app: &AppName) -> impl Future<Output = Face> + Send {
-        async { Face::Procedures }
+    /// procedures, within [`Bodies::DEFAULT`], unless the server learns
+    /// otherwise.
+    fn face(&self, _namespace: NamespaceId, _app: &AppName) -> impl Future<Output = Faced> + Send {
+        async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
     }
 
     /// Who the shards of `namespace` believe about who made a call: unless
@@ -459,24 +474,34 @@ async fn answer<A: Apps>(
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (mut parts, body) = request.into_parts();
-    let Ok(body) = Limited::new(body, MOST_BODY).collect().await else {
-        return Ok(Answer::too_long().into_response());
-    };
-    let body = body.to_bytes().to_vec();
     let shared = Arc::clone(&apps);
     let apps = apps.as_ref();
-    let asking = (&parts.method, &parts.uri);
-    let checking = (Deadline::of(apps.now()), apps.trust());
-    let signing = match Signing::of(asking, &parts.headers, &body, checking) {
-        Ok(signing) => signing,
-        Err(forged) => return Ok(Answer::forged(forged).into_response()),
-    };
     let hosted = apps
         .hosting()
         .and_then(|hosting| hosting.hosted(&parts.uri, &parts.headers));
     let fetch = match &hosted {
         Some((namespace, _)) => Fetch::hosted(namespace, &parts.method, &parts.uri, &parts.headers),
         None => Fetch::of(&parts.method, &parts.uri, &parts.headers),
+    };
+    let visit = match (&fetch, hosted) {
+        (Some(_), _) => None,
+        (None, Some((namespace, app))) => Some(Visit::hosted(namespace, app, &parts.uri)),
+        (None, None) => Visit::of(&parts.uri),
+    };
+    let met = match &visit {
+        Some(visit) => visit.met(apps).await,
+        None => None,
+    };
+    let bodies = met.map_or(Bodies::DEFAULT, |(_, faced)| faced.bodies());
+    let Ok(body) = Limited::new(body, bodies.request()).collect().await else {
+        return Ok(Answer::too_long(bodies).into_response());
+    };
+    let body = body.to_bytes().to_vec();
+    let asking = (&parts.method, &parts.uri);
+    let checking = (Deadline::of(apps.now()), apps.trust());
+    let signing = match Signing::of(asking, &parts.headers, &body, checking) {
+        Ok(signing) => signing,
+        Err(forged) => return Ok(Answer::forged(forged).into_response()),
     };
     if let Some(fetch) = fetch {
         let answer = match fetch {
@@ -488,14 +513,9 @@ async fn answer<A: Apps>(
         };
         return Ok(answer.into_response());
     }
-    let visit = match hosted {
-        Some((namespace, app)) => Some(Visit::hosted(namespace, app, &parts.uri)),
-        None => Visit::of(&parts.uri),
-    };
-    let handled = match &visit {
-        Some(visit) => visit.handled(apps).await,
-        None => None,
-    };
+    let handled = met
+        .filter(|(_, faced)| faced.face() == Face::Handler)
+        .map(|(namespace, _)| namespace);
     if let (Some(visit), Some(namespace)) = (visit, handled) {
         if socket::claims_events(&parts.headers) {
             return Ok(Answer::claimed_events().into_response());
@@ -520,7 +540,7 @@ async fn answer<A: Apps>(
         let head = (&parts.method, &parts.headers);
         let told = (signing, apps.witness(namespace));
         let own = async {
-            match visit.signed(head, body, told) {
+            match visit.clone().signed(head, body, told) {
                 Ok(call) => Answer::visited(apps.call(namespace, call).await),
                 Err(unasked) => Answer::unasked(unasked),
             }
@@ -529,6 +549,7 @@ async fn answer<A: Apps>(
             Some(address) => pages.answer(&shared, (address, &parts.headers), own).await,
             None => own.await,
         };
+        let answer = visit.sent(apps, namespace, head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
