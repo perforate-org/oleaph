@@ -205,14 +205,14 @@ impl<'a, S: Shards> Block<'a, S> {
         }
         if self.open.is_none() && company == Company::Alone {
             return match &self.client {
-                Client::Whole(queries) => {
-                    // One that gives rows may change something on the way.
+                Client::Whole(queries) if verb != Verb::Select => {
                     let asked = queries.ask(self.namespace, text.clone(), parameters);
-                    if verb == Verb::Select {
-                        entry.unless_stopped(asked).await
-                    } else {
-                        Ok(asked.await?)
-                    }
+                    Ok(asked.await?)
+                }
+                Client::Whole(queries) => {
+                    // It may change something on the way to its rows.
+                    let asked = queries.ask(self.namespace, text.clone(), parameters);
+                    entry.unless_stopped(asked).await
                 }
                 Client::Reads(reads) => {
                     let asked = reads.read(self.namespace, text.clone(), parameters);
