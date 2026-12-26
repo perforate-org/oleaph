@@ -405,6 +405,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-cow"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+]
+
+[[package]]
 name = "oleaph-data"
 version = "0.0.1"
 dependencies = [
@@ -444,6 +451,7 @@ dependencies = [
  "blake3",
  "lara-graph",
  "oleaph-codec",
+ "oleaph-cow",
  "thiserror",
 ]
 
