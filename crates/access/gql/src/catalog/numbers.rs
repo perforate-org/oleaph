@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use lara_graph::EdgeLabel;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_graph::FIRST_NAMED;
 
 use super::Unnamed;
@@ -226,9 +226,8 @@ impl Numbers {
     /// Appends `last u16 | count u32 | (number u16 | name) * count`, the
     /// numbers ascending; the last is 0 when none was given.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.by_number.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&self.last.unwrap_or_default().to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, self.by_number.len())?;
         for (number, name) in self.iter() {
             out.extend_from_slice(&number.to_le_bytes());
             put_bytes(out, name.as_str().as_bytes())?;

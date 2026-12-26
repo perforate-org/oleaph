@@ -10,11 +10,10 @@
 use std::time::Duration;
 
 use oleaph_bft::Listed;
-use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 
 use crate::charter::Committees;
-use crate::listed;
+use crate::{Net, listed};
 
 /// How often the node asks whether its shards' registries moved on.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -47,15 +46,14 @@ pub enum Unfollowed {
 /// registry lists: the registry, and the version the shard then follows.
 ///
 /// The replica is among `committees`, and the registry's members are
-/// asked through `quic`, as `store` knows them.
+/// asked through `net`.
 ///
 /// # Errors
 ///
 /// [`Unfollowed`].
 pub async fn follow(
-    store: &Store,
+    net: Net<'_>,
     committees: &Committees,
-    quic: &Quic,
     shard: ShardId,
 ) -> Result<(ShardId, u64), Unfollowed> {
     let replica = committees.get(&shard).ok_or(Unfollowed::NoReplica(shard))?;
@@ -64,7 +62,7 @@ pub async fn follow(
         .following()
         .ok_or(Unfollowed::Unfollowing(shard))?;
     let takes = |listed: &Listed| replica.listing(listed).is_ok();
-    let listed = listed(store, quic, committees, shard, takes)
+    let listed = listed(net, committees, shard, takes)
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))

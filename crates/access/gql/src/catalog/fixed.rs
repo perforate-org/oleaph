@@ -220,18 +220,32 @@ const fn unsigned(value: u64) -> i64 {
     (value ^ (1 << 63)).cast_signed()
 }
 
-/// Appends `property u16 | kind u8`.
-pub(super) fn encode_column((property, fixed): (PropertyId, Fixed), out: &mut Vec<u8>) {
-    out.extend_from_slice(&property.get().to_le_bytes());
+/// Set in the kind of a column that is hidden.
+pub(super) const HIDDEN: u8 = 1 << 7;
+
+/// Appends `property u16 | kind u8`. The kind of a column that is hidden has
+/// its highest bit set, and its property is 0.
+pub(super) fn encode_column((property, fixed): (Option<PropertyId>, Fixed), out: &mut Vec<u8>) {
     let tag = Fixed::ALL.iter().position(|kind| *kind == fixed);
     let tag = tag.and_then(|tag| u8::try_from(tag).ok());
-    out.push(tag.unwrap_or(u8::MAX));
+    let tag = tag.unwrap_or(u8::MAX);
+    let shown = property.map(|property| (property.get(), tag));
+    let (number, tag) = shown.unwrap_or_else(|| (0, tag.saturating_add(HIDDEN)));
+    out.extend_from_slice(&number.to_le_bytes());
+    out.push(tag);
 }
 
 /// Takes what [`encode_column`] appended off the front of `reader`.
-pub(super) fn decode_column(reader: &mut Reader<'_>) -> Result<(PropertyId, Fixed), DecodeError> {
-    let property = PropertyId::new(reader.read()?);
-    let fixed = Fixed::ALL.get(usize::from(reader.read::<u8>()?));
+pub(super) fn decode_column(
+    reader: &mut Reader<'_>,
+) -> Result<(Option<PropertyId>, Fixed), DecodeError> {
+    let (property, tag) = (reader.read()?, reader.read::<u8>()?);
+    let property = match (tag & HIDDEN, property) {
+        (0, property) => Some(PropertyId::new(property)),
+        (_, 0) => None,
+        _ => return Err(DecodeError::Invalid),
+    };
+    let fixed = Fixed::ALL.get(usize::from(tag & !HIDDEN));
     Ok((property, *fixed.ok_or(DecodeError::Invalid)?))
 }
 

@@ -164,6 +164,7 @@ use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{AppName, Curb, FieldedState, Grants, Limits, Outcome, Spent, WriteBatch};
 
+use crate::Net;
 use crate::args::installation::Installation;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
@@ -474,6 +475,7 @@ pub async fn execute(
     let Some(command) = Command::parse(line) else {
         return Reply::Show(HELP.to_owned());
     };
+    let net = (store, ask, anchors);
     let caller = credentials.caller();
     let shown = match command {
         Command::Put { key, value } => match holder(store, ask, &key).await {
@@ -511,9 +513,7 @@ pub async fn execute(
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Region(region) => match meta(store).await {
-            Some(meta) => {
-                Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask, anchors))).await
-            }
+            Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, net)).await,
             None => no_meta(),
         },
         Command::Load => by_shard(store, |replica| busy(&replica.busy())),
@@ -528,12 +528,10 @@ pub async fn execute(
         }),
         Command::Turns => turns(committees),
         Command::Replacements(registry) => replacements(committees, registry).await,
-        Command::Replace(shard) => replace(store, committees, ask, shard).await,
-        Command::Divide(shard) => divide(store, committees, ask, shard).await,
-        Command::Convey(wanted) => convey(store, committees, ask, &wanted).await,
-        Command::Carry(name, shard) => {
-            carry((store, committees), (ask, anchors, caller), (&name, shard)).await
-        }
+        Command::Replace(shard) => replace(net, committees, shard).await,
+        Command::Divide(shard) => divide(net, committees, shard).await,
+        Command::Convey(wanted) => convey(net, committees, &wanted).await,
+        Command::Carry(name, shard) => carry((net, committees), caller, (&name, shard)).await,
         Command::Renew(shard) => renew(committees, shard).await,
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
@@ -545,12 +543,12 @@ pub async fn execute(
         }),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
-        Command::List(shard) => list(store, committees, ask, shard).await,
+        Command::List(shard) => list(net, committees, shard).await,
         Command::Vouch(file) => vouch(committees, credentials, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
         Command::Tenants(asking) => asking.run(committees).await,
-        Command::Find(file, name) => find(store, ask, &file, &name).await,
+        Command::Find(file, name) => find(net, &file, &name).await,
         Command::Collect => match crate::chores::sweep::collect(store, ask, anchors).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
@@ -609,7 +607,7 @@ async fn back_up(
     (quic, anchors): (&Quic, &Anchors),
     dir: &Path,
 ) -> String {
-    let source = Asked::through(anchors.give(crate::client(store, quic)));
+    let source = Asked::through(crate::client((store, quic, anchors)));
     match Box::pin(written(store, &source, dir)).await {
         Ok(written) => format!("ok: {written}{}", unwritten(committees)),
         Err(error) => format!("error: {error}"),
@@ -934,13 +932,13 @@ fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
 
 /// Where the namespace `name` lives, as a client that starts from the
 /// registry the charter in `file` charters finds it, asking through
-/// `quic` the nodes `store` knows of and the registry's members.
-async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> String {
+/// `net` the nodes it knows of and the registry's members.
+async fn find(net: Net<'_>, file: &Path, name: &NamespaceName) -> String {
     let charter = match Charter::read(file) {
         Ok(charter) => charter,
         Err(error) => return format!("error: {error}"),
     };
-    let client = crate::client(store, quic).finding(charter.shard(), charter.standing());
+    let client = crate::client(net).finding(charter.shard(), charter.standing());
     match client.find(name).await {
         None => format!("error: no member of {} answered", charter.shard()),
         Some(Found::Unnamed) => format!("no namespace is named {name}"),
@@ -986,8 +984,8 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
 /// Has this node endorse, through `shard`'s blocks, the replacement of a
 /// member that clearly stopped, reading the registry its terms follow
 /// from this node's replica of it or else from its members.
-async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::committees::endorse::replace(store, committees, quic, shard).await {
+async fn replace(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
+    match crate::chores::committees::endorse::replace(net, committees, shard).await {
         Ok(None) => "none to replace".to_owned(),
         Ok(Some(change)) => format!(
             "ok: endorsed {shard} going on in {} with members {}",
@@ -1000,8 +998,8 @@ async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: Sha
 
 /// Has this node endorse, through `shard`'s blocks, a split of the shard
 /// if it grew past the ceiling the registry its terms follow sets.
-async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::committees::endorse::divide(store, committees, quic, shard).await {
+async fn divide(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
+    match crate::chores::committees::endorse::divide(net, committees, shard).await {
         Ok(None) => "none to split".to_owned(),
         Ok(Some(division)) => format!(
             "ok: endorsed splitting {shard} at {}",
@@ -1013,8 +1011,8 @@ async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: Shar
 
 /// Has this node consent to the handover `wanted` through the blocks of
 /// each of its shards that this node is a member of.
-async fn convey(store: &Store, committees: &Committees, quic: &Quic, wanted: &Wanted) -> String {
-    match crate::chores::committees::convey::consent(store, committees, quic, wanted).await {
+async fn convey(net: Net<'_>, committees: &Committees, wanted: &Wanted) -> String {
+    match crate::chores::committees::convey::consent(net, committees, wanted).await {
         Ok((shards, _)) if shards.is_empty() => "none to consent to".to_owned(),
         Ok((shards, until)) => {
             let shards: Vec<String> = shards.iter().map(ToString::to_string).collect();
@@ -1030,11 +1028,11 @@ async fn convey(store: &Store, committees: &Committees, quic: &Quic, wanted: &Wa
 
 /// Has this node carry the handover a registry holds open for a shard.
 async fn carry(
-    held: (&Store, &Committees),
-    (quic, anchors, caller): (&Quic, &Anchors, &SigningKey),
+    held: (Net<'_>, &Committees),
+    caller: &SigningKey,
     of: (&NamespaceName, ShardId),
 ) -> String {
-    let carried = crate::chores::committees::convey::carry(held, quic, (anchors, caller), of);
+    let carried = crate::chores::committees::convey::carry(held, caller, of);
     match Box::pin(carried).await {
         Ok((conveyance, at)) => format!("ok: handed over {conveyance} at {at}"),
         Err(error) => format!("error: {error}"),
@@ -1044,8 +1042,8 @@ async fn carry(
 /// Offers `shard` proofs of what the registry its terms follow lists for
 /// it, from this node's replica of the registry or else from the
 /// registry's members, and waits until the committee takes them.
-async fn list(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match follow::follow(store, committees, quic, shard).await {
+async fn list(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
+    match follow::follow(net, committees, shard).await {
         Ok((registry, version)) => format!("ok: {shard} follows {registry} at version {version}"),
         Err(error) => format!("error: {error}"),
     }

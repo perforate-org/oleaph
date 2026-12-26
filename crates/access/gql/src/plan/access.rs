@@ -275,3 +275,56 @@ pub(super) fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
         None
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use leaph_gql::Value;
+    use leaph_gql::ast::CmpOp;
+    use oleaph_data::PropertyId;
+
+    use super::{Extent, extent};
+    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::{Phase, Sharing};
+    use crate::catalog::{Catalog, Named};
+    use crate::plan::Lookup;
+    use crate::plan::expr::Expr;
+
+    /// The look into an index of `properties`, for what has the numbers `alike`
+    /// under the first of them.
+    pub(crate) fn look(properties: &[u16], sharing: Sharing, alike: &[i64]) -> Lookup {
+        let person = Named::NodeLabel("Person".parse().unwrap());
+        let known = Catalog::default().learn([&person]);
+        let known = known.unwrap();
+        let label = known.node_label(&"Person".parse().unwrap()).unwrap();
+        let sorted = properties.iter().copied().map(PropertyId::new);
+        let by = By::new(sorted.map(Sorted::from)).unwrap();
+        let made = known.index(&"i".parse().unwrap(), (label, by), sharing);
+        let (building, id) = made.unwrap();
+        let ready = building.advance(id, Phase::Ready).unwrap();
+        let alike = alike
+            .iter()
+            .map(|value| Expr::Constant(Value::Int64(*value)));
+        Lookup {
+            index: ready.readable(label).next().unwrap(),
+            alike: alike.collect(),
+            by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_index_finds_as_few_as_all_that_is_known_says() {
+        let of = |sharing, alike: &[i64]| extent(&look(&[1, 2], sharing, alike));
+        assert_eq!(of(Sharing::One, &[5, 5]), Extent::One);
+        assert_eq!(of(Sharing::One, &[5]), Extent::Alike);
+        assert_eq!(of(Sharing::Many, &[5, 5]), Extent::Alike);
+        let by = |ops: &[CmpOp]| {
+            let mut lookup = look(&[1, 2], Sharing::One, &[]);
+            let five = || Expr::Constant(Value::Int64(5));
+            lookup.by = ops.iter().map(|op| (*op, five())).collect();
+            extent(&lookup)
+        };
+        assert_eq!(by(&[CmpOp::Gt, CmpOp::Le]), Extent::Between);
+        assert_eq!(by(&[CmpOp::Gt, CmpOp::Ge]), Extent::Beyond);
+        assert_eq!(by(&[CmpOp::Lt]), Extent::Beyond);
+    }
+}

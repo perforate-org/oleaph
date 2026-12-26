@@ -71,14 +71,7 @@ fn keys(of: &[(u64, Option<u64>)]) -> Result<Vec<Vec<u8>>, Refusal> {
     if of.len() > MOST_READ {
         return Err(Refusal::Crowded);
     }
-    let key = |(node, edge): &(u64, Option<u64>)| {
-        let vertex = vertex(*node)?;
-        let record = edge.map_or_else(
-            || RecordOf::vertex(vertex),
-            |number| RecordOf::edge(vertex, number),
-        );
-        Ok(record.key())
-    };
+    let key = |(node, edge): &(u64, Option<u64>)| Ok(RecordOf::key_beside(vertex(*node)?, *edge));
     of.iter().map(key).collect()
 }
 

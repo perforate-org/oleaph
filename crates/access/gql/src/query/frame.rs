@@ -10,7 +10,7 @@
 use std::io;
 
 use crate::query::answer::Answer;
-use crate::row::put_count;
+use oleaph_codec::put_count;
 
 /// How many columns `answer` has, what each is called and, in a byte, how many
 /// digits after the point its decimals are shown with at least; how many rows,
