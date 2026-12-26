@@ -29,9 +29,12 @@
 //! assert_eq!(Tenant::split(&shop.record()), None);
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use oleaph_storage::{Command, End, Prefix, Span, Spans};
+
+use super::Reaps;
 
 /// The key of how many errands the shard ran, before every tenant's.
 pub(super) const ERRANDS_RAN: &[u8] = &[0x00];
@@ -173,6 +176,18 @@ impl Tenant {
             | Command::Tick
             | _ => None,
         }
+    }
+
+    /// The tenants whose own keys `command` reaches, if it only [removes
+    /// values that expired](Reaps): those of any number of them. `None` when it
+    /// does anything else, or reaches past them.
+    pub(super) fn reaped(command: &Command) -> Option<BTreeSet<Self>> {
+        let Command::Script(script) = command else {
+            return None;
+        };
+        let whose = |key| Self::split(key).map(|(tenant, _own)| tenant);
+        let tenants = || script.keys().map(whose).collect();
+        Reaps::are(command).then(tenants).flatten()
     }
 
     /// The tenant whose own `key` is, if what reaches `key` `fits` in its

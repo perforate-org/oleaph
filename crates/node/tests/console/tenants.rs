@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use super::{Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of};
+use super::{
+    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis, talk,
+};
 
 /// The arguments `args` of a client with the keys in `who`, which is given
 /// `charters`.
@@ -208,6 +210,40 @@ fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
         shown == "no namespace"
     });
     assert_eq!(left, "no namespace", "erased");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Nobody reads it again: its member finds it.
+#[test]
+fn a_value_that_expired_costs_its_namespace_nothing_more() {
+    let node = tempfile::tempdir().unwrap();
+    let quota = "100 1000\nprepaid OWN 1 1073741824 30";
+    let (mut console, charters) = letting(node.path(), &[], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
+    assert!(lodge(&["open", "shop"]).0, "opened");
+    assert!(lodge(&["pay", "shop", "1000000000000"]).0, "paid");
+    let args = joins(node.path(), &charters, &[]);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (mut gateway, addr) = redis(&args, "shop");
+    talk(&addr, "SET lasts v\r\n", "+OK\r\n");
+    let held = || {
+        let (told, balance) = lodge(&["balance", "shop"]);
+        assert!(told, "{balance}");
+        let bytes = balance.split("to hold its ").nth(1);
+        bytes
+            .and_then(|bytes| bytes.split(' ').next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let lasting = held();
+    talk(&addr, "SET ends v\r\n", "+OK\r\n");
+    assert_ne!(held(), lasting, "it counts");
+    talk(&addr, "PEXPIRE ends 1\r\n", ":1\r\n");
+    let gone = console.rounds_until("reap", |_| held() == lasting);
+    assert!(gone, "{}, not {lasting}", held());
+    gateway.kill().unwrap();
+    let _status = gateway.wait().unwrap();
     assert!(console.quit().is_empty(), "nothing more");
 }
 

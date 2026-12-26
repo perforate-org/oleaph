@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use oleaph_crypto::Principal;
-use oleaph_shard::ShardState;
+use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Finished, KvState, NamespaceId, Outline, Prepare,
-    Primary, Retention, Script, TxnId, Version, WriteBatch,
+    Answer, Command, Deadline, Decide, Decision, Draft, Finished, KvState, Lifetime, NamespaceId,
+    Op, Outcome, Outline, Prepare, Primary, Retention, Script, TxnId, Version, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -24,6 +24,8 @@ use crate::{Annals, Settled};
 #[derive(Debug, Clone)]
 pub(super) enum Ask {
     Put(u8, u8),
+    /// A value that is gone at this moment.
+    Until(u8, u64),
     Move(u8, u8),
     /// What was read this many versions before the first of all.
     Rewrite(u8, u8, u64),
@@ -33,6 +35,8 @@ pub(super) enum Ask {
     Garbled,
     /// By one that is no writer.
     Forbidden,
+    /// By whoever signs it.
+    Reap(u8),
     App,
     Prepare(u8),
     Decide,
@@ -43,6 +47,8 @@ pub(super) fn ask() -> impl Strategy<Value = Ask> {
     let key = || any::<u8>();
     prop_oneof![
         60 => (key(), any::<u8>()).prop_map(|(key, value)| Ask::Put(key, value)),
+        20 => (key(), 0..2_000_000_u64).prop_map(|(key, ends)| Ask::Until(key, ends)),
+        20 => key().prop_map(Ask::Reap),
         20 => (key(), key()).prop_map(|(from, to)| Ask::Move(from, to)),
         20 => (key(), key(), 0..300_u64).prop_map(|(read, key, at)| Ask::Rewrite(read, key, at)),
         20 => key().prop_map(Ask::Add),
@@ -63,6 +69,11 @@ impl Ask {
         let command = match *self {
             Self::Again | Self::Garbled => return b"garbled".to_vec(),
             Self::Put(key, value) => Command::Kv(WriteBatch::new().put([key], [value])),
+            Self::Until(key, ends) => {
+                let ends = Lifetime::Until(Deadline::from_nanos(ends));
+                Command::Kv(WriteBatch::new().put_for([key], "till", ends))
+            }
+            Self::Reap(key) => Command::Script(Script::new().then(Op::Reap { key: vec![key] })),
             Self::Forbidden => Command::Kv(WriteBatch::new().put([1], "forbidden")),
             Self::Move(from, to) => {
                 Command::Kv(WriteBatch::new().delete([from]).put([to], "moved"))
@@ -114,11 +125,13 @@ pub(super) fn block(asks: &[Ask], (time, nonce): (u64, &mut u64)) -> Tick {
         });
         let batch = SignedBatch::sign(&caller(), &shard(), signed.collect()).unwrap();
         commands.push(Order::Batch(batch).encode());
-        *nonce = nonce.checked_add(1).unwrap();
-        let own = Nonce::new(u128::from(*nonce).to_be_bytes());
         let other = Principal::of(&client(7).verifying_key());
-        let forbidden = Ingress::new(expiry, own, other, Ask::Forbidden.bytes());
-        let stray = SignedBatch::sign(&client(7), &shard(), vec![forbidden]).unwrap();
+        let stray = [Ask::Forbidden, Ask::Reap(7)].map(|ask| {
+            *nonce = nonce.checked_add(1).unwrap();
+            let own = Nonce::new(u128::from(*nonce).to_be_bytes());
+            Ingress::new(expiry, own, other, ask.bytes())
+        });
+        let stray = SignedBatch::sign(&client(7), &shard(), stray.to_vec()).unwrap();
         commands.push(Order::Batch(stray).encode());
     }
     Tick::at(Time::new(time), commands)
@@ -130,6 +143,57 @@ pub(super) fn ledger(kept: u64) -> Ledger {
     let writer = Principal::of(&caller().verifying_key());
     Ledger::new(ShardState::new(shard(), KvState::new(kept)))
         .writers(Writers::Only(BTreeSet::from([writer])))
+}
+
+/// Whoever may not write still has the shard remove what expired, and that
+/// alone.
+#[test]
+fn anyone_reaps_where_few_write() {
+    let mut ledger = ledger(1);
+    let other = Principal::of(&client(7).verifying_key());
+    let [own, stranger] = [caller(), client(7)];
+    let ingress = |nonce: u8, sender: Principal, ask: &Ask| {
+        Ingress::new(
+            Time::new(1_000),
+            Nonce::new([nonce; 16]),
+            sender,
+            ask.bytes(),
+        )
+    };
+    let me = Principal::of(&own.verifying_key());
+    let puts = [Ask::Until(1, 5), Ask::Until(2, 50)];
+    let puts = (1..).zip(&puts).map(|(nonce, ask)| ingress(nonce, me, ask));
+    let puts = SignedBatch::sign(&own, &shard(), puts.collect()).unwrap();
+    let _put = ledger.apply(
+        &Tick::at(Time::new(1), vec![Order::Batch(puts).encode()]),
+        &vouchers(),
+    );
+    let asks = [Ask::Reap(1), Ask::Reap(2), Ask::Put(1, 1)];
+    let asks = (3..)
+        .zip(&asks)
+        .map(|(nonce, ask)| ingress(nonce, other, ask));
+    let asks = SignedBatch::sign(&stranger, &shard(), asks.collect()).unwrap();
+    let settled = ledger.apply(
+        &Tick::at(Time::new(9), vec![Order::Batch(asks).encode()]),
+        &vouchers(),
+    );
+    let [Settled::Batch(settled)] = &*settled else {
+        panic!("{settled:?}");
+    };
+    let answers = settled.iter().map(|settled| {
+        if let Settled::Applied(Applied::Data(Outcome::Ran { answers, .. })) = settled {
+            return answers.clone();
+        }
+        assert_eq!(*settled, Settled::Forbidden(other));
+        Vec::new()
+    });
+    let [gone, stays] = [1, 0].map(|answer| vec![Answer::Integer(answer)]);
+    assert_eq!(answers.collect::<Vec<_>>(), [gone, stays, Vec::new()]);
+    let left = ledger.kv().expired(&[], 9, Deadline::ZERO).unwrap();
+    assert_eq!(
+        (left.keys, left.soonest),
+        (Vec::new(), Some(Deadline::from_nanos(50)))
+    );
 }
 
 /// Commands of keys wait to apply together, but where one watches for a moment,

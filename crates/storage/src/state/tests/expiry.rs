@@ -12,7 +12,7 @@ use crate::command::txn::WriteBatch;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::Span;
-use crate::state::{Cut, Export};
+use crate::state::{Cut, Expired, Export};
 use crate::version::Version;
 
 fn until(millis: u64) -> Lifetime {
@@ -253,6 +253,11 @@ fn a_split_keeps_the_clock_on_both_sides() {
 
 #[test]
 fn expired_keys_are_found_a_stretch_at_a_time() {
+    let found = |keys: &[&str], next: Option<&str>, soonest: Option<u64>| Expired {
+        keys: keys.iter().map(|key| key.as_bytes().to_vec()).collect(),
+        next: next.map(|key| key.as_bytes().to_vec()),
+        soonest: soonest.map(Deadline::from_millis),
+    };
     let mut state = KvState::default();
     let batch = WriteBatch::new()
         .put_for("a", "1", until(20))
@@ -269,31 +274,28 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
     );
     assert_eq!(
         state.expired(b"", 9, Deadline::ZERO).sure(),
-        (Vec::new(), None),
+        found(&[], None, Some(20)),
         "none yet"
     );
     assert_eq!(
         state.expired(b"", 9, Deadline::from_millis(25)).sure(),
-        (b"ad".iter().map(|&key| vec![key]).collect(), None),
+        found(&["a", "d"], None, Some(30)),
         "by a later moment"
     );
     let _moved = at(&mut state, 3, 25, Command::Kv(WriteBatch::new()));
-    let keys = |names: &[&str]| -> Vec<Vec<u8>> {
-        names.iter().map(|name| name.as_bytes().to_vec()).collect()
-    };
     assert_eq!(
         state.expired(b"", 2, Deadline::ZERO).sure(),
-        (keys(&["a"]), Some(b"c".to_vec())),
+        found(&["a"], Some("c"), None),
         "the first two"
     );
     assert_eq!(
         state.expired(b"c", 2, Deadline::ZERO).sure(),
-        (keys(&["d"]), None),
+        found(&["d"], None, Some(30)),
         "from c, removed e not counted"
     );
     assert_eq!(
         state.expired(b"b", 1, Deadline::ZERO).sure(),
-        (Vec::new(), Some(b"c".to_vec())),
+        found(&[], Some("c"), None),
         "one"
     );
     let reaped = at(
@@ -309,7 +311,7 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
     assert!(matches!(reaped, Outcome::Ran { .. }), "{reaped:?}");
     assert_eq!(
         state.expired(b"", 9, Deadline::ZERO).sure(),
-        (keys(&["d"]), None),
+        found(&["d"], None, Some(30)),
         "a reaped"
     );
     assert_eq!(

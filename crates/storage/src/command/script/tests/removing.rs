@@ -7,8 +7,9 @@ use super::{Living, run_at};
 use crate::command::Command;
 use crate::command::script::{
     Act, Beat, Bounds, Edit, Ends, Lives, Mark, Members, Op, Renew, Score, Scores, Script, Side,
-    When,
+    Watch, When,
 };
+use crate::version::Version;
 
 fn script(ops: Vec<Op>) -> Script {
     ops.into_iter().fold(Script::new(), Script::then)
@@ -177,4 +178,14 @@ fn nothing_grows_by_what_only_removes() {
     assert!(held.is_empty(), "{held:?}");
     let both = [removing(), giving()].concat();
     assert!(!Command::Script(script(both)).only_removes(), "one gives");
+}
+
+#[test]
+fn a_script_only_reaps_that_does_nothing_else_and_waits_on_nothing() {
+    let reaps = |count| script(vec![Op::Reap { key: vec![7] }; count]);
+    assert!(reaps(1).only_reaps() && reaps(2).only_reaps());
+    assert!(!reaps(0).only_reaps(), "nothing");
+    assert!(!reaps(1).get("a").only_reaps(), "a read");
+    let watch = Watch::new(Version::new(1), [vec![8]]);
+    assert!(!reaps(1).watching(watch).only_reaps(), "another key");
 }
