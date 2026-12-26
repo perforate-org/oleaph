@@ -89,6 +89,20 @@ async fn a_guest_that_ends_what_it_says_is_heard_to_the_end() {
     assert_eq!(heard, b"goodbye");
 }
 
+#[tokio::test]
+async fn a_guest_is_local_that_comes_from_this_machine() {
+    let door = door().await;
+    let visitor = visitor(&door).await;
+    let mut guest = timeout(SOON, next(&door)).await.expect("there is room");
+    assert!(guest.is_local());
+    // Once it is gone for good, the system does not know where it was.
+    visitor.set_zero_linger().unwrap();
+    drop(visitor);
+    let gone = timeout(SOON, guest.read_u8()).await.expect("it is told");
+    assert!(gone.is_err());
+    assert!(!guest.is_local());
+}
+
 #[test]
 fn clients_leave_the_process_files_of_its_own() {
     assert_eq!(files::for_clients(1024), 768);

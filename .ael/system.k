@@ -165,7 +165,7 @@ ael.Component("entries") {
 
 ael.Component("postgres") {
     title = "PostgreSQL entry point"
-    statement = "PostgreSQL's clients ask SQL of a namespace as a database, one statement in the round trips that it takes and several as one serializable transaction."
+    statement = "PostgreSQL's clients ask SQL of a namespace as a database, one statement in the round trips that it takes and several as one serializable transaction. A pass that a principal signed for one database and a while says who asks, over TLS or from the same machine alone; whoever is no writer reads what they were granted, and changes nothing."
 }
 
 ael.Component("mcp") {

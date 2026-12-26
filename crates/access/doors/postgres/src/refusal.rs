@@ -67,6 +67,12 @@ pub(crate) enum State {
     DuplicateStatement,
     NoPortal,
     NoDatabase,
+    /// Who the client is, it does not or cannot show here.
+    Unauthorized,
+    /// What it gave as its password lets nobody in.
+    BadPassword,
+    /// It may not do that.
+    Forbidden,
     NoSchema,
     /// No type or setting of the name.
     NoSetting,
@@ -121,6 +127,9 @@ impl State {
             Self::DuplicateStatement => "42P05",
             Self::NoPortal => "34000",
             Self::NoDatabase => "3D000",
+            Self::Unauthorized => "28000",
+            Self::BadPassword => "28P01",
+            Self::Forbidden => "42501",
             Self::NoSchema => "3F000",
             Self::NoSetting => "42704",
             Self::BadSetting => "22023",
