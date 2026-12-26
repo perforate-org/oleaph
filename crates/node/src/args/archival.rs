@@ -1,12 +1,17 @@
 //! Where a cluster's archive is, as the command line says it.
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use oleaph_filecoin::{Account, Filecoin};
+use oleaph_keeper::Files;
+use oleaph_objects::PlaceName;
 use oleaph_objects::s3::{Address, Remote};
 use oleaph_raft::{Archive, Vault};
 use oleaph_vault::Ranged;
@@ -79,7 +84,8 @@ impl Place {
                 let keys = keys.ok_or(UsageError::Without(option, "--archive-keys"))?;
                 Ok(Self::Bucket(address, keys.to_owned()))
             }
-            None => Err(UsageError::Value {
+            // An archive has too many short files, each of which costs a fee.
+            Some(Site::Filecoin(_)) | None => Err(UsageError::Value {
                 option,
                 value: text,
             }),
@@ -124,17 +130,21 @@ impl Place {
     }
 }
 
-/// What a text that says where files are names: a bucket when it is a URL.
+/// What a text that says where files are names: a bucket when it is a URL,
+/// unless it is one of files on Filecoin.
 #[derive(Debug)]
 enum Site {
     Directory(PathBuf),
     Bucket(Address),
+    Filecoin(oleaph_filecoin::Site),
 }
 
 impl Site {
-    /// The site `text` names, unless it is a URL of no bucket.
+    /// The site `text` names, unless it is a URL of none.
     fn of(text: &str) -> Option<Self> {
-        if text.contains("://") {
+        if text.starts_with(oleaph_filecoin::Site::SCHEME) {
+            text.parse().ok().map(Self::Filecoin)
+        } else if text.contains("://") {
             text.parse().ok().map(Self::Bucket)
         } else {
             Some(Self::Directory(text.into()))
@@ -142,20 +152,45 @@ impl Site {
     }
 }
 
-/// The files at the place `text` names, not sealed, reached with the access
-/// key in `keys` when it is a bucket.
-pub(super) fn files(text: &str, keys: Option<&Path>) -> io::Result<Arc<dyn Ranged>> {
+/// The files of the place called `name`, which `text` says where it is, not
+/// sealed, reached with what is in the file `keys` unless it is a directory.
+pub(super) fn files(name: PlaceName, text: &str, keys: Option<&Path>) -> io::Result<Files> {
     match (Site::of(text), keys) {
-        (Some(Site::Directory(dir)), None) => Ok(Arc::new(oleaph_vault::Directory::new(dir))),
-        (Some(Site::Bucket(address)), Some(keys)) => Ok(Arc::new(Shelf::open(&address, keys)?)),
+        (Some(Site::Directory(dir)), None) => Ok(Files::new(
+            name,
+            Arc::new(oleaph_vault::Directory::new(dir)),
+        )),
+        (Some(Site::Bucket(address)), Some(keys)) => {
+            Ok(Files::new(name, Arc::new(Shelf::open(&address, keys)?)))
+        }
+        (Some(Site::Filecoin(site)), Some(keys)) => {
+            let account: Account = access(keys)?;
+            let vault = Arc::new(Filecoin::open(site, account)?);
+            // Each copy costs a fee, however little changed.
+            Ok(Files::new(name, vault).every(DAY))
+        }
         (Some(Site::Directory(_)), Some(_)) => {
             Err(io::Error::other("a directory takes no access key"))
         }
         (Some(Site::Bucket(_)), None) => Err(io::Error::other(
             "a bucket needs the file of its access key",
         )),
-        (None, _) => Err(io::Error::other("its address is no URL of a bucket")),
+        (Some(Site::Filecoin(_)), None) => Err(io::Error::other(
+            "files on Filecoin need the file of the account that pays",
+        )),
+        (None, _) => Err(io::Error::other(
+            "its address is no URL of a bucket or of files on Filecoin",
+        )),
     }
+}
+
+/// What the file `path` says that opens a place.
+fn access<T: FromStr<Err: fmt::Display>>(path: &Path) -> io::Result<T> {
+    let unread =
+        |error: String| io::Error::other(format!("access key {}: {error}", path.display()));
+    let text = fs::read_to_string(path).map_err(|error| unread(error.to_string()))?;
+    text.parse()
+        .map_err(|error: T::Err| unread(error.to_string()))
 }
 
 /// The files at `place`, sealed with the keys in the file `seal`.
@@ -246,11 +281,7 @@ impl Shelf {
     /// The bucket at `address`, reached with the access key in the file
     /// `keys`.
     fn open(address: &Address, keys: &Path) -> io::Result<Self> {
-        let unread =
-            |error: String| io::Error::other(format!("access key {}: {error}", keys.display()));
-        let text = fs::read_to_string(keys).map_err(|error| unread(error.to_string()))?;
-        let credentials = text.parse().map_err(|error| unread(format!("{error}")))?;
-        Ok(Self(Remote::new(address.clone(), credentials)?))
+        Ok(Self(Remote::new(address.clone(), access(keys)?)?))
     }
 }
 

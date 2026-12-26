@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+data-encoding.workspace = true
 getrandom.workspace = true
 hyper.workspace = true
 k256.workspace = true

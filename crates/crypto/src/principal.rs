@@ -12,7 +12,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use oleaph_codec::base32;
+use data_encoding::BASE32_NOPAD;
 use sha2::{Digest as _, Sha224};
 
 use crate::VerifyingKey;
@@ -89,7 +89,7 @@ impl fmt::Debug for Principal {
 impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let checked = [&crc32(self.as_bytes()).to_be_bytes(), self.as_bytes()].concat();
-        let text = base32::encode(&checked);
+        let text = BASE32_NOPAD.encode(&checked).to_ascii_lowercase();
         for (index, group) in text.as_bytes().chunks(GROUP).enumerate() {
             if index > 0 {
                 f.write_str("-")?;
@@ -126,7 +126,9 @@ impl FromStr for Principal {
         if full.iter().any(|group| group.len() != GROUP) || last.is_empty() || last.len() > GROUP {
             return Err(InvalidPrincipal::Text);
         }
-        let checked = base32::decode(&groups.concat()).ok_or(InvalidPrincipal::Text)?;
+        let symbols = groups.concat().to_ascii_uppercase();
+        let checked = BASE32_NOPAD.decode(symbols.as_bytes());
+        let checked = checked.map_err(|_| InvalidPrincipal::Text)?;
         let (checksum, bytes) = checked
             .split_first_chunk::<4>()
             .ok_or(InvalidPrincipal::Length)?;

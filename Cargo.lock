@@ -2779,6 +2779,7 @@ dependencies = [
  "blake3",
  "bls12_381",
  "criterion",
+ "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "k256",
@@ -2878,6 +2879,7 @@ dependencies = [
 name = "oleaph-filecoin"
 version = "0.0.1"
 dependencies = [
+ "data-encoding",
  "getrandom 0.4.3",
  "hyper",
  "k256",
@@ -3203,6 +3205,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",

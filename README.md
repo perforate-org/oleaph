@@ -101,6 +101,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/disk/pages` | 4 KiB ページの記憶域: 書き換えたページをメモリに溜め、チェックポイントごとに不変の overlay ファイルへ書き、溜まった overlay を裏でベースへ畳む。読みはメモリ、overlay(新しい順)、ベースの順に探す |
 | `crates/disk/field` | 状態の木の葉をディスクに置くファイル: 鍵の範囲ごとに、値とハッシュを木の一部(数 KiB)ずつまとめて書き、書いた後は変えない。木の根は切り分け方に依らない |
 | `crates/disk/vault` | ファイルを丸ごと置いて読む場所の境界 `Vault`(復元用の記録やバケットの写しの置き場)と、ディレクトリの実装 |
+| `crates/disk/filecoin` | Filecoin の事業者にファイルを預ける置き場(`oleaph-filecoin`)。ファイルの番号(PieceCID)の計算、支払う人の署名(EIP-712)、事業者のサーバーとチェーンへの問い合わせを持つ。ファイル名はファイルの先頭に書き、チェーンには 32 件までまとめて登録する |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
@@ -122,6 +123,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。索引があれば、アプリからの問い合わせも索引で探す。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
 | `crates/procedures/engine` | GQL の実行器を 1 つの Wasm コンポーネントにしたもの(`oleaph-engine`)。実行器を自分の中に組み込めない言語のアプリが、自分のコンポーネントのカスタムセクション `oleaph:gql` に入れて持ち歩く。`build.sh` で作る |
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
+| `crates/host/fetch` | ほかのサーバーに HTTP(S) で聞く部品(`oleaph-fetch`)。S3 互換の置き場、Filecoin の事業者、アプリの outcall が使う |
 | `crates/access/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
 | `crates/replication/bft` | BFT 合意の試作: 2 段階確定の HotStuff(ビューごとにリーダー交代、タイムアウト証明)を、時計も I/O も持たない決定論的な状態機械 `Core` として実装。投票は、そのステップの記録(ブロック・安全性の状態・確定位置)を `Journal` が WAL に書いてからでないと送れず、再起動時は `Core::recover` で同じビューに二度投票しない。確定したブロックのコマンドは `Ledger` が `ShardState` に適用する。`Replica` がこれらをまとめて `Replicated` を実装する(送受信とタイマーは `Host` トレイトの裏)。コマンドは受けたレプリカから次に提案するリーダーへ転送し、決めることがないあいだリーダーは提案しない(空ブロックで回り続けない)。1000 ブロックごとに状態を 1 MiB のチャンクに分けたマニフェストのルートで名づけ、各レプリカが合意鍵で署名したものがクォーラム集まるとチェックポイントの証明になる(自分の状態だけ違うレプリカは止まる)。各レプリカはチェックポイントの状態を `<journal>/states/` に書き、証明されたらそれより前のジャーナルとブロックを捨て、再起動時はその状態から再生する。ブロックを捨てられて追いつけないレプリカは、証明済みチェックポイントの状態をほかのメンバーからマニフェスト、1 MiB のチャンクの順に取り寄せ(どれもハッシュで検査)、その続きから決める。悪意あるノード(沈黙・二重提案・二重投票・なりすまし)と、同期前の書き込みを失うクラッシュを含むシミュレーションで検査 |
 | `crates/replication/keeper` | バケットをクラスタの外の置き場に写す写し係 `Keeper` と、置き場だけから戻す `Copies`(`oleaph-keeper`)。中身は 256 MiB までの束(CARv1)にまとめ、暗号化して送る。どのファイルも一度だけ、自分だけの名前で置くので、置き場にロックや条件付きの書き込みは要らない。手順の仕様は `specs/keeping` |
@@ -887,7 +889,7 @@ Prometheus の警告の例:
 ## バケットをほかの場所にも写す
 
 S3 の入口(`--s3`)で使うバケットを、クラスタの外の置き場にも写しておける。置き場は、
-S3 互換のバケット(Backblaze B2、Storj、Fil One など)か、ディレクトリ。クラスタを丸ごと
+S3 互換のバケット(Backblaze B2、Storj、Fil One など)か、Filecoin か、ディレクトリ。クラスタを丸ごと
 失っても、置き場 1 か所と鍵のファイルがあれば戻せる。
 
 写すのはノードではなく `oleaph keeper` という別のプログラムで、バケットの持ち主が動かす。
@@ -896,7 +898,8 @@ S3 互換のバケット(Backblaze B2、Storj、Fil One など)か、ディレ�
 ```sh
 # 暗号化の鍵を作る。失うと戻せないので、写し係とは別の場所にも控える(上の「記録を暗号化する」と同じ形)。
 oleaph seal keep.seal
-# 置き場のファイル。1 行に 1 か所、「<名前> <URL かディレクトリ> [<アクセス鍵のファイル>]」。
+# 置き場のファイル。1 行に 1 か所、「<名前> <URL かディレクトリ> [<アクセス鍵のファイル>] [every <分>]」。
+# every を付けた場所には、写し係が回ってきても、前の写しからその分数がたつまで写さない。
 cat > places <<'END'
 b2  https://s3.us-west-004.backblazeb2.com/my-bucket/oleaph  b2.key
 nas /mnt/nas/oleaph
@@ -919,6 +922,26 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
 - 消したり上書きしたりで隙間の多くなったファイルと、小さなファイルは、写し係がときどき(遅くとも 30 日に
   1 度)クラスタから読み直してまとめ直す。
 
+Filecoin には、仲介の会社を挟まず、事業者に直接預けられる。事業者がファイルを持ち続けていることを、
+チェーンが毎日確かめる。
+
+```sh
+# 「filecoin://<mainnet か calibration>/<事業者の番号>/<好きな名前>」。鍵のファイルは要る。
+echo 'fil filecoin://mainnet/4/photos fil.key' >> places
+# 鍵のファイルの中身は「<支払う口座のアドレス> [<鍵>] [<チェーンのノードの URL>]」。
+```
+
+- 先に、支払う口座から Filecoin Pay に USDFC を預け、支払いを `FilecoinWarmStorageService` に
+  任せておく。[Synapse SDK](https://github.com/FilOzone/synapse-sdk) などでできる。
+- 鍵は、口座そのものの鍵ではなく、データの組を作る権限とファイルを足す権限だけを与えたセッション鍵に
+  するとよい。その鍵では、お金も動かせず、写しも消せない。`oleaph prune` には消す権限も要る。鍵を
+  書かなければ、読むだけになる。
+- 預ける回数ごとに手数料がかかるので、`every` を付けなければ 1 日に 1 回だけ写す。
+- 預けたお金が 60 日以内に足りなくなるときは、写し係が、いつまで払えるかを毎回の表示で知らせる。
+  払えなくなって約 30 日たつと、事業者はファイルを消してよいことになる。
+- 事業者は預かったファイルを誰にでも渡す。中身は暗号化してあるが、量と、書いた時刻は隠れない。
+- `--archive` の行き先にはできない。小さなファイルが多く、手数料がかさむ。
+
 写し係が止まっても、クラスタの動きには何も出ない。遅れは、バケットのシャードを率いるノードの `--metrics`
 で見る。
 
@@ -927,7 +950,7 @@ oleaph keeper places --seal keep.seal --every 30 --dir client --peer 1=127.0.0.1
 | `oleaph_bucket_copy_asked{namespace,bucket,place}` | その場所に写すと決めたバケットごとに 1 |
 | `oleaph_bucket_copied_timestamp_seconds{namespace,bucket,place}` | その場所の最後の写しが、いつの中身か |
 
-Prometheus の警告の例(写し係が 1 時間ごとのとき。間隔の 3 倍で知らせる):
+Prometheus の警告の例(写し係が 1 時間ごとのとき。間隔の 3 倍で知らせる。1 日 1 回の場所は分けて書く):
 
 ```yaml
 - alert: OleaphCopyBehind

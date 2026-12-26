@@ -1,6 +1,7 @@
 //! Where on Filecoin files are, and who may put them there, as texts say it.
 
 use std::fmt;
+use std::io;
 use std::str::FromStr;
 
 use crate::chain::Network;
@@ -106,9 +107,14 @@ impl Account {
         self.payer
     }
 
-    /// What signs for them, if it is known.
-    pub(crate) const fn signer(&self) -> Option<&Signer> {
-        self.signer.as_ref()
+    /// What `by` has signed in their name.
+    pub(crate) fn sign<T>(&self, by: impl FnOnce(&Signer) -> T) -> io::Result<T> {
+        self.signer.as_ref().map(by).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("no key to put or remove files of {} with", self.payer),
+            )
+        })
     }
 
     /// The node to ask about `network`.
@@ -182,7 +188,7 @@ mod tests {
         ] {
             let account: Account = text.parse().unwrap();
             assert_eq!(account.payer().to_string(), PAYER);
-            assert_eq!(account.signer().is_some(), signs, "{text}");
+            assert_eq!(account.sign(|_| ()).is_ok(), signs, "{text}");
             assert_eq!(account.node(Network::Mainnet), asked);
         }
         for text in [

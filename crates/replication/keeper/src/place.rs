@@ -27,7 +27,7 @@ const CHECKED: u64 = 1 << 20;
 pub struct Files {
     name: PlaceName,
     vault: Arc<dyn Ranged>,
-    /// How long after a copy the next one is made there, at the least.
+    /// See [`Self::period`].
     every: Duration,
 }
 
@@ -42,12 +42,18 @@ impl Files {
         }
     }
 
-    /// The same, where a bucket is copied to no more often than once in
-    /// `period`: each copy may cost a fee there.
+    /// The same, but a bucket is copied there no more often than once in
+    /// `period`: each copy may cost a fee.
     #[must_use]
     pub const fn every(mut self, period: Duration) -> Self {
         self.every = period;
         self
+    }
+
+    /// How long after a copy the next one is made there, at the least.
+    #[must_use]
+    pub const fn period(&self) -> Duration {
+        self.every
     }
 
     /// Whether a bucket that was copied there as of `last` is to be again as

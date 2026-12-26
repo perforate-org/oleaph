@@ -198,8 +198,8 @@ mod tests {
     }
 
     fn asked(address: SocketAddr, times: &Cell<u8>) -> io::Result<super::Answer> {
-        Fetcher::new("test").unwrap().ask(|| {
-            times.set(times.get() + 1);
+        Fetcher::new("test")?.ask(|| {
+            times.set(times.get().saturating_add(1));
             Request::get(format!("http://{address}/"))
                 .body(Bytes::new())
                 .map_err(io::Error::other)
@@ -230,7 +230,7 @@ mod tests {
     fn a_request_that_cannot_be_made_is_not_sent() {
         let times = Cell::new(0_u8);
         let made = || {
-            times.set(times.get() + 1);
+            times.set(times.get().saturating_add(1));
             Err(io::Error::other("no"))
         };
         let error = Fetcher::new("test").unwrap().ask(made).unwrap_err();

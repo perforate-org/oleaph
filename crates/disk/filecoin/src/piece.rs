@@ -4,7 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use oleaph_codec::base32;
+use data_encoding::BASE32_NOPAD;
 use sha2::{Digest as _, Sha256};
 
 /// How many bytes are spread over four leaves.
@@ -125,7 +125,8 @@ impl PieceCid {
 
 impl fmt::Display for PieceCid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{BASE32}{}", base32::encode(&self.to_bytes()))
+        let text = BASE32_NOPAD.encode(&self.to_bytes());
+        write!(f, "{BASE32}{}", text.to_ascii_lowercase())
     }
 }
 
@@ -139,8 +140,14 @@ impl FromStr for PieceCid {
     type Err = NotAPiece;
 
     fn from_str(text: &str) -> Result<Self, NotAPiece> {
-        let text = text.strip_prefix(BASE32).ok_or(NotAPiece)?;
-        Self::from_bytes(&base32::decode(text).ok_or(NotAPiece)?)
+        let symbols = text.strip_prefix(BASE32).ok_or(NotAPiece)?;
+        let bytes = BASE32_NOPAD.decode(symbols.to_ascii_uppercase().as_bytes());
+        let name = Self::from_bytes(&bytes.map_err(|_| NotAPiece)?)?;
+        if name.to_string() == text {
+            Ok(name)
+        } else {
+            Err(NotAPiece)
+        }
     }
 }
 
@@ -308,7 +315,15 @@ mod tests {
         let (text, bytes) = (name.to_string(), name.to_bytes());
         assert_eq!(format!("{name:?}"), format!("PieceCid({text})"));
         let whole = text.strip_prefix('b').unwrap();
-        for no_name in ["", "b", whole, &format!("z{whole}"), &text.to_uppercase()] {
+        let loud = format!("b{}", whole.to_uppercase());
+        for no_name in [
+            "",
+            "b",
+            whole,
+            &format!("z{whole}"),
+            &text.to_uppercase(),
+            &loud,
+        ] {
             assert_eq!(no_name.parse::<PieceCid>(), Err(NotAPiece), "{no_name}");
         }
         assert_eq!(PieceCid::from_bytes(&bytes), Ok(name));

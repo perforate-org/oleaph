@@ -65,8 +65,8 @@ oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-gql = { path = "crates/access/gql" }
 oleaph-query = { path = "crates/access/query" }
 oleaph-objects = { path = "crates/access/objects" }
-oleaph-fetch = { path = "crates/access/fetch" }
-oleaph-filecoin = { path = "crates/access/filecoin" }
+oleaph-fetch = { path = "crates/host/fetch" }
+oleaph-filecoin = { path = "crates/disk/filecoin" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
@@ -164,6 +164,7 @@ hyper-util = { version = "0.1.17", default-features = false, features = ["tokio"
 http-body-util = "0.1.3"
 # The headers of a signed HTTP request, in base64url.
 base64 = "0.22"
+data-encoding = "2.11"
 mlua = { version = "0.12", features = ["lua51", "vendored"] }
 wasmtime = { version = "51.0.2", default-features = false, features = ["async", "component-model", "cranelift", "parallel-compilation", "pooling-allocator", "runtime", "std"] }
 wasm-encoder = { version = "0.263.0", default-features = false }

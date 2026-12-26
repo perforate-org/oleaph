@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,7 +16,6 @@ use crate::chain::{Chain, Listed, Set};
 use crate::label::{LABEL, Label};
 use crate::piece::PieceCid;
 use crate::provider::{Outcome, Provider, Sent, Span};
-use crate::signing::Signer;
 use crate::site::{Account, Site};
 
 /// Under which key the chain knows the name of a set of files.
@@ -56,12 +55,20 @@ const ABREAST: usize = 16;
 pub struct Filecoin {
     site: Site,
     account: Account,
-    chain: Chain,
-    listed: Listed,
-    provider: Provider,
+    fetcher: Arc<Fetcher>,
+    /// Those who are asked, once the chain said where they are.
+    asked: OnceLock<Asked>,
     /// Held while anything is put or looked for, so that files are added in
     /// the order in which they were put.
     known: Mutex<Known>,
+}
+
+/// Who is asked about the files.
+#[derive(Debug)]
+struct Asked {
+    chain: Chain,
+    listed: Listed,
+    provider: Provider,
 }
 
 /// What is known of the files.
@@ -104,35 +111,46 @@ impl Known {
 }
 
 impl Filecoin {
-    /// The files at `site`, those of `account`.
+    /// The files at `site`, those of `account`. No one is asked before one is
+    /// put or looked for.
     ///
     /// # Errors
     ///
-    /// When the node of the chain cannot be asked, or there is no such
-    /// provider.
+    /// When no thread can be started to ask others from.
     pub fn open(site: Site, account: Account) -> io::Result<Self> {
-        let fetcher = Arc::new(Fetcher::new("filecoin")?);
-        let node = account.node(site.network()).to_owned();
-        let chain = Chain::open(Arc::clone(&fetcher), site.network(), node)?;
-        let listed = chain.provider(site.provider())?;
         Ok(Self {
-            provider: Provider::new(fetcher, listed.url.clone()),
+            fetcher: Arc::new(Fetcher::new("filecoin")?),
             site,
             account,
-            chain,
-            listed,
+            asked: OnceLock::new(),
             known: Mutex::default(),
         })
     }
 
-    /// What signs for whoever pays.
-    fn signer(&self) -> io::Result<&Signer> {
-        self.account.signer().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("{}: no key to put or remove files with", self.site),
-            )
-        })
+    /// Those to ask.
+    fn asked(&self) -> io::Result<&Asked> {
+        if let Some(asked) = self.asked.get() {
+            return Ok(asked);
+        }
+        let node = self.account.node(self.site.network()).to_owned();
+        let chain = Chain::open(Arc::clone(&self.fetcher), self.site.network(), node)?;
+        let listed = chain.provider(self.site.provider())?;
+        let provider = Provider::new(Arc::clone(&self.fetcher), listed.url.clone());
+        let asked = Asked {
+            chain,
+            listed,
+            provider,
+        };
+        // Whoever else asked meanwhile was told the same.
+        Ok(self.asked.get_or_init(|| asked))
+    }
+
+    fn chain(&self) -> io::Result<&Chain> {
+        Ok(&self.asked()?.chain)
+    }
+
+    fn provider(&self) -> io::Result<&Provider> {
+        Ok(&self.asked()?.provider)
     }
 
     /// The set of the files, if there is one.
@@ -140,7 +158,7 @@ impl Filecoin {
         if known.set.is_none() {
             let about = (NAMED, self.site.name());
             let payer = self.account.payer();
-            known.set = self.chain.set(payer, self.site.provider(), about)?;
+            known.set = self.chain()?.set(payer, self.site.provider(), about)?;
         }
         Ok(known.set)
     }
@@ -151,7 +169,7 @@ impl Filecoin {
         if ago.is_none_or(|ago| ago >= FRESH) {
             let looked = Instant::now();
             let set = self.set(known)?;
-            let pieces = set.map(|set| self.chain.pieces(set.id)).transpose()?;
+            let pieces = set.map(|set| self.chain()?.pieces(set.id)).transpose()?;
             known.pieces = Some((looked, pieces.unwrap_or_default()));
         }
         let unread = |(_, piece): (_, &PieceCid)| !known.labels.contains_key(piece);
@@ -185,7 +203,7 @@ impl Filecoin {
     /// ours.
     fn label(&self, piece: &PieceCid) -> io::Result<Option<Label>> {
         let len = u64::try_from(LABEL).map_err(io::Error::other)?;
-        let bytes = self.provider.read(piece, Some((0, len)))?;
+        let bytes = self.provider()?.read(piece, Some((0, len)))?;
         Ok(bytes.and_then(|bytes| Label::read(&bytes).ok()))
     }
 
@@ -202,26 +220,29 @@ impl Filecoin {
         let Some(last) = pieces.last() else {
             return Ok(());
         };
-        let signer = self.signer()?;
         let domain = self.site.network().domain();
         let nonce = any()?;
         known.pieces = None;
         let word = if let Some(set) = self.set(known)? {
-            let permit = domain.add(signer, set.number, nonce, &pieces);
-            self.provider.add(set.id, &pieces, &permit)?
+            let permit = self
+                .account
+                .sign(|signer| domain.add(signer, set.number, nonce, &pieces))?;
+            self.provider()?.add(set.id, &pieces, &permit)?
         } else {
             let (number, about) = (any()?, [(NAMED, self.site.name())]);
-            let parties = (self.account.payer(), self.listed.payee);
-            let permits = [
-                domain.create(signer, parties, number, &about),
-                domain.add(signer, number, nonce, &pieces),
-            ];
+            let parties = (self.account.payer(), self.asked()?.listed.payee);
+            let permits = self.account.sign(|signer| {
+                [
+                    domain.create(signer, parties, number, &about),
+                    domain.add(signer, number, nonce, &pieces),
+                ]
+            })?;
             let permit = encode(&permits.map(Value::Bytes));
-            self.provider.create(domain.contract, &pieces, &permit)?
+            self.provider()?.create(domain.contract, &pieces, &permit)?
         };
         self.wait(Some(&word), || {
             let set = self.set(known)?;
-            set.map_or(Ok(false), |set| self.chain.has(set.id, last))
+            set.map_or(Ok(false), |set| self.chain()?.has(set.id, last))
         })
     }
 
@@ -236,10 +257,12 @@ impl Filecoin {
         let set = set.ok_or_else(|| io::Error::other("the set of files is gone"))?;
         let domain = self.site.network().domain();
         for some in leaving.chunks(REMOVED) {
-            let permit = domain.remove(self.signer()?, set.number, some);
-            self.provider.remove(set.id, some, &permit)?;
+            let permit = self
+                .account
+                .sign(|signer| domain.remove(signer, set.number, some))?;
+            self.provider()?.remove(set.id, some, &permit)?;
             self.wait(None, || {
-                let there = self.chain.pieces(set.id)?;
+                let there = self.chain()?.pieces(set.id)?;
                 Ok(!there.iter().any(|(number, _)| some.contains(number)))
             })?;
         }
@@ -256,7 +279,7 @@ impl Filecoin {
         let begun = Instant::now();
         while !done()? {
             // Whatever the provider says else, the chain decides.
-            let outcome = sent.map(|sent| self.provider.outcome(sent));
+            let outcome = sent.map(|sent| self.provider()?.outcome(sent));
             if matches!(outcome, Some(Ok(Outcome::Refused))) {
                 return Err(io::Error::other(format!(
                     "{}: the chain refused the files: is there enough money, and may the key add files?",
@@ -290,7 +313,7 @@ fn is_due(waiting: usize, first: Duration) -> bool {
 
 impl Vault for Filecoin {
     fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
-        let _signer = self.signer()?;
+        self.account.sign(|_| ())?;
         let label = Label {
             folder: folder.to_owned(),
             name: name.to_owned(),
@@ -300,7 +323,7 @@ impl Vault for Filecoin {
         let piece = PieceCid::of(&bytes);
         let piece = piece.ok_or_else(|| io::Error::other("the file is too long"))?;
         let mut known = self.known.lock();
-        self.provider.park(&piece, &Bytes::from(bytes))?;
+        self.provider()?.park(&piece, &Bytes::from(bytes))?;
         let _new = known.labels.insert(piece, label);
         known.waiting.push((Instant::now(), piece));
         let first = known.waiting.first().map(|(since, _)| since.elapsed());
@@ -315,13 +338,13 @@ impl Vault for Filecoin {
         let Some(piece) = self.file(folder, name)? else {
             return Ok(None);
         };
-        let Some(mut bytes) = self.provider.read(&piece, None)? else {
+        let Some(mut bytes) = self.provider()?.read(&piece, None)? else {
             return Ok(None);
         };
         if PieceCid::of(&bytes) != Some(piece) || bytes.len() < LABEL {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{} is not {piece}", self.provider.place(&piece)),
+                format!("{} is not {piece}", self.provider()?.place(&piece)),
             ));
         }
         drop(bytes.drain(..LABEL));
@@ -350,7 +373,7 @@ impl Vault for Filecoin {
     }
 
     fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
-        let _signer = self.signer()?;
+        self.account.sign(|_| ())?;
         let mut known = self.known.lock();
         self.look(&mut known)?;
         let named = |label: &Label| label.folder == folder && label.name == name;
@@ -383,7 +406,7 @@ impl Ranged for Filecoin {
             return Ok(Some(Vec::new()));
         }
         let label = u64::try_from(LABEL).map_err(io::Error::other)?;
-        self.provider
+        self.provider()?
             .read(&piece, Some((start.saturating_add(label), len)))
     }
 
@@ -396,7 +419,7 @@ impl Ranged for Filecoin {
     /// From then on the provider is paid out of what was laid aside for that,
     /// for about a month, and may let the files go after it.
     fn paid(&self) -> io::Result<Option<SystemTime>> {
-        let until = self.chain.paid(self.account.payer())?;
+        let until = self.chain()?.paid(self.account.payer())?;
         Ok(until.and_then(|epoch| self.site.network().time(epoch)))
     }
 }

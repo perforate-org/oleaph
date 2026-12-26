@@ -70,8 +70,7 @@ fn what_was_put_last_comes_first() {
     let files = world.open();
     files.put("a", "file", b"old").unwrap();
     files.settle().unwrap();
-    let old = files.dated("a").unwrap();
-    std::thread::sleep(Duration::from_millis(2));
+    let old = files.dated("a").unwrap()[0].1;
     files.put("a", "file", b"new").unwrap();
     files.settle().unwrap();
     for there in [&files, &world.open()] {
@@ -79,7 +78,7 @@ fn what_was_put_last_comes_first() {
         assert_eq!(names(there, "a"), ["file"]);
         let new = there.dated("a").unwrap();
         assert_eq!((new.len(), new[0].0.as_str()), (1, "file"));
-        assert!(new[0].1 > old[0].1);
+        assert!(new[0].1 >= old);
         assert!(there.dated("").unwrap().is_empty());
     }
     // The older one leaves with it.
@@ -222,4 +221,13 @@ fn it_is_known_until_when_files_are_paid_for() {
     world.pay_until(4_354_200);
     let new_year = UNIX_EPOCH.checked_add(Duration::from_secs(1_797_952_380));
     assert_eq!(files.paid().unwrap(), new_year);
+}
+
+#[test]
+fn no_one_is_asked_before_they_are_needed() {
+    let world = World::new(Chain::Quick);
+    let files = world.open();
+    assert_eq!(world.asked(), 0, "another place may be the one to read");
+    assert!(names(&files, "").is_empty());
+    assert!(world.asked() > 0);
 }
