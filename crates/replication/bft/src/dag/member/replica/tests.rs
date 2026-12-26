@@ -1128,9 +1128,9 @@ fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
     assert!(failed(&mut refused).contains("awaits"));
     drop(refused);
     // Nor does what its node issues wait for a block it does not make.
-    let mut refused: Waited<'_> = Box::pin(awaiting.issue(write("z", b"1")));
-    assert!(failed(&mut refused).contains("awaits"));
-    drop(refused);
+    let mut issued: Waited<'_> = Box::pin(awaiting.issue(write("z", b"1")));
+    assert!(failed(&mut issued).contains("awaits"));
+    drop(issued);
     let sent = cluster.net.flights.lock().clone();
     let asks = |(from, _, message): &(NodeId, NodeId, Message)| {
         from.get() == 4 && !matches!(message, Message::Awaits)

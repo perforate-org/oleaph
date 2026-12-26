@@ -364,7 +364,7 @@ fn a_member_that_took_the_state_of_the_others_starts_again_there() {
     let bases = run(&mut ahead, &mut cores, 1..11, &mut vec![Event::Start]);
     let base = cores[1].base(*bases.last().unwrap()).unwrap();
     // The first starts anew, and leaps to what the others hold.
-    let (mut journal, _kept) = open(&dirs[1]);
+    let (mut journal, _nothing) = open(&dirs[1]);
     let mut behind = Core::new(shedding(1));
     let started = behind.handle(Event::Start);
     journal.keep(&behind, &started).unwrap();
