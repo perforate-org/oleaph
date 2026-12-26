@@ -5,7 +5,9 @@
 //!
 //! ```text
 //! app/<id u32 BE><name>   the digest of the app's version
-//! module/<digest [u8; 32]> the version's body, kept once recorded
+//! module/<digest [u8; 32]> the digest of each part of the version's
+//!                         body, in order, kept once recorded
+//! part/<digest [u8; 32]>  a part of a body, 1 MiB at most
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
@@ -60,6 +62,10 @@ const APPS: &[u8] = b"app/";
 const APPS_END: &[u8] = b"app0";
 /// The prefix of every version's body's key.
 const MODULES: &[u8] = b"module/";
+/// What the key of a part of a body begins with.
+const PARTS: &[u8] = b"part/";
+/// The bytes of a body's digest, or of a part's.
+const DIGEST: usize = 32;
 /// The prefix of every namespace's writers' key.
 const WRITERS: &[u8] = b"writers/";
 /// The first key after every namespace's writers'.
@@ -547,9 +553,29 @@ fn decode_apps(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Digest>, Dec
 ///
 /// When the medium fails.
 pub fn module<M: Medium>(kv: &KvStateOn<M>, digest: Digest) -> Result<Option<Vec<u8>>, M::Error> {
-    Ok(kv
-        .get(&module_key(digest))?
-        .map(std::borrow::Cow::into_owned))
+    let Some(parts) = kv.get(&module_key(digest))? else {
+        return Ok(None);
+    };
+    let mut body = Vec::new();
+    for part in parts.chunks(DIGEST) {
+        let Some(part) = kv.get(&[PARTS, part].concat())? else {
+            return Ok(None);
+        };
+        body.extend_from_slice(&part);
+    }
+    Ok(Some(body))
+}
+
+/// Keeps `part` of a body in `txn`, if it is not kept yet. Each goes in a
+/// transaction of its own, before [`record`] names them all: a body whole
+/// may be more than one command holds, and parts that versions share are
+/// kept once.
+pub(crate) fn keep_part(txn: &mut impl Transaction, part: &[u8]) -> crate::Result<()> {
+    let key = part_key(part);
+    if txn.get(&key)?.is_none() {
+        txn.put(key, part.to_vec());
+    }
+    Ok(())
 }
 
 /// What [`install`](crate::install) did.
@@ -570,15 +596,15 @@ pub enum Installing {
 }
 
 /// Records `install` for the namespace `namespace` in `txn`. A version's
-/// body is kept once recorded: a replica that starts from a snapshot
-/// fetches the body of each app it runs from here, the app's version
-/// since replaced or not.
+/// body, whose parts [`keep_part`] kept, is kept once recorded: a replica
+/// that starts from a snapshot fetches the body of each app it runs from
+/// here, the app's version since replaced or not.
 pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install: &Install) {
     match install {
         Install::App { app, body } => {
             let digest = Digest::component(body);
             let key = app_key(namespace, app);
-            txn.put(module_key(digest), body.clone());
+            txn.put(module_key(digest), parts_of(body));
             txn.put(key, version(digest));
         }
         Install::Removal(app) => {
@@ -733,6 +759,18 @@ fn module_key(digest: Digest) -> Vec<u8> {
     [MODULES, digest.bytes()].concat()
 }
 
+/// The key of `part` of a body.
+fn part_key(part: &[u8]) -> Vec<u8> {
+    [PARTS, Digest::component(part).bytes()].concat()
+}
+
+/// The digest of each part of `body`, in order.
+fn parts_of(body: &[u8]) -> Vec<u8> {
+    body.chunks(Install::PART)
+        .flat_map(|part| Digest::component(part).bytes().to_vec())
+        .collect()
+}
+
 /// The key of who may write the namespace `namespace`.
 fn writers_key(namespace: NamespaceId) -> Vec<u8> {
     [WRITERS, &namespace.get().to_be_bytes()].concat()
@@ -825,9 +863,10 @@ mod tests {
     };
 
     use super::{
-        APPS, Apps, JUDGED, MODULES, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, bodies_key,
-        fuel_key, grants_key, heap_key, id_of, limits_key, module, module_key, outcalls_key,
-        record, searchable_key, sizes, spend, version, writers_key,
+        APPS, Apps, JUDGED, MODULES, ONLY_APPS, PARTS, SPENT, TEXT, WRITERS, app_key, app_of,
+        bodies_key, fuel_key, grants_key, heap_key, id_of, keep_part, limits_key, module,
+        module_key, outcalls_key, part_key, record, searchable_key, sizes, spend, version,
+        writers_key,
     };
     use crate::apps::spending::{WINDOWS, WINDOWS_END};
     use crate::apps::{Day, Spending};
@@ -899,6 +938,9 @@ mod tests {
         let mut kv = KvState::default();
         let games = NamespaceId::new(2);
         let installing = |state: &mut KvState, install: Install| {
+            if let Install::App { body, .. } = &install {
+                keep_part(&mut Applying(state), body).unwrap();
+            }
             record(&mut Applying(state), games, &install);
         };
         let version = |name: &str, body: &[u8]| Install::App {
@@ -1033,6 +1075,34 @@ mod tests {
         );
         installing(&mut kv, Install::Bodies(Bodies::DEFAULT));
         assert_eq!(kv.get(&bodies_key(games)).unwrap(), None, "no record");
+    }
+
+    #[test]
+    fn a_long_body_is_kept_in_parts_that_versions_share() {
+        let (first, second) = (vec![1; Install::PART], vec![2; Install::PART]);
+        let mut kv = KvState::default();
+        for last in [b"one".as_slice(), b"two"] {
+            let body = [&first, &second, last].concat();
+            for part in [&first, &second, last] {
+                keep_part(&mut Applying(&mut kv), part).unwrap();
+            }
+            let install = Install::App {
+                app: shop(),
+                body: body.clone(),
+            };
+            record(&mut Applying(&mut kv), NamespaceId::new(2), &install);
+            assert_eq!(module(&kv, Digest::component(&body)).unwrap(), Some(body));
+        }
+        let parts = kv.range(Bound::Included(PARTS), Bound::Excluded(b"part0".as_slice()));
+        assert_eq!(parts.count(), 4, "two shared, and the last of each");
+        let _applied = kv
+            .apply(
+                Version::new(99),
+                Command::Kv(WriteBatch::new().delete(part_key(&second))),
+            )
+            .unwrap_or_else(|never| match never {});
+        let lacking = [&first, &second, b"one".as_slice()].concat();
+        assert_eq!(module(&kv, Digest::component(&lacking)).unwrap(), None);
     }
 
     #[test]
@@ -1312,7 +1382,8 @@ mod tests {
                     version(digest),
                 )
                 .put(app_key(NamespaceId::new(3), &shop()), version(digest))
-                .put(module_key(digest), b"body".to_vec())
+                .put(module_key(digest), digest.bytes().to_vec())
+                .put(part_key(b"body"), b"body".to_vec())
                 .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS])
                 .put(fuel_key(NamespaceId::new(3)), 7_u64.to_le_bytes().to_vec())
                 .put(heap_key(NamespaceId::new(3)), b"512MiB".to_vec())

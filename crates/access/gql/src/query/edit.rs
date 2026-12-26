@@ -17,7 +17,7 @@ use crate::catalog::table::preset::Sequence;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
-use crate::run::change::within::{self, Extent};
+use crate::run::change::within::{self, Whereabouts};
 use crate::run::changed::Changes;
 use crate::run::facts::Facts;
 use crate::run::fault::Fault;
@@ -143,7 +143,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub async fn adapt(
         &mut self,
         (catalog, rows): (&Catalog, Rows),
-        extent: Extent,
+        extent: Whereabouts,
     ) -> Result<BTreeMap<Sequence, i64>, Broken<G::Error>> {
         within::adapted(self.run.known(), (catalog, rows), extent).await
     }
@@ -157,7 +157,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub async fn fill(
         &mut self,
         (id, carriers): (IndexId, Carriers),
-        extent: Extent,
+        extent: Whereabouts,
     ) -> Result<(), Broken<G::Error>> {
         within::filled(self.run.known(), (id, carriers), extent).await
     }
@@ -167,7 +167,11 @@ impl<'q, G: Graph> Draft<'q, G> {
     /// # Errors
     ///
     /// [`Broken`].
-    pub async fn is_any(&mut self, rows: Rows, extent: Extent) -> Result<bool, Broken<G::Error>> {
+    pub async fn is_any(
+        &mut self,
+        rows: Rows,
+        extent: Whereabouts,
+    ) -> Result<bool, Broken<G::Error>> {
         within::is_any(self.run.known(), rows, extent).await
     }
 

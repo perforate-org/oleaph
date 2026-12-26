@@ -129,6 +129,9 @@ pub enum NodeError {
     /// not be read: what each place has.
     #[error("not all is whole\n{0}")]
     Damaged(String),
+    /// Some copies were not pruned: why.
+    #[error("not all is pruned\n{0}")]
+    Unpruned(String),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
