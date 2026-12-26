@@ -1,5 +1,6 @@
 //! The graph as a query knows it.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
@@ -102,19 +103,27 @@ impl<'run, G: Graph> Known<'run, G> {
     pub(crate) async fn filter(
         &mut self,
         conditions: &[Expr],
-        rows: Vec<Row>,
+        rows: Cow<'_, [Row]>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let kept = self
+        let are_so = self
             .settle(|sight| {
                 rows.iter()
                     .map(|row| sight.all(conditions, row))
                     .collect::<Result<Vec<_>, _>>()
             })
             .await?;
-        let rows = rows.into_iter().zip(kept);
-        Ok(rows
-            .filter_map(|(row, is_kept)| is_kept.then_some(row))
-            .collect())
+        Ok(kept(rows, are_so))
+    }
+}
+
+/// Those of `rows` of which `are_kept` says so, copied only where others keep
+/// them too.
+pub(super) fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row> {
+    let mut are_kept = are_kept.into_iter();
+    let mut is_kept = |_: &Row| are_kept.next().unwrap_or_default();
+    match rows {
+        Cow::Borrowed(rows) => rows.iter().filter(|row| is_kept(row)).cloned().collect(),
+        Cow::Owned(rows) => rows.into_iter().filter(is_kept).collect(),
     }
 }
 

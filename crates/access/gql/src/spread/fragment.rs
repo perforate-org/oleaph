@@ -29,6 +29,7 @@ use std::error::Error;
 use std::io;
 use std::iter::repeat_n;
 use std::num::NonZeroUsize;
+use std::slice;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
@@ -43,6 +44,7 @@ use crate::plan::returned::before;
 use crate::plan::{Landing, Slot, Step};
 use crate::row::Row;
 use crate::row::element::Element;
+use crate::run::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
@@ -177,6 +179,20 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
     }
 }
 
+/// The partition that `row` is read in first when it takes `step`, where that
+/// is told without a look at the graph.
+fn sets_out(step: &Step, row: &Row) -> Option<Vgp> {
+    if let Step::Hop(hop) = step {
+        let vertex = Element::node(row.get(hop.from));
+        // Nothing is read of one that is not there yet.
+        vertex
+            .filter(|vertex| !is_new(*vertex))
+            .map(GlobalVertexId::vgp)
+    } else {
+        None
+    }
+}
+
 /// What to make of a row that wants a partition held elsewhere before it
 /// took a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,7 +203,7 @@ pub(crate) enum Unmoved {
     Torn,
 }
 
-/// What the rows that a step makes of one owe.
+/// What the rows owe that a step makes of others.
 enum Owing {
     /// The vertex in this place, if it is one of these.
     To(Slot, BTreeSet<GlobalVertexId>),
@@ -197,7 +213,7 @@ enum Owing {
 }
 
 impl Owing {
-    /// What those owe that `step` made of a row that owed nothing, where the
+    /// What those owe that `step` made of rows that owed nothing, where the
     /// vertices `doubted` were taken for seen.
     fn of(step: &Step, doubted: BTreeSet<GlobalVertexId>) -> Self {
         if doubted.is_empty() {
@@ -210,7 +226,7 @@ impl Owing {
         };
         match hop.to {
             Landing::Fill(slot) => Self::To(slot, doubted),
-            // The row had the vertex before.
+            // The rows had the vertex before.
             Landing::Meet(_) => Self::Nothing,
         }
     }
@@ -242,7 +258,59 @@ pub enum Stage {
 /// Of how many rows that go on elsewhere it is told what they show.
 const FEW: usize = 256;
 
-/// Rows on their way through the steps of a plan, one after another.
+/// How many rows take a step together at most, and about how many they are to
+/// make of it. What many read is read together, which costs less; but no
+/// pause comes before all took the step, and what they made is held at once.
+const MOST_TOGETHER: usize = 1 << 7;
+const MOST_MADE: usize = 1 << 13;
+
+/// Rows that take a step together.
+struct Together {
+    /// The step.
+    at: u32,
+    rows: Vec<Row>,
+    before: Before,
+}
+
+/// What rows on their way took before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// No step yet.
+    Nothing,
+    /// Some step.
+    Steps,
+}
+
+/// The vertices that a graph took for seen since that was last asked.
+trait Doubted: Fn() -> BTreeSet<GlobalVertexId> + Send + Sync {}
+
+impl<F: Fn() -> BTreeSet<GlobalVertexId> + Send + Sync> Doubted for F {}
+
+/// What steps read, and what it doubts.
+type Source<'run, G, D> = (Run<'run, G>, D);
+
+/// What `step`, which is at `at`, makes of `rows`, none of which owes
+/// anything, with what each owes then. When the rows cannot say that, only
+/// whoever reads all of the graph can take the step.
+async fn tried<E, G>(
+    (run, doubted): &mut Source<'_, G, impl Doubted>,
+    step: &Step,
+    (at, rows): (u32, &[Row]),
+) -> Result<Vec<Placed>, Broken<Apart<E>>>
+where
+    E: Error + Send,
+    G: Graph<Error = Apart<E>>,
+{
+    let found = run.together(step, rows).await;
+    // Asked for even when it broke, so that the next step is not told of it.
+    let owing = Owing::of(step, doubted());
+    let next = at.saturating_add(1);
+    let placed = found?.into_iter().map(|row| owing.placed(next, row));
+    let placed: Option<_> = placed.collect();
+    placed.ok_or(Broken::Unread(Apart::Everywhere))
+}
+
+/// Rows on their way through the steps of a plan, some at a time.
 #[derive(Debug)]
 struct Way {
     unmoved: Unmoved,
@@ -252,11 +320,13 @@ struct Way {
     /// them one.
     alike: BTreeMap<u32, Alike>,
     came: Vec<(Standing, Placed)>,
-    /// The next row is the last. What becomes of one goes on before the
-    /// rows after it, so few are held at once.
+    /// The next row is the last. What becomes of one, or of several that go
+    /// together, goes on before the rows after it, so few are held at once.
     ahead: Vec<Placed>,
     /// How many of those ahead, from the first, took no step yet.
     unseen: usize,
+    /// How many rows each made of a step when some last took it.
+    made: BTreeMap<u32, usize>,
 }
 
 impl Way {
@@ -278,6 +348,7 @@ impl Way {
             alike: BTreeMap::new(),
             came: Vec::new(),
             unseen: rows.len(),
+            made: BTreeMap::new(),
             ahead: rows,
         }
     }
@@ -288,10 +359,7 @@ impl Way {
     /// since that was last asked.
     async fn go<E, G>(
         &mut self,
-        (mut run, doubted): (
-            Run<'_, G>,
-            impl Fn() -> BTreeSet<GlobalVertexId> + Send + Sync,
-        ),
+        mut source: Source<'_, G, impl Doubted>,
         steps: &[Step],
         mut most: usize,
     ) -> Result<Stage, E>
@@ -299,67 +367,169 @@ impl Way {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
+        let graph = source.0.graph();
         while is_within_bounds(self.held()) {
-            let Some(rest) = most.checked_sub(1) else {
+            if most == 0 {
                 return Ok(Stage::Paused);
-            };
-            let Some(placed) = self.next() else {
+            }
+            let Some((placed, before)) = self.next() else {
                 return Ok(Stage::Over);
             };
-            let is_new = self.ahead.len() < self.unseen;
-            self.unseen = self.unseen.min(self.ahead.len());
-            let is_torn = is_new && self.unmoved == Unmoved::Torn;
-            let torn = is_torn.then_some(Standing::Whole);
             if let Some(vertex) = placed.owes {
-                most = rest;
-                let there = run.there(&BTreeSet::from([vertex])).await;
-                let is_there = there.map(|there| !there.is_empty());
-                self.looked(is_there.map_err(|broken| (broken, torn)), placed)?;
+                most = most.saturating_sub(1);
+                let there = source.0.there(&BTreeSet::from([vertex])).await;
+                self.looked(there.map(|there| !there.is_empty()), (placed, before))?;
                 continue;
             }
             let Some(step) = placed.next(steps) else {
                 self.done(placed, steps);
                 continue;
             };
-            most = rest;
             if let Step::Alike { of, times } = step {
+                most = most.saturating_sub(1);
                 let alike = self.alike.entry(placed.step);
                 alike
                     .or_insert_with(|| Alike::new(of, *times))
                     .add(&placed.row);
                 continue;
             }
-            let found = run
-                .steps(std::slice::from_ref(step), vec![placed.row.clone()])
-                .await;
-            let owing = Owing::of(step, doubted());
-            match found {
-                Ok(found) => {
-                    most = most.saturating_sub(found.len());
-                    let next = placed.step.saturating_add(1);
-                    let found = found.into_iter().rev();
-                    let found: Option<Vec<_>> = found.map(|row| owing.placed(next, row)).collect();
-                    match found {
-                        Some(found) => self.ahead.extend(found),
-                        None => self.came.push((Standing::Whole, placed)),
-                    }
-                }
-                Err(broken) => {
-                    let waits = standing(broken)?;
-                    self.came.push((torn.unwrap_or(waits), placed));
-                }
-            }
+            let some = self.with_next(graph, step, (placed, before), most);
+            let done = self.take(&mut source, step, some).await?;
+            most = most.saturating_sub(done);
         }
         Ok(Stage::Over)
     }
 
-    /// Has `placed` go on if the vertex that it owes a look at is there: it is
-    /// none if not. Where that could not be read, it waits, for what the
-    /// second says if that does.
+    /// What the next row ahead took before.
+    const fn before_next(&self) -> Before {
+        if self.ahead.len() <= self.unseen {
+            Before::Nothing
+        } else {
+            Before::Steps
+        }
+    }
+
+    /// The row of `placed`, which took so much `before`, and those right
+    /// after it that may take `step`, its next, together with it: no more
+    /// than `most`, all of which took nothing before or none. One that owes a
+    /// look at a vertex takes no step before that.
+    fn with_next<G: Graph>(
+        &mut self,
+        graph: &G,
+        step: &Step,
+        (placed, before): (Placed, Before),
+        most: usize,
+    ) -> Together {
+        let at = placed.step;
+        let made = self.made.get(&at).copied().unwrap_or_default().max(1);
+        let fit = MOST_MADE.checked_div(made).unwrap_or_default();
+        let most = most.min(fit).min(MOST_TOGETHER);
+        let is_there = |row: &Row| sets_out(step, row).is_none_or(|vgp| graph.has(vgp));
+        let most = if is_there(&placed.row) { most } else { 1 };
+        let mut rows = vec![placed.row];
+        while rows.len() < most && before == self.before_next() {
+            let fits =
+                |next: &mut Placed| next.step == at && next.owes.is_none() && is_there(&next.row);
+            let Some(next) = self.ahead.pop_if(fits) else {
+                break;
+            };
+            rows.push(next.row);
+            self.unseen = self.unseen.min(self.ahead.len());
+        }
+        Together { at, rows, before }
+    }
+
+    /// Has `some` take `step`: how many took it and how many rows they made,
+    /// both counted together. When they cannot together, or make too many,
+    /// they take it one by one.
+    async fn take<E, G>(
+        &mut self,
+        source: &mut Source<'_, G, impl Doubted>,
+        step: &Step,
+        some: Together,
+    ) -> Result<usize, E>
+    where
+        E: Error + Send,
+        G: Graph<Error = Apart<E>>,
+    {
+        let taking = some.rows.len();
+        match tried(source, step, (some.at, &some.rows)).await {
+            Ok(found) => {
+                let made = found.len().div_ceil(taking.max(1));
+                let _before = self.made.insert(some.at, made);
+                if taking > 1 && found.len() > MOST_MADE {
+                    return self.apart(source, step, some).await;
+                }
+                Ok(taking.saturating_add(self.came_to(found)))
+            }
+            // It may be so of only one of them.
+            Err(_) if taking > 1 => self.apart(source, step, some).await,
+            Err(broken) => {
+                let standing = standing(broken)?;
+                for row in some.rows {
+                    self.stopped(some.before, Placed::new(some.at, row), standing);
+                }
+                Ok(taking)
+            }
+        }
+    }
+
+    /// As [`Self::take`], one by one until these made many rows. The rest are
+    /// ahead again.
+    async fn apart<E, G>(
+        &mut self,
+        source: &mut Source<'_, G, impl Doubted>,
+        step: &Step,
+        some: Together,
+    ) -> Result<usize, E>
+    where
+        E: Error + Send,
+        G: Graph<Error = Apart<E>>,
+    {
+        let Together { at, rows, before } = some;
+        let mut rows = rows.into_iter();
+        let mut found = Vec::new();
+        let mut taken = 0_usize;
+        for row in rows.by_ref() {
+            match tried(source, step, (at, slice::from_ref(&row))).await {
+                Ok(more) => found.extend(more),
+                Err(broken) => self.stopped(before, Placed::new(at, row), standing(broken)?),
+            }
+            taken = taken.saturating_add(1);
+            if found.len() > MOST_MADE {
+                break;
+            }
+        }
+        let rest = rows.rev().map(|row| Placed::new(at, row));
+        self.ahead.extend(rest);
+        if before == Before::Nothing {
+            self.unseen = self.ahead.len();
+        }
+        Ok(taken.saturating_add(self.came_to(found)))
+    }
+
+    /// Has the rows `found` go on before the others: how many they are.
+    fn came_to(&mut self, found: Vec<Placed>) -> usize {
+        let made = found.len();
+        self.ahead.extend(found.into_iter().rev());
+        made
+    }
+
+    /// Has `placed`, which did not get on by itself and took so much `before`,
+    /// wait as `standing` says.
+    fn stopped(&mut self, before: Before, placed: Placed, standing: Standing) {
+        let is_torn = before == Before::Nothing && self.unmoved == Unmoved::Torn;
+        let waits = if is_torn { Standing::Whole } else { standing };
+        self.came.push((waits, placed));
+    }
+
+    /// Has `placed`, which took so much `before`, go on if the vertex that it
+    /// owes a look at is there: it is none if not. Where that could not be
+    /// read, it waits.
     fn looked<E>(
         &mut self,
-        is_there: Result<bool, (Broken<Apart<E>>, Option<Standing>)>,
-        placed: Placed,
+        is_there: Result<bool, Broken<Apart<E>>>,
+        (placed, before): (Placed, Before),
     ) -> Result<(), E> {
         match is_there {
             Ok(true) => self.ahead.push(Placed {
@@ -367,17 +537,15 @@ impl Way {
                 ..placed
             }),
             Ok(false) => {}
-            Err((broken, torn)) => {
-                let waits = standing(broken)?;
-                self.came.push((torn.unwrap_or(waits), placed));
-            }
+            Err(broken) => self.stopped(before, placed, standing(broken)?),
         }
         Ok(())
     }
 
-    /// The row to go on with. Those that wait for others alike go on once
-    /// no more can come: when none is ahead, and none waits so before them.
-    fn next(&mut self) -> Option<Placed> {
+    /// The row to go on with, and what it took before. Those that wait for
+    /// others alike go on once no more can come: when none is ahead, and none
+    /// waits so before them.
+    fn next(&mut self) -> Option<(Placed, Before)> {
         if self.ahead.is_empty()
             && let Some((step, alike)) = self.alike.pop_first()
         {
@@ -385,7 +553,10 @@ impl Way {
             let next = step.saturating_add(1);
             self.ahead.extend(rows.map(|row| Placed::new(next, row)));
         }
-        self.ahead.pop()
+        let before = self.before_next();
+        let next = self.ahead.pop()?;
+        self.unseen = self.unseen.min(self.ahead.len());
+        Some((next, before))
     }
 
     /// Has `placed` wait for the other rows: for none on their way, if it
@@ -879,6 +1050,9 @@ impl Carried {
 }
 
 #[cfg(test)]
+mod together;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
@@ -1028,6 +1202,7 @@ mod tests {
     #[test]
     fn a_part_that_holds_nothing_does_not_list_a_graph() {
         let nowhere = Nowhere::<Infallible>(PhantomData);
+        assert!(!nowhere.has(Vgp::new(0)));
         let vertices = nowhere.vertices(None).now_or_never().unwrap();
         assert!(matches!(vertices, Err(Apart::Everywhere)), "{vertices:?}");
         let listing = nowhere.listing(&[]).now_or_never().unwrap();

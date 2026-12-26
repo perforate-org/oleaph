@@ -26,6 +26,10 @@ impl<M: Keys> Part<'_, M> {
 impl<M: Keys> Graph for Part<'_, M> {
     type Error = Apart<Unread<M::Error>>;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        self.holds(vgp)
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],

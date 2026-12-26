@@ -224,7 +224,7 @@ async fn upsert<G: Graph>(
             Vec::new()
         }
         Met::Written(slot, conditions) => {
-            let matched = known.filter(conditions, matched).await?;
+            let matched = known.filter(conditions, matched.into()).await?;
             let nodes = matched.iter().map(|row| vec![row.get(*slot).clone()]);
             met_again |= group::unlike(nodes.collect()).len() < matched.len();
             matched

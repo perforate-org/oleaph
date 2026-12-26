@@ -160,6 +160,12 @@ pub trait Graph: Sync {
     /// Why nothing could be read.
     type Error: Error + Send;
 
+    /// Whether what is in `vgp` can be read here, as far as that is told
+    /// without a look: a read says so in any case.
+    fn has(&self, _vgp: Vgp) -> bool {
+        true
+    }
+
     /// What each of `asks` finds, in their order.
     fn read<A: Ask + Send + Sync>(
         &self,

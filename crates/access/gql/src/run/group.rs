@@ -261,7 +261,7 @@ impl Alike {
     pub(crate) fn into_rows(self) -> Vec<Row> {
         let rows = self.rows.into_iter();
         rows.map(|(row, held)| match self.times {
-            Some(slot) => row.with(slot, Value::Uint64(held.get())),
+            Some(slot) => row.with([(slot, Value::Uint64(held.get()))]),
             None => row,
         })
         .collect()

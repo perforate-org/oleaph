@@ -439,6 +439,10 @@ impl<'v, E, G: Graph<Error = Apart<E>>> Viewed<'v, G> {
 impl<G: Graph> Graph for Viewed<'_, G> {
     type Error = G::Error;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        self.graph.has(vgp)
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],
