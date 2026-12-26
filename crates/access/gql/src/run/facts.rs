@@ -988,6 +988,7 @@ fn told_apart(found: Hops) -> Edges {
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId};
+    use leaph_gql::Value;
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
@@ -1022,6 +1023,31 @@ mod tests {
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+
+    #[test]
+    fn what_was_there_before_a_column_leaves_the_record() {
+        let person = "CREATE TABLE person (age INTEGER)";
+        let (older, _) = done(&Catalog::default(), person);
+        let pet = "CREATE TABLE pet (age INTEGER STORAGE INLINE)";
+        let (newer, _) = done(&older, pet);
+        let age = older.property(&Name::new("age").unwrap()).unwrap();
+        let seven = Value::Int32(7).to_binary_bytes().unwrap();
+        let had = Record::of([(age, seven)]).unwrap();
+        let vertex = GlobalVertexId::new(Vgp::new(3), NodeId::new(1));
+        let node = Owner::Node(vertex);
+
+        let mut facts = Facts::laid(older.layouts());
+        facts.properties.write(node, had.clone());
+        facts.rewrite(node, Record::default());
+        facts.go_by(&newer);
+        // The graph has it in the record, whatever was written since.
+        let empty = Record::default();
+        for (after, cells) in [(&empty, 0), (&had, 1)] {
+            let laying = facts.properties.relaying(vertex, &had, after);
+            assert_eq!(laying.record(), Some(&empty));
+            assert_eq!(laying.changes(vertex).count(), cells);
+        }
     }
 
     #[test]
