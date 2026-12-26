@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { Writer } from "../src/frame.ts";
 import type { KeyLayout, PartLayout } from "../src/key.ts";
 import { type Bounds, type DataType, DecodeError, defineMap, t, type TypedMap, wholeMap } from "../src/index.ts";
 
@@ -49,9 +50,9 @@ function typed(kind: Kind, said: Said): [PartLayout<unknown>, unknown] {
 }
 
 function encoded(part: KeyLayout<unknown>, value: unknown): Uint8Array {
-  const out: number[] = [];
+  const out = new Writer();
   part.encode(value, out);
-  return Uint8Array.from(out);
+  return out.frame;
 }
 
 test("keys lie as the layout says, and read back", () => {
