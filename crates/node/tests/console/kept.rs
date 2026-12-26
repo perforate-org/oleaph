@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use super::objects::{KEY, SECRET, keeping, s3, sealing};
-use super::{Console, key_of, once};
+use super::objects::{KEY, SECRET, answering, keeping, making, s3, sealing};
+use super::{Console, http_get, key_of, metrics_at, once};
 
 /// Two places outside any cluster: a directory, `nas`, and a bucket of another
 /// provider, `far`.
@@ -82,6 +82,18 @@ impl Places {
         assert!(check(&["at", "nas"]).0, "it stays so");
     }
 
+    /// Has what is too old removed from `copy`: nothing is.
+    fn prune(&self, copy: &str) {
+        let at = |place| once("prune", &self.told(&[], &["--days", "1", "at", place]));
+        let (pruned, told) = at("nas");
+        assert!(pruned, "{told}");
+        let nothing = format!("{copy} at nas: 0 files removed, 0 bytes\nall is pruned");
+        assert!(told.ends_with(&nothing), "{told}");
+        assert!(!told.contains("far"), "{told}");
+        let (known, why) = at("gone");
+        assert!(!known && why.contains("gone"), "{why}");
+    }
+
     /// Cuts the bundles short that the directory `nas` has of `copy`.
     fn damage(&self, copy: &str) {
         for bundle in std::fs::read_dir(self.bundles("nas", copy)).unwrap() {
@@ -95,6 +107,8 @@ struct Cluster {
     console: Console,
     /// Where it answers S3 requests.
     addr: String,
+    /// Where it serves its metrics.
+    metrics: String,
     /// What a client of it names to join.
     joining: Vec<String>,
 }
@@ -103,7 +117,10 @@ impl Cluster {
     fn found(dir: &Path) -> Self {
         let client = dir.join("client");
         let allowed = key_of(&client);
-        let (mut console, addr) = keeping(dir, &["--client", &allowed]);
+        let args = ["--found", "--client", &allowed, "--metrics", "127.0.0.1:0"];
+        let (mut console, addr) = answering(dir, &args);
+        let metrics = metrics_at(&console);
+        making(&mut console, &addr);
         let members = console.ask("members", 4);
         let at = members
             .lines()
@@ -116,6 +133,7 @@ impl Cluster {
         Self {
             console,
             addr,
+            metrics,
             joining,
         }
     }
@@ -135,6 +153,14 @@ impl Cluster {
             command,
             &args.iter().copied().chain(joining).collect::<Vec<_>>(),
         )
+    }
+
+    /// The metrics that say how far the copy of `notes` at `place` is.
+    fn standing(&self, place: &str) -> Vec<String> {
+        let page = http_get(&self.metrics, "/metrics");
+        let labels = format!("{{namespace=\"default\",bucket=\"notes\",place=\"{place}\"}}");
+        let lines = page.lines().filter(|line| line.contains(&labels));
+        lines.map(|line| line.replace(&labels, "")).collect()
     }
 
     /// Asks its S3 entry point.
@@ -172,7 +198,15 @@ fn a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone() {
     let asked = first.told("keep", &["notes", "at", "nas", "at", "far"]);
     let not_yet = "notes at far: not copied yet\nnotes at nas: not copied yet";
     assert_eq!(asked, not_yet);
+    let is_asked = "oleaph_bucket_copy_asked 1";
+    assert_eq!(first.standing("nas"), [is_asked]);
     let copied = first.told("keeper", &round);
+    let standing = first.standing("nas");
+    let [asked_still, of] = &standing[..] else {
+        panic!("it is copied: {standing:?}");
+    };
+    let of = of.strip_prefix("oleaph_bucket_copied_timestamp_seconds 1");
+    assert!(asked_still == is_asked && of.is_some(), "{standing:?}");
     let holds = format!("2 objects, {} bytes, as of ", long.len() + 6);
     for (line, place) in copied.lines().zip(["far", "nas"]) {
         let start = format!("notes at {place}: {holds}");
@@ -204,6 +238,7 @@ fn a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone() {
     assert!(first.console.quit().is_empty(), "nothing more");
 
     places.tend(copy);
+    places.prune(copy);
 
     // Two of the places lost their bundles, too.
     places.lose("nas", copy);

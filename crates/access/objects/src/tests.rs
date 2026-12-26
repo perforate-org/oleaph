@@ -13,7 +13,7 @@ use crate::{
 use crate::{
     Body, BucketName, Catalog, Contents, Copied, Copying, ETag, GRACE, LEAST_PART, Listing,
     MOST_BODY, MOST_INLINE, MOST_METADATA, MOST_PARTS, Marking, Marks, Memory, ObjectKey, Parts,
-    PlaceName, Refused, UploadId, Uploads, When,
+    PlaceName, Refused, Standing, UploadId, Uploads, When, standings,
 };
 
 const NOW: u64 = 1_800_000_000_000;
@@ -1644,4 +1644,70 @@ async fn a_copy_reads_a_bucket_an_app_owns() {
     assert_eq!(chunk.as_bytes(), long);
     memory.lose(name);
     assert_eq!(contents.chunk(at, name).await, Ok(None));
+}
+
+#[tokio::test]
+async fn a_shard_tells_how_far_the_copies_are_from_a_few_keys() {
+    let catalog = catalog_with(&["empty", "notes", "notes-2"]).await;
+    let copying = Copying::of(&catalog);
+    let (notes, b2) = (bucket("notes"), "b2".parse::<PlaceName>().unwrap());
+    let made = catalog.bucket(&notes).await.unwrap().created();
+    for named in 0..50 {
+        let to = key(&format!("a{named}"));
+        for bucket in [&notes, &bucket("empty")] {
+            let upload = Upload::of(b"body".to_vec());
+            let put = catalog.put((bucket, &to), upload, When::Always, moment(NOW));
+            let _entry = put.await.unwrap();
+        }
+    }
+    copying
+        .keep(&notes, &places(&["b2", "home"]))
+        .await
+        .unwrap();
+    let copied = Copied::new(made, Moment::from_millis(NOW + 5), "page".to_owned());
+    copying.note((&notes, &b2), &copied).await.unwrap();
+    let other = bucket("notes-2");
+    copying.keep(&other, &places(&["b2"])).await.unwrap();
+
+    let found = catalog.store().scan(b"", b"\xff", 1000).await.unwrap();
+    let mut keys: std::collections::BTreeMap<_, _> = found.into_iter().collect();
+    let asks = std::cell::Cell::new(0);
+    let told = |held: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>| {
+        asks.set(0);
+        standings(|from| {
+            asks.set(asks.get() + 1);
+            assert!(asks.get() < 20, "more than a few keys are read");
+            let first = held.range(from.to_vec()..).next();
+            Ok::<_, ()>(first.map(|(key, value)| (key.clone(), value.clone())))
+        })
+        .unwrap()
+    };
+    let asked = |bucket: &BucketName, place: &str| {
+        let place = place.parse::<PlaceName>().unwrap();
+        (bucket.clone(), place, Standing::Asked)
+    };
+    let of_then = Standing::Copied(copied.through);
+    let all = [
+        asked(&other, "b2"),
+        asked(&notes, "b2"),
+        asked(&notes, "home"),
+        (notes.clone(), b2, of_then),
+    ];
+    assert_eq!(told(&keys), all);
+
+    // What another wrote there is passed over, and ends where the catalog does.
+    for (stray, value) in [
+        ("objects/notes/a", ""),
+        ("objects/notes/c/NOT A PLACE", ""),
+        ("objects/notes/r/home", "no record"),
+        ("objects/notes/z", ""),
+        ("objects/stray", ""),
+        ("objects/NO/c/b2", ""),
+        ("objectz/notes/c/b3", ""),
+    ] {
+        let _before = keys.insert(stray.into(), value.into());
+    }
+    assert_eq!(told(&keys), all);
+    let none = standings(|_| Err::<Option<(Vec<u8>, Vec<u8>)>, _>("unread"));
+    assert_eq!(none, Err("unread"));
 }
