@@ -262,21 +262,25 @@ impl Snapshot {
             held.map_or(0..0, |held| held.passages_of(spot.docid))
         };
         // One with a passage alone has no other to be found by.
-        let unclear = |spot: &Spot| !near.contains_key(&*spot.key) && run(spot).len() > 1;
+        let choice = |spot: &Spot| {
+            let run = run(spot);
+            match (near.contains_key(&*spot.key), run.len()) {
+                (false, 2..) => Some(Run::new(spot.part, run)),
+                _ => None,
+            }
+        };
         let runs: Vec<Run> = documents
             .iter()
-            .filter(|(spot, _)| unclear(spot))
-            .map(|(spot, _)| Run::new(spot.part, run(spot)))
+            .filter_map(|(spot, _)| choice(spot))
             .collect();
         let views: Vec<View<'_, Section>> = self.parts.iter().map(Held::words).collect();
         let params = Bm25Params::default();
         let mut best = best_in_runs(&views, STEMS, &asked.terms(), params, &runs)?.into_iter();
         let mut passages = Vec::with_capacity(documents.len());
         for (spot, score) in documents {
-            let run = run(&spot);
-            let best = unclear(&spot).then(|| best.next()).flatten().flatten();
+            let best = choice(&spot).and_then(|_| best.next()).flatten();
             let docids = near.get(&*spot.key).cloned();
-            let docids = docids.unwrap_or_else(|| vec![best.unwrap_or(run.start)]);
+            let docids = docids.unwrap_or_else(|| vec![best.unwrap_or_else(|| run(&spot).start)]);
             passages.extend(docids.into_iter().map(|docid| {
                 let key = spot.key.clone();
                 (Spot { key, docid, ..spot }, score)

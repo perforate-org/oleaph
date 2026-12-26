@@ -307,6 +307,7 @@ mod tests {
         assert_eq!(asked(&texts, "tea "), [whole("tea")]);
         assert_eq!(asked(&texts, "tea of"), [whole("tea"), whole("of")]);
         assert_eq!(asked(&texts, "t"), [whole("t")], "nearly every word");
+        assert_eq!(asked(&texts, "te").len(), 4, "tea, teapot and team");
         let unknown = asked(&texts, "teap");
         assert_eq!(unknown, [whole("teap"), ("teapot".to_owned(), WHOLE, 2)]);
     }
@@ -314,6 +315,7 @@ mod tests {
     #[test]
     fn an_unknown_word_asks_for_the_nearest() {
         let texts = [
+            (1, "tea"),
             (2, "teapot"),
             (1, "teapots"),
             (3, "refrigerator"),
@@ -329,10 +331,11 @@ mod tests {
             ("peapot ", "the first letter counts for two"),
             ("teepod ", "two edits in a short word"),
             ("teapot3 ", "a number"),
-            ("tea ", "too short"),
+            ("ten ", "too short"),
         ] {
             assert_eq!(asked(&texts, query).len(), 1, "{reason}");
         }
+        assert_eq!(asked(&[(1, "teas")], "teaz ").len(), 2, "long enough");
         let one = asked(&texts, "refrigeratorr ");
         assert_eq!(one[..1], [count("refriger", 12, 13, 3)]);
         for query in ["mefrigerator ", "refridgeratorr "] {
@@ -353,6 +356,11 @@ mod tests {
         assert!(!meant(1, 10), "not so much commoner");
         assert!(meant(30, 301));
         assert!(!meant(31, 311), "known well enough");
+        let texts = [(1, "shoos"), (11, "shoes"), (1, "shoosh")];
+        assert_eq!(asked(&texts, "shoos").len(), 3, "and one that it starts");
+        let long = [(1, "refridgeratorr"), (11, "refrigerator")];
+        let twice = asked(&long, "refridgeratorr ");
+        assert_eq!(twice.len(), 2, "not only itself is near");
     }
 
     #[test]
