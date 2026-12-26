@@ -45,7 +45,7 @@ pub enum Asking {
 
 impl Asking {
     /// What `verb` and the console's `words` after it ask: `tenants <id>`,
-    /// or `tenant <id>` and `share <shard id>`, `open <name>`, `erase
+    /// or `tenant <id>` and `share <shard id>`, `open <name> [<owner>]`, `erase
     /// <number>` or `move <number> <shard id>`.
     #[must_use]
     pub fn read(verb: &str, words: &[&str]) -> Option<Self> {
@@ -55,6 +55,9 @@ impl Asking {
             ("tenants", [id]) => return shard(id).map(Self::Show),
             ("tenant", [id, "share", taker]) => (id, Ask::Share(shard(taker)?)),
             ("tenant", [id, "open", name]) => (id, Ask::Open(name.parse().ok()?)),
+            ("tenant", [id, "open", name, owner]) => {
+                (id, Ask::OpenFor(name.parse().ok()?, owner.parse().ok()?))
+            }
             ("tenant", [id, "erase", number]) => (id, Ask::Erase(tenant(number)?)),
             ("tenant", [id, "move", number, taker]) => {
                 (id, Ask::Move(tenant(number)?, shard(taker)?))
@@ -145,6 +148,14 @@ mod tests {
                 "tenant 90 open shop",
                 asks(Ask::Open("shop".parse().unwrap())),
             ),
+            (
+                "tenant 90 open shop 2vxsx-fae",
+                asks(Ask::OpenFor(
+                    "shop".parse().unwrap(),
+                    "2vxsx-fae".parse().unwrap(),
+                )),
+            ),
+            ("tenant 90 open shop ann", None),
             ("tenant 90 erase 1", asks(Ask::Erase(Tenant::new(1)))),
             (
                 "tenant 90 move 1 92",

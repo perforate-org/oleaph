@@ -2,8 +2,9 @@
 //! which, and the errands it asks of each.
 //!
 //! It is a shard of its own, apart from the registry, which would otherwise
-//! take a mutation for every namespace. Anyone opens a namespace there,
-//! under a name none goes by, and it is theirs to erase; whoever proves that
+//! take a mutation for every namespace. Anyone opens a namespace there, or
+//! only its openers if it has some ([`Tenants::opened_by`]), under a name none
+//! goes by, for themselves or for another, whose it is to erase; whoever proves that
 //! it [ended](oleaph_bft::Standing::Ended), as nobody paid its shard for it,
 //! has it erased too. A steward of the
 //! directory moves one to another shard, and whoever proves that one shard is
@@ -46,7 +47,8 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Burden, Disallowed, Errand, Fault, Move, Proofs, Residence, Rules, Tenancy, Tenant, Undone,
+    Admit, Burden, Disallowed, Errand, Fault, Move, Proofs, Residence, Rules, Tenancy, Tenant,
+    Undone, Writers, second_of,
 };
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
@@ -72,6 +74,7 @@ const RELIEVE: u8 = 6;
 const LAPSE: u8 = 7;
 const WEIGH: u8 = 8;
 const UNLOAD: u8 = 9;
+const OPEN_FOR: u8 = 10;
 
 /// From which percent of what its namespaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -106,6 +109,8 @@ pub enum Ask {
     Share(ShardId),
     /// To open a namespace by this name, which is then the sender's.
     Open(NamespaceName),
+    /// To open a namespace by this name for this principal, whose it then is.
+    OpenFor(NamespaceName, Principal),
     /// To erase this namespace, for good: its owner's to ask.
     Erase(Tenant),
     /// To take note, on a proof, of what the directory [waits
@@ -135,9 +140,10 @@ pub enum Ask {
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
-    /// 5 move, 6 relieve, 7 lapse, 8 weigh or 9 unload, then the shard's id,
+    /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload or 10 open for another, then the shard's id,
     /// `u64`, the name with its length, or the number, `u64`, and of a move, a
-    /// relief or an unloading the id of the shard it is to.
+    /// relief or an unloading the id of the shard it is to, and of an opening for
+    /// another who that is, with their length.
     ///
     /// # Errors
     ///
@@ -152,6 +158,11 @@ impl Ask {
             Self::Open(name) => {
                 out.push(OPEN);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
+            }
+            Self::OpenFor(name, owner) => {
+                out.push(OPEN_FOR);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+                put_bytes(&mut out, owner.as_bytes())?;
             }
             Self::Erase(tenant) => {
                 out.push(ERASE);
@@ -205,6 +216,11 @@ impl Ask {
             UNLOAD => {
                 let tenant = tenant(reader)?;
                 Ok(Self::Unload(tenant, ShardId::new(reader.read()?)))
+            }
+            OPEN_FOR => {
+                let name = NamespaceName::from_bytes(reader.bytes()?)?;
+                let owner = Principal::from_bytes(reader.bytes()?);
+                Ok(Self::OpenFor(name, owner.ok_or(DecodeError::Invalid)?))
             }
             tag => Err(DecodeError::Tag(tag)),
         }
@@ -566,6 +582,9 @@ pub enum Unlistable {
     /// A shard shared at the word of someone who is no steward.
     #[error("{0} is no steward of the directory")]
     Unentrusted(Principal),
+    /// A namespace opened by someone other than the directory's openers.
+    #[error("{0} may not open namespaces here")]
+    Uninvited(Principal),
     /// A shard shared before.
     #[error("{0} is shared already")]
     Shared(ShardId),
@@ -636,15 +655,27 @@ impl From<PagedError> for Unlistable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tenants {
     stewards: BTreeSet<Principal>,
+    openers: Writers,
 }
 
 impl Tenants {
-    /// The directory whose `stewards` say which shards take namespaces.
+    /// The directory whose `stewards` say which shards take namespaces, and
+    /// where anyone opens one.
     #[must_use]
     pub fn new(stewards: impl IntoIterator<Item = Principal>) -> Self {
         Self {
             stewards: stewards.into_iter().collect(),
+            openers: Writers::Anyone,
         }
+    }
+
+    /// The directory, where only `openers` open namespaces. Keys cost nothing,
+    /// so that no count per key keeps one person from taking every name and
+    /// every place: whom the namespaces pay is who opens them then, for whoever
+    /// paid.
+    #[must_use]
+    pub fn opened_by(self, openers: Writers) -> Self {
+        Self { openers, ..self }
     }
 
     /// Namespace `tenant`, if `kv` lists it.
@@ -884,16 +915,17 @@ impl Tenants {
         loads.collect()
     }
 
-    /// What `ask`, which `sender` signed, changes in `kv`.
+    /// What `ask`, which `sender` signed, changes in `kv` at `now`.
     fn answer(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        (sender, now): (Principal, Deadline),
         ask: Ask,
     ) -> Result<WriteBatch, Unlistable> {
         match ask {
             Ask::Share(shard) => self.share(kv, sender, shard),
-            Ask::Open(name) => Self::open(kv, sender, name),
+            Ask::Open(name) => self.open(kv, (sender, now), (name, sender)),
+            Ask::OpenFor(name, owner) => self.open(kv, (sender, now), (name, owner)),
             Ask::Erase(tenant) => Self::erase(kv, sender, tenant),
             Ask::Move(tenant, to) => self.shift(kv, sender, (tenant, to)),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
@@ -927,11 +959,16 @@ impl Tenants {
         Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load))
     }
 
+    /// Opens a namespace by `name` for `owner`, at the word of `sender`, at `now`.
     fn open(
+        &self,
         kv: &FieldedState,
-        owner: Principal,
-        name: NamespaceName,
+        (sender, now): (Principal, Deadline),
+        (name, owner): (NamespaceName, Principal),
     ) -> Result<WriteBatch, Unlistable> {
+        if self.openers.admit(sender) == Admit::Forbidden {
+            return Err(Unlistable::Uninvited(sender));
+        }
         if Self::named(kv, &name)?.is_some() {
             return Err(Unlistable::Taken(name));
         }
@@ -939,7 +976,8 @@ impl Tenants {
         let opened = held(kv, OPENED, tenant)?.map_or(0, Tenant::get);
         let tenant = Tenant::new(next(opened)?);
         let number = tenant.get().to_le_bytes();
-        let errand = Errand::Open(tenant, Tenancy::new([owner]));
+        let tenancy = Tenancy::new([owner]).opened(second_of(now));
+        let errand = Errand::Open(tenant, tenancy);
         let batch = load
             .ask(WriteBatch::new(), shard, &errand)?
             .put(OPENED, number)
@@ -1274,10 +1312,10 @@ impl Rules for Tenants {
     fn read(
         &self,
         kv: &FieldedState,
-        (sender, _now): (Principal, Deadline),
+        (sender, now): (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
-        told(asked(command).and_then(|ask| self.answer(kv, sender, ask)))
+        told(asked(command).and_then(|ask| self.answer(kv, (sender, now), ask)))
     }
 
     /// What `command`, an [`Ask::Learn`], [`Ask::Relieve`], [`Ask::Lapse`],
@@ -1295,7 +1333,7 @@ impl Rules for Tenants {
             Ask::Lapse(tenant) => Self::lapse(kv, proofs, tenant),
             Ask::Weigh(shard) => Self::weigh(kv, proofs, shard),
             Ask::Unload(tenant, to) => Self::unload(kv, proofs, (tenant, to)),
-            Ask::Share(_) | Ask::Open(_) | Ask::Erase(_) | Ask::Move(..) => {
+            Ask::Share(_) | Ask::Open(_) | Ask::OpenFor(..) | Ask::Erase(_) | Ask::Move(..) => {
                 Err(Unlistable::Needless)
             }
         }))
@@ -1304,7 +1342,7 @@ impl Rules for Tenants {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Errand, Rules as _, Tenancy, Tenant, Undone};
+    use oleaph_bft::{Errand, Rules as _, Tenancy, Tenant, Undone, Writers, second_of};
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, FieldedState, Version};
@@ -1316,9 +1354,15 @@ mod tests {
     const WEST: ShardId = ShardId::new(5);
     const FIRST: Tenant = Tenant::new(1);
     const SECOND: Tenant = Tenant::new(2);
+    const NOW: Deadline = Deadline::from_nanos(70_500_000_000);
 
     fn principal(name: &str) -> Principal {
         Principal::from_bytes(name.as_bytes()).unwrap()
+    }
+
+    /// The tenancy of a namespace of `owner` opened by now.
+    fn held_by(owner: &str) -> Tenancy {
+        Tenancy::new([principal(owner)]).opened(second_of(NOW))
     }
 
     fn open(name: &str) -> Ask {
@@ -1328,9 +1372,13 @@ mod tests {
     /// Has the directory `sam` stewards do what `sender` asks, and returns
     /// why it does not; nothing when it does.
     fn ask(kv: &mut FieldedState, sender: &str, ask: &Ask) -> String {
+        ask_of(&Tenants::new([principal("sam")]), kv, sender, ask)
+    }
+
+    /// The same, of the directory of these `rules`.
+    fn ask_of(rules: &Tenants, kv: &mut FieldedState, sender: &str, ask: &Ask) -> String {
         let bytes = ask.to_bytes().unwrap();
-        let rules = Tenants::new([principal("sam")]);
-        match rules.read(kv, (principal(sender), Deadline::ZERO), &bytes) {
+        match rules.read(kv, (principal(sender), NOW), &bytes) {
             Ok(command) => {
                 let version = Version::new(kv.version().get().strict_add(1));
                 let _outcome = kv.apply(version, command).unwrap();
@@ -1374,7 +1422,7 @@ mod tests {
             (EAST, 1, Tenant::new(3), "ann"),
         ];
         for (shard, place, tenant, owner) in errands {
-            let wanted = Errand::Open(tenant, Tenancy::new([principal(owner)]));
+            let wanted = Errand::Open(tenant, held_by(owner));
             let errand = Tenants::errand(&kv, shard, place).unwrap();
             assert_eq!(errand, Some(wanted), "{shard} {place}");
             let entry = Tenants::listed(&kv, tenant).unwrap().unwrap();
@@ -1412,6 +1460,43 @@ mod tests {
         assert_eq!(ask(&mut kv, "ann", &open("shop")), "");
         refused(&mut kv, "bob", &open("shop"), "the name shop is taken");
         assert_eq!(Tenants::listed(&kv, SECOND).unwrap(), None, "none opened");
+    }
+
+    #[test]
+    fn a_namespace_opened_for_another_is_theirs() {
+        let mut kv = directory();
+        let open_for = |name: &str, owner| Ask::OpenFor(name.parse().unwrap(), principal(owner));
+        assert_eq!(ask(&mut kv, "bob", &open_for("shop", "ann")), "");
+        let listed = Tenants::listed(&kv, FIRST).unwrap().unwrap();
+        assert_eq!(listed.owner(), principal("ann"));
+        let errand = Tenants::errand(&kv, EAST, 0).unwrap();
+        assert_eq!(
+            errand,
+            Some(Errand::Open(FIRST, held_by("ann"))),
+            "she writes to it"
+        );
+        refused(&mut kv, "bob", &Ask::Erase(FIRST), "not the owner");
+        refused(&mut kv, "bob", &open_for("shop", "bob"), "is taken");
+    }
+
+    #[test]
+    fn only_openers_open_where_there_are_some() {
+        let mut kv = directory();
+        let openers = Writers::Only([principal("cat")].into());
+        let rules = Tenants::new([principal("sam")]).opened_by(openers);
+        let for_ann = Ask::OpenFor("shop".parse().unwrap(), principal("ann"));
+        for sender in ["ann", "sam"] {
+            for asked in [&open("shop"), &for_ann] {
+                let refusal = ask_of(&rules, &mut kv, sender, asked);
+                assert!(refusal.contains("may not open namespaces"), "{refusal}");
+            }
+        }
+        assert_eq!(ask_of(&rules, &mut kv, "cat", &for_ann), "");
+        assert_eq!(ask_of(&rules, &mut kv, "cat", &open("till")), "");
+        let owner = |tenant| Tenants::listed(&kv, tenant).unwrap().unwrap().owner();
+        assert_eq!([FIRST, SECOND].map(owner), ["ann", "cat"].map(principal));
+        // What is hers she erases as before.
+        assert_eq!(ask_of(&rules, &mut kv, "ann", &Ask::Erase(FIRST)), "");
     }
 
     #[test]

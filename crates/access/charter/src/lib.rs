@@ -5,6 +5,7 @@
 //! # a comment
 //! shard <id>
 //! registry | shared <directory shard id> [<units each> <units more>] | steward <principal>
+//! opener <principal>
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
@@ -38,13 +39,16 @@
 //! With a line `prepaid <principal> <credits> <credits> <days>` they pay for
 //! the shard ahead, and that principal signs how much each paid
 //! ([`oleaph_bft::Till`]): so many credits for each unit, and so many for
-//! each GiB held for a second. What it pays to hold what it holds for so
+//! each GiB held for a second, where a namespace itself counts as
+//! [`Prices::FRAME`] bytes. What it pays to hold what it holds for so
 //! many days, each keeps aside, and only removes once it has no more. With
 //! another `<days>` after that, one that used that up as well is erased, once
 //! nobody pays for what it holds for that many days more; without, none is.
 //! One with `steward` lines charters such a directory: anyone opens
 //! namespaces in it, on the shards those principals name
-//! ([`oleaph_meta::tenants::Tenants`]). Neither takes `writer` lines, and
+//! ([`Tenants`]). With `opener` lines too, only those principals open them,
+//! for whomever they name: whom the namespaces pay is one then, so that nobody
+//! takes names and places for nothing. Neither takes `writer` lines, and
 //! neither splits. Every member must read the same lines.
 //!
 //! A charter with a `namespace` line makes a Byzantine fault tolerant
@@ -132,6 +136,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::Tenants;
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_shard::{Ceiling, NamespaceId, ShardId};
 
@@ -200,6 +205,9 @@ pub enum CharterError {
     /// A `prepaid` line for a shard that no namespaces share.
     #[error("a `prepaid` line needs a `shared <shard>` line: only namespaces that share pay")]
     Unshared,
+    /// `opener` lines for a shard that keeps no directory.
+    #[error("an `opener` line needs a `steward` line: only a directory opens namespaces")]
+    OpenersOfNone,
 }
 
 /// What is wrong with one line of a charter, a proposal or an amendment.
@@ -270,6 +278,9 @@ pub enum Problem {
     /// A steward named twice.
     #[error("{0} is a steward already")]
     SameSteward(Principal),
+    /// An opener named twice.
+    #[error("{0} is an opener already")]
+    SameOpener(Principal),
 }
 
 /// What a BFT shard keeps: data its writers write as they please, or
@@ -285,9 +296,8 @@ pub enum Keeps {
     /// The namespaces that share the shard, as the directory in this other
     /// shard places them there.
     Shared(Shared),
-    /// The directory of the namespaces that share shards, which these
-    /// stewards name.
-    Directory(BTreeSet<Principal>),
+    /// The directory of the namespaces that share shards.
+    Directory(Tenants),
 }
 
 /// A kind of file that names a BFT shard's committee, by the lines it
@@ -310,7 +320,7 @@ impl std::fmt::Display for Form {
         f.write_str(match self {
             Self::Charter => {
                 "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more> [<size each> [<size>]]]`, \
-                 `steward <principal>`, \
+                 `steward <principal>`, `opener <principal>`, \
                  `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
@@ -441,6 +451,8 @@ struct Draft {
     keys_in: Option<KeysIn>,
     restored: Option<ChunkHash>,
     till: Option<Till>,
+    stewards: BTreeSet<Principal>,
+    openers: BTreeSet<Principal>,
 }
 
 impl Draft {
@@ -483,10 +495,8 @@ impl Draft {
                     None => Ok(()),
                 }
             }
-            ["steward", principal] => {
-                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
-                self.steward(principal)
-            }
+            ["steward", principal] => self.steward(principal),
+            ["opener", principal] => name(&mut self.openers, principal, Problem::SameOpener),
             ["namespace", id, name] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let name = name.parse().map_err(|_| Problem::Unreadable)?;
@@ -496,21 +506,9 @@ impl Draft {
                 }
             }
             ["member", fields @ ..] => self.seats.take(fields),
-            ["writer", principal] => {
-                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
-                if self.writers.insert(principal) {
-                    Ok(())
-                } else {
-                    Err(Problem::SameWriter(principal))
-                }
-            }
+            ["writer", principal] => name(&mut self.writers, principal, Problem::SameWriter),
             ["controller", principal] => {
-                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
-                if self.controllers.insert(principal) {
-                    Ok(())
-                } else {
-                    Err(Problem::SameController(principal))
-                }
+                name(&mut self.controllers, principal, Problem::SameController)
             }
             ["ic-root-key", key] => {
                 let key = key.parse().map_err(|_| Problem::Unreadable)?;
@@ -556,40 +554,39 @@ impl Draft {
     }
 
     /// Takes in a steward of the directory the shard keeps.
-    fn steward(&mut self, principal: Principal) -> Result<(), Problem> {
-        let Some(Keeps::Directory(stewards)) = &mut self.keeps else {
-            return self.keep(Keeps::Directory(BTreeSet::from([principal])));
-        };
-        if stewards.insert(principal) {
-            Ok(())
-        } else {
-            Err(Problem::SameSteward(principal))
+    fn steward(&mut self, principal: &str) -> Result<(), Problem> {
+        if self.stewards.is_empty() {
+            self.keep(Keeps::Directory(Tenants::new([])))?;
         }
+        name(&mut self.stewards, principal, Problem::SameSteward)
     }
 
     /// The charter the lines make.
-    fn finish(self) -> Result<Charter, CharterError> {
+    fn finish(mut self) -> Result<Charter, CharterError> {
         let shard = self.shard.ok_or(CharterError::NoShard)?;
         let (committee, peers) = self.seats.finish()?;
         // The seats name every member's peer, and no one else's.
         let first = Change::new(Epoch::FIRST, committee, peers)
             .ok_or(CharterError::Committee(Unfit::Empty))?;
         let keeps = match (self.keeps.unwrap_or_default(), self.till) {
+            (Keeps::Directory(_), None) => {
+                let openers = only(std::mem::take(&mut self.openers));
+                Keeps::Directory(Tenants::new(self.stewards).opened_by(openers))
+            }
             (keeps, None) => keeps,
             (Keeps::Shared(rules), Some(till)) => Keeps::Shared(rules.paid_at(till)),
             (Keeps::Data | Keeps::Registry | Keeps::Directory(_), Some(_)) => {
                 return Err(CharterError::Unshared);
             }
         };
+        if !self.openers.is_empty() {
+            return Err(CharterError::OpenersOfNone);
+        }
         let ruled = matches!(keeps, Keeps::Shared(_) | Keeps::Directory(_));
         if ruled && !self.writers.is_empty() {
             return Err(CharterError::WritersOfShared);
         }
-        let writers = if self.writers.is_empty() {
-            Writers::Anyone
-        } else {
-            Writers::Only(self.writers)
-        };
+        let writers = only(self.writers);
         let callers = self.callers.unwrap_or_default();
         let trust = match self.root_key {
             Some(root) if callers == Callers::AnyAlgorithm => Trust::internet_computer(root),
@@ -608,6 +605,30 @@ impl Draft {
             keys_in: self.keys_in.unwrap_or_default(),
             restored: self.restored,
         })
+    }
+}
+
+/// Adds to `named` the principal that a line names; it is the problem `twice`
+/// when one did before.
+fn name(
+    named: &mut BTreeSet<Principal>,
+    principal: &str,
+    twice: fn(Principal) -> Problem,
+) -> Result<(), Problem> {
+    let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
+    if named.insert(principal) {
+        Ok(())
+    } else {
+        Err(twice(principal))
+    }
+}
+
+/// Those that lines name, or anyone, when none names any.
+fn only(named: BTreeSet<Principal>) -> Writers {
+    if named.is_empty() {
+        Writers::Anyone
+    } else {
+        Writers::Only(named)
     }
 }
 
@@ -761,7 +782,7 @@ mod tests {
 
     use super::{
         Charter, CharterError, Form, Keeps, KeysIn, Pace, Prices, Problem, Quota, Shared, Slack,
-        Till, Unfit,
+        Tenants, Till, Unfit,
     };
 
     fn secret(id: u8) -> NodeSecret {
@@ -845,8 +866,21 @@ mod tests {
         );
         assert_eq!(
             keeps(&format!("steward {ann}\nsteward {bob}")),
-            Keeps::Directory(BTreeSet::from([ann, bob]))
+            Keeps::Directory(Tenants::new([ann, bob]))
         );
+        let only = Writers::Only([bob].into());
+        let guarded = Keeps::Directory(Tenants::new([ann]).opened_by(only));
+        let [names, opener] = [format!("steward {ann}"), format!("opener {bob}")];
+        assert_eq!(keeps(&format!("{names}\n{opener}")), guarded);
+        assert_eq!(
+            keeps(&format!("{opener}\n{names}")),
+            guarded,
+            "either first"
+        );
+        for other in ["", "registry", "shared 90"] {
+            let refused = parse(&format!("{other}\n{opener}"));
+            assert_eq!(refused, Err(CharterError::OpenersOfNone), "{other}");
+        }
 
         let twice = |problem| Err(CharterError::Line { line: 3, problem });
         for (lines, problem) in [
@@ -858,6 +892,8 @@ mod tests {
                 format!("steward {ann}\nsteward {ann}"),
                 Problem::SameSteward(ann),
             ),
+            (format!("{opener}\n{opener}"), Problem::SameOpener(bob)),
+            ("\nopener bob".to_owned(), Problem::Unreadable),
             (format!("{line}\n{line}"), Problem::SecondTill),
             (
                 format!("\nprepaid {ann} 270 54"),

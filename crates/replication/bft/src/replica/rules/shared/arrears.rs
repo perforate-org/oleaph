@@ -142,7 +142,8 @@ mod tests {
     use crate::replica::{Rules as _, Sight};
 
     const SHOP: Tenant = Tenant::new(7);
-    const GIB: u64 = 1 << 30;
+    /// What one holds that counts as a GiB, itself included.
+    const GIB: u64 = (1 << 30) - Prices::FRAME;
     const DAY: u64 = 24 * 60 * 60;
 
     fn principal(name: &str) -> Principal {
@@ -274,10 +275,22 @@ mod tests {
     }
 
     #[test]
-    fn one_that_holds_nothing_or_pays_nothing_for_it_owes_nothing() {
-        let mut empty = shard([(SHOP, Tenancy::default())]);
-        assert_eq!(due(&mut empty, 9 * DAY), (false, Standing::Good));
+    fn one_that_holds_nothing_owes_for_itself() {
+        let opened = Tenancy::default().opened(10);
+        let mut kv = shard([(SHOP, opened.clone())]);
+        assert_eq!(due(&mut kv, 10), (true, Standing::Owing(10)), "unpaid");
+        let over = 10 + 2 * DAY;
+        assert_eq!(due(&mut kv, over), (true, Standing::Ended));
 
+        // A part of a credit used is a whole one.
+        let mut paid = shard([(SHOP, opened)]);
+        assert_eq!(pay(&mut paid, 10, 1), None);
+        assert_eq!(due(&mut paid, 10), (false, Standing::Good));
+        assert_eq!(due(&mut paid, 11), (true, Standing::Owing(11)), "none left");
+    }
+
+    #[test]
+    fn one_that_pays_nothing_for_what_it_holds_owes_nothing() {
         let free = Till::new(principal("cat"), Prices::new(1, 0, 1)).erasing_after(0);
         let command = Overdue::new(SHOP).to_bytes();
         let nobody = Shared::new(ShardId::new(2));

@@ -594,19 +594,41 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     /// Opens the namespace named `name`, as the client's own `open` tells.
     pub(super) async fn open(&self, name: &NamespaceName) -> Result<NamespaceId, Unopened> {
         let (directory, owner) = self.owned()?;
-        let at = self
-            .ask_directory(directory, &Ask::Open(name.clone()))
-            .await?;
+        let ask = Ask::Open(name.clone());
+        let home = self.opened(directory, (name, owner), &ask).await?;
+        Ok(self.client.house(name, home)?)
+    }
+
+    /// Opens the namespace named `name` for `owner`, as the client's own
+    /// `open_for` tells.
+    pub(super) async fn open_for(
+        &self,
+        name: &NamespaceName,
+        owner: Principal,
+    ) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let ask = Ask::OpenFor(name.clone(), owner);
+        let _home = self.opened(directory, (name, owner), &ask).await?;
+        Ok(())
+    }
+
+    /// Where the namespace of `owner` named `name` is that `directory` opens
+    /// as it is `ask`ed, once its shard holds it.
+    async fn opened(
+        &self,
+        directory: ShardId,
+        (name, owner): (&NamespaceName, Principal),
+        ask: &Ask,
+    ) -> Result<Home, Unopened> {
+        let at = self.ask_directory(directory, ask).await?;
         let listed = self.looked_up(name, at).await?;
         let (tenant, listed) = listed.ok_or(Unopened::Refused)?;
         if listed.owner() != owner || matches!(listed.phase(), Phase::Erasing(_)) {
             return Err(Unopened::Taken);
         }
-        let home = Home::new(tenant, listed.shard());
-        let id = self.client.house(name, home)?;
         self.errands(directory, (listed.shard(), listed.opened()))
             .await?;
-        Ok(id)
+        Ok(Home::new(tenant, listed.shard()))
     }
 
     /// Moves the namespace named `name` to the shard `to`, as the client's
