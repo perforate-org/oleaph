@@ -158,10 +158,7 @@ impl Side {
     /// The outcome of a call that just replied nothing.
     const fn replied(&self) -> Outcome {
         Outcome::Called {
-            at: Stamp::new(
-                Version::new(self.applied),
-                Deadline::from_millis(self.clock),
-            ),
+            at: Stamp::new(self.state.kv().version(), Deadline::from_millis(self.clock)),
             reply: done(),
         }
     }

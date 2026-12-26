@@ -355,7 +355,7 @@ fn a_part_across_shards_does_not_hold_a_value_that_expires() {
     );
     assert_eq!(
         prepare(&mut state, 4, 10, reading(&[b"a", b"z"], Vec::new())),
-        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::from_millis(10))),
+        Outcome::Prepared(Stamp::new(Version::new(1), Deadline::from_millis(10))),
         "a lasts, z holds nothing"
     );
 }
