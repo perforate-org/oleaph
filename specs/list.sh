@@ -5,9 +5,9 @@
 # Usage: specs/list.sh [BASE [PATH...]]
 #
 # With BASE, a git revision, only the specs whose directory changed since
-# BASE. A change to anything else under specs/ but its Markdown
-# (common.sh, this file), or to one of the PATHs, relative to the
-# repository's root, counts for every spec.
+# BASE. A change to anything else under specs/ (common.sh, this file), or
+# to one of the PATHs, relative to the repository's root, counts for every
+# spec. A change to Markdown counts for none.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 changed=()
@@ -24,8 +24,9 @@ concerns() {
   local path
   for path in ${changed[@]+"${changed[@]}"}; do
     case "$path" in
+      specs/*.md) ;;
       "specs/$1/"*) return 0 ;;
-      specs/*/* | specs/*.md) ;;
+      specs/*/*) ;;
       *) return 0 ;;
     esac
   done

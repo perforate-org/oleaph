@@ -40,7 +40,7 @@ pub(super) fn beside(
 pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
     let mut row = row.clone();
     for slot in fills {
-        row.put(*slot, other.get(*slot).clone());
+        row.put(*slot, other.held(*slot).clone());
     }
     row
 }
@@ -53,7 +53,7 @@ pub(super) fn listed<'c>(
 ) -> Value {
     let record = |row: &Row| {
         let fields = columns.clone();
-        let fields = fields.map(|(name, slot)| (name.clone(), row.get(slot).clone()));
+        let fields = fields.map(|(name, slot)| (name.clone(), row.held(slot).value().into_owned()));
         Value::Record(fields.collect())
     };
     Value::List(rows.iter().map(record).collect())
@@ -73,7 +73,7 @@ impl Marked {
 
     /// The place that `row` came of.
     fn origin(&self, row: &Row) -> Option<u64> {
-        if let Value::Uint64(mark) = row.get(self.mark) {
+        if let Value::Uint64(mark) = &*row.held(self.mark).value() {
             Some(*mark)
         } else {
             None
