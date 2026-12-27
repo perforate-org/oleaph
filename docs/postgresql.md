@@ -66,7 +66,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   `jsonb_each`, `row_to_json` and those of `jsonpath` are there. Such a column cannot be
   `UNIQUE`. In GQL the type is `JSON`, and `n.doc.title` reads inside.
 - The common functions on numbers, texts, dates and arrays answer as PostgreSQL does, `random()`
-  among them. Missing are the `EEEE`, `RN` and `V` patterns of `to_char`.
+  among them. A row can be a value too: `SELECT p FROM person p`, `row_to_json(p)`,
+  `count(DISTINCT p)`.
 - Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
   aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
 - `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers.
@@ -82,6 +83,20 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - An interval does not tell a day from 24 hours. Adding whole days to a `timestamptz` keeps the
   time of day across a change to summer time, as `interval '1 day'` does in PostgreSQL.
 
+## Locks
+
+- `pg_advisory_lock`, `pg_try_advisory_lock`, their `_shared` and `_xact` forms and
+  `pg_advisory_unlock` hold across all nodes, so tools such as Flyway and golang-migrate may run
+  against any of them.
+- A connection whose node dies or is cut off loses its locks 20 seconds later at most. If it is
+  still there, it is ended with `57P01`, and a transaction that it began while it held a lock is
+  not committed.
+- `lock_timeout` bounds the wait. When connections wait for each other in a circle, one of them is
+  told `40P01`.
+- A statement takes a lock as a column of a query of one row: `SELECT pg_advisory_lock(7)`, not
+  `SELECT pg_advisory_lock(id) FROM job`.
+
 ## Not supported yet
 
-`COPY`, `LISTEN` and `DECLARE CURSOR`.
+`COPY`, `LISTEN` and `DECLARE CURSOR`. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
+accepted and do nothing.)

@@ -2,6 +2,7 @@
 
 mod client;
 mod guarded;
+mod locks;
 
 use self::client::{Asks, Client, over};
 

@@ -67,7 +67,7 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
             // A client that goes away is no fault of the server's.
             let begun = tokio::time::timeout(PATIENCE, meets.begin(stream, privacy)).await;
             if let Ok(Ok(Some((line, connection)))) = begun {
-                let _gone = answer(line, connection).await;
+                let _gone = serve_one(line, connection).await;
             }
         }));
     }
@@ -153,15 +153,35 @@ async fn turned_away<T>(mut line: Line, why: Refusal) -> io::Result<Option<T>> {
     Ok(None)
 }
 
+/// Answers the client on `line` of `connection` until it leaves, and what it
+/// holds is given back then.
+async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> io::Result<()> {
+    let staying = connection.keep();
+    let answering = async {
+        let answered = answer(line, &mut connection).await;
+        connection.leave().await;
+        answered
+    };
+    tokio::select! {
+        answered = answering => answered,
+        never = staying => match never {},
+    }
+}
+
 /// Answers the client on `line` of `connection` until it leaves.
-async fn answer<S: Shards>(mut line: Line, mut connection: Connection<'_, S>) -> io::Result<()> {
+async fn answer<S: Shards>(mut line: Line, connection: &mut Connection<'_, S>) -> io::Result<()> {
     let mut replies = Replies::default();
     loop {
         let Came {
             messages,
             malformed,
         } = line.messages().await?;
-        match (connection.heed(messages, &mut replies).await, malformed) {
+        if let Err(lost) = connection.check() {
+            replies.refused(&lost);
+            return line.send(&mut replies).await;
+        }
+        let after = connection.heed(messages, &mut replies).await;
+        match (after, malformed) {
             (After::Open, None) => line.send(&mut replies).await?,
             (After::Open, Some(Malformed)) => {
                 let said = "the message is malformed";

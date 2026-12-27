@@ -68,6 +68,12 @@ const NUMBERS: &[u8] = b"numbers";
 /// As [`CATALOG`], of who sees what of the graph.
 const GRANTS: &[u8] = b"grants";
 
+/// What the keys that say who holds a lock begin with past their slot, which
+/// is that of the lock, and the ones that say that a holder is still there,
+/// each in its own slot.
+const LOCKS: &[u8] = b"lock";
+const HOLDERS: &[u8] = b"holder";
+
 /// What the keys that a partition's slot keeps beside the graph begin with
 /// past it, as `oleaph-data` lays them out: the records of nodes and of
 /// edges, the mark of the indexes, and the entries of those of each node's
@@ -357,6 +363,20 @@ pub fn catalog() -> Vec<u8> {
 #[must_use]
 pub fn grants() -> Vec<u8> {
     reserved(Slot::of(GRANTS), GRANTS)
+}
+
+/// What the keys begin with under which a namespace keeps who holds `lock`,
+/// all of which lie on one shard. The names of locks are of one length.
+#[must_use]
+pub fn lock(lock: &[u8]) -> Vec<u8> {
+    reserved(Slot::of(lock), &[LOCKS, lock].concat())
+}
+
+/// The key a namespace keeps under that `holder`, who may hold locks, is still
+/// there.
+#[must_use]
+pub fn holder(holder: &[u8]) -> Vec<u8> {
+    reserved(Slot::of(holder), &[HOLDERS, holder].concat())
 }
 
 /// The key a namespace keeps how many numbers of `sequence` were given under,

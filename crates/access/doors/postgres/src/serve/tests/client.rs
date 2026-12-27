@@ -4,17 +4,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_client::Direct;
 use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults};
+use oleaph_storage::{Span, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-use super::super::{Databases, Meets, answer};
+use super::super::{Databases, Meets, serve_one};
 use crate::cancel::Running;
 use crate::guard::Guard;
 use crate::guests::Guests;
@@ -35,6 +37,18 @@ impl Server {
         let none = BTreeMap::new();
         let done = queries.gql(NamespaceId::DEFAULT, text, &none);
         let _none = Box::pin(done).await.unwrap();
+    }
+
+    /// Has the namespace forget the keys with `part` in them.
+    pub(super) async fn forget(&self, part: &str) {
+        let direct = Direct::new(&self.cluster);
+        let kept = direct.range(NamespaceId::DEFAULT, &Span::FULL).await;
+        let keys = kept.unwrap().into_iter().map(|(key, _)| key);
+        let part = part.as_bytes();
+        for key in keys.filter(|key| key.windows(part.len()).any(|here| here == part)) {
+            let gone = WriteBatch::new().delete(key);
+            let _at = direct.write(NamespaceId::DEFAULT, gone).await.unwrap();
+        }
     }
 }
 
@@ -171,7 +185,7 @@ impl Client {
             };
             // What goes wrong here ends the connection, as the client sees.
             if let Ok(Some((line, connection))) = Box::pin(meets.begin(far, privacy)).await {
-                Box::pin(answer(line, connection)).await.unwrap();
+                Box::pin(serve_one(line, connection)).await.unwrap();
             }
         }));
         Self {

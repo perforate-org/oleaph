@@ -7,8 +7,9 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use leaph_sql::{Access, Session, Verb};
+use leaph_sql::{Access, Lock, LockAct, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Parsed, Shape};
 use oleaph_query::{Queries, Reads, Saved, Text, Transaction, Unanswered, Value};
@@ -16,6 +17,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
 
+use super::locks::{self, Locks, Taking, Wish};
 use super::prepared::{Prepared, Tables};
 use super::settings::Settings;
 use crate::cancel::Entry;
@@ -41,6 +43,7 @@ pub(super) struct Block<'a, S> {
     /// What statements are told that ask about the connection.
     session: BTreeMap<String, Value>,
     open: Option<Open<'a, S>>,
+    locks: Locks<'a, S>,
 }
 
 /// The queries that a client may ask.
@@ -86,6 +89,8 @@ struct Open<'a, S> {
     work: Work<'a, S>,
     /// Where it can go back to, by name, the newest last.
     saves: Vec<(String, Saved)>,
+    /// The locks that were held as it began to change something, and are.
+    relies: Vec<Wish>,
 }
 
 /// How a transaction began, and so how it ends.
@@ -128,6 +133,7 @@ impl<'a, S: Shards> Block<'a, S> {
             namespace,
             session,
             open: None,
+            locks: Locks::new(shards, namespace),
         }
     }
 
@@ -197,6 +203,7 @@ impl<'a, S: Shards> Block<'a, S> {
         settings: &Settings,
     ) -> Result<Answer, Refusal> {
         self.check()?;
+        self.locks.check()?;
         let parameters = &*settings.placed(self.told(text, parameters, settings));
         if verb != Verb::Select && matches!(self.client, Client::Reads(_)) {
             let said =
@@ -226,6 +233,7 @@ impl<'a, S: Shards> Block<'a, S> {
         if let Work::Nothing(access) = open.work {
             open.work = match &self.client {
                 Client::Whole(queries) if access != Access::ReadOnly => {
+                    open.relies = self.locks.held().collect();
                     Work::Changes(Box::new(Transaction::new(queries, self.namespace)))
                 }
                 Client::Whole(_) | Client::Reads(_) => Work::Reads(self.shards.now()),
@@ -274,9 +282,14 @@ impl<'a, S: Shards> Block<'a, S> {
         match session {
             Session::Begin(asked) => Ok(("BEGIN", self.begin(access(*asked)))),
             Session::Transaction(asked) => Ok(("SET", self.characterize(*asked)?)),
-            Session::Commit => self.commit().await,
+            Session::Commit => {
+                let done = self.commit().await;
+                self.locks.end(Term::Transaction).await?;
+                done
+            }
             Session::Rollback => {
                 let open = self.open.take().filter(|open| open.begun != Begun::Unsaid);
+                self.locks.end(Term::Transaction).await?;
                 Ok(("ROLLBACK", open.is_none().then(nothing_open)))
             }
             Session::Savepoint(name) => {
@@ -324,9 +337,127 @@ impl<'a, S: Shards> Block<'a, S> {
     pub(super) async fn settle(&mut self) -> Result<(), Refusal> {
         let together = self.open.take_if(|open| open.begun == Begun::Unsaid);
         match together {
-            Some(open) => open.commit().await,
+            Some(open) => {
+                let done = open.commit(&self.locks).await;
+                self.locks.end(Term::Transaction).await?;
+                done
+            }
+            None if self.open.is_none() => self.locks.end(Term::Transaction).await,
             None => Ok(()),
         }
+    }
+
+    /// Does as `locks` say, which a statement holds, one after another, as
+    /// long as [`Taking`] says: the `parameters` with what came of each, and
+    /// what else there is to say.
+    ///
+    /// # Errors
+    ///
+    /// Why one is not held that is to be. The transaction is then to
+    /// [fail](Self::fail).
+    pub(super) async fn lock(
+        &mut self,
+        locks: &[Lock],
+        parameters: &BTreeMap<String, Value>,
+        (entry, settings): (&Entry, &Settings),
+    ) -> Result<(BTreeMap<String, Value>, Vec<Refusal>), Refusal> {
+        self.check()?;
+        let mut notes = Vec::new();
+        let mut told = parameters.clone();
+        for lock in locks {
+            let keys = self.keys(lock, parameters, settings).await?;
+            let stopping = (entry, settings.patience());
+            let came = self.act(lock.act, &keys, stopping).await?;
+            if came == Value::Bool(false) && matches!(lock.act, LockAct::Release(_)) {
+                let said = "you don't own a lock of this kind";
+                notes.push(Refusal::warning(State::Unowned, said));
+            }
+            let _new = told.insert(lock.parameter.clone(), came);
+        }
+        Ok((told, notes))
+    }
+
+    /// What names `lock`, by the `parameters` of its statement.
+    async fn keys(
+        &self,
+        lock: &Lock,
+        parameters: &BTreeMap<String, Value>,
+        settings: &Settings,
+    ) -> Result<Vec<Value>, Refusal> {
+        let Client::Whole(queries) = &self.client else {
+            let said = "permission denied: you may read here, and a lock keeps others out";
+            return Err(Refusal::new(State::Forbidden, said));
+        };
+        if lock.keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let text = Text::sql(lock.keys.clone());
+        let placed = settings.placed(self.told(&text, parameters, settings));
+        let answer = queries.ask(self.namespace, text, &placed).await?;
+        Ok(answer.rows().first().cloned().unwrap_or_default())
+    }
+
+    /// Does `act` with the lock that `keys` name: what came of it.
+    async fn act(
+        &mut self,
+        act: LockAct,
+        keys: &[Value],
+        (entry, patience): (&Entry, Option<Duration>),
+    ) -> Result<Value, Refusal> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "leaph may come to read more than there is here"
+        )]
+        match act {
+            LockAct::Take { hold, term, turn } => {
+                let Some(wish) = locks::wish(keys, hold)? else {
+                    return Ok(Value::Null);
+                };
+                let taking = Taking::new((term, turn), (entry, patience));
+                let is_taken = self.locks.take(wish, taking).await?;
+                Ok(match turn {
+                    Turn::Tries => Value::Bool(is_taken),
+                    _ => nothing(),
+                })
+            }
+            LockAct::Release(hold) => {
+                let Some(wish) = locks::wish(keys, hold)? else {
+                    return Ok(Value::Null);
+                };
+                let was = self.locks.give_back(wish).await?;
+                self.forget();
+                Ok(Value::Bool(was))
+            }
+            LockAct::ReleaseAll => {
+                self.release().await?;
+                Ok(nothing())
+            }
+            _ => Err(Refusal::new(State::Unsupported, "it is not supported yet")),
+        }
+    }
+
+    /// Gives back all locks that the connection holds, but those of the
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// It holds some still.
+    pub(super) async fn release(&mut self) -> Result<(), Refusal> {
+        self.locks.end(Term::Connection).await?;
+        self.forget();
+        Ok(())
+    }
+
+    /// The transaction does not go by what is held no more.
+    fn forget(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.relies.retain(|wish| self.locks.holds(*wish));
+        }
+    }
+
+    /// The locks of the connection.
+    pub(super) const fn locks(&mut self) -> &mut Locks<'a, S> {
+        &mut self.locks
     }
 
     /// Says so if a statement of the transaction failed: nothing else is
@@ -387,9 +518,9 @@ impl<'a, S: Shards> Block<'a, S> {
         };
         match open.begun {
             Begun::Failed => Ok(("ROLLBACK", None)),
-            Begun::Said => open.commit().await.map(|()| ("COMMIT", None)),
+            Begun::Said => open.commit(&self.locks).await.map(|()| ("COMMIT", None)),
             Begun::Unsaid => {
-                let done = open.commit().await;
+                let done = open.commit(&self.locks).await;
                 done.map(|()| ("COMMIT", Some(nothing_open())))
             }
         }
@@ -415,6 +546,7 @@ impl<S: Shards> Open<'_, S> {
             begun,
             work: Work::Nothing(access),
             saves: Vec::new(),
+            relies: Vec::new(),
         }
     }
 
@@ -427,9 +559,16 @@ impl<S: Shards> Open<'_, S> {
         })
     }
 
-    async fn commit(self) -> Result<(), Refusal> {
+    /// Makes its changes, if it still holds the `locks` that it began with.
+    async fn commit(self, locks: &Locks<'_, S>) -> Result<(), Refusal> {
         match self.work {
-            Work::Changes(transaction) => Ok(transaction.commit().await?),
+            Work::Changes(transaction) => {
+                locks.check()?;
+                for key in locks.keys(&self.relies) {
+                    transaction.rely(&key)?;
+                }
+                Ok(transaction.commit().await?)
+            }
             Work::Nothing(_) | Work::Reads(_) => Ok(()),
         }
     }
@@ -437,4 +576,9 @@ impl<S: Shards> Open<'_, S> {
 
 fn nothing_open() -> Refusal {
     Refusal::warning(State::NoTransaction, "there is no transaction in progress")
+}
+
+/// What is told where there is nothing to say.
+const fn nothing() -> Value {
+    Value::Text(String::new())
 }

@@ -22,7 +22,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, Set, Shape, Source, SqlError, Verb};
+use leaph_sql::{Effect, Lock, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::granting::Granting;
@@ -215,6 +215,16 @@ impl Parsed {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => &[],
             Body::Sql(sql) => sql.parsed.sets(),
+        }
+    }
+
+    /// What it does, by `pg_advisory_lock` and its like, with the locks that
+    /// whoever asks holds: for that to see to before it asks.
+    #[must_use]
+    pub fn locks(&self) -> &[Lock] {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => &[],
+            Body::Sql(sql) => sql.parsed.locks(),
         }
     }
 

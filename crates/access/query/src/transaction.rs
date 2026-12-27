@@ -280,6 +280,17 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         self.queries.shape(self.basis.namespace(), parsed).await
     }
 
+    /// Has its changes be made only while the namespace holds under `key` what
+    /// it did when the transaction began, however the queries came to them.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when what it read is not known any more.
+    pub fn rely(&self, key: &[u8]) -> Result<(), Unanswered> {
+        self.basis.rely(key).map_err(Broken::Unread)?;
+        Ok(())
+    }
+
     /// Where it is now, to go [back](Self::back) to.
     pub fn save(&mut self) -> Saved {
         self.saves.push(self.so_far.clone());

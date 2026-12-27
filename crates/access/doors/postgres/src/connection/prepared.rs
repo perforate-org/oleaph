@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Session, Set, SetTo, Verb};
+use leaph_sql::{Lock, Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
 use oleaph_query::{Text, Transaction, Unanswered, Value};
@@ -49,6 +49,7 @@ pub(super) struct Data {
     verb: Verb,
     text: Text,
     sets: Vec<Set>,
+    locks: Vec<Lock>,
 }
 
 /// What a statement asks for, with the values of its parameters by their
@@ -77,6 +78,11 @@ impl Data {
     /// It, as it is written.
     pub(super) const fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// What it does with locks before it is asked.
+    pub(super) fn locks(&self) -> &[Lock] {
+        &self.locks
     }
 
     /// The settings that it changes once it is done, with their new values,
@@ -160,6 +166,7 @@ impl Prepared {
                     verb: defining.verb(),
                     text,
                     sets: Vec::new(),
+                    locks: Vec::new(),
                 })));
             }
             parsed => parsed?,
@@ -198,6 +205,7 @@ impl Prepared {
                 verb: parsed.verb().unwrap_or(Verb::Select),
                 text,
                 sets: parsed.sets().to_vec(),
+                locks: parsed.locks().to_vec(),
             }),
             parameters: parameters.collect(),
             columns: columns.collect(),

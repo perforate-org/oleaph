@@ -1,18 +1,20 @@
 //! What one client asks and is answered.
 
 mod block;
+mod locks;
 mod portal;
 mod prepared;
 mod settings;
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::Session;
+use leaph_sql::{Lock, Session};
 use oleaph_client::Shards;
 use oleaph_gql::Answer;
-use oleaph_query::{Known, Queries};
+use oleaph_query::{Known, Queries, Value};
 use oleaph_shard::NamespaceId;
 
 use self::block::{Block, Company};
@@ -261,6 +263,25 @@ impl<'a, S: Shards> Connection<'a, S> {
         Ok(())
     }
 
+    /// Says that it is there while it holds locks, for good.
+    pub(crate) fn keep(&mut self) -> impl Future<Output = Infallible> + use<'a, S> {
+        self.block.locks().keep()
+    }
+
+    /// Whether it lost the locks that it held, and so is to end.
+    ///
+    /// # Errors
+    ///
+    /// It did.
+    pub(crate) fn check(&mut self) -> Result<(), Refusal> {
+        self.block.locks().check()
+    }
+
+    /// It is over: what it held, others may.
+    pub(crate) async fn leave(&mut self) {
+        self.block.locks().leave().await;
+    }
+
     /// The statement kept as `name`.
     fn statement(&self, name: &str) -> Result<&Arc<Prepared>, Refusal> {
         self.statements.get(name).ok_or_else(|| {
@@ -287,6 +308,11 @@ impl<'a, S: Shards> Connection<'a, S> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => self.session(session, replies).await,
             Asked::Data(data, parameters) => {
+                let locked = match data.locks() {
+                    [] => None,
+                    locks => Some(self.lock(locks, parameters, replies).await?),
+                };
+                let parameters = locked.as_ref().unwrap_or(parameters);
                 let with = (company, &self.entry);
                 let statement = (data.verb(), data.text());
                 let answer = self
@@ -301,6 +327,22 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
         };
         portal.run(run).await
+    }
+
+    /// Does as `locks` say before what they are of is asked: its `parameters`
+    /// with what came of them.
+    async fn lock(
+        &mut self,
+        locks: &[Lock],
+        parameters: &BTreeMap<String, Value>,
+        replies: &mut Replies,
+    ) -> Result<BTreeMap<String, Value>, Refusal> {
+        let with = (&self.entry, &self.settings);
+        let (told, notes) = Box::pin(self.block.lock(locks, parameters, with)).await?;
+        for note in &notes {
+            replies.noted(note);
+        }
+        Ok(told)
     }
 
     /// Does as `session` says of the connection.
@@ -340,10 +382,25 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             Session::Discard => {
                 self.block.check()?;
+                self.block.release().await?;
                 self.settings.reset();
                 self.statements.clear();
                 self.portals.clear();
                 "DISCARD ALL"
+            }
+            // There are none, and nothing else is told than what is asked.
+            Session::Close(None) => {
+                self.block.check()?;
+                "CLOSE CURSOR ALL"
+            }
+            Session::Close(Some(name)) => {
+                self.block.check()?;
+                let said = format!("cursor \"{name}\" does not exist");
+                return Err(Refusal::new(State::NoPortal, said));
+            }
+            Session::Unlisten(_) => {
+                self.block.check()?;
+                "UNLISTEN"
             }
             Session::Deallocate(None) => {
                 self.block.check()?;

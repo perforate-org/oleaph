@@ -96,6 +96,14 @@ pub(crate) enum State {
     Canceled,
     /// Something is in the way that is to go.
     Busy,
+    /// Others hold a lock, and went on doing so.
+    NoLock,
+    /// Several wait for each other.
+    Deadlock,
+    /// It is given back, and was not held.
+    Unowned,
+    /// The connection is not what it was.
+    Lost,
     Unavailable,
     /// A thing that ought not to happen.
     Internal,
@@ -159,6 +167,10 @@ impl State {
             Self::BadSetting => "22023",
             Self::Canceled => "57014",
             Self::Busy => "55006",
+            Self::NoLock => "55P03",
+            Self::Deadlock => "40P01",
+            Self::Unowned => "01000",
+            Self::Lost => "57P01",
             Self::Unavailable => "57P03",
             Self::Internal => "XX000",
         }

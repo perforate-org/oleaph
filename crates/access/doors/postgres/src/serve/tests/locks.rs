@@ -1,0 +1,254 @@
+//! Locks that connections take by `pg_advisory_lock` and its like.
+
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use oleaph_raft::rt::AsyncRuntime as _;
+use openraft_rt_sim::SimRuntime;
+
+use super::client::{Asks, Client, over};
+use super::{fill, follow};
+
+/// A lock that is waited for is told as an empty text of the column `l`.
+const TAKEN: &str = "gives [l:25], (), SELECT 1, idle";
+const WITHIN: &str = "gives [l:25], (), SELECT 1, within";
+const YES: &str = "gives [l:16], (t), SELECT 1, idle";
+const NO: &str = "gives [l:16], (f), SELECT 1, idle";
+
+#[test]
+fn a_lock_keeps_others_out_until_it_is_given_back() {
+    over(30, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        let taken = ("SELECT pg_advisory_lock(7) AS l", TAKEN);
+        // It may take it again, and then gives it back as often.
+        follow(&mut one, &[taken, taken]).await;
+        let script = [
+            ("SELECT pg_try_advisory_lock(7) AS l", NO),
+            ("SELECT pg_try_advisory_lock_shared(7) AS l", NO),
+            // These are no lock that anyone has.
+            ("SELECT pg_try_advisory_lock(0, 7) AS l", YES),
+            ("SELECT pg_try_advisory_lock(8) AS l", YES),
+            ("SELECT pg_advisory_unlock(8) AS l", YES),
+        ];
+        follow(&mut other, &script).await;
+        follow(&mut one, &[("SELECT pg_advisory_unlock(7) AS l", YES)]).await;
+        let late = [("SELECT pg_try_advisory_lock(7) AS l", NO)];
+        follow(&mut other, &late).await;
+
+        other
+            .send(Asks::default().query("SELECT pg_advisory_lock(7) AS l"))
+            .await;
+        follow(&mut one, &[("SELECT pg_advisory_unlock(7) AS l", YES)]).await;
+        assert_eq!(other.until(b'Z').await, TAKEN);
+        let none = [
+            (
+                "SELECT pg_advisory_unlock(7) AS l",
+                "note 01000, gives [l:16], (f), SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_advisory_unlock(null::int) AS l",
+                "gives [l:16], (-), SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_try_advisory_lock(null) AS l",
+                "gives [l:16], (-), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut one, &none).await;
+    });
+}
+
+#[test]
+fn a_lock_may_be_shared() {
+    over(31, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        let shared = ("SELECT pg_try_advisory_lock_shared(1, 2) AS l", YES);
+        follow(&mut one, &[shared]).await;
+        follow(&mut other, &[shared]).await;
+        let alone = "SELECT pg_try_advisory_lock(1, 2) AS l";
+        let script = [
+            (alone, NO),
+            // It is held, but not so.
+            (
+                "SELECT pg_advisory_unlock(1, 2) AS l",
+                "note 01000, gives [l:16], (f), SELECT 1, idle",
+            ),
+            ("SELECT pg_advisory_unlock_shared(1, 2) AS l", YES),
+        ];
+        follow(&mut one, &script).await;
+        // Nobody else is in the way of its own.
+        follow(&mut other, &[(alone, YES)]).await;
+        follow(
+            &mut one,
+            &[("SELECT pg_try_advisory_lock_shared(1, 2) AS l", NO)],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_lock_of_a_transaction_ends_with_it() {
+    over(32, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        let begun = "BEGIN; SELECT pg_advisory_xact_lock(3) AS l";
+        let told = "BEGIN, gives [l:25], (), SELECT 1, within";
+        let seen = "SELECT pg_try_advisory_xact_lock(3) AS l";
+        for (end, ended) in [("COMMIT", "COMMIT, idle"), ("ROLLBACK", "ROLLBACK, idle")] {
+            follow(&mut one, &[(begun, told)]).await;
+            follow(&mut other, &[(seen, NO)]).await;
+            let kept = "note 01000, gives [l:16], (f), SELECT 1, within";
+            let script = [("SELECT pg_advisory_unlock(3) AS l", kept), (end, ended)];
+            follow(&mut one, &script).await;
+            // By itself, a statement is a transaction.
+            follow(&mut other, &[(seen, YES)]).await;
+        }
+        // One that the connection took too stays with it.
+        let script = [
+            ("SELECT pg_advisory_lock(3) AS l", TAKEN),
+            (begun, told),
+            ("SELECT 1 / 0", "error 22012, failed"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+        ];
+        follow(&mut one, &script).await;
+        follow(&mut other, &[(seen, NO)]).await;
+    });
+}
+
+#[test]
+fn a_connection_that_leaves_has_no_locks() {
+    over(33, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        follow(&mut one, &[("SELECT pg_advisory_lock(4) AS l", TAKEN)]).await;
+        other
+            .send(Asks::default().query("SELECT pg_advisory_lock(4) AS l"))
+            .await;
+        drop(one);
+        assert_eq!(other.until(b'Z').await, TAKEN);
+
+        // What a pool sends as it takes a connection back.
+        let reset = "SELECT pg_advisory_unlock_all() AS l; CLOSE ALL; UNLISTEN *; RESET ALL";
+        let told = other.sql(reset).await;
+        let all = "gives [l:25], (), SELECT 1, CLOSE CURSOR ALL, UNLISTEN, RESET, idle";
+        assert_eq!(told, all);
+        // There are no cursors.
+        follow(&mut other, &[("CLOSE c", "error 34000, idle")]).await;
+        let mut third = Client::of(server).await;
+        follow(&mut third, &[("SELECT pg_try_advisory_lock(4) AS l", YES)]).await;
+        follow(&mut third, &[("DISCARD ALL", "DISCARD ALL, idle")]).await;
+        follow(&mut other, &[("SELECT pg_try_advisory_lock(4) AS l", YES)]).await;
+    });
+}
+
+#[test]
+fn who_waits_too_long_is_told_so() {
+    over(34, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        follow(&mut one, &[("SELECT pg_advisory_lock(5) AS l", TAKEN)]).await;
+        let wait = "SELECT pg_advisory_lock(5) AS l";
+        let script = [
+            (
+                "SHOW lock_timeout",
+                "gives [lock_timeout:25], (0), SHOW, idle",
+            ),
+            ("SET lock_timeout = '2 parsecs'", "error 22023, idle"),
+            ("SET lock_timeout = '2s'", "SET, idle"),
+            (
+                "SHOW lock_timeout",
+                "gives [lock_timeout:25], (2s), SHOW, idle",
+            ),
+            (wait, "error 55P03, idle"),
+            ("SET lock_timeout = 300", "SET, idle"),
+            ("BEGIN", "BEGIN, within"),
+            (wait, "error 55P03, failed"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+            ("RESET lock_timeout", "RESET, idle"),
+        ];
+        follow(&mut other, &script).await;
+
+        other.send(Asks::default().query(wait)).await;
+        let mut third = Client::dialed(server);
+        third.cancel(other.key()).await;
+        assert_eq!(other.until(b'Z').await, "error 57014, idle");
+        // It is not held by one who gave up.
+        follow(&mut one, &[("SELECT pg_advisory_unlock(5) AS l", YES)]).await;
+        follow(&mut one, &[("SELECT pg_try_advisory_lock(5) AS l", YES)]).await;
+    });
+}
+
+#[test]
+fn of_those_who_wait_for_each_other_one_gives_up() {
+    over(35, async |server| {
+        let mut clients = Vec::new();
+        for place in 0..3 {
+            let mut client = Client::of(server).await;
+            let first = format!("BEGIN; SELECT pg_advisory_xact_lock({place}) AS l");
+            let begun = "BEGIN, gives [l:25], (), SELECT 1, within";
+            assert_eq!(client.sql(&first).await, begun);
+            clients.push(client);
+        }
+        for (place, client) in clients.iter_mut().enumerate() {
+            let next = (place + 1) % 3;
+            let sql = format!("SELECT pg_advisory_xact_lock({next}) AS l");
+            client.send(Asks::default().query(&sql)).await;
+        }
+        // Whoever has what it waited for ends, and so the next has it too.
+        let ends = clients.into_iter().map(async |mut client| {
+            let told = client.until(b'Z').await;
+            let _ended = client.sql("COMMIT").await;
+            told
+        });
+        let mut told = join_all(ends).await;
+        told.sort_unstable();
+        assert_eq!(told, ["error 40P01, failed", WITHIN, WITHIN]);
+    });
+}
+
+#[test]
+fn a_lock_is_named_by_what_a_statement_is_given() {
+    over(36, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        let sql = "SELECT pg_try_advisory_lock(hashtext($1)) AS l";
+        let named = |name| Asks::default().run(sql, &[Some(name)]).sync();
+        let (yes, no) = ["t", "f"]
+            .map(|told| format!("parsed, bound, ({told}), SELECT 1, idle"))
+            .into();
+        assert_eq!(one.told(named("jobs")).await, yes);
+        assert_eq!(other.told(named("jobs")).await, no);
+        assert_eq!(other.told(named("mail")).await, yes);
+    });
+}
+
+#[test]
+fn what_began_with_a_lock_that_is_gone_is_not_done() {
+    over(37, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        fill(&mut one).await;
+        let add = "INSERT INTO t (k, v) VALUES (3, 'three')";
+        let begun = [
+            ("SELECT pg_advisory_lock(9) AS l", TAKEN),
+            ("BEGIN", "BEGIN, within"),
+            (add, "INSERT 0 1, within"),
+        ];
+        follow(&mut one, &begun).await;
+        // As if it could not say that it is there.
+        server.forget("holder").await;
+        let next = [("SELECT pg_try_advisory_lock(9) AS l", YES)];
+        follow(&mut other, &next).await;
+        assert_eq!(one.sql("COMMIT").await, "error 40001, idle");
+        // It is told as soon as it learns of it, and leaves.
+        SimRuntime::sleep(Duration::from_secs(10)).await;
+        assert_eq!(one.sql("SELECT 1 AS a").await, "error 57P01, left");
+
+        // One that gave it back before did not count on it.
+        let done = [
+            ("BEGIN", "BEGIN, within"),
+            (add, "INSERT 0 1, within"),
+            (
+                "SELECT pg_advisory_unlock(9) AS l",
+                "gives [l:16], (t), SELECT 1, within",
+            ),
+            ("COMMIT", "COMMIT, idle"),
+        ];
+        follow(&mut other, &done).await;
+    });
+}

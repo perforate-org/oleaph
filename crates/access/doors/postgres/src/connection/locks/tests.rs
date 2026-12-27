@@ -1,0 +1,158 @@
+//! Holders of locks on a simulated cluster, where one may fall silent.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use leaph_sql::Hold;
+use oleaph_client::Direct;
+use oleaph_query::Value;
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_shard::NamespaceId;
+use oleaph_sim::{Cluster, Faults};
+use openraft_rt_sim::SimRuntime;
+
+use super::kept::{Holder, Kept, Name, TERM, Tried, Wish};
+use super::stay::{Lost, Needs, Stay};
+
+fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Cluster) -> F) {
+    SimRuntime::with_seed(seed).block_on(async {
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        test(Box::leak(Box::new(cluster))).await;
+    });
+}
+
+const fn who(cluster: &Cluster, me: u8) -> Kept<'_, Cluster> {
+    Kept::new(cluster, NamespaceId::DEFAULT, Holder::new([me; 16]))
+}
+
+fn wish(number: i64, hold: Hold) -> Wish {
+    Wish::new(Name::of(&[Value::Int64(number)]).unwrap(), hold)
+}
+
+#[test]
+fn one_who_is_there_bars_others() {
+    over(1, async |cluster| {
+        let (one, other) = (who(cluster, 1), who(cluster, 2));
+        let lock = wish(7, Hold::Exclusive);
+        one.enter().await.unwrap();
+        other.enter().await.unwrap();
+        assert_eq!(one.take(lock).await, Ok(Tried::Taken));
+        let by = BTreeSet::from([Holder::new([1; 16])]);
+        assert_eq!(other.take(lock).await, Ok(Tried::Barred(by)));
+    });
+}
+
+#[test]
+fn one_who_falls_silent_loses_its_locks_for_good() {
+    over(2, async |cluster| {
+        let (one, other) = (who(cluster, 1), who(cluster, 2));
+        let lock = wish(7, Hold::Exclusive);
+        one.enter().await.unwrap();
+        assert_eq!(one.take(lock).await, Ok(Tried::Taken));
+        SimRuntime::sleep(TERM / 2).await;
+        assert_eq!(one.stay().await, Ok(true));
+        SimRuntime::sleep(TERM * 2 / 3).await;
+        other.enter().await.unwrap();
+        let by = BTreeSet::from([Holder::new([1; 16])]);
+        assert_eq!(other.take(lock).await, Ok(Tried::Barred(by)), "renewed");
+        SimRuntime::sleep(TERM / 2).await;
+        assert_eq!(other.take(lock).await, Ok(Tried::Taken));
+        assert_eq!(one.stay().await, Ok(false));
+        // Nor is what it says that it waits for kept.
+        one.wait_for(Some(lock)).await.unwrap();
+        assert_eq!(one.stay().await, Ok(false));
+        let own = [one.own(lock)];
+        let kept = Direct::new(cluster).get_all(NamespaceId::DEFAULT, &own);
+        assert_eq!(kept.await, Ok(vec![None]));
+    });
+}
+
+#[test]
+fn the_least_of_a_circle_gives_up() {
+    over(3, async |cluster| {
+        let all = [1, 2, 3].map(|me| who(cluster, me));
+        let locks = [1, 2, 3].map(|number| wish(number, Hold::Shared));
+        for (one, lock) in all.iter().zip(locks) {
+            one.enter().await.unwrap();
+            assert_eq!(one.take(lock).await, Ok(Tried::Taken));
+        }
+        // Each waits for what the one before it holds.
+        let mut yields = Vec::new();
+        for (one, number) in all.iter().zip([3, 1, 2]) {
+            let next = wish(number, Hold::Exclusive);
+            let Ok(Tried::Barred(barring)) = one.take(next).await else {
+                panic!("it is held");
+            };
+            one.wait_for(Some(next)).await.unwrap();
+            yields.push((one, barring));
+        }
+        let mut told = Vec::new();
+        for (one, barring) in yields {
+            told.push(one.is_to_yield(barring).await.unwrap());
+        }
+        assert_eq!(told, [true, false, false]);
+        // One who waits outside of it stays.
+        let other = who(cluster, 0);
+        other.enter().await.unwrap();
+        let barring = BTreeSet::from([Holder::new([1; 16])]);
+        assert_eq!(other.is_to_yield(barring).await, Ok(false));
+    });
+}
+
+#[test]
+fn a_connection_says_that_it_is_there_while_it_holds_something() {
+    over(4, async |cluster| {
+        let holder = Holder::new([1; 16]);
+        let one = who(cluster, 1);
+        let stay = Stay::default();
+        let now = || oleaph_client::Shards::now(cluster);
+        assert_eq!(stay.known(now()), Ok(None));
+        let begun = now();
+        one.enter().await.unwrap();
+        stay.enter(holder, begun);
+        assert_eq!(stay.known(now()), Ok(Some(holder)));
+        stay.need(Needs::Staying);
+        let long = SimRuntime::sleep(TERM * 5);
+        tokio::select! {
+            never = stay.keep(cluster, NamespaceId::DEFAULT) => match never {},
+            () = long => {}
+        }
+        assert_eq!(stay.check(now()), Ok(()));
+        assert_eq!(one.stay().await, Ok(true));
+
+        // What nobody says is over, first for the connection.
+        SimRuntime::sleep(TERM).await;
+        assert_eq!(stay.check(now()), Err(Lost));
+        assert_eq!(stay.known(now()), Err(Lost));
+        // It is told so, if it says so too late.
+        let late = SimRuntime::sleep(Duration::from_secs(1));
+        tokio::select! {
+            never = stay.keep(cluster, NamespaceId::DEFAULT) => match never {},
+            () = late => {}
+        }
+        assert_eq!(stay.holder(), None);
+        assert_eq!(stay.check(begun), Err(Lost));
+    });
+}
+
+#[test]
+fn a_connection_that_holds_nothing_says_nothing() {
+    over(5, async |cluster| {
+        let holder = Holder::new([1; 16]);
+        let one = who(cluster, 1);
+        let stay = Stay::default();
+        let begun = oleaph_client::Shards::now(cluster);
+        one.enter().await.unwrap();
+        stay.enter(holder, begun);
+        let long = SimRuntime::sleep(TERM * 2);
+        tokio::select! {
+            never = stay.keep(cluster, NamespaceId::DEFAULT) => match never {},
+            () = long => {}
+        }
+        assert_eq!(one.stay().await, Ok(false));
+        let now = oleaph_client::Shards::now(cluster);
+        assert_eq!(stay.check(now), Ok(()), "it lost nothing");
+        assert_eq!(stay.known(now), Ok(None), "and is known anew");
+    });
+}
