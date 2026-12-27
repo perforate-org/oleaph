@@ -1279,22 +1279,37 @@ fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node
 }
 
 /// Tries, switches to and goes back from another version of `shop`, an app
-/// of `ledger` that the node at `addr` answers for, by what `apps` changes.
-fn turned_on_ledger(addr: &str, apps: impl Fn(&[&str]) -> (bool, String)) {
+/// of `ledger` that the node of `console` answers for at `addr`, by what
+/// `apps` changes.
+///
+/// The versions meet the web in different ways, which a node asks the shards
+/// of now and then, so it answers as before until it asks again.
+fn turned_on_ledger(
+    (console, addr): (&mut Console, &str),
+    apps: impl Fn(&[&str]) -> (bool, String),
+) {
     let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
     let of = |version: Edition| {
         let done = format!("ok: ledger's shards installed it: version {version} of shop");
         (true, done)
     };
     let kept = (true, format!("live {old}\ntried {new}"));
-    let runs = || http(addr, "GET", "/ledger/shop/echo?arg=a", "").ends_with("\r\n\r\na");
+    let echoed = || http(addr, "GET", "/ledger/shop/echo?arg=a", "");
+    let runs = |answer: &str| answer.ends_with("\r\n\r\na");
     assert_eq!(apps(&["try", "shop", WEB_GUEST]), of(new), "tried");
     assert_eq!(apps(&["versions", "shop"]), kept, "beside");
-    assert!(runs(), "the version that runs is as it was");
+    let as_it_was = echoed();
+    assert!(runs(&as_it_was), "{as_it_was}");
     assert_eq!(apps(&["switch", "shop", &new.to_string()]), of(new), "on");
-    assert!(!runs(), "the other does");
+    let other = echoed();
+    assert!(!runs(&other), "{other}");
     assert_eq!(apps(&["rollback", "shop"]), of(old), "back");
-    assert!(runs(), "it runs again");
+    let mut again = String::new();
+    let turned = console.rounds_within("send", 100, |_| {
+        again = echoed();
+        runs(&again)
+    });
+    assert!(turned, "{again}");
     assert_eq!(apps(&["versions", "shop"]), kept, "as before");
     let refused = |rest: &[&str], says: &str| {
         let (done, why) = apps(rest);
@@ -1356,7 +1371,7 @@ fn a_controller_installs_on_a_bft_namespace() {
     });
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
-    turned_on_ledger(&addr, |rest| ledger("apps", ours, rest));
+    turned_on_ledger((&mut console, &addr), |rest| ledger("apps", ours, rest));
     refused("apps", ours, &["install", "shop", charter], "no such app");
     let module = dir.path().join("module.wasm");
     std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
