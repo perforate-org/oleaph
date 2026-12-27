@@ -1284,18 +1284,16 @@ fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
 }
 
 #[test]
-fn a_replica_tells_which_parts_no_app_installed_has() {
+fn a_replica_of_no_committee_tells_of_no_parts_of_apps() {
     let replica = with_app(Fake::whole(Route::Here), b"handler");
-    let [has, lacks] = [b"handler".as_slice(), b"another"].map(oleaph_storage::Digest::component);
-    assert_eq!(
-        ask(&replica, Call::Lacking(vec![lacks, has])),
-        Reply::Lacking(vec![lacks])
-    );
-    assert_eq!(
-        ask(&Fake::whole(Route::Here), Call::Lacking(vec![has])),
-        Reply::Lacking(vec![has]),
-        "what another shard installed"
-    );
+    let part = oleaph_storage::Digest::component(b"handler");
+    let lacking = Call::Lacking {
+        app: crate::fixture::shop(),
+        parts: vec![part],
+    };
+    for call in [lacking, Call::Part(part)] {
+        assert!(matches!(ask(&replica, call), Reply::Failed(_)));
+    }
 }
 
 #[test]

@@ -432,7 +432,8 @@ mod tests {
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Readiness(_)
-                | Call::Lacking(_)
+                | Call::Lacking { .. }
+                | Call::Part(_)
                 | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Share(_)

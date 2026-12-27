@@ -6,8 +6,8 @@ use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Command, Digest, Fuel, Install, Limits, Manifest, Outcome, Packed, Readiness, Sizes, Version,
-    Writers,
+    Command, Digest, Fuel, Install, Lacked, Limits, Manifest, Outcome, Packed, Readiness, Sizes,
+    Version, Writers,
 };
 use parking_lot::Mutex;
 
@@ -102,6 +102,12 @@ fn digests(parts: &[&[u8]]) -> Vec<Digest> {
     parts.iter().map(|part| Digest::component(part)).collect()
 }
 
+/// That `parts` are lacking, with nothing to pack them over.
+fn whole(parts: &[&[u8]]) -> Vec<Lacked> {
+    let digests = digests(parts).into_iter();
+    digests.map(|part| Lacked::new(part, None)).collect()
+}
+
 /// What a controller tells of the shop's body of `parts`, of which it sends
 /// `sent`.
 fn steps_of<const N: usize>(parts: &[&[u8]], sent: &[&[u8]]) -> [Install; N] {
@@ -146,7 +152,7 @@ const TWO: &[u8] = &[2; Packed::PART];
 #[test]
 fn a_shard_is_sent_only_the_parts_it_lacks() {
     let body = &[ONE, TWO, ONE];
-    let lacks = |parts: &[&[u8]]| Reply::Lacking(digests(parts));
+    let lacks = |parts: &[&[u8]]| Reply::Lacking(whole(parts));
     let told = |says: &[Reply]| {
         let (ended, told) = sparing(says, vec![applied(); 5]);
         assert_eq!(ended, Ok(()));
@@ -168,7 +174,7 @@ fn a_shard_is_sent_only_the_parts_it_lacks() {
 fn a_shard_that_lacks_more_than_a_member_says_is_sent_the_rest() {
     let body = &[ONE, TWO, ONE];
     let refused = || Reply::Failed("no part is held".to_owned());
-    let says = |parts: &[&[u8]]| [Reply::Lacking(digests(parts))];
+    let says = |parts: &[&[u8]]| [Reply::Lacking(whole(parts))];
     let [two, ready, assembly] = steps_of(body, &[TWO]);
     let [one, _, _] = steps_of(body, &[ONE]);
     let again = [two, ready.clone(), one, ready, assembly];
@@ -184,6 +190,51 @@ fn a_shard_that_lacks_more_than_a_member_says_is_sent_the_rest() {
     assert_eq!(given_up(&[TWO], twice), 4, "sent the rest once only");
     let refusing = vec![applied(), applied(), refused()];
     assert_eq!(given_up(body, refusing), 3, "nothing more to send");
+}
+
+#[test]
+fn a_part_goes_over_the_one_it_replaces_if_a_member_gives_it() {
+    // It packs badly, so that one over it is worth it.
+    let mut state = 1_u32;
+    let before: Vec<u8> = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    })
+    .take(1_000)
+    .collect();
+    let body = [&before[1..], b"next"].concat();
+    let [part, base] = [&body, &before].map(|part| Digest::component(part));
+    let sent = |parts: &[(Digest, Packed)], replies: Vec<Reply>| {
+        let member = NodeId::new(1);
+        let ready = Reply::Readiness(Some(Readiness::Ready));
+        let lacked = Reply::Lacking(vec![Lacked::new(part, Some(base))]);
+        let shards = Scripted {
+            lacking: Some([(member, lacked)].into()),
+            parts: parts.iter().cloned().collect(),
+            readiness: Some([(member, Mutex::new([ready].into()))].into()),
+            ..committees(&[&[1], &[1]], replies)
+        };
+        let install = Install::App {
+            app: "shop".parse().unwrap(),
+            body: body.clone(),
+        };
+        let (ended, told) = installing(&shards, &install);
+        assert_eq!(ended, Ok(()));
+        let mut bases = Vec::new();
+        for (_, step) in told {
+            if let Install::Part(packed) = step {
+                bases.push(packed.base());
+            }
+        }
+        bases
+    };
+    let held = [(base, Packed::new(&before))];
+    assert_eq!(sent(&held, vec![applied(); 3]), [Some(base)]);
+    assert_eq!(sent(&[], vec![applied(); 3]), [None], "none gives it");
+    // The shard may have dropped it since: then the part goes whole.
+    let refused = Reply::Failed("what a part is packed over is not held".to_owned());
+    let replies = vec![refused, applied(), applied(), applied()];
+    assert_eq!(sent(&held, replies), [Some(base), None]);
 }
 
 /// A member's answer to how ready it is.

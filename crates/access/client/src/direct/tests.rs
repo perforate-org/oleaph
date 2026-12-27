@@ -68,6 +68,8 @@ struct Scripted {
     readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
     /// What each member of a shard says it lacks of a body.
     lacking: Option<BTreeMap<NodeId, Reply>>,
+    /// The parts of apps every member of a shard has.
+    parts: BTreeMap<oleaph_storage::Digest, oleaph_storage::Packed>,
     /// What the replica beside this client applied, if there is one.
     applied: Option<(Shard, Version)>,
     /// How often this client looks before it knows who holds a shard.
@@ -147,9 +149,13 @@ impl Shards for Scripted {
         let Request::Shard(_, call) = request else {
             return None;
         };
-        if let Call::Lacking(_) = call {
+        if matches!(call, Call::Lacking { .. }) {
             self.calls.lock().push(call);
             return self.lacking.as_ref()?.get(&node).cloned();
+        }
+        if let Call::Part(digest) = call {
+            self.calls.lock().push(call);
+            return Some(Reply::Part(self.parts.get(&digest).cloned()));
         }
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);

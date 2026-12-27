@@ -20,8 +20,9 @@ use oleaph_consensus::{
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::{
-    Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
-    OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version, Window,
+    AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
+    Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Request, Span, Version,
+    Window,
 };
 use parking_lot::{Mutex, MutexGuard};
 
@@ -1115,6 +1116,20 @@ impl<H: Host> Replica<H> {
     /// Why the shard does not take it as theirs.
     pub fn vouches(&self, call: &Call) -> std::result::Result<(), Disallowed> {
         self.holding.vouches(call, self.host.now())
+    }
+
+    /// Which of `parts`, those of the next version of `app` in their order,
+    /// the shard does not hold, each with one it holds to pack it over, by
+    /// the state after the last height this member applied.
+    #[must_use]
+    pub fn lacked(&self, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
+        self.holding.lacked(app, parts)
+    }
+
+    /// The part of an app's body of `digest`, packed as the shard holds it.
+    #[must_use]
+    pub fn part(&self, digest: Digest) -> Option<Packed> {
+        self.holding.part(digest)
     }
 
     /// Whether a guest of this node may read what the shard holds of each of

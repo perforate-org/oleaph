@@ -316,7 +316,8 @@ pub(crate) async fn install_as(
 ) -> Result<Installing> {
     if let Install::App { app, body } = install {
         let send = |sent| async move { deliver(meta, name, &sent, installer).await };
-        return Consignment::send(app, body, send).await;
+        let fetch = |digest| part(meta, name, digest, installer);
+        return Consignment::send(app, body, send, fetch).await;
     }
     retried(|| try_install(meta, name, install, installer)).await
 }
@@ -370,7 +371,7 @@ async fn try_deliver(
         return Ok(Installing::Uncontrolled(namespace));
     }
     let sizes = apps::sizes(&mut txn, namespace.id())?;
-    let fresh = match consignment.weigh(&mut txn, &sizes)? {
+    let fresh = match consignment.weigh(&mut txn, namespace.id(), &sizes)? {
         Weighed::Fit(fresh) => fresh,
         Weighed::Lacking(parts) => return Ok(Installing::Lacking(parts)),
         Weighed::Unadmitted(unadmitted) => {
@@ -383,6 +384,28 @@ async fn try_deliver(
     consignment.record(&mut txn, namespace.id())?;
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
+}
+
+/// The part of an app's body of `digest`, as `meta`, the meta shard's leader,
+/// has it packed, for `installer` to pack another over: `None` when there is
+/// none, or `installer` has no apps installed in the namespace called `name`.
+/// Which apps have the part is not asked: who names a digest had the part, or
+/// was told of it.
+pub(crate) async fn part(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    digest: Digest,
+    installer: Installer<'_>,
+) -> Result<Option<Packed>> {
+    let mut txn = meta.begin().await?;
+    let Ok(namespace) = installable(&mut txn, name)? else {
+        return Ok(None);
+    };
+    if installer.controls(&mut txn, namespace.id())? {
+        bodies::part(&mut txn, digest)
+    } else {
+        Ok(None)
+    }
 }
 
 /// The namespace called `name`, if its apps are recorded here, or what

@@ -95,6 +95,7 @@ impl Tally {
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Lacking(_)
+            | Reply::Part(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Held(_)

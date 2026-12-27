@@ -11,7 +11,8 @@
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 graph as-of (as `remote/as_of.rs` writes them)
 //!         | 27 share sharing (as `remote/chunk/share.rs` writes it)
-//!         | 38 run bytes(queries)
+//!         | 38 run bytes(queries) | 41 lacking bytes(app) count u32 digest[20]*
+//!         | 42 part digest[20]
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -25,7 +26,8 @@
 //!         | 31 held name[32] | 32 shares
 //!         | 34 graph found | 35 unsettled | 41 ran bytes(report)
 //!         | 45 proof (as `remote/chunk/sample.rs` writes it)
-//!         | 46 lacking count u32 digest[20]*
+//!         | 46 lacking count u32 lacked*
+//!         | 47 part option(bytes)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -55,9 +57,9 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS,
-    MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
-    Window, WriteBatch,
+    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lacked, Lock,
+    MAX_PARTS, MessageId, Outcome, Packed, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId,
+    Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -67,6 +69,7 @@ mod chunk;
 pub mod json;
 mod locked;
 mod moving;
+mod parting;
 mod places;
 mod procedure;
 mod search;
@@ -83,6 +86,9 @@ pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
+use self::parting::{
+    put_asked, put_lacked, put_lacking, put_part, read_lacked, read_lacking, read_part,
+};
 use self::places::Body;
 pub use self::places::Swept;
 pub use self::places::{
@@ -138,6 +144,7 @@ const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
 const LACKING: u8 = 41;
+const PART: u8 = 42;
 pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
@@ -185,6 +192,7 @@ const FATED: u8 = 43;
 pub(in crate::remote) const LOCKS: u8 = 44;
 const PROOF: u8 = 45;
 const LACKED: u8 = 46;
+const PARTED: u8 = 47;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -449,12 +457,21 @@ pub enum Call {
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
     /// replica answers, outside the shard's history.
     Readiness(Digest),
-    /// Which of the parts of these digests lie in no body of an app the
-    /// shard installed: a [`Reply::Lacking`]. A controller asks before it
-    /// sends a body, and sends those alone. Any replica answers, outside
-    /// the shard's history, as far as its node has the bodies: the shard
-    /// itself says when a part is missing.
-    Lacking(Vec<Digest>),
+    /// Which of the parts of these digests, in their order in the next
+    /// version of an app, the shard does not hold: a [`Reply::Lacking`]. A
+    /// controller asks before it sends a body, and sends those alone. A
+    /// member of a Byzantine fault tolerant shard answers, by its state: the
+    /// shard itself says when a part is missing.
+    Lacking {
+        /// The app.
+        app: AppName,
+        /// The parts of its next version.
+        parts: Vec<Digest>,
+    },
+    /// The part of an app's body of this digest, packed as the shard holds
+    /// it, for a controller to pack another over: a [`Reply::Part`]. A member
+    /// of a Byzantine fault tolerant shard answers.
+    Part(Digest),
     /// Runs a query that changes the shard's namespace, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
@@ -621,7 +638,9 @@ pub enum Reply {
     /// to make the body ready.
     Readiness(Option<Readiness>),
     /// The answer to [`Call::Lacking`].
-    Lacking(Vec<Digest>),
+    Lacking(Vec<Lacked>),
+    /// The answer to [`Call::Part`]: `None` when the shard holds none.
+    Part(Option<Packed>),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -817,7 +836,8 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Readiness(_)
-            | Self::Lacking(_)
+            | Self::Lacking { .. }
+            | Self::Part(_)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -887,7 +907,8 @@ impl Call {
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
-            Self::Lacking(parts) => query::put_digests(out, LACKING, parts)?,
+            Self::Lacking { app, parts } => put_lacking(out, app, parts)?,
+            Self::Part(digest) => put_asked(out, *digest),
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -990,7 +1011,8 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Readiness(_)
-            | Self::Lacking(_)
+            | Self::Lacking { .. }
+            | Self::Part(_)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -1028,7 +1050,8 @@ impl Call {
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             FACE => query::read_app(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
-            LACKING => query::read_digests(reader).map(Self::Lacking),
+            LACKING => read_lacking(reader).map(|(app, parts)| Self::Lacking { app, parts }),
+            PART => Digest::decode(reader).map(Self::Part),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1138,6 +1161,7 @@ impl Reply {
             | Self::Face(..)
             | Self::Readiness(_)
             | Self::Lacking(_)
+            | Self::Part(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1251,7 +1275,8 @@ impl Reply {
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
-            Self::Lacking(parts) => query::put_digests(&mut out, LACKED, parts)?,
+            Self::Lacking(lacked) => put_lacked(&mut out, lacked)?,
+            Self::Part(part) => put_part(&mut out, part.as_ref())?,
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1346,7 +1371,8 @@ impl Reply {
                 Self::Face(digest, face)
             }
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
-            LACKED => Self::Lacking(query::read_digests(&mut reader)?),
+            LACKED => Self::Lacking(read_lacked(&mut reader)?),
+            PARTED => Self::Part(read_part(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),

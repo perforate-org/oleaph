@@ -8,8 +8,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, FieldedState, MessageId, OutcallId, Outcalled,
-    Published, Request, Unhanded, Way,
+    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, MessageId, OutcallId,
+    Outcalled, Packed, Published, Request, Unhanded, Way,
 };
 
 use super::Disallowed;
@@ -304,6 +304,19 @@ impl Apps {
     /// As [`Bodies::read`].
     pub(crate) fn read(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
         self.bodies.read(command, now)
+    }
+
+    /// As [`Bodies::part`].
+    pub(crate) fn part(&self, digest: Digest) -> Option<Packed> {
+        self.bodies.part(digest)
+    }
+
+    /// As [`Bodies::lacked`], where `kv` has the version of `app` installed.
+    pub(crate) fn lacked(&self, kv: &FieldedState, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
+        let mut apps = kv.apps();
+        let installed = apps.find(|(name, _)| *name == app);
+        self.bodies
+            .lacked(parts, installed.map(|(_, version)| version))
     }
 
     /// Drops the bodies of none of the apps `kv` has installed.

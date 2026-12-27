@@ -463,6 +463,7 @@ impl Error {
             | Reply::Face(..)
             | Reply::Readiness(_)
             | Reply::Lacking(_)
+            | Reply::Part(_)
             | Reply::Ran(_)
             | Reply::Rehearsed(_)
             | Reply::Held(_)

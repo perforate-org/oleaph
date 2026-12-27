@@ -1,7 +1,13 @@
 use proptest::prelude::*;
 
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+
+use oleaph_codec::{DecodeError, Reader};
+
 use super::{
-    BROTLI, BadPart, COMPONENT, CORE_MODULE, Manifest, NESTED, PLAIN, Packed, SECTION, parts,
+    BROTLI, Backed, BadPart, COMPONENT, CORE_MODULE, Lacked, Manifest, NESTED, OVER, PLAIN, Packed,
+    SECTION, Unpacked, parts,
 };
 use crate::command::body::Digest;
 use crate::command::install::{Sizes, Unmade};
@@ -70,28 +76,65 @@ fn a_manifest_names_a_body_and_its_parts() {
     assert_eq!(manifest.parts(), named);
 }
 
+/// `parts`, to be packed over none.
+fn unpaired<'body>(parts: &[&'body [u8]]) -> Vec<Unpacked<'body>> {
+    let digests: Vec<_> = parts.iter().map(|part| Digest::component(part)).collect();
+    let wanted: Vec<_> = digests
+        .iter()
+        .map(|part| Lacked::new(*part, None))
+        .collect();
+    Manifest::new(Digest::component(b""), digests).pick(parts, &wanted, &BTreeMap::new())
+}
+
+/// `packed` with `base`, whatever it says it is over.
+fn backed(packed: &Packed, base: Option<&Packed>) -> Backed {
+    let found = Backed::found(packed.clone(), |_| Ok::<_, Infallible>(base.cloned()));
+    let Ok(found) = found;
+    found.expect("a base")
+}
+
+/// `packed`, each over none.
+fn alone(packed: &[Packed]) -> Vec<Backed> {
+    packed.iter().map(|part| backed(part, None)).collect()
+}
+
 #[test]
 fn a_manifest_picks_the_parts_wanted_each_once() {
     let [one, two] = [1, 2].map(|byte| vec![byte; Packed::PART]);
     let body = [one.as_slice(), &two, &one, b"end"].concat();
     let (manifest, cut) = Manifest::of(&body);
     let [first, second, end] = [&one, &two, b"end".as_slice()].map(Digest::component);
-    let picked = manifest.pick(&cut, &[first, end].into());
-    assert_eq!(picked, [(first, one.as_slice()), (end, b"end")]);
-    assert!(manifest.pick(&cut, &[].into()).is_empty());
-    assert_eq!(manifest.pick(&cut, &[second].into()).len(), 1);
+    let bases: BTreeMap<_, _> = [(second, Packed::new(&two))].into();
+    let picked = |wanted: &[Lacked]| -> Vec<(Lacked, &[u8], Option<Digest>)> {
+        let picked = manifest.pick(&cut, wanted, &bases);
+        let told = picked.into_iter();
+        told.map(|part| (part.lacked(), part.part, part.base.map(|(base, _)| base)))
+            .collect()
+    };
+    let over = Lacked::new(first, Some(second));
+    let past = Lacked::new(end, Some(end));
+    let stray = Lacked::new(Digest::component(b"stray"), None);
+    assert_eq!(
+        picked(&[over, past, stray, Lacked::new(first, None)]),
+        [
+            (over, one.as_slice(), Some(second)),
+            (past, b"end".as_slice(), None)
+        ],
+        "a base only as far as it is at hand"
+    );
+    assert!(picked(&[]).is_empty());
 }
 
 #[test]
 fn a_manifest_makes_its_own_body_of_no_more_than_one_may_hold() {
     let body = vec![1; 2 * Packed::PART];
     let (manifest, parts) = Manifest::of(&body);
-    let packed = Packed::each(&parts);
+    let packed: Vec<_> = parts.iter().map(|part| Packed::new(part)).collect();
     let make = |chosen: &[Packed], most: usize| {
         let sizes: Sizes = format!("body {most} code 1 functions 1 globals 1")
             .parse()
             .unwrap();
-        manifest.make(chosen.to_vec(), &sizes)
+        manifest.make(alone(chosen), &sizes)
     };
     let whole = body.len();
     assert!(make(&packed, whole) == Ok(body), "at most");
@@ -158,6 +201,8 @@ fn a_part_packs_smaller_or_goes_as_it_is() {
 fn what_unpacks_to_no_part_is_told() {
     let long = vec![0; Packed::PART + 1];
     let whole = Packed::new(&[7; 100]);
+    // Long enough for one over it to be worth it.
+    let noisy = Packed::plain(&noise(1, 200));
     let cut_short = whole.bytes()[..8].to_vec();
     let says = |length: u8| {
         let mut bytes = whole.bytes().to_vec();
@@ -167,7 +212,8 @@ fn what_unpacks_to_no_part_is_told() {
     assert_eq!(says(100), whole);
     for bad in [
         Packed::kept(b""),
-        Packed::kept(&[2, 1, 0, 0, 0, 1]),
+        Packed::kept(&[3, 1, 0, 0, 0, 1]),
+        Packed::over(&[8; 100], (Digest::component(&[8; 99]), &noisy)),
         Packed::kept(&[PLAIN, 1, 0]),
         says(99),
         says(101),
@@ -178,22 +224,129 @@ fn what_unpacks_to_no_part_is_told() {
         Packed::kept(&cut_short),
     ] {
         assert_eq!(bad.unpack(), Err(BadPart), "{bad:?}");
-        let parts = vec![Packed::plain(b"good"), bad];
-        assert_eq!(Packed::whole(parts), Err(BadPart));
+        let parts = [Packed::plain(b"good"), bad];
+        let parts = parts
+            .iter()
+            .map(|part| backed(part, Some(&whole)))
+            .collect();
+        assert_eq!(Backed::whole(parts), Err(BadPart));
     }
     assert!(Packed::plain(&long[1..]).unpack().is_ok(), "the longest");
     assert!(Packed::new(&long[1..]).unpack().is_ok(), "packed too");
 }
 
 #[test]
+fn a_part_packs_over_the_one_it_replaces() {
+    let before = noise(1, Packed::PART);
+    let mut part = before.clone();
+    part[SECTION] ^= 1;
+    part.rotate_left(100);
+    let (named, base) = (Digest::component(&before), Packed::new(&before));
+    let over = Packed::over(&part, (named, &base));
+    assert!(over.bytes().len() < 300, "{over:?}");
+    assert_eq!((over.bytes()[0], over.base()), (OVER, Some(named)));
+    assert_eq!(over.length(), Ok(Packed::PART));
+    assert_eq!(backed(&over, Some(&base)).unpack(), Ok(part.clone()));
+    assert_eq!(base.base(), None);
+    // Alone it is none, nor over another, nor over one that is over one.
+    assert_eq!(over.unpack(), Err(BadPart));
+    let other = Packed::new(&noise(2, Packed::PART));
+    assert_eq!(backed(&over, Some(&other)).unpack(), Err(BadPart));
+    let again = Packed::over(&before, (Digest::component(&part), &Packed::new(&part)));
+    assert_eq!(backed(&again, Some(&over)).unpack(), Err(BadPart));
+    let found = Backed::found(over.clone(), |digest| {
+        assert_eq!(digest, named);
+        Ok::<_, Infallible>(None)
+    });
+    assert_eq!(found, Ok(None), "without it");
+    let failing = Backed::found(over, |_| Err("lost"));
+    assert_eq!(failing, Err("lost"));
+}
+
+#[test]
+fn a_part_too_far_from_the_one_before_packs_over_none() {
+    let before = noise(1, 1_000);
+    let base = (Digest::component(&before), &Packed::new(&before));
+    let part = |kept: usize| [&before[..kept], &noise(2, 1_000 - kept)].concat();
+    assert_eq!(Packed::over(&part(900), base).base(), Some(base.0));
+    let far = part(300);
+    assert_eq!(Packed::over(&far, base), Packed::new(&far));
+    let broken = (base.0, &Packed::kept(b""));
+    assert_eq!(Packed::over(&before, broken), Packed::new(&before));
+}
+
+/// The digest of a part called `name`.
+fn named(name: char) -> Digest {
+    Digest::component(name.to_string().as_bytes())
+}
+
+/// What is lacking of the parts `wanted` where those of `held` are held and
+/// the version before has `before`, as pairs of names: `.` where there is
+/// no base. `*` lies whole in no part known.
+fn lacked(wanted: &str, before: &str, held: &str) -> String {
+    let digests = |names: &str| -> Vec<Digest> { names.chars().map(named).collect() };
+    let held = digests(held);
+    let told = Lacked::of(
+        &digests(wanted),
+        &digests(before),
+        |part| held.contains(&part),
+        |part| (part != named('*')).then_some(part),
+    );
+    let name = |digest: Digest| {
+        let mut names = wanted.chars().chain(before.chars());
+        names.find(|name| named(*name) == digest).unwrap()
+    };
+    let pairs = told.into_iter();
+    pairs
+        .flat_map(|part| [name(part.part()), part.base().map_or('.', name)])
+        .collect()
+}
+
+#[test]
+fn a_part_lacking_is_paired_with_the_one_it_replaces() {
+    assert_eq!(lacked("abc", "", ""), "a.b.c.", "a first version");
+    assert_eq!(lacked("aXcY", "abcd", "abcd"), "XbYd");
+    assert_eq!(lacked("abc", "abc", "abc"), "");
+    // One put in, or taken out, moves none past the next they share.
+    assert_eq!(lacked("aXYcZ", "abcd", "abcd"), "XbY.Zd");
+    assert_eq!(lacked("aXdZ", "abcde", "abcde"), "XbZe");
+    // An engine another app has, where the version before had its own.
+    assert_eq!(lacked("aEX", "abc", "abcE"), "Xb");
+    // None twice, nor past the last, nor over what is whole nowhere.
+    assert_eq!(lacked("XXY", "abc", ""), "XaYc");
+    assert_eq!(lacked("XYZ", "a", "a"), "XaY.Z.");
+    assert_eq!(lacked("XY", "*b", ""), "X.Yb");
+}
+
+#[test]
+fn what_is_lacking_survives_its_encoding() {
+    for part in [
+        Lacked::new(named('a'), None),
+        Lacked::new(named('a'), Some(named('b'))),
+    ] {
+        let mut bytes = Vec::new();
+        part.encode(&mut bytes);
+        assert_eq!(Lacked::decode(&mut Reader::new(&bytes)), Ok(part));
+        let last = bytes.len() - 1;
+        let short = Lacked::decode(&mut Reader::new(&bytes[..last]));
+        assert_eq!(short, Err(DecodeError::Truncated));
+    }
+    let mut bytes = Vec::new();
+    named('a').encode(&mut bytes);
+    bytes.push(2);
+    let other = Lacked::decode(&mut Reader::new(&bytes));
+    assert_eq!(other, Err(DecodeError::Tag(2)));
+}
+
+#[test]
 fn parts_packed_side_by_side_stay_in_order() {
     let parts: Vec<Vec<u8>> = (1..40).map(|n| vec![n; usize::from(n)]).collect();
     let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-    let packed = Packed::each(&slices);
+    let packed = Packed::each(&unpaired(&slices));
     assert_eq!(packed.len(), parts.len());
-    assert_eq!(Packed::whole(packed), Ok(parts.concat()));
+    assert_eq!(Backed::whole(alone(&packed)), Ok(parts.concat()));
     assert_eq!(Packed::each(&[]), []);
-    assert_eq!(Packed::whole(Vec::new()), Ok(Vec::new()));
+    assert_eq!(Backed::whole(Vec::new()), Ok(Vec::new()));
 }
 
 proptest! {

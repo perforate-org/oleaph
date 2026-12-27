@@ -43,7 +43,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Curb, Destinations, Digest, Fuel, Grants, Heap, Install, KvStateOn,
-    Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted, Writers,
+    Lacked, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted, Writers,
 };
 
 use self::spending::{
@@ -565,8 +565,9 @@ pub enum Installing {
     /// no app at all, as this says. Nothing changed.
     Unadmitted(Namespace, Unadmitted),
     /// These parts of the body were neither sent nor recorded: who installs
-    /// it is to send them. Nothing changed.
-    Lacking(Vec<Digest>),
+    /// it is to send them, over those recorded that this names. Nothing
+    /// changed.
+    Lacking(Vec<Lacked>),
     /// Whoever asked is no controller of the namespace. Nothing changed.
     Uncontrolled(Namespace),
     /// That guards the machines the namespace is on: the operator says it,
@@ -591,6 +592,21 @@ pub(crate) fn record_version(
     bodies::record(txn, manifest)?;
     txn.put(app_key(namespace, app), version(manifest.body()));
     Ok(())
+}
+
+/// What the version of `app` in `namespace` is made of, as `txn` reads it.
+///
+/// # Errors
+///
+/// When the medium fails.
+fn installed(
+    txn: &mut impl Transaction,
+    namespace: NamespaceId,
+    app: &AppName,
+) -> crate::Result<Option<Manifest>> {
+    let record = txn.get(&app_key(namespace, app))?;
+    let digest = record.and_then(|record| Digest::decode(&mut Reader::new(&record)).ok());
+    digest.map_or(Ok(None), |digest| bodies::manifest(txn, digest))
 }
 
 /// Records `install` for the namespace `namespace` in `txn`: all but an

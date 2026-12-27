@@ -313,7 +313,8 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Query(_)
         | Call::Face(_)
         | Call::Readiness(_)
-        | Call::Lacking(_)
+        | Call::Lacking { .. }
+        | Call::Part(_)
         | Call::Rehearse(_)
         | Call::Share(_)
         | Call::Digests(_)
@@ -362,6 +363,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Found(..)
         | Reply::Judged(_)
         | Reply::Lacking(_)
+        | Reply::Part(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Face(..)

@@ -405,6 +405,8 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
+        Call::Lacking { app, parts } => Reply::Lacking(replica.lacked(&app, &parts)),
+        Call::Part(digest) => Reply::Part(replica.part(digest)),
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }
@@ -422,7 +424,6 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Procedures
         | Call::Face(_)
         | Call::Readiness(_)
-        | Call::Lacking(_)
         | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Share(_)

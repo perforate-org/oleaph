@@ -5,7 +5,7 @@ use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Fuel, Grants, Install, WriteBatch, Writers};
+use oleaph_storage::{Digest, Fuel, Grants, Install, WriteBatch, Writers};
 
 use super::{BadControllers, Controllers};
 use crate::alone::Alone;
@@ -260,4 +260,30 @@ fn an_operator_installs_no_app_here_that_its_committee_is_to_install() {
             "{install:?}"
         );
     }
+}
+
+#[test]
+fn only_a_controller_reads_the_parts_of_apps() {
+    let meta = controlled();
+    let body = b"a body with one part";
+    let install = Install::App {
+        app: "shop".parse().unwrap(),
+        body: body.to_vec(),
+    };
+    let installed = crate::install(&meta, &name("default"), &install).now_or_never();
+    assert!(matches!(installed.unwrap(), Ok(Installing::Installed(_))));
+    let digest = Digest::component(body);
+    let reads = |by: u8, within: &str, part| {
+        let call = Call::Part(name(within), part);
+        let answer = answer_client(&meta, &call, &key(by)).now_or_never();
+        let Some(Some(Answer::Parted(found))) = answer else {
+            panic!("{answer:?}");
+        };
+        found.map(|packed| packed.unpack().unwrap())
+    };
+    assert_eq!(reads(1, "default", digest).as_deref(), Some(&body[..]));
+    assert_eq!(reads(1, "default", Digest::component(b"none")), None);
+    assert_eq!(reads(2, "default", digest), None, "no controller");
+    assert_eq!(reads(1, "games", digest), None, "of another namespace");
+    assert_eq!(reads(1, "ledger", digest), None, "a committee's");
 }

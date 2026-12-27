@@ -1,9 +1,8 @@
-use std::cell::RefCell;
-
 use futures_util::FutureExt as _;
 use oleaph_codec::Reader;
 use oleaph_consensus::{Replicated as _, Transaction as _};
-use oleaph_storage::{Digest, Manifest, Packed, Unadmitted};
+use oleaph_storage::{Digest, Lacked, Manifest, Packed, Unadmitted, Unpacked};
+use parking_lot::Mutex;
 use proptest::prelude::*;
 
 use super::{Consignment, SENDS, module, part_key};
@@ -23,6 +22,14 @@ pub(crate) fn digests() -> impl Strategy<Value = Vec<Digest>> {
             .iter()
             .map(|seed| Digest::component(&[*seed]))
             .collect()
+    })
+}
+
+/// Parts that are lacking, some with a base.
+pub(crate) fn lacked() -> impl Strategy<Value = Vec<Lacked>> {
+    (digests(), proptest::option::of(any::<u8>())).prop_map(|(parts, base)| {
+        let base = base.map(|seed| Digest::component(&[seed]));
+        parts.iter().map(|part| Lacked::new(*part, base)).collect()
     })
 }
 
@@ -66,10 +73,9 @@ fn installed() -> Installing {
 fn a_version_is_recorded_once_all_its_parts_are_there() {
     let meta = Alone::empty();
     let [one, two] = [1, 2].map(|byte| vec![byte; PART]);
-    let named = |parts: &[&[u8]]| -> Vec<Digest> {
-        let mut named: Vec<_> = parts.iter().map(|part| Digest::component(part)).collect();
-        named.sort_unstable();
-        named
+    let named = |parts: &[&[u8]]| -> Vec<Lacked> {
+        let named = parts.iter().map(|part| Digest::component(part));
+        named.map(|part| Lacked::new(part, None)).collect()
     };
     let first = [one.as_slice(), &two, &one].concat();
     let lacking = Installing::Lacking(named(&[&one, &two]));
@@ -83,7 +89,9 @@ fn a_version_is_recorded_once_all_its_parts_are_there() {
     assert!(kept(&meta, digest) == Some(first), "put together");
     // The next version shares a part.
     let next = [one.as_slice(), b"end"].concat();
-    let end = Installing::Lacking(named(&[b"end"]));
+    // It lies where the version before had the other.
+    let over = Some(Digest::component(&two));
+    let end = Installing::Lacking(vec![Lacked::new(Digest::component(b"end"), over)]);
     assert_eq!(delivered(&meta, &consignment(&next, &[])), end);
     assert_eq!(
         delivered(&meta, &consignment(&next, &[b"end"])),
@@ -93,6 +101,75 @@ fn a_version_is_recorded_once_all_its_parts_are_there() {
     let stray = part_key(Digest::component(b"of no manifest"));
     let read = meta.read(|state| state.kv().get(&stray).unwrap().is_some());
     assert!(!read.now_or_never().unwrap().unwrap(), "kept by none");
+}
+
+/// Bytes that pack badly.
+fn noise(length: usize) -> Vec<u8> {
+    let mut state = 1_u32;
+    std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    })
+    .take(length)
+    .collect()
+}
+
+/// The part recorded of `digest`.
+fn recorded(meta: &Alone, digest: Digest) -> Packed {
+    let key = part_key(digest);
+    let read = meta.read(|state| state.kv().get(&key).unwrap().map(|part| part.to_vec()));
+    Packed::kept(&read.now_or_never().unwrap().unwrap().unwrap())
+}
+
+#[test]
+fn a_version_goes_over_the_one_before() {
+    let meta = Alone::empty();
+    let name = NamespaceName::default_name();
+    let mut body = noise(2 * PART);
+    let puts = |put: &[u8]| {
+        let app = "shop".parse().unwrap();
+        let version = oleaph_storage::Install::App {
+            app,
+            body: put.to_vec(),
+        };
+        let ended = install(&meta, &name, &version).now_or_never().unwrap();
+        assert_eq!(ended.unwrap(), installed());
+        assert_eq!(kept(&meta, Digest::component(put)).as_deref(), Some(put));
+        recorded(&meta, Digest::component(&put[PART..]))
+    };
+    let first = Digest::component(&body[PART..]);
+    assert_eq!(puts(&body).base(), None);
+    // The one after the next is over the same: none is over one that is
+    // over another.
+    for place in [PART, PART + 1] {
+        body[place] ^= 1;
+        let packed = puts(&body);
+        assert_eq!(packed.base(), Some(first));
+        assert!(packed.bytes().len() < 300, "{packed:?}");
+    }
+}
+
+#[test]
+fn a_part_over_one_not_recorded_is_lacking() {
+    let meta = Alone::empty();
+    let before = noise(1_000);
+    let part = [&before[1..], b"x"].concat();
+    let named = Digest::component(&before);
+    let lacked = [Lacked::new(Digest::component(&part), Some(named))];
+    let (manifest, cut) = Manifest::of(&part);
+    let bases = [(named, Packed::new(&before))].into();
+    let picked: Vec<Unpacked<'_>> = manifest.pick(&cut, &lacked, &bases);
+    let sent = Consignment {
+        parts: Packed::each(&picked),
+        ..consignment(&part, &[])
+    };
+    assert_eq!(sent.parts[0].base(), Some(named));
+    let lacking = Installing::Lacking(vec![Lacked::new(lacked[0].part(), None)]);
+    assert_eq!(delivered(&meta, &sent), lacking);
+    let whole = consignment(&before, &[&before]);
+    assert_eq!(delivered(&meta, &whole), installed());
+    assert_eq!(delivered(&meta, &sent), installed());
+    assert_eq!(kept(&meta, Digest::component(&part)), Some(part));
 }
 
 #[test]
@@ -126,14 +203,15 @@ fn parts_that_make_no_body_are_not_admitted() {
 /// What sending `body` comes to when each time it is answered the next of
 /// `answers`, and how many parts went each time.
 fn sending(body: &[u8], answers: Vec<Installing>) -> (Result<Installing>, Vec<usize>) {
-    let answers = RefCell::new(answers.into_iter());
-    let went = RefCell::new(Vec::new());
+    let answers = Mutex::new(answers.into_iter());
+    let went = Mutex::new(Vec::new());
     let app = "shop".parse().unwrap();
-    let ended = Consignment::send(&app, body, |sent| {
+    let send = |sent: Consignment| {
         assert_eq!(sent.manifest.body(), Digest::component(body));
-        went.borrow_mut().push(sent.parts.len());
-        std::future::ready(Ok(answers.borrow_mut().next().unwrap()))
-    });
+        went.lock().push(sent.parts.len());
+        std::future::ready(Ok(answers.lock().next().unwrap()))
+    };
+    let ended = Consignment::send(&app, body, send, |_| std::future::ready(Ok(None)));
     let ended = ended.now_or_never().unwrap();
     (ended, went.into_inner())
 }
@@ -142,7 +220,7 @@ fn sending(body: &[u8], answers: Vec<Installing>) -> (Result<Installing>, Vec<us
 fn a_body_is_sent_in_the_parts_said_to_be_lacking() {
     let [one, two] = [1, 2].map(|byte| vec![byte; PART]);
     let body = [one.as_slice(), &two, &one].concat();
-    let lacks = |part: &[u8]| Installing::Lacking(vec![Digest::component(part)]);
+    let lacks = |part: &[u8]| Installing::Lacking(vec![Lacked::new(Digest::component(part), None)]);
     let (ended, went) = sending(&body, vec![lacks(&one), installed()]);
     assert_eq!((ended.unwrap(), went), (installed(), vec![0, 1]));
     let (given_up, tries) = sending(&body, vec![lacks(&two); SENDS]);

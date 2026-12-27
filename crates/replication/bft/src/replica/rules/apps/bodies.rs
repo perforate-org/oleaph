@@ -21,15 +21,17 @@
 //! Apps built with one SDK have the parts of its engines in common
 //! ([`Manifest::of`]), so the ledger keeps each part once,
 //! packed as it came, however many bodies it is of, and a controller sends
-//! only those the shard lacks. A part stays while it is of the body of an
-//! app installed, or until [`LOOSE_FOR`] after a controller last sent it or
-//! had a body of it made ready: an engine goes with the last app of it.
+//! only those the shard lacks, which it is told with [`Bodies::lacked`]. A
+//! part stays while it is of the body of an app installed, or until
+//! [`LOOSE_FOR`] after a controller last sent it or had a body of it made
+//! ready: an engine goes with the last app of it. One that comes packed over
+//! another that the shard holds keeps that one for as long.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, Digest, Install, Manifest, Measure, Packed, Sizes};
+use oleaph_storage::{Backed, Command, Digest, Install, Lacked, Manifest, Measure, Packed, Sizes};
 
 use super::super::Disallowed;
 use crate::replica::pieces::{Handed, Piece};
@@ -94,12 +96,44 @@ impl Bodies {
         }
     }
 
-    /// Drops the parts that are neither loose nor of a body kept.
+    /// Drops the parts that are neither loose nor of a body kept, nor what
+    /// one of those is packed over.
     fn sweep(&mut self) {
-        let used: BTreeSet<Digest> = self.kept.values().flatten().copied().collect();
-        let loose = &self.loose;
-        self.parts
-            .retain(|digest, _| loose.contains_key(digest) || used.contains(digest));
+        let named = self.kept.values().flatten().chain(self.loose.keys());
+        let mut used: BTreeSet<Digest> = named.copied().collect();
+        let bases: Vec<_> = used.iter().filter_map(|part| self.base(*part)).collect();
+        used.extend(bases);
+        self.parts.retain(|digest, _| used.contains(digest));
+    }
+
+    /// What the part of `digest` is packed over, if it is held and over one.
+    fn base(&self, digest: Digest) -> Option<Digest> {
+        self.parts.get(&digest)?.packed.base()
+    }
+
+    /// The part of `digest`, packed as it is held.
+    pub(super) fn part(&self, digest: Digest) -> Option<Packed> {
+        let part = self.parts.get(&digest)?;
+        Some(part.packed.clone())
+    }
+
+    /// Which of `parts`, those of the next version of an app, are not held,
+    /// each with the one to pack it over: of the version `installed`, if
+    /// there is one.
+    pub(super) fn lacked(&self, parts: &[Digest], installed: Option<Digest>) -> Vec<Lacked> {
+        let before = installed.and_then(|version| self.kept.get(&version));
+        Lacked::of(
+            parts,
+            before.map_or(&[], Vec::as_slice),
+            |part| self.parts.contains_key(&part),
+            |part| Some(self.base(part).unwrap_or(part)),
+        )
+    }
+
+    /// `packed`, with what it is packed over.
+    fn backed(&self, packed: Packed) -> Result<Backed, Disallowed> {
+        Backed::found(packed, |base| Ok(self.part(base)))?
+            .ok_or_else(|| Disallowed::new("what a part is packed over is not held"))
     }
 
     /// What the shard applies for `command`, at `now`: a part is taken in
@@ -155,7 +189,12 @@ impl Bodies {
 
     /// Takes in a part, or keeps one it has for longer.
     fn take(&mut self, packed: Packed, now: Time) -> Result<(), Disallowed> {
-        let digest = Digest::component(&packed.unpack().map_err(Disallowed::new)?);
+        let digest = Digest::component(
+            &self
+                .backed(packed.clone())?
+                .unpack()
+                .map_err(Disallowed::new)?,
+        );
         if !self.loose.contains_key(&digest) {
             let held = self
                 .loose
@@ -188,9 +227,10 @@ impl Bodies {
     /// The body `manifest` says the parts of, if they make it.
     fn whole(&self, manifest: &Manifest) -> Result<Vec<u8>, Disallowed> {
         let found = manifest.parts().iter().map(|digest| {
-            let part = self.parts.get(digest);
-            part.map(|part| part.packed.clone())
-                .ok_or_else(|| Disallowed::new(format_args!("no part {} is held", digest.hex())))
+            let part = self
+                .part(*digest)
+                .ok_or_else(|| Disallowed::new(format_args!("no part {} is held", digest.hex())))?;
+            self.backed(part)
         });
         manifest
             .make(found.collect::<Result<_, _>>()?, &Sizes::DEFAULT)
@@ -288,8 +328,9 @@ impl Bodies {
         }
         for _ in 0..read_count(reader)? {
             let digest = Digest::decode(reader)?;
-            let part = bodies.parts.get(&digest).ok_or(DecodeError::Invalid)?;
-            let part = part.packed.unpack().map_err(|_| DecodeError::Invalid)?;
+            let part = bodies.part(digest).ok_or(DecodeError::Invalid)?;
+            let part = bodies.backed(part).map_err(|_| DecodeError::Invalid)?;
+            let part = part.unpack().map_err(|_| DecodeError::Invalid)?;
             if !digest.names_component(&part) {
                 return Err(DecodeError::Invalid);
             }
