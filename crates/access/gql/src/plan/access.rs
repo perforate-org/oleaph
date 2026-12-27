@@ -12,7 +12,7 @@ use super::expr::{Expr, Function, Labels};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::readable::Readable;
-use crate::catalog::index::{Carriers, End, Sharing};
+use crate::catalog::index::{Carriers, End, Sharing, Sought};
 
 /// A way to find vertices.
 #[derive(Debug, Clone)]
@@ -196,7 +196,10 @@ fn look(index: Readable, compared: &[(PropertyId, CmpOp, Expr)]) -> Option<Looku
         by.clear();
         alike.push(value);
     }
-    let is_help = !alike.is_empty() || !by.is_empty();
+    let is_help = match index.sought() {
+        Sought::Any => !alike.is_empty() || !by.is_empty(),
+        Sought::One => alike.len() == index.by().sorted().len(),
+    };
     is_help.then_some(Lookup { index, alike, by })
 }
 

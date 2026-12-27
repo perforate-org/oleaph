@@ -270,8 +270,12 @@ impl<'a, S: Shards> Kept<'a, S> {
     pub(super) async fn is_to_yield(self, barring: BTreeSet<Holder>) -> Result<bool, Error> {
         let mut seen = barring.clone();
         let mut next = barring;
-        while !next.is_empty() && seen.len() <= MOST_ASKED {
-            next.retain(|holder| *holder > self.me);
+        while seen.len() <= MOST_ASKED {
+            // It is not among them itself.
+            next = next.split_off(&self.me);
+            if next.is_empty() {
+                break;
+            }
             let mut further = BTreeSet::new();
             let there = self.there(next).await?.into_iter();
             for (holder, wish) in there.filter_map(|(holder, wish)| Some((holder, wish?))) {

@@ -4,9 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The merge queue runs `check` and `ael`, on the pull request merged into
-  # the queue ahead of it, and nothing else: the pull request passed the
-  # rest (`all checks`), and main runs them again after the merge.
+  # The merge queue runs what builds or tests the code as a whole, on the pull
+  # request merged into the queue ahead of it. The jobs that say
+  # `github.event_name != 'merge_group'` it leaves out: the pull request
+  # passed them (`all checks`), and main runs them again after the merge.
   merge_group:
 
 concurrency:
@@ -19,19 +20,24 @@ permissions:
 # Only main saves the dependencies' builds (`save-if`), and every pull request
 # and the queue read them. A cache saved by a pull request or the queue is read
 # by nothing else, and at a gigabyte each they pushed main's out of the ten
-# the repository has: a run in four then built everything anew.
+# the repository has: a run in four then built everything anew. Nearly every
+# merge changes a Cargo.toml or Cargo.lock, and so saves them all again, so
+# jobs that build with the same profile share one cache (`shared-key`), which
+# the job that builds the most saves.
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
+  # A backtrace names its functions without debug info, and a panic its line.
+  # With it, building the tests took twice as long.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  check:
-    name: fmt + clippy + test + doc
+  lint:
+    name: fmt + clippy + doc
     runs-on: ubuntu-latest
-    # Without a cache, as after a change of Cargo.lock, it takes up to an hour.
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,16 +51,71 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked
       - name: The transport without BFT, as a Raft-only build uses it
         run: cargo clippy -p oleaph-net --all-targets --locked
+      - run: cargo doc --workspace --no-deps --locked
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-machete
-      # Nextest runs the test binaries side by side, where `cargo test` runs
-      # one after another; it runs no doctests.
-      - run: cargo nextest run --workspace --locked
-      - run: cargo test --workspace --locked --doc
-      - run: cargo doc --workspace --no-deps --locked
+          tool: cargo-machete
       - name: Unused dependencies
         run: cargo machete
+
+  # Every test but the doctests, built once for the jobs below, which run a
+  # part of them each: building them takes about as long as running them all.
+  test-build:
+    name: build the tests
+    runs-on: ubuntu-latest
+    # Without a cache it takes about twice as long as with one.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dev
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: ${{ runner.temp }}/tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      # Nextest runs no doctests.
+      - run: cargo test --workspace --locked --doc
+
+  test:
+    name: tests (${{ matrix.part }}/4)
+    needs: test-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
+          path: ${{ runner.temp }}
+      # Extracted where it was built: tests start the node's binary by the
+      # path it had then. Nextest deals the tests out one by one, so that the
+      # slow ones, which lie side by side, do not all land in one part.
+      - run: >-
+          cargo-nextest nextest run
+          --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --workspace-remap .
+          --partition slice:${{ matrix.part }}/4
 
   js:
     name: JS SDK + a JS app
@@ -70,7 +131,8 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: release
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -114,7 +176,8 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: dev
+          save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,wasm-tools
@@ -139,9 +202,15 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dev
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check the console's web app, and make it for the node to carry
+        working-directory: .
+        run: crates/host/console/web/build.sh
       - name: Build the node, and the client's native half
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
@@ -163,6 +232,20 @@ jobs:
           uv run ruff format --check ../../../examples/python
           uv run ruff check ../../../examples/python
           uv run pyright --project ../../../examples/python
+      - name: Oleaph Search's client for JavaScript, with InstantSearch
+        working-directory: crates/access/doors/search/js
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Oleaph Search's client for Python
+        working-directory: crates/access/doors/search/python
+        run: |
+          uv sync --locked
+          uv run ruff format --check
+          uv run ruff check
+          uv run pyright
+          uv run pytest
       - name: The examples, in both languages
         working-directory: examples
         run: |
@@ -180,6 +263,9 @@ jobs:
         run: |
           npx playwright-core install --with-deps --only-shell chromium
           npm run test:browser
+      - name: The console in a browser, against the node
+        working-directory: crates/host/console/web
+        run: npm run test:browser
 
   deslop:
     name: deslop-please
@@ -316,12 +402,13 @@ jobs:
           fi
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
 
-  # Each part of each spec's checks in a job of its own, side by side:
-  # the scenarios and their mutants, the simulations, and trace
-  # validation. Within one, check.sh runs the mutants and the simulations
-  # side by side too.
+  # The parts of each spec's checks: the scenarios and their mutants, the
+  # simulations, and trace validation. The long ones run in jobs of their
+  # own, side by side, and the short ones several to a job (specs/parts.sh).
+  # Within one, check.sh runs the mutants and the simulations side by side
+  # too.
   quint:
-    name: quint specs (${{ matrix.spec }}, ${{ matrix.part }} ${{ matrix.shard }})
+    name: quint specs (${{ matrix.name }})
     needs: quint-parts
     if: needs.quint-parts.outputs.parts != '[]'
     runs-on: ubuntu-latest
@@ -330,6 +417,9 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # On main they are some thirty jobs that nothing waits for: at once,
+      # they took every runner from the pull requests.
+      max-parallel: ${{ github.event_name == 'push' && 10 || 256 }}
       matrix:
         include: ${{ fromJSON(needs.quint-parts.outputs.parts) }}
     steps:
@@ -338,10 +428,10 @@ jobs:
           persist-credentials: false
       # Trace validation replays the models' runs against the crates their
       # check.sh names.
-      - if: matrix.part == 'replay'
+      - if: matrix.replay
         name: Install the pinned toolchain
         run: rustup toolchain install
-      - if: matrix.part == 'replay'
+      - if: matrix.replay
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -351,10 +441,21 @@ jobs:
           node-version: 22
       - name: Install quint
         run: npm install --global @informalsystems/quint@0.35.0
-      - run: specs/${{ matrix.spec }}/check.sh ${{ matrix.part }}
+      - name: Check them
         env:
+          CHECKS: ${{ toJSON(matrix.checks) }}
           QUINT_SAMPLES: 3000
-          QUINT_SHARD: ${{ matrix.shard }}
+        run: |
+          failed=()
+          while read -r spec part shard; do
+            echo "::group::$spec, $part $shard"
+            QUINT_SHARD="$shard" "specs/$spec/check.sh" "$part" < /dev/null || failed+=("$spec, $part $shard")
+            echo "::endgroup::"
+          done < <(jq -r '.[] | "\(.spec) \(.part) \(.shard)"' <<< "$CHECKS")
+          if [ "${#failed[@]}" -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
 
   # The simulations' tests, built once for the jobs below: each built them
   # itself, four minutes or so in every one of the seven.
@@ -371,7 +472,8 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: release
+          save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -407,9 +509,9 @@ jobs:
           - { name: "simulation, 500 seeds (1/4)", seeds: 500, shard: 1/4, tests: "not (test(a_lying_member) | test(dag::))" }
           - { name: "simulation, 500 seeds (2/4)", seeds: 500, shard: 2/4, tests: "not (test(a_lying_member) | test(dag::))" }
           - { name: "simulation, 500 seeds (3/4)", seeds: 500, shard: 3/4, tests: "not (test(a_lying_member) | test(dag::))" }
-          - { name: "DAG simulation, 200 seeds", seeds: 200, shard: 0/1, tests: "binary(assembly)" }
-          - { name: "Byzantine simulation, 200 seeds (0/2)", seeds: 200, shard: 0/2, tests: "binary(byzantine)" }
-          - { name: "Byzantine simulation, 200 seeds (1/2)", seeds: 200, shard: 1/2, tests: "binary(byzantine)" }
+          - { name: "DAG simulation, 200 seeds", seeds: 200, shard: 0/1, tests: "binary(sim) & test(/^assembly::/)" }
+          - { name: "Byzantine simulation, 200 seeds (0/2)", seeds: 200, shard: 0/2, tests: "binary(sim) & test(/^byzantine::/)" }
+          - { name: "Byzantine simulation, 200 seeds (1/2)", seeds: 200, shard: 1/2, tests: "binary(sim) & test(/^byzantine::/)" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -443,6 +545,7 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p oleaph-node
         # Quicker to build than what ships.
@@ -500,6 +603,8 @@ jobs:
     outputs:
       # The shards to test the change's mutants in, as a JSON list.
       mutants: ${{ steps.mutants.outputs.shards }}
+      # The parts to run its crates' own tests in, likewise.
+      crates: ${{ steps.mutants.outputs.crates }}
       verus: ${{ steps.paths.outputs.verus }}
       specs: ${{ steps.paths.outputs.specs }}
       lattices: ${{ steps.paths.outputs.lattices }}
@@ -537,16 +642,21 @@ jobs:
           RUST: ${{ steps.paths.outputs.rust }}
         run: |
           count=0
+          crates=0
           if [ "$RUST" = true ]; then
             git diff "origin/$BASE_REF..." > "$RUNNER_TEMP/pr.diff"
             cargo mutants --workspace --list --json --in-diff "$RUNNER_TEMP/pr.diff" > "$RUNNER_TEMP/mutants.json"
             # It lists nothing at all, not an empty list, where the diff has
             # no Rust source.
             count="$(jq -s 'map(length) | add // 0' "$RUNNER_TEMP/mutants.json")"
+            crates="$(jq -s 'map(.[].package) | unique | length' "$RUNNER_TEMP/mutants.json")"
           fi
           shards="$(jq -nc --argjson count "$count" '[range([($count / 30 | ceil), 10] | min)]')"
           echo "$count mutants, in shards $shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          parts="$(jq -nc --argjson count "$crates" '[range([($count / 10 | ceil), 4] | min)]')"
+          echo "$crates crates, in parts $parts"
+          echo "crates=$parts" >> "$GITHUB_OUTPUT"
 
   # Members run on different processors, for which the crates that check
   # signatures have different code: each has to give the same verdicts.
@@ -586,6 +696,7 @@ jobs:
     uses: ./.github/workflows/mutants.yml
     with:
       shards: ${{ needs.changes.outputs.mutants }}
+      crates: ${{ needs.changes.outputs.crates }}
 
   verus:
     name: verus
@@ -600,13 +711,14 @@ jobs:
     uses: ./.github/workflows/quint-verify.yml
 
   # The one check main requires: every job above passed or did not need to
-  # run. In the merge queue only `check` and `ael` run; the pull request
-  # passed the rest.
+  # run. The merge queue leaves some out, which the pull request passed.
   all:
     name: all checks
     if: always()
     needs:
-      - check
+      - lint
+      - test-build
+      - test
       - js
       - gql-app
       - driver

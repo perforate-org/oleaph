@@ -13,7 +13,7 @@ use oleaph_sim::{Cluster, Faults};
 use oleaph_storage::Deadline;
 use openraft_rt_sim::SimRuntime;
 
-use super::kept::{Holder, Kept, Name, TERM, Tried, Wish};
+use super::kept::{Holder, Kept, Name, TERM, Tried, Wish, after};
 use super::stay::{EARLY, Lost, Needs, Stay};
 use super::{Locks, Taking};
 use crate::cancel::Running;
@@ -71,6 +71,27 @@ fn one_who_falls_silent_loses_its_locks_for_good() {
         let kept = Direct::new(cluster).get_all(SpaceId::DEFAULT, &own);
         assert_eq!(kept.await, Ok(vec![None]));
     });
+}
+
+#[test]
+fn nobody_waits_for_one_who_holds_what_goes_with_the_wish() {
+    over(8, async |cluster| {
+        let (one, other) = (who(cluster, 1), who(cluster, 2));
+        let shared = wish(7, Hold::Shared);
+        for holder in [one, other] {
+            holder.enter().await.unwrap();
+        }
+        assert_eq!(one.take(shared).await, Ok(Tried::Taken));
+        other.wait_for(Some(shared)).await.unwrap();
+        let barring = BTreeSet::from([Holder::new([2; 16])]);
+        assert_eq!(one.is_to_yield(barring).await, Ok(false));
+    });
+}
+
+#[test]
+fn each_try_comes_later_than_the_one_before() {
+    let waits = [0, 1, 5, 6, 40].map(|tried| after(tried).as_millis());
+    assert_eq!(waits, [5, 10, 160, 250, 250]);
 }
 
 #[test]
