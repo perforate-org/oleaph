@@ -26,7 +26,6 @@ impl Packed {
     pub fn of(body: &[u8]) -> Option<Self> {
         let parameters = BrotliEncoderParams {
             quality: QUALITY,
-            size_hint: body.len(),
             ..BrotliEncoderParams::default()
         };
         let mut coded = Vec::new();
@@ -37,6 +36,19 @@ impl Packed {
             coded: coded.into(),
             whole: body.len(),
         })
+    }
+
+    /// What was kept elsewhere of a body: `coded` in Brotli, and `whole`
+    /// bytes long before.
+    #[must_use]
+    pub const fn again(coded: Bytes, whole: usize) -> Self {
+        Self { coded, whole }
+    }
+
+    /// How long the body was.
+    #[must_use]
+    pub const fn whole_len(&self) -> usize {
+        self.whole
     }
 
     /// The body in Brotli.
@@ -83,8 +95,38 @@ mod tests {
         assert_eq!(Packed::of(b"abc"), None);
         let page = "<li>lamp</li>".repeat(100);
         let packed = Packed::of(page.as_bytes()).unwrap();
-        assert!(packed.coded().len() < 100);
+        assert!((1..100).contains(&packed.coded().len()));
+        let shown = format!("Packed {{ coded: {}, whole: 1300 }}", packed.coded().len());
+        assert_eq!(format!("{packed:?}"), shown);
         assert_eq!(packed.whole().unwrap(), page.as_bytes());
+    }
+
+    #[test]
+    fn what_shrinks_too_little_is_left() {
+        // Of a hundred letters by chance, which take some 6.7 bits each.
+        let mut state = 1_u32;
+        let mut letter = || {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            u8::try_from((state >> 16) % 100).unwrap() + 32
+        };
+        let body: Vec<u8> = std::iter::repeat_with(&mut letter).take(3000).collect();
+        let mut packed = 0;
+        for whole in 1..body.len() {
+            if let Some(kept) = Packed::of(&body[..whole]) {
+                packed += 1;
+                let saved = whole - kept.coded().len();
+                assert!(saved > whole.div_ceil(8), "{saved} of {whole}");
+            }
+        }
+        assert!((1..2999).contains(&packed), "{packed}");
+    }
+
+    #[test]
+    fn a_body_is_packed_as_hard_as_is_worth_it() {
+        let items = (0..500).map(|item| format!("<li>lamp {item} at {}</li>", item * 7 % 31));
+        let packed = Packed::of(items.collect::<String>().as_bytes()).unwrap();
+        // Fewer would have taken far longer, and are not worth it.
+        assert_eq!(packed.coded().len(), 1108);
     }
 
     #[test]

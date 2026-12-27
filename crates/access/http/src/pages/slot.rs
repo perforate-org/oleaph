@@ -165,11 +165,18 @@ impl Slot {
         self.0.lock().begin()
     }
 
+    /// `page`, which was drawn once, is kept again, unless another is: the
+    /// bytes of the one kept now.
+    pub(super) fn recall(&self, page: Page) -> usize {
+        let mut state = self.0.lock();
+        state.page.get_or_insert_with(|| Arc::new(page)).size()
+    }
+
     /// The drawing that was on came to `drawn`: a page is kept, and answers
     /// the requests that had come as the drawing began; the others look
     /// again. If it failed, the page kept before answers them. The bytes of
     /// the page kept now, if there is one.
-    pub(super) fn drew(&self, drawn: Drawn) -> Option<usize> {
+    pub(super) fn drew(&self, drawn: &Drawn) -> Option<usize> {
         let (drawing, answered, size) = self.0.lock().drew(drawn);
         if let Some(drawing) = drawing {
             drawing.answer(&answered);
@@ -223,12 +230,12 @@ impl State {
 
     /// The drawing that was on came to `drawn`: it, what answers those who
     /// were there as it began, and the bytes of the page kept now.
-    fn drew(&mut self, drawn: Drawn) -> (Option<Drawing>, Answered, Option<usize>) {
+    fn drew(&mut self, drawn: &Drawn) -> (Option<Drawing>, Answered, Option<usize>) {
         let answered = match drawn {
             Drawn::Page(page) => {
-                let before = self.page.replace(Arc::clone(&page));
+                let before = self.page.replace(Arc::clone(page));
                 let served = before.map_or(Served::First, |_| Served::Renewed);
-                Some((page, served))
+                Some((Arc::clone(page), served))
             }
             Drawn::Passing(_) => {
                 self.page = None;

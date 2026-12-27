@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -190,7 +190,11 @@
 //! `<addr>`, such as the machine's own `127.0.0.53:53`, tells the apps of:
 //! the domain names its app and the app its domain ([`oleaph_http::LISTED`]).
 //! Whoever answers in that server's place could have a domain show another
-//! app, so it is best one on the same machine. `--http-gql <namespace>`, once
+//! app, so it is best one on the same machine. `--http-pages <MiB>,<MiB>`
+//! says how much a node keeps, in memory and in files below `<dir>/pages`, of
+//! the pages its apps draw and let it serve again: 64 and 1024 unless given,
+//! and none on disk if that is 0. Those files can be removed at any time while
+//! it is stopped. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
 //! query can read what `GRANT` let its signer see, or all of it where nobody
@@ -301,7 +305,6 @@ use std::time::Duration;
 
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
-use oleaph_http::Door;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
@@ -334,7 +337,7 @@ mod postgres;
 pub mod seating;
 pub mod tending;
 
-pub use http::Http;
+pub use http::{Http, Pages};
 use offer::Offer;
 pub use passing::Passing;
 pub(crate) use postgres::Held;
@@ -1148,13 +1151,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 let text = value("--redis-db")?;
                 read("--redis-db", &text, |text| numbered.take(text))?;
             }
-            "--http" => http.at(&value("--http")?)?,
-            "--http-callers" => http.callers(&value("--http-callers")?)?,
-            "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
-            "--http-apps" => http.apps(&value("--http-apps")?)?,
-            "--http-domains" => http.domains(&value("--http-domains")?)?,
-            "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
-            "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
+            option if option.starts_with("--http") => http.note(option, value)?,
             option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),

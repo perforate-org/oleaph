@@ -327,6 +327,7 @@ use tokio::net::TcpListener;
 use crate::answer::Answer;
 use crate::asked::{Asked, Domains, Visit};
 use crate::fetched::Fetch;
+pub use crate::pages::Keeping;
 use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
@@ -519,15 +520,20 @@ pub trait Apps: Send + Sync + 'static {
 /// the calls they ask `apps` for, until the task that runs it is
 /// dropped.
 pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
-    serve_with(listener, apps, Arc::new(Channels::default())).await;
+    let channels = Arc::new(Channels::default());
+    serve_with(listener, apps, (channels, Keeping::default())).await;
 }
 
 /// Serves as [`serve`] does, with the apps' `WebSockets` listening and
-/// publishing on `channels`.
-pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: Arc<Channels>) {
+/// publishing on `channels`, and the pages they draw kept as `keeping` says.
+pub async fn serve_with<A: Apps>(
+    listener: TcpListener,
+    apps: Arc<A>,
+    (channels, keeping): (Arc<Channels>, Keeping),
+) {
     let kept = Kept {
         channels,
-        pages: Arc::default(),
+        pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
     };
     loop {

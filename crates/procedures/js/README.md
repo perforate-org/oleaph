@@ -227,6 +227,8 @@ app.put("/items/:id", async (c) => {
   be kept. The next ones are drawn once, to be kept, and shown to whoever asked
   first. If one may not be kept, it is drawn for its visitor after all.
 - A new version of the app has every page drawn again.
+- A node keeps pages in memory and on its disk, those asked for most, so they
+  are still there once it starts again. `--http-pages` says how much of each.
 - A procedure called with key prefixes of its own must declare
   `oleaph.tags` too, to `invalidate`.
 

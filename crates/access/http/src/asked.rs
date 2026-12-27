@@ -263,6 +263,11 @@ impl Visit {
         self.mounted.target()
     }
 
+    /// The app it visits.
+    pub(crate) const fn app(&self) -> &AppName {
+        &self.app
+    }
+
     /// What kind of thing of the app it asks for.
     pub(crate) fn kind(&self) -> Kind<'_> {
         let target = self.target();

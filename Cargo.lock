@@ -3284,6 +3284,7 @@ name = "oleaph-http"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -3304,6 +3305,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2 0.11.2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",

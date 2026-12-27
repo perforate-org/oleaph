@@ -4,8 +4,9 @@
 /// serves again until what they were drawn from changes.
 ///
 /// An app names what a page shows by tags. A tag is a number among the
-/// app's own keys, and a call that changes what a tag stands for adds one to
-/// it in the same commit (`invalidate`). A page carries the numbers its tags
+/// app's own keys, and a call that changes what a tag stands for adds to it, by
+/// chance, in the same commit (`invalidate`): it comes to a number that it
+/// never had, which is taken here to be certain. A page carries the numbers its tags
 /// had as it was drawn. This spec checks that a view of the page is never
 /// answered with one drawn before what it shows was changed, if the change
 /// was answered before the view came; and that it is no other visitor's.
@@ -34,6 +35,12 @@
 ///   and so no view looks forever.
 /// - A page may also be drawn again though it checks out, as it is old, and
 ///   be forgotten at any time.
+/// - What is drawn to keep is kept on the node's disk too, and outlasts the
+///   node there. A node that holds no page takes what is on disk for it, and
+///   checks it as any other. That may be any page that was drawn once.
+/// - The app's shards may go back to what they were: a namespace need not
+///   outlast a crash of all its members. A page on disk may then show what is
+///   not so any more, or never will be.
 /// - If drawing fails, those who wait for it are answered with the page
 ///   kept, if any, old as it is. This is the one way to be answered with a
 ///   page out of date, and `safety` leaves it out.
@@ -44,7 +51,7 @@ module pages {
   /// The views, each of which comes again and again.
   const Views: Set[str]
   const Tags: Set[str]
-  /// The most a tag is changed, and the most versions installed after the
+  /// The most often tags are changed, and the most versions installed after the
   /// first.
   const Changes: int
   const Installs: int
@@ -52,8 +59,8 @@ module pages {
   /// Who may be answered with a page.
   type Audience = Everyone | Only(str)
 
-  /// A page: the tags it named, how often what each stands for had
-  /// changed, the numbers it carries, and the version that drew it.
+  /// A page: the tags it named, which change of what each stands for it
+  /// shows, the numbers it carries, and the version that drew it.
   type Page = {
     shows: str -> int,
     carries: str -> int,
@@ -85,19 +92,26 @@ module pages {
   /// as drawing failed.
   type Stage = Away | Come | Checks | Waits | Answered(Page) | Failed
 
-  /// How often what each tag stands for changed, and the tags' numbers.
+  /// How often anything was changed, the last change there is of what each
+  /// tag stands for, and the tags' numbers.
+  var changes: int
   var changed: str -> int
   var numbers: str -> int
+  /// What the two were when the shards were last saved.
+  var saved: { changed: str -> int, numbers: str -> int }
   /// How many versions were installed after the first.
   var installs: int
 
   var kept: Kept
+  /// What is on the node's disk.
+  var disk: Kept
   var check: Set[Checking]
   var drawing: Set[Drawing]
 
   var stage: str -> Stage
-  /// What was changed when each view came, and the versions installed since.
-  var before: str -> (str -> int)
+  /// What each tag stood for since each view came, and the versions installed
+  /// since.
+  var seen: str -> (str -> Set[int])
   var since: str -> Set[int]
 
   /// The digest of what was installed: the first version comes back.
@@ -119,27 +133,37 @@ module pages {
   }
 
   action init = all {
+    changes' = 0,
     changed' = Tags.mapBy(_ => 0),
     numbers' = Tags.mapBy(_ => 0),
+    saved' = { changed: Tags.mapBy(_ => 0), numbers: Tags.mapBy(_ => 0) },
     installs' = 0,
     kept' = Nothing,
+    disk' = Nothing,
     check' = Set(),
     drawing' = Set(),
     stage' = Views.mapBy(_ => Away),
-    before' = Views.mapBy(_ => Tags.mapBy(_ => 0)),
+    seen' = Views.mapBy(_ => Tags.mapBy(_ => Set())),
     since' = Views.mapBy(_ => Set()),
   }
 
-  action dataSame = all {
+  action tagsSame = all {
+    changes' = changes,
     changed' = changed,
     numbers' = numbers,
+    saved' = saved,
+  }
+
+  action dataSame = all {
+    tagsSame,
     installs' = installs,
-    before' = before,
+    seen' = seen,
     since' = since,
   }
 
   action nodeSame = all {
     kept' = kept,
+    disk' = disk,
     check' = check,
     drawing' = drawing,
     stage' = stage,
@@ -149,13 +173,45 @@ module pages {
   // The app's shards
   // ------------------------------------------------------------------
 
+  /// What the views see once the tags stand for `now`.
+  def sees(now: str -> int): str -> (str -> Set[int]) =
+    Views.mapBy(v => Tags.mapBy(t => seen.get(v).get(t).union(Set(now.get(t)))))
+
   /// A call changes what `t` stands for, and tells so.
   action change(t: str): bool = all {
-    changed.get(t) < Changes,
-    changed' = changed.setBy(t, n => n + 1),
-    numbers' = numbers.setBy(t, n => n + 1),
+    changes < Changes,
+    changes' = changes + 1,
+    changed' = changed.set(t, changes + 1),
+    numbers' = numbers.set(t, changes + 1),
+    saved' = saved,
+    seen' = sees(changed.set(t, changes + 1)),
     installs' = installs,
-    before' = before,
+    since' = since,
+    nodeSame,
+  }
+
+  /// The shards save what they hold.
+  action save: bool = all {
+    saved.numbers != numbers,
+    saved' = { changed: changed, numbers: numbers },
+    changes' = changes,
+    changed' = changed,
+    numbers' = numbers,
+    seen' = seen,
+    installs' = installs,
+    since' = since,
+    nodeSame,
+  }
+
+  /// The shards go back to what they saved.
+  action lose: bool = all {
+    saved.numbers != numbers,
+    changed' = saved.changed,
+    numbers' = saved.numbers,
+    seen' = sees(saved.changed),
+    changes' = changes,
+    saved' = saved,
+    installs' = installs,
     since' = since,
     nodeSame,
   }
@@ -165,9 +221,8 @@ module pages {
     installs < Installs,
     installs' = installs + 1,
     since' = since.keys().mapBy(v => since.get(v).union(Set(digest(installs + 1)))),
-    changed' = changed,
-    numbers' = numbers,
-    before' = before,
+    tagsSame,
+    seen' = seen,
     nodeSame,
   }
 
@@ -178,12 +233,12 @@ module pages {
   action come_(v: str): bool = all {
     stage.get(v) == Away,
     stage' = stage.set(v, Come),
-    before' = before.set(v, changed),
+    seen' = seen.set(v, Tags.mapBy(t => Set(changed.get(t)))),
     since' = since.set(v, Set(digest(installs))),
-    changed' = changed,
-    numbers' = numbers,
+    tagsSame,
     installs' = installs,
     kept' = kept,
+    disk' = disk,
     check' = check,
     drawing' = drawing,
   }
@@ -194,6 +249,7 @@ module pages {
     not(Set(Away, Come, Checks, Waits).contains(stage.get(v))),
     stage' = stage.set(v, Away),
     kept' = kept,
+    disk' = disk,
     check' = check,
     drawing' = drawing.map(d => { ...d, present: d.present.exclude(Set(v)) }),
     dataSame,
@@ -214,6 +270,7 @@ module pages {
       | _ => all { false, check' = check, stage' = stage }
     },
     kept' = kept,
+    disk' = disk,
     drawing' = drawing,
     dataSame,
   }
@@ -223,6 +280,7 @@ module pages {
     check.exists(c => c.page.carries.keys().contains(t) and not(c.numbers.keys().contains(t))),
     check' = check.map(c => { ...c, numbers: c.numbers.put(t, numbers.get(t)) }),
     kept' = kept,
+    disk' = disk,
     drawing' = drawing,
     stage' = stage,
     dataSame,
@@ -233,6 +291,7 @@ module pages {
     check.exists(c => c.versions == Set()),
     check' = check.map(c => { ...c, versions: Set(digest(installs)) }),
     kept' = kept,
+    disk' = disk,
     drawing' = drawing,
     stage' = stage,
     dataSame,
@@ -251,6 +310,7 @@ module pages {
       c.versions != Set(),
       check' = Set(),
       kept' = kept,
+      disk' = disk,
       stage' = moved(c.group, if (holds) Answered(c.page) else Waits),
       drawing' =
         if (holds or drawing != Set()) drawing
@@ -271,6 +331,7 @@ module pages {
     stage.get(v) == Come,
     stage' = stage.set(v, Answered(draws(tags, Only(v)))),
     kept' = kept,
+    disk' = disk,
     drawing' = if (may and drawing == Set()) Set({ present: present, drawn: Set() }) else drawing,
     check' = check,
     dataSame,
@@ -283,6 +344,7 @@ module pages {
     stage.get(v) == Come,
     stage' = stage.set(v, Waits),
     kept' = kept,
+    disk' = disk,
     check' = check,
     drawing' = drawing,
     dataSame,
@@ -297,6 +359,7 @@ module pages {
     stage.get(v) == Come,
     stage' = stage.set(v, Waits),
     kept' = kept,
+    disk' = disk,
     check' = check,
     drawing' = Set({ present: present, drawn: Set() }),
     dataSame,
@@ -308,6 +371,7 @@ module pages {
     drawing == Set(),
     drawing' = Set({ present: present, drawn: Set() }),
     kept' = kept,
+    disk' = disk,
     check' = check,
     stage' = stage,
     dataSame,
@@ -318,6 +382,7 @@ module pages {
     drawing.exists(d => d.drawn == Set()),
     drawing' = drawing.map(d => { ...d, drawn: Set(draws(tags, Everyone)) }),
     kept' = kept,
+    disk' = disk,
     check' = check,
     stage' = stage,
     dataSame,
@@ -330,6 +395,7 @@ module pages {
     nondet page = d.drawn.oneOf()
     all {
       kept' = Holds(page),
+      disk' = Holds(page),
       drawing' = Set(),
       stage' = Views.mapBy(v =>
         if (stage.get(v) != Waits) stage.get(v)
@@ -345,6 +411,7 @@ module pages {
   action pass: bool = all {
     drawing.exists(d => d.drawn != Set()),
     kept' = Nothing,
+    disk' = Nothing,
     drawing' = Set(),
     stage' = Views.mapBy(v => if (stage.get(v) == Waits) Come else stage.get(v)),
     check' = check,
@@ -361,6 +428,7 @@ module pages {
         else if (d.present.contains(v)) Failed
         else Come),
       kept' = kept,
+      disk' = disk,
       check' = check,
       dataSame,
     }
@@ -370,9 +438,44 @@ module pages {
   action forget: bool = all {
     kept != Nothing,
     kept' = Nothing,
+    disk' = disk,
     check' = check,
     drawing' = drawing,
     stage' = stage,
+    dataSame,
+  }
+
+  /// What is on disk is held again. If the node came to hold a page
+  /// meanwhile, that stays.
+  action recall: bool = all {
+    kept == Nothing,
+    disk != Nothing,
+    kept' = disk,
+    disk' = disk,
+    check' = check,
+    drawing' = drawing,
+    stage' = stage,
+    dataSame,
+  }
+
+  /// The disk makes room, or a page could not be written.
+  action forgetOnDisk: bool = all {
+    disk != Nothing,
+    kept' = kept,
+    disk' = Nothing,
+    check' = check,
+    drawing' = drawing,
+    stage' = stage,
+    dataSame,
+  }
+
+  /// The node stops and starts again: the views it was answering are gone.
+  action restart: bool = all {
+    kept' = Nothing,
+    disk' = disk,
+    check' = Set(),
+    drawing' = Set(),
+    stage' = Views.mapBy(_ => Away),
     dataSame,
   }
 
@@ -386,6 +489,11 @@ module pages {
     pass,
     fail_,
     forget,
+    recall,
+    forgetOnDisk,
+    restart,
+    save,
+    lose,
     nondet t = Tags.oneOf()
     any { change(t), readNumber(t) },
     nondet tags = Tags.powerset().oneOf()
@@ -412,9 +520,9 @@ module pages {
       | _ => true
     }
 
-  /// A page shows all that was changed before the view came.
+  /// All that a page shows was so when the view came, or since.
   val current = Views.forall(v =>
-    answers(v, page => page.shows.keys().forall(t => page.shows.get(t) >= before.get(v).get(t))))
+    answers(v, page => page.shows.keys().forall(t => seen.get(v).get(t).contains(page.shows.get(t)))))
 
   /// A page was drawn by a version installed when the view came or since.
   val ofVersion = Views.forall(v => answers(v, page => since.get(v).contains(page.version)))
@@ -424,10 +532,10 @@ module pages {
     answers(v, page => page.audience == Everyone or page.audience == Only(v)))
 
   /// What is kept is for everyone.
-  val keptForAll = match kept {
+  val keptForAll = Set(kept, disk).forall(there => match there {
     | Holds(page) => page.audience == Everyone
     | _ => true
-  }
+  })
 
   /// Nobody waits for a drawing that is not on.
   val noneLeft = drawing != Set() or Views.forall(v => stage.get(v) != Waits)
@@ -449,13 +557,22 @@ module pages {
     v != w,
     match stage.get(v) { | Answered(page) => page.shows.keys() != Set() and stage.get(w) == Answered(page) | _ => false },
   }))
+  /// A page answers a view though the shards lost what it shows, and the tag
+  /// was changed again.
+  val neverRestored = not(Views.exists(v => and {
+    match kept { | Holds(page) => stage.get(v) == Answered(page) | _ => false },
+    disk == kept,
+    changed == saved.changed,
+    Tags.exists(t => changed.get(t) > 0),
+    Tags.forall(t => changed.get(t) < changes),
+  }))
   /// A view waits for a drawing that began before it came.
   val neverBehind = not(drawing.exists(d =>
     Views.exists(v => stage.get(v) == Waits and not(d.present.contains(v)))))
 }
 
 module two {
-  import pages(Views = Set("v", "w"), Tags = Set("a", "b"), Changes = 2, Installs = 2).*
+  import pages(Views = Set("v", "w"), Tags = Set("a", "b"), Changes = 3, Installs = 2).*
 
   /// `v` has the page drawn and kept, naming `a`, and leaves.
   run keptOnce =
@@ -490,6 +607,38 @@ module two {
       .then(draw(Set("a")))
       .then(keep)
       .expect(safety and answers("w", page => page.shows.get("a") == 1))
+
+  /// A page on disk is served again once the node started again.
+  run keptOnDiskTest =
+    keptOnce
+      .then(restart)
+      .then(recall)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and drawing == Set() and stage.get("w") != Waits)
+
+  /// One that shows a change that was lost is not, though as many were made
+  /// since.
+  run aLostChangeIsNotShownTest =
+    init
+      .then(change("a"))
+      .then(come_("v"))
+      .then(drawFirst("v"))
+      .then(draw(Set("a")))
+      .then(keep)
+      .then(restart)
+      .then(lose)
+      .then(change("a"))
+      .then(recall)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
 
   /// So it is once another version is installed.
   run drawnByTheNewVersionTest =

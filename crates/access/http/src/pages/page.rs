@@ -1,5 +1,7 @@
 //! A page that may be served again, and what it was drawn from.
 
+mod stored;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +14,7 @@ use oleaph_coding::{Accepted, Coding, Packed};
 use oleaph_storage::{CDN_CACHE_CONTROL, DRAWN_BY, Digest, Header, KEPT_WHILE, drawn_by};
 use tokio::time::Instant;
 
+pub(crate) use self::stored::{decode, encode};
 use super::Address;
 use crate::Apps;
 use crate::answer::{Answer, names};
@@ -68,6 +71,8 @@ pub(crate) struct Page {
     /// The keys of the app that are to hold what they held.
     while_: Vec<Held>,
     lasts: Lasts,
+    /// How old it was at `drawn`: none, unless it was read from disk then.
+    before: Duration,
     drawn: Instant,
 }
 
@@ -213,6 +218,7 @@ impl Saying {
             by: self.by,
             while_: self.while_,
             lasts: self.lasts,
+            before: Duration::ZERO,
             drawn: Instant::now(),
         }
     }
@@ -302,7 +308,7 @@ impl Page {
         let Lasts::For { fresh, stale } = self.lasts else {
             return Fit::Good;
         };
-        let age = self.drawn.elapsed();
+        let age = self.age();
         if age < fresh {
             Fit::Good
         } else if age < fresh.saturating_add(stale) {
@@ -340,6 +346,11 @@ impl Page {
             },
         };
         Answer::responded(self.status, headers, body)
+    }
+
+    /// How long ago it was drawn.
+    fn age(&self) -> Duration {
+        self.before.saturating_add(self.drawn.elapsed())
     }
 
     /// About how many bytes it takes.
