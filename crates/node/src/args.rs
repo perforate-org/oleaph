@@ -4,7 +4,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -212,7 +212,16 @@
 //! `--https` answers them over TLS, in HTTP/2 or HTTP/1.1, with no proxy in
 //! front: `--https-cert` names the file of a certificate and those that vouch
 //! for it, and `--https-key` that of its key, both in PEM, looked at every ten
-//! seconds, so a renewed one needs no restart. `--http` beside it answers
+//! seconds, so a renewed one needs no restart. `--https-acme <authority>`,
+//! alone or beside them, has a certificate made for each other name that it
+//! serves under `--http-apps`, when it is asked for first, and renewed, by
+//! ACME ([`oleaph_acme`]), and agrees to that authority's terms:
+//! `letsencrypt`, `letsencrypt-staging`, or the `https://` URL of another's
+//! directory, for which the certificate in the file `--https-acme-root` may
+//! vouch. The names have to lead to it, by port 443. Where they lead to several
+//! nodes, `--https-acme-in <space>` has these share the certificates in a
+//! crash fault tolerant space, sealed by the keys in the file
+//! `--https-acme-seal`, which `oleaph seal` makes. `--http` beside it answers
 //! nothing itself then, but sends whoever comes to the same over TLS.
 //! `--http-apps <origin>` serves each app's handler at an origin of its
 //! own, `<app>.<space>.<base>` below the origin
@@ -377,8 +386,8 @@ pub mod seating;
 mod standalone;
 pub mod tending;
 
-pub(crate) use doors::Held;
-pub use doors::{Certificate, Entrances, Http, Pages, Passing, Postgres};
+pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
+pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
 use offer::Offer;
 pub use standalone::Answering;
