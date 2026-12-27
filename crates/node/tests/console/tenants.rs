@@ -5,7 +5,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
 use super::{
-    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis, talk,
+    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis,
+    renewal, talk,
 };
 
 /// The arguments `args` of a client with the keys in `who`, which is given
@@ -611,4 +612,45 @@ fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     let recorded = console.ask("after record", 1);
     assert_eq!(recorded, "ok: nothing to record", "it has no charter");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn the_directory_s_charter_leads_to_shards_whose_committees_changed() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &bob].map(|dir| key_of(dir.path()));
+    let (mut console, charters) = landlord(node.path(), &keys, None);
+    assert_eq!(console.ask("tenant 90 shards", 1), "no shard");
+    let unknown = console.ask("tenant 90 stand 93", 1);
+    assert_eq!(unknown, "error: no charter here tells where s93 stands");
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(console.ask("tenant 90 stand 92", 1), "ok", "told of");
+    let told = "s91 epoch 0 shared\ns92 epoch 0";
+    assert_eq!(console.ask("tenant 90 shards", 2), told);
+
+    let directory = &charters[..1];
+    let opens = |who: &tempfile::TempDir, name: &str| {
+        let opened = (true, format!("ok: {name} is open"));
+        assert_eq!(lodge(who.path(), directory, &["open", name]), opened);
+        let (_, wrote) = ask(who.path(), directory, (name, &["put", "a", name]));
+        assert!(wrote.starts_with("committed at"), "{wrote}");
+    };
+    opens(&ann, "shop");
+    let taken = console.ask("tenant 90 stand 91", 1);
+    let why = "error: s91 stands somewhere already, and holds namespaces";
+    assert_eq!(taken, why);
+
+    let file = node.path().join("proposal");
+    let file = file.to_str().unwrap();
+    let change = renewal(&mut console, 91);
+    std::fs::write(file, &change).unwrap();
+    let endorsement = console.ask(&format!("endorse {file}"), 1);
+    std::fs::write(file, format!("{change}{endorsement}\n")).unwrap();
+    let changed = console.ask(&format!("change {file}"), 1);
+    assert_eq!(changed, "ok: s91 goes on in epoch 1");
+    let later = "s91 epoch 1 shared\ns92 epoch 0";
+    let shown = awaited(&mut console, "errand", ("tenant 90 shards", 2), |shown| {
+        shown == later
+    });
+    assert_eq!(shown, later, "the directory's member told it");
+    opens(&bob, "game");
 }

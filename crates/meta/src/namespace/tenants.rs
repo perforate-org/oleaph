@@ -28,6 +28,7 @@
 //!                                  which it is not relieved again, and
 //!                                  whether it is busy or full, or whose
 //!                                  alone it is
+//! tenants/standing/<shard>         where the shard stands
 //! tenants/pending/<number>         empty: the directory waits for a proof
 //!                                  of what a shard did about this one
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
@@ -43,14 +44,20 @@
 //! erase what it kept: so no shard is ever to expect a namespace while it
 //! holds an older copy of it, and nothing is erased that did not arrive.
 //! `specs/tenants` models it.
+//!
+//! It also keeps where each shard stands, which a steward says first and
+//! proofs carry on ([`standings`]): so whoever has the directory's charter
+//! finds the committee of any shard it places namespaces on.
+
+pub mod standings;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Admit, Burden, Disallowed, Errand, Fault, Move, Proofs, Residence, Rules, Tenancy, Tenant,
-    Undone, Writers, second_of,
+    Admit, Burden, Disallowed, Errand, Fault, Move, Proofs, Rejection, Residence, Rules,
+    Succession, Tenancy, Tenant, Undone, Writers, second_of,
 };
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
@@ -58,6 +65,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBatch};
 
 use crate::NamespaceName;
+use crate::nodes::standing::Standing;
 use crate::whole;
 
 const OPENED: &[u8] = b"tenants/opened";
@@ -78,6 +86,8 @@ const WEIGH: u8 = 8;
 const UNLOAD: u8 = 9;
 const OPEN_FOR: u8 = 10;
 const RESERVE: u8 = 11;
+const STAND: u8 = 12;
+const SUCCEED: u8 = 13;
 
 /// From which percent of what its namespaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -102,6 +112,13 @@ const SETTLES: u64 = 3;
 /// The key of `number` under `prefix`.
 fn numbered(prefix: &[u8], number: u64) -> Vec<u8> {
     [prefix, &number.to_be_bytes()].concat()
+}
+
+/// The shard whose record `key` is, one of those under `prefix`.
+fn shard_of(key: &[u8], prefix: &[u8]) -> Result<ShardId, Unlistable> {
+    let id = key.strip_prefix(prefix).and_then(|id| id.try_into().ok());
+    let id = id.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
+    Ok(ShardId::new(u64::from_be_bytes(id)))
 }
 
 /// What its sender asks of the directory.
@@ -129,6 +146,12 @@ pub enum Ask {
     /// None opens there, and what else the directory asks of namespaces to
     /// relieve or unload shards passes it over.
     Reserve(Tenant, ShardId),
+    /// To tell whoever asks that this shard stands so: a steward's to ask. Of
+    /// one that is said to stand anywhere, only while it holds no namespace.
+    Stand(ShardId, Box<Standing>),
+    /// To go by the committee this shard went on to, which the one before
+    /// closed its epoch for: anyone's to ask.
+    Succeed(ShardId, Box<Succession>),
     /// To move the busiest namespace of the first shard to the second, on
     /// proofs of the [`Burden`] of both, if that relieves the first: anyone's
     /// to ask.
@@ -149,8 +172,8 @@ pub enum Ask {
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
-    /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another or
-    /// 11 reserve, then the shard's id,
+    /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another,
+    /// 11 reserve, 12 stand or 13 succeed, then the shard's id,
     /// `u64`, the name with its length, or the number, `u64`, and of a move, a
     /// relief, an unloading or a reservation the id of the shard it is to, and of an opening for
     /// another who that is, with their length.
@@ -210,6 +233,16 @@ impl Ask {
                 out.extend_from_slice(&tenant.get().to_le_bytes());
                 out.extend_from_slice(&shard.get().to_le_bytes());
             }
+            Self::Stand(shard, standing) => {
+                out.push(STAND);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+                out.extend_from_slice(&standing.to_bytes());
+            }
+            Self::Succeed(shard, succession) => {
+                out.push(SUCCEED);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+                succession.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -240,6 +273,14 @@ impl Ask {
             RESERVE => {
                 let tenant = tenant(reader)?;
                 Ok(Self::Reserve(tenant, ShardId::new(reader.read()?)))
+            }
+            STAND => {
+                let shard = ShardId::new(reader.read()?);
+                Ok(Self::Stand(shard, Box::new(Standing::decode(reader)?)))
+            }
+            SUCCEED => {
+                let shard = ShardId::new(reader.read()?);
+                Ok(Self::Succeed(shard, Box::new(Succession::decode(reader)?)))
             }
             tag => Err(DecodeError::Tag(tag)),
         }
@@ -642,6 +683,15 @@ pub enum Unlistable {
     /// A shard reserved for a namespace while it holds another, or is to.
     #[error("{0} holds other namespaces")]
     Occupied(ShardId),
+    /// A shard said to stand elsewhere than it is while it holds namespaces.
+    #[error("{0} stands somewhere already, and holds namespaces")]
+    Standing(ShardId),
+    /// A shard nobody said where it stands.
+    #[error("nobody said where {0} stands")]
+    Unplaced(ShardId),
+    /// A committee that the one before did not hand its shard on to.
+    #[error("the committee before did not hand {0} on so: {1}")]
+    Unsucceeded(ShardId, Rejection),
     /// A namespace opened while no shard takes any.
     #[error("no shard takes namespaces")]
     Homeless,
@@ -963,10 +1013,8 @@ impl Tenants {
         let records = kv.range(Bound::Included(&first), Bound::Included(&last));
         let loads = records.map(|record| {
             let (key, bytes) = record?;
-            let id = key.strip_prefix(SHARED).and_then(|id| id.try_into().ok());
-            let id = id.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
             let load = whole(&bytes, Load::decode).map_err(Unlistable::Unreadable)?;
-            Ok((ShardId::new(u64::from_be_bytes(id)), load))
+            Ok((shard_of(&key, SHARED)?, load))
         });
         loads.collect()
     }
@@ -985,6 +1033,8 @@ impl Tenants {
             Ask::Erase(tenant) => Self::erase(kv, sender, tenant),
             Ask::Move(tenant, to) => self.shift(kv, sender, (tenant, to)),
             Ask::Reserve(tenant, to) => self.reserve(kv, sender, (tenant, to)),
+            Ask::Stand(shard, standing) => self.place(kv, sender, (shard, &standing)),
+            Ask::Succeed(shard, succession) => standings::succeed(kv, shard, &succession),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
@@ -1018,6 +1068,21 @@ impl Tenants {
             },
         };
         Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
+    }
+
+    /// Says at the word of `sender` that `shard` stands as `standing` tells.
+    fn place(
+        &self,
+        kv: &FieldedState,
+        sender: Principal,
+        (shard, standing): (ShardId, &Standing),
+    ) -> Result<WriteBatch, Unlistable> {
+        self.entrusted(sender)?;
+        let holds = Self::load(kv, shard)?.is_some_and(|load| load.held > 0);
+        if holds && standings::of(kv, shard)?.is_some() {
+            return Err(Unlistable::Standing(shard));
+        }
+        Ok(standings::say(shard, standing))
     }
 
     /// Has the shard `to` hold `tenant` alone, at the word of `sender`, and the
@@ -1440,7 +1505,9 @@ impl Rules for Tenants {
             | Ask::OpenFor(..)
             | Ask::Erase(_)
             | Ask::Move(..)
-            | Ask::Reserve(..) => Err(Unlistable::Needless),
+            | Ask::Reserve(..)
+            | Ask::Stand(..)
+            | Ask::Succeed(..) => Err(Unlistable::Needless),
         }))
     }
 }

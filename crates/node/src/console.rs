@@ -120,6 +120,9 @@
 //! tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
 //!                          number, name, shard, stage and owner
 //! tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
+//!                          it tells clients where that stands, as the charter this node was given of it says
+//! tenant <id> stand <id>   have it tell only that, of a shard that holds no namespace yet or that it told nothing of
+//! tenant <id> shards       the shards that directory tells of, each with the epoch it stands in, and whose it is alone
 //! tenant <id> open <name> [<principal>]
 //!                          open a namespace there, which is then this node's caller's, or that principal's
 //! tenant <id> move <n> <id>
@@ -377,7 +380,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
-                    | tenant <id> share <id>|open <name>|move <n> <id>|reserve <n> <id>|erase <n> \
+                    | tenant <id> shards|share <id>|stand <id>|open <name>|move <n> <id>|reserve <n> <id>|erase <n> \
                     | collect | reap | backup <dir> \
                     | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 
@@ -551,7 +554,7 @@ pub async fn execute(
         Command::Vouch(file) => vouch(committees, credentials, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
-        Command::Tenants(asking) => asking.run(committees).await,
+        Command::Tenants(asking) => asking.run(net, committees).await,
         Command::Find(file, name) => find(net, &file, &name).await,
         Command::Collect => match crate::chores::sweep::collect(store, ask, anchors).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),

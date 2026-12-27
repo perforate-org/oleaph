@@ -89,6 +89,10 @@
 /// - The contents move in one step: `specs/handover` checks how they are
 ///   copied while writes go on. In the code they are copied in chunks, off what the giver keeps
 ///   and no one writes to.
+/// - Which committee a shard is in the hands of is not told here. In the code
+///   the directory tells clients that, a steward's word at first, and the
+///   successions its committees signed from then on: `specs/registry` checks
+///   how one follows another.
 /// - Receipts are never forgotten here. In the code they are once the write
 ///   they are of expired.
 module tenancies {

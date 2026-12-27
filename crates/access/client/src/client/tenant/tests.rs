@@ -462,6 +462,52 @@ fn a_client_without_the_shard_s_charter_reads_nothing_there() {
     assert_eq!(paid, Err(Unopened::Unanchored));
 }
 
+/// A client of `town` that signs as `seed`'s key, given the charter of the
+/// directory alone.
+fn newcomer(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
+    let roads = Roads(Arc::clone(town), None);
+    Client::new(roads, Noon, BTreeMap::new(), u64::from(seed))
+        .listing(DIRECTORY, standing())
+        .signing(Signer::key(key(seed)))
+}
+
+#[test]
+fn the_directory_s_charter_leads_a_client_to_every_shard() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    asked(&town, &Ask::Stand(EAST, Box::new(standing())));
+    let ann = newcomer(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    assert_eq!(ann.standings().get(&EAST), Some(&standing()));
+
+    // Nobody says yet where the other stands.
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let steward = newcomer(&town, STEWARD);
+    let astray = ready(steward.rehouse(&name("shop"), WEST));
+    assert_eq!(astray, Err(Unopened::Unanchored));
+    asked(&town, &Ask::Stand(WEST, Box::new(standing())));
+    assert_eq!(ready(steward.rehouse(&name("shop"), WEST)), Ok(()));
+    assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()), "followed");
+    put(&ann, shop, "a", "pear").unwrap();
+}
+
+#[test]
+fn a_client_goes_by_what_it_followed_a_shard_to_itself() {
+    let town = Town::new();
+    let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7001);
+    let told = standing();
+    let elsewhere = told.peers().iter().map(|(id, peer)| {
+        let moved = Peer::new(addr, peer.key().clone());
+        (*id, moved)
+    });
+    let other = Standing::new(Epoch::FIRST, vouchers(), elsewhere.collect());
+    asked(&town, &Ask::Stand(EAST, Box::new(other)));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    assert_eq!(ann.standings().get(&EAST), Some(&told));
+}
+
 #[test]
 fn a_namespace_is_its_owner_s_alone() {
     let town = Town::new();

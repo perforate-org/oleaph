@@ -14,6 +14,10 @@
 //! own. Its shard takes no part in a transaction across shards, runs no app
 //! and keeps no graph: a call for one is refused here.
 //!
+//! The directory also tells where each shard stands, so its charter is all a
+//! client needs: it believes the committee of a shard it knows none of by the
+//! directory's word, and follows it on from there ([`Lodging::listed`]).
+//!
 //! A namespace moves from one shard to another. So whatever a client reads
 //! of the newest state of the shard it knows it on shows, in the same state,
 //! whether the namespace is there; when it is not, or the shard bars a
@@ -33,7 +37,8 @@ use oleaph_bft::{Credits, Deposit, Errand, Grounds, Residence, Tenancy, Tenant};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
-use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
+use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
 
@@ -379,8 +384,9 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unopened {
-    /// The client was given no directory, or not the charter of the shard
-    /// the directory places the namespace on.
+    /// The client was given no directory, or neither the charter of the shard
+    /// the directory places the namespace on nor, by the directory, where that
+    /// stands.
     #[error("no charter leads to where the namespace is")]
     Unanchored,
     /// The client signs nothing, so that the namespace would be no one's.
@@ -463,6 +469,13 @@ pub(super) trait Lodges: Shards {
     /// Whom it signs as, if it signs.
     fn writer(&self) -> Option<Principal>;
 
+    /// Whether it believes a committee of `shard`.
+    fn believes(&self, shard: ShardId) -> bool;
+
+    /// Believes from now on that `shard` stands as `standing` says, unless it
+    /// followed it further already.
+    fn believe(&self, shard: ShardId, standing: Standing);
+
     /// The committee that keeps `shard` now, and a version to read it at:
     /// `at`, or else one that the committee reached.
     fn begun(
@@ -541,6 +554,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     }
 
     /// `tenant`, as `directory` lists it at `at`; `None` when it does not.
+    /// The client knows whom to believe of the shards that hold it, or are
+    /// to, from then on, if the directory tells.
     async fn listed(
         &self,
         (directory, at): (ShardId, &At),
@@ -549,7 +564,32 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let entry = Tenants::entry_key(tenant);
         let entry = self.client.value(directory, at, entry).await?;
         let listed = entry.map(|entry| Listed::from_bytes(&entry)).transpose();
-        listed.map_err(|_| Unresolved::Unanswered)
+        let listed = listed.map_err(|_| Unresolved::Unanswered)?;
+        if let Some(listed) = &listed {
+            self.led_to((directory, at), listed.shard()).await?;
+            if let Phase::Moving(moving) = listed.phase() {
+                self.led_to((directory, at), moving.to()).await?;
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Has the client believe that `shard` stands where `directory` says at
+    /// `at`, if it knows no committee of it yet and the directory tells.
+    async fn led_to(
+        &self,
+        (directory, at): (ShardId, &At),
+        shard: ShardId,
+    ) -> Result<(), Unresolved> {
+        if self.client.believes(shard) {
+            return Ok(());
+        }
+        let said = self.client.value(directory, at, standings::key(shard));
+        if let Some(said) = said.await? {
+            let standing = Standing::from_bytes(&said).map_err(|_| Unresolved::Unanswered)?;
+            self.client.believe(shard, standing);
+        }
+        Ok(())
     }
 
     /// What `call` comes to on `own`, by which the client alone routes the
