@@ -813,7 +813,7 @@ mod tests {
         put(&mut alone, 2, plotted(b"a", b"2"), 10);
         put(&mut alone, 3, plotted(b"a", b"3"), 10);
         assert_eq!(alone.middle().sure(), None, "nothing before the plot");
-        // Keys of the space outside its plots split as any key does.
+        // Keys of the area outside its plots split as any key does.
         let mut loose = KvState::default();
         put(&mut loose, 1, b"app/shop/1".to_vec(), 10);
         put(&mut loose, 2, b"app/shop/2".to_vec(), 10);

@@ -9,7 +9,7 @@ use crate::error::Malformed;
 use crate::key::{Key, put_escaped};
 use crate::value::Value;
 
-/// The first byte of the keys of a plot, within an app's space: the
+/// The first byte of the keys of a plot, within an app's area: the
 /// storage keeps every key from there through the plot key's end on one
 /// shard (`oleaph_storage::group::PLOT`).
 const PLOT: u8 = 0xFF;

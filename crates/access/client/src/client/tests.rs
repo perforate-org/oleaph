@@ -150,7 +150,7 @@ fn laid_with(
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No space but the default has apps or lets a call use other than
     // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its space, or records what an
+    // search, grants an app keys outside its area, or records what an
     // app spent.
     if let Some((app, digest, allowance)) = installed {
         let default = SpaceId::DEFAULT.get().to_le_bytes();
