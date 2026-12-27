@@ -22,6 +22,7 @@ fn installs() -> impl Strategy<Value = Install> {
         (names(), prop::collection::vec(any::<u8>(), 0..16))
             .prop_map(|(app, body)| Install::App { app, body }),
         names().prop_map(Install::Removal),
+        names().prop_map(Install::Erasure),
         prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
         any::<u64>().prop_map(|fuel| Install::Fuel(Fuel::new(fuel))),
         (0..=Fuel::MOST.get())
