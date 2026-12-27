@@ -44,7 +44,7 @@ func ask() (asked, error) {
 	flag.IntVar(&a.Net, "net", 77, "the nodes are at 127.0.`n`.1 and on: another for each run at once")
 	again := flag.Bool("again", false, "only judge the histories in the directory once more")
 	prove := flag.Bool("prove", false, "break a cluster past its promises, and fail unless the judges find it (cft needs root)")
-	named := flag.String("faults", "kill,pause,part", "which faults, of kill, pause, part, power (needs root), split (cft), rewind and twin (bft)")
+	named := flag.String("faults", "kill,pause,part", "which faults, of kill, pause, strand, part, power (needs root), split (cft), rewind and twin (bft)")
 	flag.Parse()
 	switch {
 	case a.Stands == Byzantine && a.Keep != Sync:
