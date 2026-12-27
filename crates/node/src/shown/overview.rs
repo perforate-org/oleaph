@@ -306,7 +306,7 @@ struct Cluster {
     shards: Vec<Placed>,
 }
 
-/// A space, which operators know as a space.
+/// A space of the cluster.
 #[derive(Debug, Serialize)]
 struct Named {
     id: String,

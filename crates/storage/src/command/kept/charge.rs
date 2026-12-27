@@ -1,11 +1,11 @@
-//! What a value outside every app's space charges an app.
+//! What a value outside every app's area charges an app.
 //!
 //! The catalog of Oleaph Storage lies under [`OBJECTS`], outside every
-//! app's space, but an object in a bucket an app made counts against
+//! app's area, but an object in a bucket an app made counts against
 //! that app's stores limit: its entry, at `objects/<bucket>/k/<key>`,
 //! begins with a [`Charge`] that names the app and the bytes the object
 //! holds, which the shard counts as it counts the keys of the app's
-//! space. Only the entries of objects charge; any other value is what it
+//! area. Only the entries of objects charge; any other value is what it
 //! is.
 
 use oleaph_codec::{Reader, put_bytes};
