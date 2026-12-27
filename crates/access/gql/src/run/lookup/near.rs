@@ -11,7 +11,7 @@ use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::readable::Readable;
 use crate::plan::{Along, Hop, Lookup, Taken};
 use crate::row::Row;
-use crate::row::element::{Edge, Element};
+use crate::row::element::Edge;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::known::Known;
@@ -46,7 +46,7 @@ pub(in crate::run) async fn near<G: Graph>(
     let mut pages = Vec::new();
     for (row, values) in rows.iter().zip(wanted) {
         // A row whose vertex is NULL leads nowhere.
-        let Some(vertex) = Element::node(row.get(hop.from)) else {
+        let Some(vertex) = row.node(hop.from) else {
             continue;
         };
         let place = Where::of(index.shelf(Some(vertex)), lookup, values);

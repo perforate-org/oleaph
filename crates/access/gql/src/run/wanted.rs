@@ -143,7 +143,12 @@ fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
         return rows;
     };
     let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();
-    let key = |row: &Row| -> Vec<_> { slots.iter().map(|slot| row.get(*slot).clone()).collect() };
+    let key = |row: &Row| -> Vec<_> {
+        slots
+            .iter()
+            .map(|slot| row.get(*slot).into_owned())
+            .collect()
+    };
     let keyed: Vec<_> = rows.iter().map(key).zip(0_usize..).collect();
     let sorted = try_sort_by(keyed, |(left, _), (right, _)| {
         compare_sort_keys(left, right, &orders)
@@ -168,7 +173,12 @@ pub(crate) fn last(most: usize, keys: &[(Expr, Order)], rows: &[Row]) -> Option<
         .map(|(key, _)| held(key))
         .collect::<Option<_>>()?;
     let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();
-    let key = |row: &Row| -> Vec<_> { slots.iter().map(|slot| row.get(*slot).clone()).collect() };
+    let key = |row: &Row| -> Vec<_> {
+        slots
+            .iter()
+            .map(|slot| row.get(*slot).into_owned())
+            .collect()
+    };
     let sorted = try_sort_by(rows.iter().map(key).collect(), |left, right| {
         compare_sort_keys(left, right, &orders)
     });

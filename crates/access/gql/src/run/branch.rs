@@ -32,7 +32,7 @@ pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatch
 pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
     let mut row = row.clone();
     for slot in fills {
-        row.put(*slot, other.get(*slot).clone());
+        row.put(*slot, other.held(*slot).clone());
     }
     row
 }
@@ -42,7 +42,7 @@ pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
 pub(super) fn listed(columns: &[(String, [Slot; 2])], rows: &[Row]) -> Value {
     let record = |row: &Row| {
         let fields = columns.iter();
-        let fields = fields.map(|(name, [_, slot])| (name.clone(), row.get(*slot).clone()));
+        let fields = fields.map(|(name, [_, slot])| (name.clone(), row.get(*slot).into_owned()));
         Value::Record(fields.collect())
     };
     Value::List(rows.iter().map(record).collect())
@@ -62,7 +62,7 @@ impl Marked {
 
     /// The place that `row` came of.
     fn origin(&self, row: &Row) -> Option<u64> {
-        if let Value::Uint64(mark) = row.get(self.mark) {
+        if let Value::Uint64(mark) = &*row.get(self.mark) {
             Some(*mark)
         } else {
             None

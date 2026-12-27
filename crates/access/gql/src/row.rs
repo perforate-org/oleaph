@@ -2,7 +2,9 @@
 
 pub(crate) mod element;
 
+use std::borrow::Cow;
 use std::io;
+use std::iter::successors;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
@@ -11,44 +13,112 @@ use oleaph_graph::GlobalVertexId;
 use crate::plan::Slot;
 use crate::row::element::{Element, Elements};
 
+/// What one place of a row holds. A part of the graph lies there itself: as a
+/// [`Value`] it would ask for memory of its own, in each row that has it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Held {
+    /// A part of the graph.
+    Element(Element),
+    /// Anything else, or a list or a record of anything.
+    Value(Value),
+}
+
+impl Held {
+    const NOTHING: Self = Self::Value(Value::Null);
+
+    /// The value it is.
+    pub(crate) fn value(&self) -> Cow<'_, Value> {
+        match self {
+            Self::Element(element) => Cow::Owned(element.clone().into_value()),
+            Self::Value(value) => Cow::Borrowed(value),
+        }
+    }
+
+    /// The parts of the graph that it is or lists.
+    pub(crate) fn elements(&self) -> impl Iterator<Item = &Element> {
+        let entries = match self {
+            Self::Value(Value::List(entries)) => entries.as_slice(),
+            Self::Element(_) | Self::Value(_) => &[],
+        };
+        self.element()
+            .into_iter()
+            .chain(entries.iter().filter_map(Element::of))
+    }
+
+    /// The part of the graph it is, if it is one.
+    const fn element(&self) -> Option<&Element> {
+        match self {
+            Self::Element(element) => Some(element),
+            Self::Value(_) => None,
+        }
+    }
+}
+
+impl From<Element> for Held {
+    fn from(element: Element) -> Self {
+        Self::Element(element)
+    }
+}
+
+impl From<Value> for Held {
+    fn from(value: Value) -> Self {
+        let element = Element::of(&value).cloned();
+        element.map_or_else(|| Self::Value(value), Self::Element)
+    }
+}
+
 /// What each variable is in one row, by its place; NULL where it is
 /// nothing yet.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Row(Vec<Value>);
+pub(crate) struct Row(Vec<Held>);
 
 impl Row {
     /// A row of `values` and nothing else.
-    pub(crate) fn of(values: impl IntoIterator<Item = (Slot, Value)>) -> Self {
-        let mut row = Self::default();
-        for (slot, value) in values {
-            row.put(slot, value);
-        }
-        row
+    pub(crate) fn of<T: Into<Held>>(values: impl IntoIterator<Item = (Slot, T)>) -> Self {
+        Self::default().with(values)
     }
 
-    /// What `slot` holds.
-    pub(crate) fn get(&self, slot: Slot) -> &Value {
-        self.0.get(slot.get()).unwrap_or(&Value::Null)
+    /// A row that holds nothing yet, with room for so many places.
+    pub(crate) fn with_places(places: usize) -> Self {
+        Self(Vec::with_capacity(places))
     }
 
-    /// How many places it has: any other holds nothing.
-    pub(crate) const fn places(&self) -> usize {
-        self.0.len()
+    /// What `slot` holds, as a value.
+    pub(crate) fn get(&self, slot: Slot) -> Cow<'_, Value> {
+        self.held(slot).value()
+    }
+
+    /// What `slot` holds, as the row has it.
+    pub(crate) fn held(&self, slot: Slot) -> &Held {
+        self.0.get(slot.get()).unwrap_or(&Held::NOTHING)
+    }
+
+    /// The vertex in `slot`, if there is one.
+    pub(crate) fn node(&self, slot: Slot) -> Option<GlobalVertexId> {
+        self.held(slot).element().and_then(Element::vertex)
+    }
+
+    /// The places that hold something, in order.
+    pub(crate) fn filled(&self) -> impl Iterator<Item = Slot> {
+        let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
+        let held = places.zip(&self.0);
+        held.filter(|(_, held)| **held != Held::NOTHING)
+            .map(|(place, _)| place)
     }
 
     /// Puts `value` in `slot`.
-    pub(crate) fn put(&mut self, slot: Slot, value: Value) {
+    pub(crate) fn put(&mut self, slot: Slot, value: impl Into<Held>) {
         let length = self.0.len().max(slot.next().get());
         // There are many rows, and few of them grow again.
         self.0.reserve_exact(length.saturating_sub(self.0.len()));
-        self.0.resize(length, Value::Null);
+        self.0.resize(length, Held::NOTHING);
         if let Some(held) = self.0.get_mut(slot.get()) {
-            *held = value;
+            *held = value.into();
         }
     }
 
     /// The row and each of `values` in its place.
-    pub(crate) fn with(&self, values: impl IntoIterator<Item = (Slot, Value)>) -> Self {
+    pub(crate) fn with<T: Into<Held>>(&self, values: impl IntoIterator<Item = (Slot, T)>) -> Self {
         let values = values.into_iter();
         // Rows are made by the thousand, so each asks for its memory once,
         // as if all of these came after what it has.
@@ -64,25 +134,23 @@ impl Row {
 
     /// The vertices it holds, those in lists among them.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = GlobalVertexId> {
-        let held = self.0.iter().flat_map(|value| {
-            if let Value::List(entries) = value {
-                entries.as_slice()
-            } else {
-                std::slice::from_ref(value)
-            }
-        });
-        held.filter_map(Element::node)
+        self.0
+            .iter()
+            .flat_map(Held::elements)
+            .filter_map(Element::vertex)
     }
 
     /// Appends it: how many places it has, and what each holds.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.0.len())?;
-        self.0.iter().try_for_each(|value| put_value(out, value))
+        self.0
+            .iter()
+            .try_for_each(|held| put_value(out, &held.value()))
     }
 
     /// Reads what [`Self::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let values = (0..reader.read::<u32>()?).map(|_| read_value(reader));
+        let values = (0..reader.read::<u32>()?).map(|_| read_value(reader).map(Held::from));
         values.collect::<Result<_, _>>().map(Self)
     }
 }
@@ -106,7 +174,8 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::Row;
+    use super::{Held, Row};
+    use crate::plan::Slot;
     use crate::row::element::Element;
     use crate::row::element::tests::values;
 
@@ -114,14 +183,33 @@ mod tests {
     fn a_row_holds_the_vertices_in_its_lists_too() {
         let vertices = [1, 2].map(|bits| GlobalVertexId::from_bits(bits).unwrap());
         let [one, two] = vertices.map(|vertex| Element::Node(vertex).into_value());
-        let row = Row(vec![Value::Null, one, Value::List(vec![Value::Null, two])]);
+        let held = [Value::Null, one, Value::List(vec![Value::Null, two])];
+        let row = Row(held.map(Held::from).into());
         assert_eq!(row.nodes().collect::<Vec<_>>(), vertices);
+    }
+
+    #[test]
+    fn a_part_of_the_graph_is_held_as_one_whatever_it_comes_as() {
+        let vertex = GlobalVertexId::from_bits(1).unwrap();
+        let row = Row::of([(Slot::FIRST, Element::Node(vertex))]);
+        let value = Element::Node(vertex).into_value();
+        assert_eq!(Row::of([(Slot::FIRST, value.clone())]), row);
+        assert_eq!(*row.get(Slot::FIRST), value);
+        assert_eq!(row.node(Slot::FIRST), Some(vertex));
+        assert_eq!(row.node(Slot::FIRST.next()), None);
+    }
+
+    #[test]
+    fn a_row_tells_which_places_hold_something() {
+        let [one, two] = [Slot::FIRST.next(), Slot::FIRST.next().next()];
+        let row = Row::of([(one, Value::Int64(1)), (two, Value::Null)]);
+        assert_eq!(row.filled().collect::<Vec<_>>(), [one]);
     }
 
     proptest! {
         #[test]
         fn a_row_comes_back_as_it_was(held in vec(values(), 0..6)) {
-            let row = Row(held);
+            let row = Row(held.into_iter().map(Held::from).collect());
             let mut bytes = Vec::new();
             row.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);

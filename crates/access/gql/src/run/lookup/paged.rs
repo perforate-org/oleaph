@@ -19,7 +19,7 @@ use crate::catalog::index::entry::{Shelf, Stretch, against};
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Hop, Lookup, Paging, Slot};
 use crate::row::Row;
-use crate::row::element::{Edge, Element};
+use crate::row::element::Edge;
 use crate::run::facts::Facts;
 use crate::run::graph::Graph;
 use crate::run::known::Known;
@@ -136,7 +136,7 @@ fn turn(
     (lookup, paging): (&Lookup, &Paging),
     mut values: Vec<Value>,
 ) -> Option<Turn> {
-    let vertex = Element::node(row.get(from))?;
+    let vertex = row.node(from)?;
     if values.contains(&Value::Null) {
         // Nothing compares with one.
         return None;
@@ -156,7 +156,7 @@ fn turn(
         return None;
     }
     let mut most = paging.first;
-    if let Some(cursor) = Cursor::of(row.get(paging.rest)) {
+    if let Some(cursor) = Cursor::of(&row.get(paging.rest)) {
         most = cursor.most;
         match way {
             Way::Ascending => stretch.start = [&cursor.key[..], &[0]].concat(),
@@ -223,7 +223,7 @@ pub(in crate::run) async fn paged<G: Graph>(
         .iter()
         .map(|turn| page(turn.vertex, turn.stretch.clone(), way, turn.most));
     let Some(held) = held(known, index, pages.collect()).await? else {
-        let is_begun = |row: &Row| Cursor::of(row.get(paging.rest)).is_some();
+        let is_begun = |row: &Row| Cursor::of(&row.get(paging.rest)).is_some();
         if rows.iter().any(is_begun) {
             // It was to go by before, and all is of one moment.
             return Err(Broken::Lost);
@@ -299,7 +299,7 @@ impl Ahead {
     pub(in crate::run) fn of(rest: Slot, rows: &mut [Row]) -> Self {
         let mut ahead = Vec::new();
         for row in rows {
-            if let Some(cursor) = Cursor::of(row.get(rest)) {
+            if let Some(cursor) = Cursor::of(&row.get(rest)) {
                 ahead.push((cursor, row.clone()));
                 row.put(rest, Value::Null);
             }

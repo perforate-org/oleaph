@@ -230,7 +230,9 @@ async fn upsert<G: Graph>(
         }
         Met::Written(slot, conditions) => {
             let matched = known.filter(conditions, matched.into()).await?;
-            let nodes = matched.iter().map(|row| vec![vec![row.get(*slot).clone()]]);
+            let nodes = matched
+                .iter()
+                .map(|row| vec![vec![row.get(*slot).into_owned()]]);
             met_again |= group::unlike(nodes.collect()).len() < matched.len();
             matched
         }
@@ -252,7 +254,7 @@ fn key(
     (ends, with): (&[Slot], &[Expr]),
     row: &Row,
 ) -> Result<Vec<Value>, Fault> {
-    let ends = ends.iter().map(|end| Ok(row.get(*end).clone()));
+    let ends = ends.iter().map(|end| Ok(row.get(*end).into_owned()));
     let with = with.iter().map(|value| {
         let value = sight.eval(value, row)?;
         if value == Value::Null {
@@ -299,7 +301,7 @@ async fn add_nodes<G: Graph>(
             .facts_mut()
             .add_vertex(carried.clone(), record, row.nodes());
         let vertex = vertex.ok_or(Broken::TooMany)?;
-        row.put(slot, Element::Node(vertex).into_value());
+        row.put(slot, Element::Node(vertex));
     }
     Ok(rows)
 }
@@ -326,12 +328,12 @@ async fn add_edges<G: Graph>(
     let facts = known.facts_mut();
     for (row, record) in rows.iter_mut().zip(records) {
         let end = |place| {
-            let vertex = Element::node(row.get(place)).ok_or(Fault::NoEnd)?;
+            let vertex = row.node(place).ok_or(Fault::NoEnd)?;
             facts.is_there(vertex).map(|()| vertex)
         };
         let ends = Ends::new(end(from)?, label, end(to)?);
         let edge = facts.add_edge(ends, record);
-        row.put(slot, Element::Edge(edge).into_value());
+        row.put(slot, Element::Edge(edge));
     }
     Ok(rows)
 }
@@ -370,7 +372,7 @@ impl Doomed {
         let mut doomed = Self::default();
         for (slot, leaving) in all {
             for row in rows {
-                doomed.add(row.get(*slot), *leaving)?;
+                doomed.add(&row.get(*slot), *leaving)?;
             }
         }
         let is_there = |vertex: &GlobalVertexId| facts.is_there(*vertex).is_ok();
@@ -460,7 +462,7 @@ fn outcomes(sight: &Sight<'_>, all: &[Written<'_>]) -> Result<Vec<Outcome>, Faul
             .iter()
             .flat_map(|row| items.iter().map(move |item| (row, item)))
         {
-            if let Some(owner) = target(row.get(*slot), rewrite)? {
+            if let Some(owner) = target(&row.get(*slot), rewrite)? {
                 let rewriting = written.entry(owner).or_default();
                 rewriting.add(sight, rewrite, row)?;
             }
@@ -479,7 +481,7 @@ fn target(value: &Value, rewrite: &Rewrite) -> Result<Option<Owner>, Fault> {
         rewrite,
         Rewrite::Label(_) | Rewrite::Enlist(_) | Rewrite::Unlabel(_)
     );
-    match (value, Element::owner(value)) {
+    match (value, Element::of(value).and_then(Element::owner)) {
         (Value::Null, _) if matches!(rewrite, Rewrite::Enlist(_)) => Err(Fault::NoRow),
         (Value::Null, _) => Ok(None),
         (_, Some(Owner::Edge(_))) if is_label => Err(Fault::EdgeLabels),
