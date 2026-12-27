@@ -14,7 +14,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use oleaph_bft::Standing;
+use oleaph_bft::dag::Standing;
 use oleaph_http::Views;
 use oleaph_metrics::{Exposition, Label, Values};
 use oleaph_net::Store;
