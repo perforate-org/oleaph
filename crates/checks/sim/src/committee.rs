@@ -156,8 +156,8 @@ impl Committee {
         let directory = Directory::default();
         let mut members = BTreeMap::new();
         for (id, keyring) in keyrings {
-            let vouchers = Vouchers::new(committee.clone(), domain);
-            let config = Config::follower(id, vouchers, Epoch::FIRST);
+            let vouchers = Vouchers::new(Epoch::FIRST, committee.clone(), domain);
+            let config = Config::follower(id, vouchers);
             let speech = match liar {
                 Some((node, Lie::Silence)) if node == id => Speech::Silent,
                 Some(_) | None => Speech::Speaks,
@@ -189,8 +189,7 @@ impl Committee {
             liar,
             registry,
             charter: Standing::new(
-                Epoch::FIRST,
-                Vouchers::new(committee, domain),
+                Vouchers::new(Epoch::FIRST, committee, domain),
                 peers.clone(),
             ),
             peers,

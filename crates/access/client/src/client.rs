@@ -1075,25 +1075,32 @@ impl<R: Reach, T: Time> Client<R, T> {
         )
     }
 
-    /// How `shard`, which `standing` says where it stands, went on past
-    /// that epoch: the successions one of its members there tells, each
-    /// checked against the committee before it. It asks one member after
-    /// another until one tells a chain that checks, and returns none when
-    /// none does, or the shard went on no further.
+    /// How `shard` went on past the epoch `vouchers` decide: the successions
+    /// one of their members tells, each checked against the committee before
+    /// it. It asks one member after another, where `peers` says it listens
+    /// or else where this client knows it to, until one tells a chain that
+    /// checks, and returns none when none does, or the shard went on no
+    /// further.
     #[cfg(feature = "bft")]
-    pub async fn successions(&self, shard: ShardId, standing: &Standing) -> Vec<Succession> {
-        let request = Request::Shard(shard, Call::Successions(standing.epoch().get()));
-        for (id, peer) in standing.peers() {
-            let Some(Reply::Successions(bytes)) =
-                self.ask_member(*id, peer.clone(), &request).await
-            else {
+    pub async fn successions(
+        &self,
+        shard: ShardId,
+        vouchers: &Vouchers,
+        peers: &BTreeMap<NodeId, Peer>,
+    ) -> Vec<Succession> {
+        let request = Request::Shard(shard, Call::Successions(vouchers.epoch().get()));
+        for id in vouchers.committee().members() {
+            let known = || self.reached(id).map(|(_, peer)| peer);
+            let Some(peer) = peers.get(&id).cloned().or_else(known) else {
+                continue;
+            };
+            let Some(Reply::Successions(bytes)) = self.ask_member(id, peer, &request).await else {
                 continue;
             };
             let Ok(successions) = Onward::decode(&bytes).map(Onward::into_successions) else {
                 continue;
             };
-            let chained =
-                Succession::chain(standing.vouchers(), standing.epoch(), &successions).is_ok();
+            let chained = Succession::chain(vouchers, &successions).is_ok();
             if chained && !successions.is_empty() {
                 return successions;
             }

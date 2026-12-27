@@ -271,7 +271,7 @@ mod tests {
     use crate::order::callers::Callers;
     use crate::order::{Asked, Docket, Ingress, Order, SignedBatch, SignedIngress};
     use crate::replica::Ledger;
-    use crate::view::{Epoch, Time};
+    use crate::view::Time;
 
     /// The time of a clock that starts with the shard.
     const START: Time = Time::ZERO;
@@ -398,7 +398,7 @@ mod tests {
     fn a_member_checks_requests_ahead_for_the_name_its_ledger_goes_by() {
         let good = |ledger: Ledger| {
             let dir = tempfile::tempdir().unwrap();
-            let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+            let config = Config::new(NodeId::new(1), key(1), vouchers());
             let voter = Voter::new(config, keyring(dir.path(), 1));
             let beat = Duration::from_millis(1);
             let member = Member::open(dir.path(), Options::default(), voter, ledger, beat).unwrap();

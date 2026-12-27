@@ -987,9 +987,8 @@ impl Member {
     /// that of the last epoch it was shown the shard went on to.
     fn naming(&self) -> Vec<Namer> {
         let node = self.core.node();
-        let own = (self.epoch(), &self.vouchers);
-        let named = iter::once(own).chain(self.ahead.last());
-        let named = named.map(|(epoch, vouchers)| Namer::new(epoch, vouchers.clone(), node));
+        let named = iter::once(&self.vouchers).chain(self.ahead.last());
+        let named = named.map(|vouchers| Namer::new(vouchers.clone(), node));
         named.collect()
     }
 
@@ -1312,7 +1311,7 @@ impl Member {
     pub fn says(&self) -> Vec<(NodeId, Message)> {
         let ahead = self.ahead.last();
         // It asks how the last epoch it knows of ended.
-        let sits = Message::Sits(ahead.map_or_else(|| self.config.epoch(), |(epoch, _)| epoch));
+        let sits = Message::Sits(ahead.unwrap_or(&self.vouchers).epoch());
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state takes none.
         let blocks = self.closing.is_none() && !self.awaits();
@@ -1328,7 +1327,7 @@ impl Member {
         };
         let others: BTreeSet<NodeId> = self.others.iter().copied().collect();
         let next = ahead.into_iter();
-        let next = next.flat_map(|(_, vouchers)| vouchers.committee().members());
+        let next = next.flat_map(|vouchers| vouchers.committee().members());
         let next = next.filter(|other| *other != self.node() && !others.contains(other));
         let whom: Vec<NodeId> = self.others.iter().copied().chain(next).collect();
         whom.iter().flat_map(to).collect()

@@ -242,7 +242,7 @@ fn a_record_goes_on_through_the_committees_the_shard_had() {
         lineage.learn(&succession).unwrap();
     }
     let elsewhere = Domain::new([9; 32]);
-    let others = Vouchers::new(vouchers().committee().clone(), elsewhere);
+    let others = Vouchers::new(Epoch::FIRST, vouchers().committee().clone(), elsewhere);
     assert!(!lineage.has(&others), "of another domain");
     let mut replay = Replay::new(unwritten(), lineage);
     for passed in &record {

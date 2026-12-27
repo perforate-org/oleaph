@@ -113,7 +113,7 @@ impl When {
 }
 
 fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
-    let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
+    let config = Config::new(NodeId::new(node), key(node), vouchers());
     let config = shape(config);
     let voter = Voter::new(config, keyring(dir.path(), node));
     let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
@@ -1096,7 +1096,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         )),
         1
     );
-    let namers = [Namer::new(Epoch::FIRST, vouchers(), NodeId::new(1))];
+    let namers = [Namer::new(vouchers(), NodeId::new(1))];
     let mut transfer = Transfer::default();
     let asked = |asks: Vec<(NodeId, Message)>| -> Vec<Message> {
         asks.into_iter().map(|(_, ask)| ask).collect()
@@ -1483,9 +1483,7 @@ fn a_member_that_went_on_shows_one_that_knows_less_how() {
         assert_eq!(told.len(), 1, "seat {seat}");
         let (to, whole) = &told[0];
         assert_eq!(*to, from);
-        let first = vouchers();
-        let quorum = whole.verify(first.committee(), first.domain(), Epoch::FIRST);
-        assert_eq!(quorum, Ok(()));
+        assert_eq!(whole.verify(&vouchers()), Ok(()));
         assert_eq!(
             shown(seat, Message::Sits(Epoch::FIRST)),
             told,
@@ -1567,7 +1565,7 @@ fn crossed(ledger: fn() -> Ledger, after: u8) -> (Table, Height) {
     let ended = Height::new(table.ledger(0).0.get().saturating_sub(1));
     assert_eq!(table.succeeded[..3], [Some(Epoch::new(1)); 3]);
     // The members voted in the epoch that ended.
-    let first = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+    let first = Config::new(NodeId::new(1), key(1), vouchers());
     let closed = end(&table, &[1, 2, 3, 4], &[1, 2, 3]);
     let unled = Handover::after(&first, &[], &closed, Scores::default()).ok();
     assert_ne!(table.members[0].handover, unled);

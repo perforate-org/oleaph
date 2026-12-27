@@ -50,7 +50,7 @@ use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
-use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
+use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
 use crate::order::callers::Callers;
@@ -1293,6 +1293,10 @@ impl Ledger {
                     Err(_) => Settled::Garbled,
                 }
             }
+            Order::Succeed(bytes) => {
+                self.write_gathered()?;
+                self.succeed(bytes)
+            }
         };
         Ok(settled.into())
     }
@@ -1305,6 +1309,17 @@ impl Ledger {
         certificate.map_or(Settled::Garbled, |certificate| {
             let amended = self.terms.amend(&certificate, vouchers);
             amended.map_or_else(Settled::Refused, Settled::Amended)
+        })
+    }
+
+    /// What becomes of the succession of the registry that `bytes` hold.
+    fn succeed(&mut self, bytes: &[u8]) -> Settled {
+        let mut reader = Reader::new(bytes);
+        let succession = Succession::decode(&mut reader)
+            .and_then(|succession| reader.finish().map(|()| succession));
+        succession.map_or(Settled::Garbled, |succession| {
+            let succeeded = listing::succeed(&mut self.terms, &succession);
+            succeeded.map_or_else(Settled::Unlisted, Settled::Succeeded)
         })
     }
 

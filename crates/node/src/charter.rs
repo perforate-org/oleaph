@@ -122,7 +122,7 @@ impl Seat {
             keys_in,
             trail: self.trail,
         };
-        let config = Config::follower(node, founding::vouchers(&charter), Epoch::FIRST)
+        let config = Config::follower(node, founding::vouchers(&charter))
             .led_by_all()
             .paced(Cadence::default());
         let ledger = founding::ledger(&charter, self.founding)?.keeping_in(keys_in);
@@ -239,7 +239,7 @@ impl Kin {
     ) -> Result<Arc<BftReplica>, NodeError> {
         let shard = ledger.shard().id();
         let keyring = self.credentials.votes().of(shard)?;
-        let config = Config::follower(self.credentials.node(), vouchers.clone(), Epoch::FIRST)
+        let config = Config::follower(self.credentials.node(), vouchers.clone())
             .led_by_all()
             .paced(Cadence::default());
         let ledger = ledger

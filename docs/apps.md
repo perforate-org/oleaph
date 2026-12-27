@@ -63,7 +63,18 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
   rounds. It cannot call out or publish yet.
 - `--http-apps <origin>` serves each app at an origin of its own, `<app>.<namespace>.<base>`, so
   that apps do not share cookies and storage in the browser. `--http-domains` adds domains of your
-  own. See [`oleaph-http`](../crates/access/http/src/lib.rs).
+  own. See [HTTPS](https.md) and [`oleaph-http`](../crates/access/http/src/lib.rs).
+
+### Kept pages
+
+A node keeps the pages whose app says how long they last or what data they were drawn from, as
+incremental static regeneration (ISR) does. The
+[JavaScript package](../crates/procedures/js/README.md) shows how to say so. Before every answer the
+node checks that the data and the app are still the same, so a change shows on the next view.
+
+Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
+gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
+memory only.
 
 ## Who calls
 

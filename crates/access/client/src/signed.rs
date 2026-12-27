@@ -682,7 +682,7 @@ pub(crate) fn watch<'a>(asks: impl IntoIterator<Item = &'a Call>) -> Option<Call
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Addressee, Committee, Domain, Grounds, Order, Time, Vouchers};
+    use oleaph_bft::{Addressee, Committee, Domain, Epoch, Grounds, Order, Time, Vouchers};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -756,7 +756,10 @@ mod tests {
     fn kept(shard: &Shard, member: u8) -> Addressee {
         let members = [(NodeId::new(1), key(member).verifying_key())].into();
         let committee = Committee::new(members).unwrap();
-        Addressee::new(shard, &Vouchers::new(committee, Domain::new([1; 32])))
+        Addressee::new(
+            shard,
+            &Vouchers::new(Epoch::FIRST, committee, Domain::new([1; 32])),
+        )
     }
 
     #[test]

@@ -10,11 +10,12 @@ use oleaph_crypto::merkle::Digest;
 use super::{Cadence, Config, Core, Event, Making, Patience, Standing, Step, Wait};
 use crate::Docket;
 use crate::checkpoint::Height;
+use crate::committee::Vouchers;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
     Payload, Quota, Round, Scores, Slot, Subdag, Weight,
 };
-use crate::fixture::{key, vouchers};
+use crate::fixture::{DOMAIN, committee, key, vouchers};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
@@ -25,7 +26,7 @@ fn config(node: u64) -> Config {
 
 /// A member that rests when it wants nothing more, as a shard's do.
 fn resting(node: u64) -> Config {
-    Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST)
+    Config::new(NodeId::new(node), key(node), vouchers())
 }
 
 /// What a network does with the blocks it carries.
@@ -554,7 +555,7 @@ fn network_blocks(core: &Core, made: &[Block]) -> Vec<Block> {
 #[test]
 fn a_block_of_another_epoch_or_another_hand_is_unfit() {
     let mut member = Core::new(config(2));
-    let other = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::new(1));
+    let other = Config::new(NodeId::new(1), key(1), in_epoch(1));
     let mut other_epoch = Core::new(other.restless());
     let stray = other_epoch.handle(Event::Start).made()[0].clone();
     let step = member.handle(Event::Received(Box::new(stray)));
@@ -589,8 +590,8 @@ fn a_member_that_starts_again_does_not_check_what_it_kept_again() {
 
 #[test]
 fn a_member_without_the_key_its_committee_knows_it_by_makes_no_block() {
-    let other = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
-    let none = Config::follower(NodeId::new(1), vouchers(), Epoch::FIRST);
+    let other = Config::new(NodeId::new(1), key(3), vouchers());
+    let none = Config::follower(NodeId::new(1), vouchers());
     for config in [other, none] {
         assert_eq!(config.key(), None);
         assert_eq!(config.present(Time::ZERO), None, "nor says it sits there");
@@ -1855,6 +1856,11 @@ fn a_member_starts_again_after_its_own_last_block_though_it_keeps_none_of_that_r
     assert_eq!(own, [last.header().id()]);
 }
 
+/// The fixture's committee, deciding `epoch`.
+fn in_epoch(epoch: u64) -> Vouchers {
+    Vouchers::new(Epoch::new(epoch), committee(), DOMAIN)
+}
+
 /// A member of the shard's third epoch, whose leaders the votes of the
 /// second pick: member 2 gave the one there was.
 fn later(node: u64) -> Config {
@@ -1862,7 +1868,7 @@ fn later(node: u64) -> Config {
     votes.extend(2_u64.to_le_bytes());
     votes.extend(1_u64.to_le_bytes());
     let votes = Scores::decode(&mut Reader::new(&votes)).unwrap();
-    let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::new(2));
+    let config = Config::new(NodeId::new(node), key(node), in_epoch(2));
     config.led_after(&votes).restless()
 }
 

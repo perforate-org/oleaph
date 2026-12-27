@@ -233,7 +233,10 @@ mod handed {
     fn terms(conveyance: Option<Conveyance>) -> Terms {
         let peers = [1, 2].into_iter().fold(Peers::none(), |peers, id| {
             let shard = ShardId::new(id);
-            let peers = peers.with(shard, Vouchers::new(committee(), domain(id)));
+            let peers = peers.with(
+                shard,
+                Vouchers::new(crate::view::Epoch::FIRST, committee(), domain(id)),
+            );
             peers.keeping(shard, SPACE)
         });
         let mut terms = Terms::first()

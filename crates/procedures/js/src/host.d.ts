@@ -36,6 +36,17 @@ declare module "oleaph:db/shared@0.1.0" {
   ): Array<[Uint8Array, Uint8Array]>;
 }
 
+declare module "oleaph:db/search@0.1.0" {
+  export type Refusal = "undeclared" | "writing" | "unindexed";
+  export interface Hit {
+    key: Uint8Array;
+    passage: number;
+    text: string;
+    score: bigint;
+  }
+  export function find(query: string, start: Uint8Array, end: Uint8Array | undefined, limit: number): Hit[];
+}
+
 declare module "oleaph:db/channels@0.1.0" {
   export type Message = { tag: "text"; val: string } | { tag: "binary"; val: Uint8Array };
   export function publish(channel: string, message: Message): void;

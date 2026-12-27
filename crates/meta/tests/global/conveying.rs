@@ -140,7 +140,11 @@ impl Party {
     fn vouchers(&self) -> oleaph_bft::Vouchers {
         let shard = self.ledger.shard().id();
         let committee = decides(shard);
-        oleaph_bft::Vouchers::new(committee.clone(), Domain::of(shard, &committee))
+        oleaph_bft::Vouchers::new(
+            oleaph_bft::Epoch::FIRST,
+            committee.clone(),
+            Domain::of(shard, &committee),
+        )
     }
 
     /// Takes in what the registry lists.

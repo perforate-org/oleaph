@@ -715,7 +715,11 @@ mod tests {
     fn vouchers() -> Vouchers {
         let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]);
         let members = [(NodeId::new(1), key.verifying_key())].into();
-        Vouchers::new(Committee::new(members).unwrap(), Domain::new([1; 32]))
+        Vouchers::new(
+            oleaph_bft::Epoch::FIRST,
+            Committee::new(members).unwrap(),
+            Domain::new([1; 32]),
+        )
     }
 
     /// A shard that holds the keys `b`, `h` and `n`, each in a parcel of

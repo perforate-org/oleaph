@@ -79,8 +79,7 @@ impl Table {
     fn new() -> Self {
         let cores = (1..=4)
             .map(|member| {
-                let config =
-                    Config::new(NodeId::new(member), key(member), vouchers(), Epoch::FIRST);
+                let config = Config::new(NodeId::new(member), key(member), vouchers());
                 Core::new(config.restless())
             })
             .collect();

@@ -16,7 +16,7 @@ use crate::fixture::{change_to, closed_to, key, key_in, vouchers};
 use crate::view::Epoch;
 
 fn config(node: u64) -> Config {
-    Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST).restless()
+    Config::new(NodeId::new(node), key(node), vouchers()).restless()
 }
 
 /// Opens the journal in `dir`.

@@ -102,8 +102,6 @@ const SAID: usize = 1024;
 /// a later epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::dag) struct Namer {
-    /// The epoch it decides.
-    epoch: Epoch,
     vouchers: Vouchers,
     /// Who may hold the state, but the one that takes it: its members, and
     /// those that closed the epoch before.
@@ -111,16 +109,11 @@ pub(in crate::dag) struct Namer {
 }
 
 impl Namer {
-    /// The committee of `vouchers`, which decides `epoch`, for the member
-    /// `node`.
-    pub(in crate::dag) fn new(epoch: Epoch, vouchers: Vouchers, node: NodeId) -> Self {
+    /// The committee of `vouchers`, for the member `node`.
+    pub(in crate::dag) fn new(vouchers: Vouchers, node: NodeId) -> Self {
         let others = vouchers.committee().members();
         let others = others.filter(|other| other.ne(&node)).collect();
-        Self {
-            epoch,
-            vouchers,
-            others,
-        }
+        Self { vouchers, others }
     }
 
     /// The committee of `vouchers`, which decides the epoch `succession`
@@ -128,12 +121,11 @@ impl Namer {
     /// hold the state it ended with, also where that committee leaves them
     /// out; its own members may all lack it yet.
     pub(in crate::dag) fn after(succession: &Succession, vouchers: Vouchers, node: NodeId) -> Self {
-        let next = Self::new(succession.epoch(), vouchers, node);
+        let next = Self::new(vouchers, node);
         let closers = succession.closers().filter(|closer| *closer != node);
         let others: BTreeSet<NodeId> = closers.chain(next.others).collect();
         Self {
             others: others.into_iter().collect(),
-            epoch: next.epoch,
             vouchers: next.vouchers,
         }
     }
@@ -167,7 +159,7 @@ impl Taken {
 
     /// The epoch whose committee holds it.
     pub(in crate::dag) const fn epoch(&self) -> Epoch {
-        self.named.by.epoch
+        self.named.by.vouchers.epoch()
     }
 
     /// What shows it to one that is behind.
@@ -431,7 +423,6 @@ mod tests {
     use crate::fixture::vouchers;
     use crate::replica::Annals;
     use crate::replica::{Ledger, Outline};
-    use crate::view::Epoch;
 
     /// What a ledger that keeps its state every other height says of
     /// the shard at each of its first `heights`, with its root there.
@@ -517,7 +508,6 @@ mod tests {
         let others = [NodeId::new(2)];
         let take = |held: &[Vec<u8>]| {
             let by = Namer {
-                epoch: Epoch::FIRST,
                 vouchers: vouchers(),
                 others: others.to_vec(),
             };

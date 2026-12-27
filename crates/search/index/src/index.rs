@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
-use oleaph_storage::Version;
+use oleaph_storage::{Seek, Seeking, Span, Version};
 
 use crate::filter::Filter;
 use crate::passage::{CUTTING, passages};
@@ -29,7 +29,7 @@ pub use dense::Encoder;
 pub use error::IndexError;
 use folder::Folder;
 use part::{Cut, Part};
-use snapshot::Snapshot;
+use snapshot::{Scope, Snapshot};
 
 /// The most documents [`Index::settle`] takes in before searches see them.
 const AT_ONCE: usize = 1024;
@@ -104,6 +104,18 @@ impl Hit {
     #[must_use]
     pub const fn score(&self) -> u32 {
         self.score
+    }
+}
+
+/// The hit as a client or an app hears of it.
+impl From<&Hit> for oleaph_storage::Hit {
+    fn from(hit: &Hit) -> Self {
+        Self::new(
+            hit.key.clone(),
+            hit.passage,
+            hit.text.clone(),
+            hit.score.into(),
+        )
     }
 }
 
@@ -397,7 +409,8 @@ impl Index {
     /// The model failed on the query or a passage's late-interaction
     /// vectors, or a lexical segment reads back damaged.
     pub fn search(&self, query: &str, k: usize) -> Result<Vec<Hit>, IndexError> {
-        self.snapshot().search(&self.encoder, (query, None), k)
+        self.snapshot()
+            .search(&self.encoder, (query, Scope::Everything), k)
     }
 
     /// The `k` passages that best match `query`, as [`Index::search`] ranks
@@ -414,7 +427,25 @@ impl Index {
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
         self.snapshot()
-            .search(&self.encoder, (query, Some(filter)), k)
+            .search(&self.encoder, (query, Scope::Matching(filter)), k)
+    }
+
+    /// The `k` passages that best match `query`, as [`Index::search`] ranks
+    /// them, among those of the documents whose keys lie in `span`, as if the
+    /// index held no others: whatever they are, they change neither what is
+    /// found nor its order nor its scores. So the keys of one owner, say, can
+    /// be searched for them without telling them of anyone else's.
+    ///
+    /// How long it takes still depends on all the words of the index. What
+    /// was deleted in the span counts among its words until
+    /// [`Index::tidy`] merges the part that held it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::search`].
+    pub fn search_alone(&self, query: &str, span: &Span, k: usize) -> Result<Vec<Hit>, IndexError> {
+        self.snapshot()
+            .search(&self.encoder, (query, Scope::Alone(span)), k)
     }
 
     /// The `k` passages that best match `query`, as [`Index::search`] finds
@@ -467,6 +498,15 @@ impl Index {
         let next = Arc::new(next(&self.snapshot())?);
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = next;
         Ok(())
+    }
+}
+
+/// The calls of apps search it, as [`Index::search_alone`] does; one that
+/// fails answers as none would.
+impl Seeking for Index {
+    fn seek(&self, seek: &Seek) -> Option<Vec<oleaph_storage::Hit>> {
+        let found = self.search_alone(seek.query(), seek.span(), seek.most().into());
+        Some(found.ok()?.iter().map(Into::into).collect())
     }
 }
 
