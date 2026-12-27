@@ -40,6 +40,7 @@ use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
 use crate::plan::change::Merge;
 use crate::plan::expr::{Expr, Order};
+use crate::plan::ranked::first_of;
 use crate::plan::{Aside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
 use crate::row::Row;
 use crate::row::element::Element;
@@ -217,8 +218,10 @@ impl<'run, G: Graph> Run<'run, G> {
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         Box::pin(async move {
             let mut rows = Cow::Borrowed(began.as_slice());
-            for step in steps {
-                rows = Cow::Owned(self.within(step, rows, &began).await?);
+            let mut ahead = steps;
+            while let [_, after @ ..] = ahead {
+                rows = Cow::Owned(self.within(ahead, rows, &began).await?);
+                ahead = after;
             }
             Ok(rows.into_owned())
         })
@@ -231,29 +234,34 @@ impl<'run, G: Graph> Run<'run, G> {
         step: &Step,
         rows: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        self.within(step, Cow::Borrowed(rows), &[]).await
+        self.within(std::slice::from_ref(step), Cow::Borrowed(rows), &[])
+            .await
     }
 
     /// As [`Self::step`], all of the graph read from here, unless it is too
     /// many rows.
     async fn within(
         &mut self,
-        step: &Step,
+        ahead: &[Step],
         rows: Cow<'_, [Row]>,
         began: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        within_bounds(self.step(step, rows, began, &Here).await?)
+        within_bounds(self.step(ahead, rows, began, &Here).await?)
     }
 
-    /// What `rows` come to after `step`, one of several that began with
-    /// the rows `began`, those inside it carried out by `within`.
+    /// What `rows` come to after the first of `ahead`, the steps that are left
+    /// of several that began with the rows `began`, those inside it carried
+    /// out by `within`.
     pub(crate) async fn step(
         &mut self,
-        step: &Step,
+        ahead: &[Step],
         rows: Cow<'_, [Row]>,
         began: &[Row],
         within: &impl Within<G>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let [step, after @ ..] = ahead else {
+            return Ok(rows.into_owned());
+        };
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
             Step::Seek(slot, id) => self.seek(*slot, id, rows.into_owned()).await,
@@ -326,7 +334,7 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Window(window) => group::window::window(&mut self.known, window, &rows).await,
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
-            Step::Sort(keys) => self.sort(keys, rows.into_owned()).await,
+            Step::Sort(keys) => self.sort(keys, first_of(after), rows.into_owned()).await,
             Step::Aside(aside) => self.aside(within, aside, rows.into_owned()).await,
             Step::Current => {
                 self.known.facts_mut().catch_up();
@@ -589,10 +597,12 @@ impl<'run, G: Graph> Run<'run, G> {
         })
     }
 
-    /// `rows` in the order of `keys`, those alike as they were.
+    /// `rows` in the order of `keys`, those alike as they were: the first
+    /// `most` of them, or all.
     async fn sort(
         &mut self,
         keys: &[(Expr, Order)],
+        most: Option<usize>,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let values = self
@@ -608,14 +618,7 @@ impl<'run, G: Graph> Run<'run, G> {
             })
             .await?;
         let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();
-        let sorted = leaph_gql_eval::sort_order::try_sort_by(
-            values.into_iter().zip(rows).collect(),
-            |(left, _), (right, _)| {
-                leaph_gql_eval::sort_order::compare_sort_keys(left, right, &orders)
-            },
-        );
-        let sorted = sorted.map_err(Fault::from)?;
-        Ok(sorted.into_iter().map(|(_, row)| row).collect())
+        Ok(wanted::sorted(rows.into_iter().zip(values), &orders, most).map_err(Fault::from)?)
     }
 
     /// The number of rows that `expr` is, if it is there.
