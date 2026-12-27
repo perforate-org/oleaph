@@ -37,12 +37,16 @@ fn orders(vouchers: &Vouchers, now: Time) -> Vec<Vec<u8>> {
 /// How many writes `settled` tells to have applied, where no other is but
 /// forged.
 fn committed(settled: &Settled) -> usize {
-    match settled {
-        Settled::Applied(Applied::Data(Outcome::Committed(_))) => 1,
-        Settled::Batch(each) => each.iter().map(committed).sum(),
-        Settled::Forged(Forgery::Signature) => 0,
-        other => panic!("{other:?}"),
+    if let Settled::Batch(each) = settled {
+        return each.iter().map(committed).sum();
     }
+    let forged = matches!(settled, Settled::Forged(Forgery::Signature));
+    let data = matches!(
+        settled,
+        Settled::Applied(Applied::Data(Outcome::Committed(_)))
+    );
+    assert!(forged || data, "{settled:?}");
+    usize::from(data)
 }
 
 /// How many writes of `orders` apply in a block that the committee of

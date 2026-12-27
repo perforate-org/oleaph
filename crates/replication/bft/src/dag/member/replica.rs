@@ -1097,8 +1097,7 @@ impl<H: Host> Replica<H> {
     /// Whom a client that believes what this member does signs an ingress for.
     #[must_use]
     pub fn addressee(&self) -> Addressee {
-        let inner = self.inner.lock();
-        Addressee::new(&inner.member.shard(), inner.member.vouchers())
+        self.inner.lock().member.addressee()
     }
 
     /// `command` as an ingress of this node's caller.

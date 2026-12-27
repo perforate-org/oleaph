@@ -23,8 +23,10 @@ use crate::committee::Vouchers;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
-/// How long a shard takes ingresses signed for a committee once another sits
-/// in its place: 15 minutes. A client may learn of the other as late as it
+/// How long a shard takes ingresses signed for a committee that left: 15
+/// minutes.
+///
+/// A client may learn of the other as late as it
 /// checks who sits, and an ingress may apply for a while after it is signed.
 pub const LINGER: Duration = Duration::from_secs(900);
 
@@ -95,7 +97,7 @@ impl Sittings {
         self.former
             .extend(left.map(|left| (left, now.after(LINGER))));
         self.former
-            .retain(|(left, until)| *left != name && *until >= now);
+            .retain(|(before, until)| *before != name && *until >= now);
         let over = self.former.len().saturating_sub(FORMER);
         let _oldest = self.former.drain(..over);
     }
