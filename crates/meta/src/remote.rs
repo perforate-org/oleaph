@@ -1649,8 +1649,8 @@ mod tests {
         );
         assert_eq!(Answer::decode(&[17]), Err(DecodeError::Tag(17)), "answer");
         assert_eq!(
-            Answer::decode(&[15, 7]),
-            Err(DecodeError::Tag(7)),
+            Answer::decode(&[15, 8]),
+            Err(DecodeError::Tag(8)),
             "installing"
         );
         assert_eq!(
