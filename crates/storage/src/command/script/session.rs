@@ -12,6 +12,7 @@ use super::asked::{Asked, Published};
 use super::beside::Beside;
 use super::graphing::{Bounded, Graphing};
 use super::holding::{Entries, Holding, Overlay, Unread};
+use super::seek::{Hit, Searched, Seek};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
@@ -37,6 +38,8 @@ pub struct Session<'held, H: ?Sized> {
     /// The graph beside the keys, if there is one.
     graph: Option<Bounded<'held>>,
     beside: Beside,
+    /// The index of the shard, where the call may search it.
+    index: &'held Searched,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -58,17 +61,29 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             burned: 0,
             graph: None,
             beside: Beside::NONE,
+            index: &Searched::NONE,
         }
     }
 
-    /// The session, which reaches `graph` too, as `access` says.
+    /// What `seek` finds in the index of the shard, which may tell of its
+    /// keys as they were a moment before the session, and none of what the
+    /// session wrote: `None` when the session has no index.
+    #[must_use]
+    pub fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
+        self.index.seek(seek)
+    }
+
+    /// The session, which reaches `graph` too, as `access` says, and searches
+    /// `index`.
     #[must_use]
     pub(crate) fn beside(
         mut self,
         graph: &'held mut (dyn Graphing + Send + 'held),
         access: Option<Access>,
+        index: &'held Searched,
     ) -> Self {
         self.graph = Some(Bounded::new(graph, access));
+        self.index = index;
         self
     }
 

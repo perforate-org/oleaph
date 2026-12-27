@@ -1041,7 +1041,12 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
     assert_eq!(applied(&replica), logged, "neither writes");
     let on_the_state = replica.read(|state| {
         let call = runs(Access::Read);
-        super::answering::unwritten_call(state, &call, Deadline::ZERO)
+        super::answering::unwritten_call(
+            state,
+            oleaph_storage::Searched::NONE,
+            &call,
+            Deadline::ZERO,
+        )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
     let outcome = outcome.sure().unwrap();
@@ -1089,8 +1094,14 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
     assert_eq!(applied(&replica), held, "neither wrote");
     let is_answered = |access| {
         let call = script_call("get", &["{k}free"]).with_access(access);
-        let on_the_state = replica
-            .read(move |state| super::answering::unwritten_call(state, &call, Deadline::ZERO));
+        let on_the_state = replica.read(move |state| {
+            super::answering::unwritten_call(
+                state,
+                oleaph_storage::Searched::NONE,
+                &call,
+                Deadline::ZERO,
+            )
+        });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
         outcome.sure().is_some()
     };
@@ -1125,7 +1136,11 @@ fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str]))
     let call = crate::fixture::call(name, args).with_access(oleaph_storage::Access::Read);
     let query = Query::new(at, Deadline::from_millis(now), call).unwrap();
     query
-        .answer(replica, Deadline::from_millis(NOW))
+        .answer(
+            replica,
+            oleaph_storage::Searched::NONE,
+            Deadline::from_millis(NOW),
+        )
         .now_or_never()
         .unwrap()
 }

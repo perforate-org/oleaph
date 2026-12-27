@@ -106,6 +106,7 @@ pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
 
+pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use span::{End, Limit, NamespaceId, Reach, Span, Spans, Window};

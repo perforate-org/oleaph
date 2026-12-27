@@ -230,11 +230,11 @@ impl Lineage {
     ///
     /// When the committee of the last epoch it knows did not make it.
     pub fn learn(&mut self, succession: &Succession) -> Result<(), Rejection> {
-        let Some((last, vouchers)) = self.each.last_key_value() else {
+        let Some((_, last)) = self.each.last_key_value() else {
             return Err(Rejection::Unended(self.first));
         };
-        let (epoch, next) = Succession::chain(vouchers, *last, [succession])?;
-        let _known = self.each.insert(epoch, next);
+        let next = Succession::chain(last, [succession])?;
+        let _known = self.each.insert(next.epoch(), next);
         Ok(())
     }
 

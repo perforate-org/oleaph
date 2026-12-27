@@ -160,7 +160,7 @@ const SHEDDING: Shape = (
 );
 
 fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Replica<Bus> {
-    let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
+    let config = Config::new(NodeId::new(node), key(node), vouchers());
     let config = shape(config);
     let ledger = kept(Ledger::new(ShardState::default()));
     let voter = Voter::new(config, keyring(dir.path(), node));
@@ -1242,8 +1242,8 @@ fn a_replica_shows_how_the_epoch_it_follows_began() {
             assert_eq!(began.len(), 1, "{node}");
             // One that believes the first committee learns who decides.
             assert_eq!(
-                Succession::chain(&vouchers(), Epoch::FIRST, &began),
-                Ok((Epoch::new(1), replica.vouchers())),
+                Succession::chain(&vouchers(), &began),
+                Ok(replica.vouchers()),
                 "{node}"
             );
             assert_ne!(replica.vouchers(), vouchers(), "{node}: another domain");
@@ -1632,7 +1632,11 @@ fn a_member_proves_what_the_committee_says_it_applied() {
         assert!(vouched.state().is_ok(), "of the state the committee names");
         assert_eq!(vouched.time(), first.time(), "as fresh as its oldest block");
         assert!(first.time() > Time::ZERO);
-        let elsewhere = Vouchers::new(vouchers().committee().clone(), Domain::new([7; 32]));
+        let elsewhere = Vouchers::new(
+            Epoch::FIRST,
+            vouchers().committee().clone(),
+            Domain::new([7; 32]),
+        );
         assert!(
             read.open(&elsewhere, Weight::Quorum).is_err(),
             "another committee's word"
@@ -1753,8 +1757,12 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     let dir = tempfile::tempdir().unwrap();
     let one = NodeId::new(1);
     let members = [(one, key(1).verifying_key())].into();
-    let alone = Vouchers::new(Committee::new(members).unwrap(), Domain::new([1; 32]));
-    let config = Config::new(one, key(1), alone, Epoch::FIRST);
+    let alone = Vouchers::new(
+        Epoch::FIRST,
+        Committee::new(members).unwrap(),
+        Domain::new([1; 32]),
+    );
+    let config = Config::new(one, key(1), alone);
     let ledger = Ledger::new(ShardState::default());
     let voter = Voter::new(config, keyring(dir.path(), 1));
     let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT).unwrap();

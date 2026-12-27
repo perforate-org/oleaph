@@ -573,12 +573,12 @@ dependencies = [
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
 dependencies = [
  "concorde-index",
 ]
@@ -586,7 +586,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -3062,6 +3062,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-coding"
+version = "0.0.1"
+dependencies = [
+ "brotli",
+ "bytes",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-consensus"
 version = "0.0.1"
 dependencies = [
@@ -3275,12 +3284,14 @@ name = "oleaph-http"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-coding",
  "oleaph-crypto",
  "oleaph-doors",
  "oleaph-fetch",
@@ -3294,6 +3305,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2 0.11.2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",

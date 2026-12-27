@@ -21,15 +21,15 @@ use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
-    Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
+    Abort, Answer, Command, Deadline, Failure, Hit, Interpreted, Lifetime, Outcome, Parcel,
+    Primary, Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
 use super::{Direct, Next, Watched};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Hit, Indexed, Indexing, Parted,
-    Parting, Place, Procedure, Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Indexed, Indexing, Parted, Parting,
+    Place, Procedure, Quality, Ranked, Ranking, Reply, Request, Routed, Search, Slicing,
 };
 use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};

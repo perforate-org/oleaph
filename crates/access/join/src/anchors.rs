@@ -199,7 +199,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use oleaph_bft::Epoch;
+    use oleaph_bft::{Epoch, Vouchers};
     use oleaph_client::{Client, Reach, Reply, Request, Time};
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
@@ -290,11 +290,9 @@ mod tests {
         anchors.follow(&client).await.unwrap();
         assert!(!kept.exists(), "no further than the charter");
 
-        let on = Standing::new(
-            Epoch::new(3),
-            first.vouchers().clone(),
-            first.peers().clone(),
-        );
+        let (committee, domain) = (first.vouchers().committee(), first.vouchers().domain());
+        let vouchers = Vouchers::new(Epoch::new(3), committee.clone(), domain);
+        let on = Standing::new(vouchers, first.peers().clone());
         let at = (NamespaceId::new(7), ShardId::new(40));
         let client = client.anchored(&"ledger".parse().unwrap(), at, on.clone());
         anchors.follow(&client).await.unwrap();

@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 use oleaph_client::{Hit, Judging, Placed, Search};
 use oleaph_shard::ShardId;
+use oleaph_storage::Searched;
 
 /// What answers a client's searches on this node: the indexes the node
 /// keeps of the shards it holds replicas of, outside their histories.
@@ -17,6 +18,10 @@ pub trait Searching: Send + Sync + fmt::Debug {
     ///
     /// As [`Unsearched`] says.
     fn search(&self, shard: ShardId, search: &Search) -> Result<Vec<Hit>, Unsearched>;
+
+    /// The index this node keeps of `shard`, for the calls of apps to
+    /// search in.
+    fn index(&self, shard: ShardId) -> Searched;
 }
 
 /// Why a node found nothing for a search.

@@ -9,18 +9,18 @@
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::members::{Act, Head, Members};
-use super::{Holding, Left, Overlay, When, member_ran, read_when, when_tag};
+use super::{Act, Head, Members};
 use crate::across::Deadline;
+use crate::command::script::{Holding, Left, Overlay, When, member_ran, read_when, when_tag};
 use crate::command::txn::KeyRange;
 use crate::error::{Error, Result as Written};
 use crate::outcome::{Answer, Failure};
 
 /// How far apart members pushed at an end are placed.
-pub(super) const GAP: u64 = 1 << 20;
+pub(in crate::command::script) const GAP: u64 = 1 << 20;
 
 /// Where the first member of a list goes.
-pub(super) const MIDDLE: u64 = 1 << 63;
+pub(in crate::command::script) const MIDDLE: u64 = 1 << 63;
 
 /// An end of a list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ const SIDE_BACK: u8 = 2;
 
 impl Side {
     /// Its tag: front 1, back 2.
-    pub(super) const fn tag(self) -> u8 {
+    pub(in crate::command::script) const fn tag(self) -> u8 {
         match self {
             Self::Front => SIDE_FRONT,
             Self::Back => SIDE_BACK,
@@ -45,7 +45,7 @@ impl Side {
     }
 
     /// The side `tag` names.
-    pub(super) const fn of(tag: u8) -> Option<Self> {
+    pub(in crate::command::script) const fn of(tag: u8) -> Option<Self> {
         match tag {
             SIDE_FRONT => Some(Self::Front),
             SIDE_BACK => Some(Self::Back),
@@ -54,7 +54,7 @@ impl Side {
     }
 }
 
-/// What an [`Op::List`](super::Op::List) does to its list, and what it
+/// What an [`Op::List`](crate::command::script::Op::List) does to its list, and what it
 /// answers. An index counts from the front, or back from the end when
 /// negative, as Redis counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +139,7 @@ const EDIT_MOVE: u8 = 7;
 
 impl Edit {
     /// Whether it gives no member a value.
-    pub(super) const fn only_removes(&self) -> bool {
+    pub(in crate::command::script) const fn only_removes(&self) -> bool {
         match self {
             Self::Pop { .. } | Self::Remove { .. } | Self::Trim { .. } => true,
             Self::Push { .. }
@@ -150,7 +150,7 @@ impl Edit {
     }
 
     /// The other list it acts on: the one a move joins.
-    pub(super) const fn other(&self) -> Option<&Members> {
+    pub(in crate::command::script) const fn other(&self) -> Option<&Members> {
         match self {
             Self::Move { to, .. } => Some(to),
             Self::Push { .. }
@@ -168,7 +168,7 @@ impl Edit {
     /// remove 5 with `count i64 | value`; trim 6 with `start i64 | stop
     /// i64`; move 7 with `side u8 | head | side u8`. Sides are front 1,
     /// back 2; values length prefixed.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Written<()> {
+    pub(in crate::command::script) fn encode(&self, out: &mut Vec<u8>) -> Written<()> {
         let bytes =
             |into: &mut Vec<u8>, value: &[u8]| put_bytes(into, value).map_err(Error::too_large);
         match self {
@@ -210,7 +210,7 @@ impl Edit {
     }
 
     /// Reads what [`Edit::encode`] wrote.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::command::script) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let signed =
             |from: &mut Reader<'_>| Ok::<_, DecodeError>(from.read::<u64>()?.cast_signed());
         Ok(match reader.read::<u8>()? {
@@ -251,8 +251,8 @@ impl Edit {
 }
 
 /// Runs `edit` on the list `members` holds at `now`, as
-/// [`Op::List`](super::Op::List) does.
-pub(super) fn ran<H: Holding + ?Sized>(
+/// [`Op::List`](crate::command::script::Op::List) does.
+pub(in crate::command::script) fn ran<H: Holding + ?Sized>(
     members: &Members,
     edit: &Edit,
     keys: &mut Overlay<'_, H>,
@@ -328,7 +328,7 @@ fn past(members: &Members, edge: Option<&[u8]>, side: Side) -> Option<u64> {
 
 /// What an [`Edit::Push`] pushes, and when.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Pushing<'op> {
+pub(in crate::command::script) struct Pushing<'op> {
     /// The end it pushes at.
     side: Side,
     /// The values, pushed first to last.
@@ -339,7 +339,11 @@ pub(super) struct Pushing<'op> {
 
 impl<'op> Pushing<'op> {
     /// `values` pushed at `side` when the head is there as `when` asks.
-    pub(super) const fn new(side: Side, values: &'op [Vec<u8>], when: When) -> Self {
+    pub(in crate::command::script) const fn new(
+        side: Side,
+        values: &'op [Vec<u8>],
+        when: When,
+    ) -> Self {
         Self { side, values, when }
     }
 }
@@ -469,7 +473,7 @@ fn length<H: Holding + ?Sized>(
 
 /// The place among `length` members that `index` names, counted from the
 /// front, or back from the end when negative: `None` past either end.
-pub(super) fn within(index: i64, length: u64) -> Option<u64> {
+pub(in crate::command::script) fn within(index: i64, length: u64) -> Option<u64> {
     let distance = index.unsigned_abs();
     if index >= 0 {
         (distance < length).then_some(distance)
@@ -667,7 +671,7 @@ fn trim<H: Holding + ?Sized>(
 
 /// How many members `LTRIM start stop` removes from the front of a list of
 /// `length`, and how many from the back.
-pub(super) fn trimmed(start: i64, stop: i64, length: u64) -> (u64, u64) {
+pub(in crate::command::script) fn trimmed(start: i64, stop: i64, length: u64) -> (u64, u64) {
     let from = |index: i64| {
         if index >= 0 {
             Some(index.unsigned_abs())
@@ -727,7 +731,7 @@ fn counted<H: Holding + ?Sized>(
 
 /// Gives every member of `members` a new place, [`GAP`] apart around
 /// [`MIDDLE`], in the order they are in: their head counts as many.
-pub(super) fn respace<H: Holding + ?Sized>(
+pub(in crate::command::script) fn respace<H: Holding + ?Sized>(
     members: &Members,
     keys: &mut Overlay<'_, H>,
 ) -> Result<(), H::Error> {
