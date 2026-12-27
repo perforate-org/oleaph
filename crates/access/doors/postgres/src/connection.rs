@@ -136,6 +136,9 @@ impl<'a, S: Shards> Connection<'a, S> {
     }
 
     /// Does as `message` says, which comes in `company`.
+    ///
+    /// What it waits for is boxed: whatever waits for this in turn would hold
+    /// it, and without optimization move it about on its stack.
     async fn one(&mut self, message: Message, company: Company, replies: &mut Replies) -> After {
         if let Some(arriving) = self.arriving.take() {
             return Box::pin(self.arrive(arriving, message, replies)).await;
@@ -144,18 +147,19 @@ impl<'a, S: Shards> Connection<'a, S> {
             (_, Message::Terminate) => return After::Close,
             (_, Message::Sync) => {
                 self.heeds = Heeds::All;
-                self.settle(replies).await;
+                Box::pin(self.settle(replies)).await;
             }
             // Rows were on the way when it was told not to send them.
             (_, Message::CopyData(_) | Message::CopyDone | Message::CopyFail(_))
             | (Heeds::Sync, _)
             | (Heeds::All, Message::Flush) => {}
             (Heeds::All, Message::Query(text)) => {
-                let done = self.simple(&text, replies).await;
+                let done = Box::pin(self.simple(&text, replies)).await;
                 self.close(done, replies).await;
             }
             (Heeds::All, message) => {
-                if let Err(refusal) = self.extended(message, company, replies).await {
+                let done = Box::pin(self.extended(message, company, replies)).await;
+                if let Err(refusal) = done {
                     self.refuse(&refusal, replies);
                     self.heeds = Heeds::Sync;
                 }
@@ -363,7 +367,8 @@ impl<'a, S: Shards> Connection<'a, S> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => self.session(session, replies).await,
             Asked::Data(data, parameters) => {
-                let answer = self.ask((data, parameters), company, replies).await?;
+                let asked = Box::pin(self.ask((data, parameters), company, replies));
+                let answer = asked.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
         };

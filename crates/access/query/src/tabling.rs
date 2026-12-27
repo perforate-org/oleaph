@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
@@ -149,27 +150,30 @@ impl<L: Site> Tabling<L> {
         Ok(together.iter().find(|one| one.goes_first(why, &catalog)))
     }
 
-    /// Makes `change`, unless something else is in its way.
+    /// Makes `change`, unless something else is in its way. Each of these is
+    /// boxed that goes through rows, as in [`Self::with`].
     async fn once(&mut self, change: &TableChange) -> Result<(), Unanswered> {
         match change {
             TableChange::Make(rows, table, otherwise) => {
-                held(self.make(*rows, table).await, *otherwise)
+                held(Box::pin(self.make(*rows, table)).await, *otherwise)
             }
             TableChange::Widen(rows, column, more, otherwise) => {
-                held(self.widen(*rows, column, more).await, *otherwise)
+                held(Box::pin(self.widen(*rows, column, more)).await, *otherwise)
             }
             TableChange::Narrow(rows, column, _, otherwise) => {
-                held(self.narrow(*rows, column).await, *otherwise)
+                held(Box::pin(self.narrow(*rows, column)).await, *otherwise)
             }
-            TableChange::Alter(rows, altered) => self.alter(*rows, altered).await,
-            TableChange::Bind(rows, key) => self.bind(*rows, key).await,
-            TableChange::Refer(rows, reference) => self.refer(*rows, reference).await,
-            TableChange::Require(rows, condition) => self.require(*rows, condition).await,
+            TableChange::Alter(rows, altered) => Box::pin(self.alter(*rows, altered)).await,
+            TableChange::Bind(rows, key) => Box::pin(self.bind(*rows, key)).await,
+            TableChange::Refer(rows, reference) => Box::pin(self.refer(*rows, reference)).await,
+            TableChange::Require(rows, condition) => Box::pin(self.require(*rows, condition)).await,
             TableChange::Unbind(rows, name, _, otherwise) => {
                 let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
                 held(gone, *otherwise)
             }
-            TableChange::Drop(rows, _, otherwise) => held(self.drop(*rows).await, *otherwise),
+            TableChange::Drop(rows, _, otherwise) => {
+                held(Box::pin(self.drop(*rows)).await, *otherwise)
+            }
             TableChange::Index(change) => self.indexing.change(change).await,
             TableChange::Count(name, separate, otherwise) => {
                 let made = self.with(|held| held.count(name, separate)).await;
@@ -201,7 +205,9 @@ impl<L: Site> Tabling<L> {
                 let _latest = self.with(|held| held.enumerate(name, labels)).await?;
                 Ok(())
             }
-            TableChange::Relabel(change) => held(self.relabel(change).await, change.otherwise()),
+            TableChange::Relabel(change) => {
+                held(Box::pin(self.relabel(change)).await, change.otherwise())
+            }
             TableChange::Unenumerate(name, _, otherwise) => {
                 held(self.viewed(|held| held.unenumerate(name)).await, *otherwise)
             }
@@ -216,16 +222,18 @@ impl<L: Site> Tabling<L> {
 
     /// Makes `change` to the views, and has everyone hear of it who may have
     /// read what is another thing by now.
-    async fn viewed(
-        &mut self,
-        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
-    ) -> Result<(), Unanswered> {
-        let before = self.read().await?;
-        let latest = self.with(change).await?;
-        if latest.mark() == before.mark() {
-            return Ok(());
-        }
-        self.site().mark(&latest).await
+    fn viewed<'a>(
+        &'a mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync + 'a,
+    ) -> BoxFuture<'a, Result<(), Unanswered>> {
+        Box::pin(async move {
+            let before = self.read().await?;
+            let latest = self.with(change).await?;
+            if latest.mark() == before.mark() {
+                return Ok(());
+            }
+            self.site().mark(&latest).await
+        })
     }
 
     /// Has an enumerated type be as `change` says, and the rows that have labels of
@@ -501,14 +509,17 @@ impl<L: Site> Tabling<L> {
     }
 
     /// The catalog with `change` made to it.
-    async fn with<E: Send>(
-        &mut self,
-        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
-    ) -> Result<Arc<Catalog>, Unanswered>
+    ///
+    /// Boxed, as many of these are within the poll of one future, which would
+    /// take a megabyte of the stack without optimization.
+    fn with<'a, E: Send + 'a>(
+        &'a mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync + 'a,
+    ) -> BoxFuture<'a, Result<Arc<Catalog>, Unanswered>>
     where
         Error: From<E>,
     {
-        self.site().change(change).await
+        Box::pin(self.site().change(change))
     }
 
     /// The catalog as it is now.
