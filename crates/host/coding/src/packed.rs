@@ -10,6 +10,13 @@ use bytes::Bytes;
 /// 25.6% in a quarter more time, and 9 leaves 25.4% in nine times that of 5.
 const QUALITY: i32 = 5;
 
+/// How hard to try with what is packed once and read many times: the most
+/// there is, some fifty times the work.
+const BEST: i32 = 11;
+
+/// The widest window that a browser reads, as the power of two that it is.
+const WINDOW: i32 = 24;
+
 /// A body in Brotli that takes less than it did, and how long it was.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Packed {
@@ -24,12 +31,37 @@ impl Packed {
     /// It takes about a millisecond for each 30 KB.
     #[must_use]
     pub fn of(body: &[u8]) -> Option<Self> {
-        let parameters = BrotliEncoderParams {
-            quality: QUALITY,
-            ..BrotliEncoderParams::default()
-        };
+        Self::with(
+            body,
+            &BrotliEncoderParams {
+                quality: QUALITY,
+                ..BrotliEncoderParams::default()
+            },
+        )
+    }
+
+    /// `body` in Brotli, as small as it gets, for what is packed once and
+    /// read many times; `None` where [`Packed::of`] is.
+    ///
+    /// It takes about a second for each MB, and what does not shrink is told
+    /// as soon as by [`Packed::of`].
+    #[must_use]
+    pub fn best(body: &[u8]) -> Option<Self> {
+        let _shrinks = Self::of(body)?;
+        Self::with(
+            body,
+            &BrotliEncoderParams {
+                quality: BEST,
+                lgwin: WINDOW,
+                size_hint: body.len(),
+                ..BrotliEncoderParams::default()
+            },
+        )
+    }
+
+    fn with(body: &[u8], parameters: &BrotliEncoderParams) -> Option<Self> {
         let mut coded = Vec::new();
-        let _length = brotli::BrotliCompress(&mut &*body, &mut coded, &parameters).ok()?;
+        let _length = brotli::BrotliCompress(&mut &*body, &mut coded, parameters).ok()?;
         let most = body.len().saturating_sub(body.len().div_ceil(8));
         coded.shrink_to_fit();
         (coded.len() < most).then(|| Self {
@@ -129,6 +161,16 @@ mod tests {
         let packed = Packed::of(items.collect::<String>().as_bytes()).unwrap();
         // Fewer would have taken far longer, and are not worth it.
         assert_eq!(packed.coded().len(), 1108);
+    }
+
+    #[test]
+    fn what_is_read_often_is_packed_harder() {
+        let items = (0..500).map(|item| format!("<li>lamp {item} at {}</li>", item * 7 % 31));
+        let body = items.collect::<String>().into_bytes();
+        let best = Packed::best(&body).unwrap();
+        assert!(best.coded().len() < Packed::of(&body).unwrap().coded().len());
+        assert_eq!(best.whole().unwrap(), body);
+        assert_eq!(Packed::best(b"abc"), None);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Clients of `PostgreSQL` served from inside a node.
+//! Statements a node is asked: in SQL by clients of `PostgreSQL`, and in GQL
+//! from its console.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -12,7 +13,7 @@ use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use super::{ANSWER_TIMEOUT, Console};
+use super::{ANSWER_TIMEOUT, Console, ask_for};
 
 /// How a client begins, and what it asks.
 #[derive(Clone, Copy)]
@@ -212,4 +213,38 @@ fn a_node_lets_in_who_shows_a_pass_over_what_its_certificate_encrypts() {
     });
     assert!(encrypted(&addr, &old).is_none(), "the old one is gone");
     drop(console.quit());
+}
+
+#[test]
+fn an_operator_asks_gql_and_makes_an_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &["--id", "1", "--listen", "127.0.0.1:0", "--found"],
+        dir.path(),
+    );
+    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    for _again in 0..2 {
+        drop(ask_for(
+            &mut console,
+            "gql notes CREATE INDEX names IF NOT EXISTS FOR (n:Name) ON (n.at)",
+            1,
+            "ok",
+        ));
+    }
+    drop(ask_for(
+        &mut console,
+        "gql notes INSERT (:Name {at: 'moss  green'})",
+        1,
+        "ok",
+    ));
+    assert_eq!(
+        console.ask("gql notes MATCH (n:Name) RETURN n.at AS at", 1),
+        r#"ok: {"columns":["at"],"rows":[["moss  green"]]}"#,
+        "as it was typed"
+    );
+    drop(ask_for(&mut console, "gql notes MATCH (n", 1, "error"));
+    assert_eq!(
+        console.ask("gql diary MATCH (n) RETURN n", 1),
+        "error: there is no namespace diary"
+    );
 }

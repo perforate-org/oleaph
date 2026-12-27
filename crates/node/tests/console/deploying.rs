@@ -1,0 +1,181 @@
+//! What a build left, put in place with its files by `oleaph deploy`.
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use sha2::{Digest as _, Sha256};
+
+use super::apps::{
+    GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger,
+};
+use super::{Console, ask_for, key_of, once};
+
+/// Waits, through rounds of the node's `chore`, until the app under the path
+/// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
+fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
+    let target = format!("{}/{}", site.1, asked.0);
+    let mut shown = String::new();
+    let answered = console.rounds_within(chore, 100, |_| {
+        shown = http(site.0, "GET", &target, "");
+        shown.starts_with("HTTP/1.1 200 ") && shown.ends_with(&format!("\r\n\r\n{}", asked.1))
+    });
+    assert!(answered, "{target}: {shown}");
+}
+
+/// Leaves in `folder` what a build would: the app in the file `app`, and a
+/// script of 4,000 lines which starts with `first`, for the bucket `pages`:
+/// the script's name.
+fn built(folder: &Path, app: &str, first: &str) -> String {
+    let mut script = format!("{first}\n");
+    for line in 0..4000_u32 {
+        writeln!(
+            script,
+            "const n{line} = {};",
+            line.wrapping_mul(7919) % 1013
+        )
+        .unwrap();
+    }
+    let digest = Sha256::digest(script.as_bytes());
+    let mut name = String::new();
+    for byte in digest {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    name.push_str(".js");
+    let files = folder.join("files");
+    if files.exists() {
+        std::fs::remove_dir_all(&files).unwrap();
+    }
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join(&name), script).unwrap();
+    let _size = std::fs::copy(app, folder.join("app.wasm")).unwrap();
+    let said =
+        format!(r#"{{"format": 1, "bucket": "pages", "families": {{"/page.*.js": ["{name}"]}}}}"#);
+    std::fs::write(folder.join("app.json"), said).unwrap();
+    name
+}
+
+/// Has `deploy` put versions of the app `site` that builds leave in place,
+/// with the files of each: `runs` waits until the app answers the path it is
+/// given with that, and `holds` tells whether the bucket has a key.
+fn deploys(
+    deploy: impl Fn(&[&str]) -> (bool, String),
+    mut runs: impl FnMut(&str, &str),
+    holds: impl Fn(&str) -> bool,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let from = ["--from", folder.path().to_str().unwrap()];
+    let preview = [from.as_slice(), &["--preview"]].concat();
+    let shown = |told: (bool, String)| {
+        assert!(told.0, "{}", told.1);
+        told.1
+    };
+    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let first = built(folder.path(), GUEST, "// one");
+    let (early, why) = deploy(&preview);
+    assert!(!early && why.contains("site is not installed"), "{why}");
+    let sent = shown(deploy(&from));
+    assert!(
+        sent.starts_with("files: 1 sent, 0 there already\n"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains(&format!(" run version {old} of site ")),
+        "{sent}"
+    );
+    assert!(holds(&first) && holds(&format!("{first}.br")), "{first}");
+    runs("echo?arg=a", "a");
+    let again = shown(deploy(&from));
+    assert!(
+        again.starts_with("files: 0 sent, 1 there already\n"),
+        "{again}"
+    );
+
+    let second = built(folder.path(), WEB_GUEST, "// two");
+    let tried = shown(deploy(&preview));
+    let (hash, _) = first.split_once('.').unwrap();
+    assert!(
+        tried.starts_with(
+            "files: 1 sent, 0 there already\ntold by what changed since older ones: 1\n"
+        ),
+        "{tried}"
+    );
+    assert!(
+        tried.contains(&format!(" version {new} of site to try")),
+        "{tried}"
+    );
+    assert!(holds(&format!("{second}.{hash}.dcz")), "{second}");
+    runs("echo?arg=b", "b");
+    drop(shown(deploy(&from)));
+    runs("count", "0");
+    assert!(holds(&first), "for the version before");
+
+    let script = folder.path().join("files").join(&second);
+    std::fs::write(script, "another").unwrap();
+    let (done, wrong) = deploy(&from);
+    assert!(
+        !done && wrong.contains("does not hold what its name says"),
+        "{wrong}"
+    );
+}
+
+#[test]
+fn a_controller_deploys_what_a_build_left_with_its_files() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
+    let client_key = key_of(afar.path());
+    let afar = afar.path().to_str().unwrap();
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        "ok: ",
+    ));
+    let joins = ["--dir", afar, "--peer", &peer];
+    let console = RefCell::new(console);
+    deploys(
+        |rest| once("deploy", &[["site"].as_slice(), &joins, rest].concat()),
+        |target, answer| {
+            let site = (web.as_str(), "/default/site");
+            answers(&mut console.borrow_mut(), "keep", site, (target, answer));
+        },
+        |key| {
+            let head = [["head", "pages", key].as_slice(), &joins].concat();
+            drop(head);
+            let kept = console
+                .borrow_mut()
+                .ask(&format!("get objects/pages/k/{key}"), 1);
+            !kept.starts_with("ok: nothing") && !kept.starts_with("error")
+        },
+    );
+    assert!(console.into_inner().quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_controller_deploys_on_a_bft_namespace() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let stranger = tempfile::tempdir().unwrap();
+    let keys = (afar.path(), stranger.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    let console = RefCell::new(console);
+    let on = |command: &str, rest: &[&str]| on_ledger((command, afar.path(), &charter), rest);
+    deploys(
+        |rest| {
+            let afar = afar.path().to_str().unwrap();
+            let joins = ["site", "--dir", afar, "--charter", &charter];
+            let named = ["--namespace", "ledger"];
+            once("deploy", &[joins.as_slice(), &named, rest].concat())
+        },
+        |target, answer| {
+            let site = (addr.as_str(), "/ledger/site");
+            answers(&mut console.borrow_mut(), "send", site, (target, answer));
+        },
+        |key| {
+            let (_, kept) = on("client", &["get", &format!("objects/pages/k/{key}")]);
+            !kept.is_empty() && !kept.starts_with("error")
+        },
+    );
+    assert!(console.into_inner().quit().is_empty(), "nothing more");
+}

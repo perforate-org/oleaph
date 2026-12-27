@@ -3,6 +3,7 @@
 //! signs, since its committee trusts no meta shard's record.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -10,6 +11,7 @@ use oleaph_storage::{AppName, Command, Debut, Digest, Editions, Install, Outcome
 
 use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
+use crate::shards::pauses::Pauses;
 use crate::shards::{Error, Shards};
 
 mod readying;
@@ -114,8 +116,13 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// Has `shard` apply `install`, again when the client did not learn
     /// what became of it.
     async fn tell(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
-        self.insist(async || self.propose(shard, install.clone()).await)
-            .await
+        let mut pauses = pauses();
+        loop {
+            let ended = self.propose(shard, install.clone()).await;
+            if let ControlFlow::Break(ended) = self.learnt(ended, &mut pauses).await {
+                return ended;
+            }
+        }
     }
 
     /// Has `shard` install the body of `shipment` as a version of the app
@@ -128,25 +135,30 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         (app, debut): (&AppName, Debut),
         shipment: &mut Shipment<'_>,
     ) -> Result<(), Error> {
-        self.insist(async || self.apply(shard, (app, debut), shipment).await)
-            .await
+        let mut pauses = pauses();
+        loop {
+            let ended = self.apply(shard, (app, debut), shipment).await;
+            if let ControlFlow::Break(ended) = self.learnt(ended, &mut pauses).await {
+                return ended;
+            }
+        }
     }
 
-    /// What becomes of `attempt`, made again after each of the pauses while
-    /// the client did not learn it.
-    async fn insist(
+    /// What became of an attempt that `ended`, unless the client did not learn
+    /// it and there is a pause left, after which it is made again.
+    async fn learnt(
         &self,
-        mut attempt: impl AsyncFnMut() -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mut ended = attempt().await;
-        for pause in pauses() {
-            if !matches!(ended, Err(Error::Uncertain)) {
-                break;
-            }
-            self.shards.pause(pause).await;
-            ended = attempt().await;
+        ended: Result<(), Error>,
+        pauses: &mut Pauses,
+    ) -> ControlFlow<Result<(), Error>> {
+        if !matches!(ended, Err(Error::Uncertain)) {
+            return ControlFlow::Break(ended);
         }
-        ended
+        let Some(pause) = pauses.next() else {
+            return ControlFlow::Break(ended);
+        };
+        self.shards.pause(pause).await;
+        ControlFlow::Continue(())
     }
 
     /// Has `shard` install the body of `shipment`, as [`Controller::ship`]

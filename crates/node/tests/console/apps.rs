@@ -13,14 +13,14 @@ use super::{
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
-const GUEST: &str = concat!(
+pub(super) const GUEST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../procedures/wasm/tests/guest.wasm"
 );
 
 /// The test handler of `oleaph-wasm`, written with axum: `/` says hello,
 /// and `/count` reads or adds to a count.
-const WEB_GUEST: &str = concat!(
+pub(super) const WEB_GUEST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../procedures/wasm/tests/web-guest.wasm"
 );
@@ -332,10 +332,14 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-#[test]
-fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
-    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (node_key, client_key) = (key_of(dir.path()), key_of(afar.path()));
+/// A node that founds a cluster in `dir` which the key of `afar` may join,
+/// and whose namespace no key controls yet: its console, where it answers
+/// HTTP, and what a client joins it by.
+pub(super) fn controlled_from(
+    dir: &std::path::Path,
+    afar: &std::path::Path,
+) -> (Console, String, String) {
+    let (node_key, client_key) = (key_of(dir), key_of(afar));
     let args = [
         "--id",
         "1",
@@ -345,7 +349,7 @@ fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
         "127.0.0.1:0",
     ];
     let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
-    let mut console = Console::start(&args, dir.path());
+    let mut console = Console::start(&args, dir);
     let calling = console.read(1);
     let web = calling
         .strip_prefix("calling apps over HTTP at http://")
@@ -364,6 +368,15 @@ fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
         .and_then(|voter| voter.split_whitespace().nth(2))
         .unwrap_or_else(|| panic!("an address: {members}"));
     let peer = format!("1={addr},{node_key}");
+    (console, web.to_owned(), peer)
+}
+
+#[test]
+fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
+    let web = web.as_str();
+    let client_key = key_of(afar.path());
     let afar = afar.path().to_str().unwrap();
     let installs = |change: &[&str]| {
         once(
@@ -873,7 +886,7 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
 }
 
 /// The version of an app whose body `file` holds.
-fn edition_of(file: &str) -> Edition {
+pub(super) fn edition_of(file: &str) -> Edition {
     Edition::of(Digest::component(&std::fs::read(file).unwrap()))
 }
 
@@ -1170,7 +1183,7 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
 /// A node that alone decides the BFT namespace `ledger`, whose controller
 /// is the client of the first of `clients`: its console, where it answers
 /// HTTP, and its charter.
-fn committee_of_one(
+pub(super) fn committee_of_one(
     dir: &std::path::Path,
     clients: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, String) {

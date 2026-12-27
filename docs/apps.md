@@ -33,6 +33,40 @@ An app is sent and kept in parts, cut where its large sections start and end and
 Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are
 kept once, and only the parts that the namespace does not have yet are sent, packed with Brotli.
 
+## Deploy a site
+
+A site is an app and the files it answers from. A framework's build leaves both in one folder, as
+the [Astro adapter](https://github.com/perforate-org/oleaph-front) does, and one command puts them
+in place, from any machine whose key controls the namespace's apps:
+
+```sh
+astro build
+oleaph deploy shop --dir me --charter ledger.charter --namespace ledger
+oleaph deploy shop --preview --dir me --charter ledger.charter --namespace ledger
+```
+
+- The files go to a bucket of [Oleaph Storage](storage.md) first, which is made if it is not there,
+  and only then does the app change. Files that are there already are not sent again. It needs no
+  access key of S3.
+- Files that compress are kept in Brotli too, and next to a script or a style that replaces one of
+  the last four versions, what changed since that one. Browsers get the smallest form they read.
+- `--preview` leaves the version that runs, and keeps the new one beside it to [try](#try-a-version-and-go-back).
+- The files of a version stay while the namespace keeps it, and for a day more. Then the next
+  deploy removes them.
+- Deploy to one bucket one at a time.
+
+The folder is `dist/oleaph`, or the one that `--from` names. Another framework can leave the same:
+
+| Path | What it holds |
+| --- | --- |
+| `app.wasm` | the app |
+| `files/<sha256><extension>` | the files, each named by the SHA-256 of its content in lowercase hexadecimal, and an extension such as `.js` |
+| `app.json` | `{"format": 1, "bucket": "site", "families": {"/page.*.js": ["<file>"]}}` |
+
+`bucket` is the one that the app [answers from](#files-from-oleaph-storage). `families` is optional:
+it says which files take each other's place from one version to the next. Every file is checked
+against its name before anything is sent, and links are not followed.
+
 ## Try a version, and go back
 
 Of each app a namespace keeps the version that runs, the last three that ran before it, and the
@@ -111,7 +145,7 @@ first, and sends the best one that the browser reads:
   from an earlier version ([RFC 9842](https://www.rfc-editor.org/rfc/rfc9842)).
 - `<key>.br` holds the object in Brotli.
 
-A form that is not there is passed over. The Astro adapter puts these files when you deploy.
+A form that is not there is passed over. `oleaph deploy` [puts them there](#deploy-a-site).
 
 ## Watch an app
 

@@ -129,6 +129,12 @@ pub enum NodeError {
     /// that holds something already.
     #[error("--archive names an archive in use: a restored cluster needs a new one")]
     Archived,
+    /// The folder of an app to put in place is not one that a build left.
+    #[error(transparent)]
+    Unbuilt(#[from] oleaph_deploy::Unbuilt),
+    /// The bucket that is to keep an app's files did not.
+    #[error(transparent)]
+    Undeployed(#[from] oleaph_deploy::Unrecorded),
     /// The buckets of a namespace, or their copies, could not be read or
     /// written.
     #[error(transparent)]
