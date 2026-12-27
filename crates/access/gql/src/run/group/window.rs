@@ -6,16 +6,16 @@ use leaph_gql::Value;
 use leaph_gql_eval::aggregate::Accumulator;
 use leaph_gql_eval::window::{Part, Rows, WindowError, parts};
 
-use super::eval::Sight;
-use super::fault::Fault;
-use super::function;
-use super::graph::Graph;
-use super::group::{accumulator, add};
-use super::known::Known;
-use super::{Broken, MOST_ROWS};
+use super::{accumulator, add};
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::window::Window;
 use crate::row::Row;
+use crate::run::eval::Sight;
+use crate::run::fault::Fault;
+use crate::run::function;
+use crate::run::graph::Graph;
+use crate::run::known::Known;
+use crate::run::{Broken, MOST_ROWS};
 
 /// Rows as they are seen.
 struct Seen<'a> {
@@ -51,7 +51,7 @@ impl Rows<Expr, Fold> for Seen<'_> {
 type Parted = (Part, Vec<Vec<Value>>);
 
 /// `rows` with what `window` makes of them, as `known` tells of what is read.
-pub(super) async fn window<G: Graph>(
+pub(in crate::run) async fn window<G: Graph>(
     known: &mut Known<'_, G>,
     window: &Window,
     rows: &[Row],

@@ -86,13 +86,7 @@ impl Asked {
     pub(crate) fn agrees(&self, answers: &[(&str, &str)]) {
         let mut wrong = Vec::new();
         for (text, wanted) in answers {
-            let rows = self.sql(text);
-            let rows = rows.iter().map(|row| {
-                let row = row.iter().map(spelling::write);
-                let row = row.map(|value| value.unwrap_or_else(|| "NULL".to_owned()));
-                row.collect::<Vec<_>>().join(" | ")
-            });
-            let found = rows.collect::<Vec<_>>().join(" ; ");
+            let found = listed(&self.sql(text)).join(" ; ");
             if found != *wanted {
                 wrong.push(format!("{text}\n  wanted {wanted}\n  found  {found}"));
             }
@@ -156,4 +150,14 @@ impl Asked {
         }
         error.to_string()
     }
+}
+
+/// Each of `rows` as `PostgreSQL` writes it.
+pub(crate) fn listed(rows: &[Vec<Value>]) -> Vec<String> {
+    let rows = rows.iter().map(|row| {
+        let row = row.iter().map(spelling::write);
+        let row = row.map(|value| value.unwrap_or_else(|| "NULL".to_owned()));
+        row.collect::<Vec<_>>().join(" | ")
+    });
+    rows.collect()
 }

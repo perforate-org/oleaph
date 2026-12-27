@@ -2,7 +2,9 @@ use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
 use proptest::prelude::*;
 
-use super::{Filled, Format, Kind, Value, declared, read, store, write};
+use oleaph_gql::store;
+
+use super::{Filled, Format, Kind, Value, declared, read, write};
 use crate::kind::Scalar;
 
 /// `value` as `kind` in `format`, and back.
@@ -10,7 +12,7 @@ fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
     let mut bytes = Vec::new();
     let filled = write(kind, format, (value, 0), &mut bytes).unwrap();
     assert_eq!(filled, Filled::Value);
-    read(kind, format, &bytes, None).unwrap()
+    read((kind, None), format, &bytes, None).unwrap()
 }
 
 /// `value` as `kind`, as a text.
@@ -23,7 +25,7 @@ fn shown(kind: Kind, value: &Value) -> String {
 /// What `spelt` is as `kind`.
 fn meant(kind: Scalar, spelt: &str) -> Option<Value> {
     let kind = Kind::One(kind);
-    read(kind, Format::Text, spelt.as_bytes(), None).ok()
+    read((kind, None), Format::Text, spelt.as_bytes(), None).ok()
 }
 
 #[test]
@@ -106,7 +108,7 @@ fn numbers_far_from_one_are_shown_with_an_exponent() {
 fn an_array_is_read_as_it_is_written() {
     let array = |spelt: &str| {
         let kind = Kind::Many(Scalar::Text);
-        read(kind, Format::Text, spelt.as_bytes(), None).ok()
+        read((kind, None), Format::Text, spelt.as_bytes(), None).ok()
     };
     let text = |text: &str| Value::Text(text.to_owned());
     let entries = Value::List(vec![
@@ -164,7 +166,7 @@ fn an_instant_may_say_more_than_is_wanted() {
 fn a_value_is_brought_to_the_type_it_is_used_as() {
     let brought = |wanted, spelt: &str| {
         let wanted = Some(Kind::One(wanted));
-        read(Kind::TEXT, Format::Text, spelt.as_bytes(), wanted).unwrap()
+        read((Kind::TEXT, wanted), Format::Text, spelt.as_bytes(), None).unwrap()
     };
     assert_eq!(brought(Scalar::Int8, "7"), Value::Int64(7));
     assert_eq!(
@@ -177,7 +179,13 @@ fn a_value_is_brought_to_the_type_it_is_used_as() {
 fn json_is_a_document_but_where_a_list_or_a_record_is_wanted() {
     let spelt = br#"["a", {"b": 1.0}]"#;
     let read = |kind, wanted: Option<Scalar>| {
-        read(Kind::One(kind), Format::Text, spelt, wanted.map(Kind::One)).unwrap()
+        read(
+            (Kind::One(kind), wanted.map(Kind::One)),
+            Format::Text,
+            spelt,
+            None,
+        )
+        .unwrap()
     };
     let whole = Value::Json("[\"a\",{\"b\":1}]".parse().unwrap());
     for wanted in [None, Some(Scalar::Jsonb), Some(Scalar::Int4)] {
@@ -249,7 +257,7 @@ fn a_vector_is_counted_from_nothing() {
         let head = [1, 0, element, 2, 0].map(u32::to_be_bytes).concat();
         assert_eq!(bytes.get(..20), Some(head.as_slice()), "{scalar:?}");
         assert_eq!(
-            read(kind, Format::Binary, &bytes, None),
+            read((kind, None), Format::Binary, &bytes, None),
             Ok(value),
             "{scalar:?}"
         );
@@ -329,7 +337,7 @@ proptest! {
             kind => kind.unwrap(),
         };
         let format = if is_text { Format::Text } else { Format::Binary };
-        let _read = read(kind, format, &bytes, None);
+        let _read = read((kind, None), format, &bytes, None);
     }
 }
 
@@ -366,7 +374,7 @@ fn an_array_is_laid_out_as_postgresql_does() {
     let none = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25];
     assert_eq!(laid(texts, &list(&[])), none);
     let mut one = laid(texts, &list(&["a"]));
-    let read = |bytes: &[u8]| read(texts, Format::Binary, bytes, None).ok();
+    let read = |bytes: &[u8]| read((texts, None), Format::Binary, bytes, None).ok();
     assert_eq!(read(&one), Some(list(&["a"])));
     one.push(0);
     assert_eq!(read(&one), None, "there is more than it says");
@@ -390,7 +398,7 @@ fn a_zone_at_no_offset_is_east_of_greenwich() {
 fn a_value_becomes_what_it_is_used_as() {
     let used = |kind, spelt: &str, wanted| {
         let (kind, wanted) = (Kind::One(kind), Some(Kind::One(wanted)));
-        read(kind, Format::Text, spelt.as_bytes(), wanted).unwrap()
+        read((kind, wanted), Format::Text, spelt.as_bytes(), None).unwrap()
     };
     let day = Value::Date(10_958);
     assert_eq!(used(Scalar::Text, "2000-01-02", Scalar::Date), day);

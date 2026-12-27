@@ -5,7 +5,8 @@ mod binary;
 mod numeric;
 mod text;
 
-use oleaph_gql::{Value, json, store};
+use leaph_gql_eval::postgres::SessionZone;
+use oleaph_gql::{Value, json};
 
 use crate::frame::Format;
 use crate::kind::{Kind, Scalar, declared};
@@ -18,22 +19,22 @@ pub(crate) enum Filled {
     Null,
 }
 
-/// The value that a client wrote as `bytes`, for a parameter that is
-/// used as `wanted`.
+/// The value that a client whose clocks are set to `zone` wrote as `bytes`, for
+/// a parameter that is used as `wanted`.
 ///
 /// # Errors
 ///
 /// When it is none of the type.
 pub(crate) fn read(
-    kind: Kind,
+    (kind, wanted): (Kind, Option<Kind>),
     format: Format,
     bytes: &[u8],
-    wanted: Option<Kind>,
+    zone: Option<&SessionZone>,
 ) -> Result<Value, Refusal> {
     let value = match format {
         Format::Text => str::from_utf8(bytes)
             .ok()
-            .and_then(|spelt| text::read(kind, spelt)),
+            .and_then(|spelt| text::read(kind, spelt, zone)),
         Format::Binary => binary::read(kind, bytes),
     };
     let value = value.ok_or_else(|| {
@@ -46,7 +47,9 @@ pub(crate) fn read(
     }
     // Many clients write a text for whatever the type is.
     Ok(match wanted.filter(|wanted| *wanted != kind) {
-        Some(Kind::One(wanted)) => store(value.clone(), &declared(wanted)).unwrap_or(value),
+        Some(Kind::One(wanted)) => {
+            text::kept(value.clone(), &declared(wanted), zone).unwrap_or(value)
+        }
         _ => value,
     })
 }
