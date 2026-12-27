@@ -1,6 +1,7 @@
 //! What patterns within a pattern find: ones that need not match, and ones
 //! that match side by side.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
@@ -19,12 +20,19 @@ pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
 
 /// `row` with each of `found`, whose `fills` it takes, or what becomes of
 /// it when there are none.
-pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatched) -> Vec<Row> {
+pub(super) fn beside(
+    row: Row,
+    found: &[impl Borrow<Row>],
+    fills: &[Slot],
+    unmatched: Unmatched,
+) -> Vec<Row> {
     if found.is_empty() && unmatched == Unmatched::Kept {
         vec![row]
     } else {
         let found = found.iter();
-        found.map(|other| filled(&row, fills, other)).collect()
+        found
+            .map(|other| filled(&row, fills, other.borrow()))
+            .collect()
     }
 }
 

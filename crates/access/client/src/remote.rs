@@ -54,7 +54,7 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS,
+    Abort, Access, AppName, Command, Deadline, Digest, End, Fate, Hit, KeyValue, Lock, MAX_PARTS,
     MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
     Window, WriteBatch,
 };
@@ -70,11 +70,11 @@ mod places;
 mod procedure;
 mod search;
 
-pub use self::answering::answer;
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
+pub use self::answering::{answer, answer_indexed};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
@@ -90,8 +90,8 @@ pub use self::places::{
 };
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
-    ASKED_PASSAGES, Answered, Depth, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
-    Quality, Search, UnknownQuality,
+    ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
+    UnknownQuality,
 };
 
 const MAP: u8 = 1;

@@ -25,6 +25,7 @@ export { forCaller, gql, GraphError, sql } from "./gql.ts";
 export * as graph from "./graph.ts";
 export { bucket } from "./objects.ts";
 export { type Refusal, Refused } from "./refused.ts";
+export { type Hit, search, type SearchOptions } from "./search.ts";
 
 const callers = hosted(callerHost);
 const channels = hosted(channelsHost);
