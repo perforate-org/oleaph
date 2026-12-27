@@ -1,25 +1,40 @@
 // The page's host in tests: it answers what a test's node would.
 const node = {
   id: "1",
-  version: "0.0.1",
-  started: 1798340000000,
   peer: "10.0.0.1:7001,ed25519:8f1c",
   doors: { http: "10.0.0.1:8080", postgres: "0.0.0.0:5432" },
 };
-const member = (id, votes = "voter") => ({ id, addr: `10.0.0.${id}:7001`, votes });
+const member = (id, more = {}) => ({ id, addr: `10.0.0.${id}:7001`, votes: "voter", behind: null, given: null, ...more });
 const raft = (more) => ({
   assurance: "cft", role: "leader", term: 4, leader: "1", last: 1250, applied: 1250,
   bytes: 48 * 1024 * 1024, load: { reads: 1240, writes: 86, bytes: 90000 }, ...more,
 });
 const three = [member("1"), member("2"), member("3")];
+const idle = { reads: 0, writes: 0, bytes: 0 };
+const GIB = 1024 ** 3;
+const four = [member("1", { given: 8120 }), member("2", { given: 8102 }), member("3", { given: 7984 }), member("4", { given: 2310 })];
+const committee = (standing) => ({ id: "7", space: "2", members: four, replica: { assurance: "bft", epoch: 7, height: 81234, standing, tolerates: 1, since: 1798261200000 } });
+const fare = (free, shards) => ({ version: "0.0.1", started: 1798340000000, room: { free: free * GIB, total: 512 * GIB }, shards });
 export const overview = {
   asOf: 1798347600000,
   node,
-  shards: [
-    { id: "0", space: "0", members: three, replica: raft({ load: { reads: 2, writes: 0, bytes: 0 }, bytes: 4096 }) },
-    { id: "1", space: "1", members: three, replica: raft() },
-    { id: "3", space: "1", members: three, replica: raft({ role: "follower", leader: "2", applied: 1249, load: { reads: 0, writes: 0, bytes: 0 } }) },
-    { id: "7", space: "2", members: [...three, member("4")], replica: { assurance: "bft", epoch: 7, height: 81234, standing: "abreast" } },
+  ...fare(353, [
+    { id: "0", space: "0", members: [member("1", { behind: 0 }), member("2", { behind: 0 }), member("3", { behind: 0 })], replica: raft({ load: { reads: 2, writes: 0, bytes: 0 }, bytes: 4096 }) },
+    { id: "1", space: "1", members: [member("1", { behind: 0 }), member("2", { behind: 0 }), member("3", { behind: 12 })], replica: raft() },
+    { id: "3", space: "1", members: three, replica: raft({ role: "follower", leader: "2", applied: 1249, load: idle }) },
+    committee("abreast"),
+  ]),
+  others: [
+    {
+      id: "2", addr: "10.0.0.2:7001", standing: "answering", last: 1798347594000,
+      fare: fare(348, [
+        { id: "0", space: "0", members: three, replica: raft({ role: "follower", load: idle }) },
+        { id: "3", space: "1", members: [member("1", { behind: 1 }), member("2", { behind: 0 }), member("3", { behind: 0 })], replica: raft({ role: "leader", leader: "2", load: { reads: 420, writes: 35, bytes: 40000 } }) },
+        committee("abreast"),
+      ]),
+    },
+    { id: "3", addr: "10.0.0.3:7001", standing: "answering", last: 1798347594000, fare: fare(41, [{ id: "1", space: "1", members: three, replica: raft({ role: "follower", load: idle }) }]) },
+    { id: "4", addr: "10.0.0.4:7001", standing: "silent", last: 1798347060000, fare: null },
   ],
   cluster: {
     spaces: [
@@ -27,18 +42,25 @@ export const overview = {
       { id: "2", name: "ledger", assurance: "bft" },
     ],
     shards: [
-      { id: "1", space: "1", nodes: ["1", "2", "3"] },
-      { id: "3", space: "1", nodes: ["1", "2", "3"] },
-      { id: "7", space: "2", nodes: ["1", "2", "3", "4"] },
+      { id: "0", space: "0", keys: [{ from: "", until: null }], nodes: ["1", "2", "3"] },
+      { id: "1", space: "1", keys: [{ from: "", until: "order/5" }], nodes: ["1", "2", "3"] },
+      { id: "3", space: "1", keys: [{ from: "order/5", until: null }], nodes: ["1", "2", "3"] },
+      { id: "7", space: "2", keys: [{ from: "", until: null }], nodes: ["1", "2", "3", "4"] },
     ],
   },
+};
+const minutes = Array.from({ length: 180 }, (_, at) => at);
+const track = {
+  at: minutes.map((at) => overview.asOf - (180 - at) * 60_000),
+  reads: minutes.map((at) => 1000 + at), writes: minutes.map(() => 80), bytes: minutes.map((at) => at * 1024),
 };
 export function createHost() {
   let out = false;
   return {
     call(name) {
       if (name === "leave") { out = true; return null; }
-      if (out) return { state: "out", why: "this browser is not signed in" };
+      if (name === "history") return track;
+      if (out) return { state: "out", why: "" };
       return { state: "in", operator: "abcde-fghij-klmno", overview };
     },
   };

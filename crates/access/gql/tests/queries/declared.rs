@@ -11,6 +11,7 @@ mod gone;
 mod inline;
 mod keys;
 mod references;
+mod sequences;
 mod together;
 mod views;
 

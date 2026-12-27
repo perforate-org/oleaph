@@ -1,81 +1,56 @@
 // A space at a glance: is it running, how busy is it here, what does it consist of, how to reach it.
-import { Clipboard, computed, signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 
-import * as glyphs from "@/components/console/icons";
-import { Chip, PageTitle, Panel, Small, Status } from "@/components/console/parts";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Chip, Copyable, PageHeader, Panel, Section, Small, Status } from "@/components/console/parts";
+import { Warning } from "@/components/console/warning";
 import { Card } from "@/components/ui/card";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "@/components/ui/toast";
 import type { Shard } from "./api";
+import { History } from "./history";
 import { linksTo } from "./links";
-import { about, counted, healthOf, healthOfAll, isRegistryStuck, rafts, type Space, sized } from "./spaces";
+import { registryTrouble, serving, type Trouble, troubleOf, waiting } from "./nodes";
+import { about, counted, healthOf, healthOfAll, rafts, type Space, size, sized } from "./spaces";
 import { overview } from "./state";
 
 function Header(props: { space: Space }) {
   const health = () => healthOfAll(props.space);
-  const held = () => props.space.held.length;
   return (
-    <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
-      <PageTitle>{props.space.name}</PageTitle>
-      <Status tone={health().tone}>{health().word}</Status>
-      <View class="ml-auto flex-row flex-wrap gap-2 max-md:ml-0">
-        <Chip>{about(props.space)}</Chip>
-        <Chip>
-          {props.space.shards === null
-            ? `${counted(held(), "shard")} here`
-            : `${held()} of ${counted(props.space.shards, "shard")} here`}
-        </Chip>
-      </View>
-    </View>
+    <PageHeader title={props.space.name} state={<Status tone={health().tone}>{health().word}</Status>}>
+      <Chip>{about(props.space)}</Chip>
+      <If when={props.space.shards !== null}>
+        <Chip>{counted(props.space.shards ?? 0, "shard")}</Chip>
+      </If>
+    </PageHeader>
   );
 }
 
-/** What is wrong with `space` and what an operator can do. */
-function warning(space: Space): { title: string; text: string } | null {
+/** What is wrong with `space` and what follows from it. */
+function warning(space: Space): Trouble | null {
+  const seen = overview();
+  if (seen === null) {
+    return null;
+  }
+  const trouble = troubleOf(seen, space.held);
+  if (trouble !== null) {
+    return trouble;
+  }
   const without = space.held.filter(({ replica }) => replica.assurance === "cft" && replica.leader === null);
   if (without.length > 0) {
     const which = without.map(({ id }) => id).join(", ");
     return {
+      tone: "bad",
       title: `${without.length === 1 ? "Shard" : "Shards"} ${which} ${without.length === 1 ? "has" : "have"} no leader`,
-      text: "Reads and writes there wait. Either most of its nodes are away, or this node is cut off from them. What was written is kept, and it goes on by itself once most of them reach each other again.",
+      facts: waiting(
+        without.length === space.held.length ? "Waiting" : `Waiting on ${counted(without.length, "shard")}`,
+        without.flatMap(({ members }) => members.map(({ id }) => id)),
+      ),
     };
   }
   if (space.held.some(({ replica }) => replica.assurance === "bft" && replica.standing === "behind")) {
-    return {
-      title: "This node is behind its committee",
-      text: "It is fetching what the others decided. They go on without it, but have one member less to spare until it is done.",
-    };
+    return { tone: "warn", title: `Node ${seen.node.id} is behind its committee`, facts: [serving("Running")] };
   }
-  const seen = overview();
-  if (seen !== null && isRegistryStuck(seen)) {
-    return {
-      title: "The cluster's registry has no leader",
-      text: "Reads and writes go on, but no space, shard or node can be added, moved or removed until most of the registry's nodes reach each other again.",
-    };
-  }
-  return null;
-}
-
-function Notice(props: { space: Space }) {
-  const now = computed(() => warning(props.space));
-  const bad = () => healthOfAll(props.space).tone === "bad";
-  return (
-    <If when={now()}>
-      <Alert
-        variant={bad() ? "destructive" : "default"}
-        icon={bad() ? glyphs.stop : glyphs.warn}
-        class="w-full rounded-lg"
-      >
-        <AlertTitle>{now()?.title ?? ""}</AlertTitle>
-        <AlertDescription>
-          <Text>{now()?.text ?? ""}</Text>
-        </AlertDescription>
-      </Alert>
-    </If>
-  );
+  return registryTrouble(seen);
 }
 
 function Figure(props: { label: string; value: string; unit: string }) {
@@ -100,17 +75,13 @@ function Figures(props: { space: Space }) {
   const total = (of: (raft: ReturnType<typeof here>[number]) => number) =>
     here().reduce((sum, raft) => sum + of(raft), 0);
   const stored = () => sized(total(({ bytes }) => bytes ?? 0));
-  const led = () => here().filter(({ role }) => role === "leader").length;
   return (
     <If when={here().length > 0}>
-      <View class="gap-2">
         <View class="flex-row gap-4 max-md:gap-2">
           <Figure label="Reads" value={total(({ load }) => load.reads).toLocaleString("en-US")} unit="/s" />
           <Figure label="Writes" value={total(({ load }) => load.writes).toLocaleString("en-US")} unit="/s" />
           <Figure label="Stored" value={stored().value} unit={stored().unit} />
         </View>
-        <Small>{`On this node, which leads ${led()} of the ${counted(here().length, "shard")} it holds. Only a leader serves requests.`}</Small>
-      </View>
     </If>
   );
 }
@@ -122,18 +93,17 @@ function standing({ replica }: Shard): string {
   }
   const behind = (replica.last ?? 0) - (replica.applied ?? 0);
   const leader = replica.role === "leader" ? "Led by this node" : `Led by node ${replica.leader}`;
-  const { value, unit } = sized(replica.bytes ?? 0);
   return [
     replica.leader === null ? "Nobody leads" : leader,
     behind > 0 ? `${counted(behind, "entry").replace("entrys", "entries")} to apply` : "all applied",
-    `${value} ${unit}`,
+    size(replica.bytes ?? 0),
   ].join(" · ");
 }
 
 function Shards(props: { space: Space }) {
   return (
-    <Panel title="Shards" note="The replicas this node holds">
-      <If when={props.space.held.length > 0} else={<Small>This node holds none of this space.</Small>}>
+    <Panel title="Shards">
+      <If when={props.space.held.length > 0} else={<Small>None</Small>}>
         <ItemGroup class="gap-2">
           <Each of={props.space.held} key={(shard) => shard.id}>
             {(shard) => (
@@ -179,28 +149,39 @@ function Connect(props: { space: Space }) {
       </Tabs>
       <View class="gap-2.5">
         <Each of={link()?.steps ?? []} key="index">
-          {(step) => (
-            <View class="flex-row items-center gap-3 rounded-lg bg-muted py-2.5 pr-2.5 pl-4">
-              <View class="min-w-0 flex-1">
-                <Text class="text-[12px] leading-[18px] text-muted-foreground">{step().title}</Text>
-                <Text class="select-text font-mono text-[13px] leading-[20px] text-foreground">{step().code}</Text>
-              </View>
-              <Button
-                variant="outline"
-                size="sm"
-                accessibilityLabel={`Copy ${step().title}`}
-                onPress={async () => {
-                  await Clipboard.writeText(step().code);
-                  toast("Copied");
-                }}
-              >
-                Copy
-              </Button>
-            </View>
-          )}
+          {(step) => <Copyable title={step().title} code={step().code} />}
         </Each>
       </View>
     </Panel>
+  );
+}
+
+/** What the node that tells has of `space`. */
+function Here(props: { space: Space }) {
+  const replicas = () => rafts(props.space);
+  const held = () => props.space.held.length;
+  return (
+    <Section
+      title={`Node ${overview()?.node.id ?? ""}`}
+      figures={
+        <>
+          <Chip>
+            {props.space.shards === null
+              ? `Holds ${counted(held(), "shard")}`
+              : `Holds ${held()} of ${counted(props.space.shards, "shard")}`}
+          </Chip>
+          <If when={replicas().length > 0}>
+            <Chip>{`Leads ${replicas().filter(({ role }) => role === "leader").length}`}</Chip>
+          </If>
+        </>
+      }
+    >
+      <Figures space={props.space} />
+      <If when={replicas().length > 0}>
+        <History />
+      </If>
+      <Shards space={props.space} />
+    </Section>
   );
 }
 
@@ -208,9 +189,8 @@ export function OverviewPage(props: { space: Space }) {
   return (
     <View class="gap-6 max-md:gap-4">
       <Header space={props.space} />
-      <Notice space={props.space} />
-      <Figures space={props.space} />
-      <Shards space={props.space} />
+      <Warning of={warning(props.space)} />
+      <Here space={props.space} />
       <Connect space={props.space} />
     </View>
   );

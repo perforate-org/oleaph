@@ -115,7 +115,7 @@ pub enum Fault {
 /// The number that `sequence` ends at.
 const fn last(sequence: &Sequence) -> i64 {
     let steps = sequence.steps();
-    if steps.by() < 0 {
+    if steps.by().is_negative() {
         steps.least()
     } else {
         steps.most()
