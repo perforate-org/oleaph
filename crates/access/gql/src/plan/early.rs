@@ -441,7 +441,7 @@ mod tests {
     use super::{early, mentions};
     use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};
-    use crate::plan::{Listed, Repeats, Slot, Step};
+    use crate::plan::{Around, Beside, Listed, Repeats, Slot, Step, Unmatched};
 
     /// `of`, put where they are.
     fn as_is(of: &[Slot]) -> Step {
@@ -638,5 +638,84 @@ mod tests {
         assert_eq!(kept(Vec::new()), Some(true));
         let anew = Step::Project(vec![(a, read(a))], Repeats::Kept);
         assert_eq!(kept(vec![anew]), Some(false));
+    }
+
+    /// What `steps` become, those of the [`Step::Beside`] among them, and those that
+    /// come then: what kind each is of, and how many properties it reads.
+    fn reading(steps: Vec<Step>) -> [Vec<String>; 3] {
+        let [mut around, mut within, mut then] = [const { Vec::new() }; 3];
+        for mut step in early(steps, &[]) {
+            if let Step::Beside(beside) = &mut step {
+                around.push("Beside".into());
+                within.extend(beside.steps.iter_mut().map(read_by));
+                then.extend(beside.then.iter_mut().map(read_by));
+            } else {
+                around.push(read_by(&mut step));
+            }
+        }
+        [around, within, then]
+    }
+
+    /// The kind of `step`, and how many properties it reads.
+    fn read_by(step: &mut Step) -> String {
+        let shown = format!("{step:?}");
+        let exprs = step.exprs().into_iter().map(|expr| format!("{expr:?}"));
+        let count: usize = exprs.map(|expr| expr.matches("PropertyId").count()).sum();
+        let kind = shown.split(['(', ' ']).next().unwrap();
+        format!("{kind} {count}")
+    }
+
+    /// The second place, joined to the first by what is read of both.
+    fn joined(then: Vec<Step>) -> Vec<Step> {
+        let [a, b, c] = slots();
+        let [here, there] = [c, c.next()];
+        let beside = Beside {
+            around: Around::Nothing,
+            steps: vec![Step::Scan(b, Listed::Every), Step::Let(there, read(b))],
+            fills: vec![b],
+            on: vec![[here, there]],
+            then,
+            unmatched: Unmatched::Dropped,
+        };
+        vec![
+            Step::Scan(a, Listed::Every),
+            Step::Let(here, read(a)),
+            Step::Beside(Box::new(beside)),
+        ]
+    }
+
+    fn other(of: Slot) -> Expr {
+        let property = Property {
+            name: "y".into(),
+            number: Some(PropertyId::new(2)),
+        };
+        Expr::Property(Box::new(Expr::Bound(of)), property)
+    }
+
+    #[test]
+    fn what_is_wanted_of_both_sides_is_read_where_they_are_found() {
+        let [a, b, _] = slots();
+        let both = Step::Project(vec![(a, other(a)), (b, other(b))], Repeats::Kept);
+        let mut steps = joined(Vec::new());
+        steps.push(both.clone());
+        assert_eq!(
+            reading(steps),
+            [
+                vec!["Scan 0", "Let 1", "Let 1", "Beside", "Project 0"],
+                vec!["Scan 0", "Let 1", "Let 1"],
+                Vec::new(),
+            ]
+        );
+        // Which of them go on is for the order to say, for which all are read before.
+        let mut sorted = joined(vec![Step::Sort(vec![(other(b), Order::default())])]);
+        sorted.push(both);
+        assert_eq!(
+            reading(sorted),
+            [
+                vec!["Scan 0", "Let 1", "Let 1", "Beside", "Project 1"],
+                vec!["Scan 0", "Let 1", "Project 1"],
+                vec!["Sort 0"],
+            ]
+        );
     }
 }

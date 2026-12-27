@@ -256,6 +256,26 @@ const WITHIN: &[(&str, &str)] = &[
         "SELECT p.no, (SELECT max(x) FROM unnest(ARRAY[p.no, p.sum]) AS x) FROM pay p ORDER BY p.no",
         "1 | 100 ; 2 | 200 ; 3 | 200 ; 4 | 50 ; 5 | 5 ; 6 | 300 ; 7 | 75",
     ),
+    (
+        "SELECT p.no, (SELECT count(*) FROM pay r WHERE r.dept = q.dept) FROM pay p LEFT JOIN pay q ON q.no = p.no + 3 ORDER BY p.no",
+        "1 | 3 ; 2 | 3 ; 3 | 0 ; 4 | 3 ; 5 | 0 ; 6 | 0 ; 7 | 0",
+    ),
+    (
+        "SELECT p.no, (SELECT max(r.sum) FROM pay r WHERE r.sum < q.sum) FROM pay p LEFT JOIN pay q ON q.no = p.no + 3 ORDER BY p.no",
+        "1 | NULL ; 2 | NULL ; 3 | 200 ; 4 | 50 ; 5 | NULL ; 6 | NULL ; 7 | NULL",
+    ),
+    (
+        "SELECT p.no, r.no FROM pay p LEFT JOIN pay q ON q.no = p.no + 3 JOIN pay r ON r.sum = q.sum * 2 ORDER BY p.no, r.no",
+        "1 | 1",
+    ),
+    (
+        "SELECT p.no, r.no FROM pay p LEFT JOIN pay q ON q.no = p.no + 3 LEFT JOIN pay r ON r.sum = q.sum * 2 AND r.no > p.no ORDER BY p.no, r.no",
+        "1 | NULL ; 2 | NULL ; 3 | NULL ; 4 | NULL ; 5 | NULL ; 6 | NULL ; 7 | NULL",
+    ),
+    (
+        "SELECT p.no, t.n FROM pay p LEFT JOIN pay q ON q.no = p.no + 3 CROSS JOIN LATERAL (SELECT count(*) AS n FROM pay r WHERE r.no > q.no) t ORDER BY p.no",
+        "1 | 3 ; 2 | 2 ; 3 | 1 ; 4 | 0 ; 5 | 0 ; 6 | 0 ; 7 | 0",
+    ),
 ];
 
 #[test]

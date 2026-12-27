@@ -105,6 +105,9 @@ impl Pass {
             }
             if let Step::Project(columns, _) = &step {
                 held = columns.iter().map(|(slot, _)| *slot).collect();
+            } else if let Step::Optional(_) | Step::Pair { .. } | Step::Merge(..) = &step {
+                // What a branch finds is in the rows after it as well.
+                mentions(&mut step, &mut held);
             } else {
                 held.extend(step.places());
             }
@@ -560,6 +563,12 @@ mod tests {
         Step::Filter(vec![compared(op, sides)])
     }
 
+    /// A condition whose second side goes by both rows.
+    fn mixed() -> Step {
+        let sides = vec![Expr::Bound(slot(1)), compared(CmpOp::Lt, [0, 1])];
+        Step::Filter(vec![Expr::Apply(Function::Compare(CmpOp::Eq), sides)])
+    }
+
     fn each(steps: Vec<Step>) -> Step {
         Step::Each {
             steps,
@@ -591,9 +600,26 @@ mod tests {
         // One row need not be told from others.
         let alone = shape(&mut beside(vec![scan(1), filter(CmpOp::Eq, [1, 1])]));
         assert_eq!(alone, "Scan Filter");
+        // What is equal has to be of one and of the other.
+        let across = vec![scan(0), scan(1), mixed()];
+        assert_eq!(shape(&mut beside(across)), "Scan Scan Filter");
         // There is no more of each than of all.
         let pairs = shape(&mut beside(vec![scan(0), scan(1)]));
         assert_eq!(pairs, "Scan Scan");
+    }
+
+    #[test]
+    fn what_a_branch_finds_is_of_the_row_it_leads_to() {
+        let branch = Step::Optional(Branch {
+            mark: slot(3),
+            steps: vec![scan(2)],
+        });
+        let asking = |of: usize| {
+            let asked = each(vec![scan(1), filter(CmpOp::Lt, [1, of])]);
+            shape(&mut beside(vec![scan(0), branch.clone(), asked]))
+        };
+        assert_eq!(asking(1), "Scan Optional(Scan) Once(Scan Filter)()");
+        assert_eq!(asking(2), "Scan Optional(Scan) Marked(Scan Filter)()");
     }
 
     #[test]
@@ -608,16 +634,16 @@ mod tests {
                 reach: Reach::One,
             })
         };
-        let joined = |step| {
-            let steps = vec![scan(0), scan(1), step, filter(CmpOp::Eq, [0, 2])];
+        let joined = |step, sides| {
+            let steps = vec![scan(0), scan(3), scan(1), step, filter(CmpOp::Eq, sides)];
             shape(&mut beside(steps))
         };
-        let own = joined(hop(1, Landing::Fill(slot(2))));
-        assert_eq!(own, "Scan Let Once(Scan Hop Let)()");
-        let of_another = joined(hop(0, Landing::Fill(slot(2))));
-        assert_eq!(of_another, "Scan Scan Hop Filter");
-        let to_another = joined(hop(1, Landing::Meet(slot(0))));
-        assert_eq!(to_another, "Scan Scan Hop Filter");
+        let own = joined(hop(1, Landing::Fill(slot(2))), [3, 2]);
+        assert_eq!(own, "Scan Scan Let Once(Scan Hop Let)()");
+        let of_another = joined(hop(0, Landing::Fill(slot(2))), [3, 2]);
+        assert_eq!(of_another, "Scan Scan Scan Hop Filter");
+        let to_another = joined(hop(1, Landing::Meet(slot(0))), [3, 1]);
+        assert_eq!(to_another, "Scan Scan Scan Hop Filter");
     }
 
     #[test]
@@ -646,6 +672,7 @@ mod tests {
         let mut some = equal();
         some.extend(first());
         assert_eq!(within(some), "Scan Let Once(Scan Let)(Sort Slice)");
+        assert_eq!(within(vec![scan(1), mixed()]), "Scan Marked(Scan Filter)()");
         // What finds something else for each is asked for many at once.
         let less = || vec![scan(1), filter(CmpOp::Lt, [1, 0])];
         assert_eq!(within(less()), "Scan Marked(Scan Filter)()");

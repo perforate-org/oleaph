@@ -213,3 +213,70 @@ impl<'r> Joined<'r> {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use leaph_gql::Value;
+
+    use super::Joined;
+    use crate::plan::{Around, Beside, Slot, Unmatched};
+    use crate::row::Row;
+
+    /// How many of rows that hold `found` a row with each of `values` is joined to;
+    /// `None` where they cannot be compared.
+    fn joined(values: &[Value], found: &[Value]) -> Vec<Option<usize>> {
+        let beside = Beside {
+            around: Around::Nothing,
+            steps: Vec::new(),
+            fills: Vec::new(),
+            on: vec![[Slot::FIRST; 2]],
+            then: Vec::new(),
+            unmatched: Unmatched::Dropped,
+        };
+        let rows = |of: &[Value]| -> Vec<_> {
+            let of = of.iter().cloned();
+            of.map(|value| Row::default().with([(Slot::FIRST, value)]))
+                .collect()
+        };
+        let found = rows(found);
+        let each = rows(values).into_iter().map(|row| {
+            let joined = Joined::of::<Infallible>(&beside, vec![row], &found).ok()?;
+            Some(joined.all::<Infallible>(&beside).unwrap().len())
+        });
+        each.collect()
+    }
+
+    fn text(text: &str) -> Value {
+        Value::Text(text.into())
+    }
+
+    #[test]
+    fn values_of_one_kind_are_joined_as_they_are_equal() {
+        let texts = [text("a"), text("b"), text("a"), Value::Null];
+        let values = [text("a"), text("b"), text("c"), Value::Null];
+        let counts = [Some(2), Some(1), Some(0), Some(0)];
+        assert_eq!(joined(&values, &texts), counts);
+        // All numbers are of one kind.
+        let numbers = [Value::Int64(1), Value::Float64(1.0), Value::Int64(2)];
+        let others = [Value::Int32(1), Value::Float64(2.0)];
+        assert_eq!(joined(&others, &numbers), [Some(2), Some(1)]);
+    }
+
+    #[test]
+    fn values_are_joined_as_an_equals_sign_compares_them() {
+        // A list is equal to one of numbers that are.
+        let list = |of: Value| Value::List(vec![of]);
+        let lists = [1, 2, 1].map(|of| list(Value::Int64(of)));
+        let values = [list(Value::Float64(1.0)), list(Value::Int64(3))];
+        assert_eq!(joined(&values, &lists), [Some(2), Some(0)]);
+        // What cannot be compared is refused, unless there is nothing to compare it to.
+        let mixed = [text("a"), Value::Int64(1)];
+        assert_eq!(joined(&mixed, &mixed), [None, None]);
+        assert_eq!(joined(&[Value::Int64(1)], &[text("a")]), [None]);
+        assert_eq!(joined(&[Value::Int64(1)], &[Value::Null]), [Some(0)]);
+        let nan = [Value::Float64(f64::NAN)];
+        assert_eq!(joined(&nan, &nan), [None]);
+    }
+}
