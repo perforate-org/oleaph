@@ -2,7 +2,8 @@
 //! served over HTTP at `/metrics`, when `run --metrics <addr>` asks for
 //! one.
 //!
-//! The page is [`Store::metrics`], then what became of the chunks of large
+//! The page is [`Store::metrics`], then which of its members of committees are
+//! behind, then what became of the chunks of large
 //! objects ([`Chunks::metrics`]), then how far the copies of buckets are
 //! ([`copies::metrics`]), then how the archiving goes when the node archives
 //! ([`Archiving::metrics`]), then how the apps answered ([`watch::metrics`]),
@@ -13,8 +14,11 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use oleaph_bft::Standing;
 use oleaph_http::Views;
+use oleaph_metrics::{Exposition, Label, Values};
 use oleaph_net::Store;
+use oleaph_shard::ShardId;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -28,6 +32,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The largest request head read; a longer one is answered as it stands.
 const HEAD: usize = 8 << 10;
+
+const BEHIND: Values = Values::gauge(
+    "oleaph_committee_member_behind",
+    "1 while this node's member of a BFT shard catches up with the others.",
+);
 
 /// Where scrapers connect, when the node serves metrics.
 #[derive(Debug)]
@@ -122,6 +131,12 @@ async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io
             "200 OK",
             [
                 store.metrics(),
+                members(
+                    beside
+                        .committees
+                        .iter()
+                        .map(|(shard, member)| (*shard, member.standing())),
+                ),
                 beside.chunks.metrics(),
                 copies::metrics(store),
                 archived.unwrap_or_default(),
@@ -138,6 +153,17 @@ async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io
     );
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
+}
+
+/// The page that says how the member of each shard stands. One that is behind
+/// counts as one that failed: whoever stops members in turn waits for it.
+fn members(standings: impl IntoIterator<Item = (ShardId, Standing)>) -> String {
+    let mut out = Exposition::default();
+    for (shard, standing) in standings {
+        let behind = u64::from(standing == Standing::Behind);
+        out.value(&BEHIND, &[Label::new("shard", &shard.get())], behind);
+    }
+    out.into_text()
 }
 
 /// Reads up to the blank line that ends a request's head, or [`HEAD`]
@@ -159,7 +185,17 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>>
 mod tests {
     use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-    use super::{HEAD, read_head};
+    use super::{HEAD, ShardId, Standing, members, read_head};
+
+    #[test]
+    fn a_member_that_is_behind_is_told_of() {
+        let page = members([
+            (ShardId::new(40), Standing::Abreast),
+            (ShardId::new(41), Standing::Behind),
+        ]);
+        assert!(page.contains("oleaph_committee_member_behind{shard=\"40\"} 0\n"));
+        assert!(page.contains("oleaph_committee_member_behind{shard=\"41\"} 1\n"));
+    }
 
     /// What `read_head` takes from a client that sends `parts`, each read
     /// apart from the next.

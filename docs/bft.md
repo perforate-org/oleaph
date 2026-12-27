@@ -83,7 +83,8 @@ writes it held go to another once they take much longer than usual, some 0.1 to 
 do not fail.
 
 A member that starts again first catches up with the others, which takes some seconds under load.
-Until then it counts as one that failed: of four members, stop the next only once it caught up.
+Until then it counts as one that failed: of four members, stop the next only once it caught up. Its
+`--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
 
 ## Change the committee
 

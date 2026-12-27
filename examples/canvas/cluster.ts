@@ -8,7 +8,6 @@ import { promisify } from "node:util";
 
 import { blake3 } from "@noble/hashes/blake3.js";
 
-import { Picture } from "./picture.ts";
 
 const run = promisify(execFile);
 
@@ -39,6 +38,11 @@ export class Node {
   /** Where the other nodes reach it. */
   get address(): string {
     return `127.0.0.1:${7100 + this.id}`;
+  }
+
+  /** Where it tells how it does. */
+  get metrics(): string {
+    return `http://127.0.0.1:${9100 + this.id}/metrics`;
   }
 
   /** Where its app answers. */
@@ -128,10 +132,10 @@ export class Cluster {
     if (node.conduct === "returning") node.conduct = "honest";
   }
 
-  /** Whether `node` has every stroke that the watcher had just before. */
+  /** Whether `node` says that it is abreast of the others. */
   async #keepsUp(node: Node): Promise<boolean> {
-    const shown = await Picture.read(this.watcher.app);
-    return (await Picture.read(node.app)).has(shown);
+    const page = await (await fetch(node.metrics)).text();
+    return page.includes(`oleaph_committee_member_behind{shard="${SHARD}"} 0\n`);
   }
 
   /** Has a member lie: its operator changes the program on its disk. */
@@ -158,7 +162,7 @@ export class Cluster {
     const others = [...this.members, this.watcher].filter((other) => other !== node);
     const peers = others.flatMap((other) => ["--peer", `${other.id}=${other.address},${this.#key(other.dir)}`]);
     node.start(this.#binary, [
-      ...["--listen", node.address, "--http", new URL(node.app).host],
+      ...["--listen", node.address, "--http", new URL(node.app).host, "--metrics", new URL(node.metrics).host],
       ...["--client", this.#key(join(this.#dir, "client"))],
       ...[node === this.watcher ? "--charter" : "--bft", this.#charter],
       ...peers,
