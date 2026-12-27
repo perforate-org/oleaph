@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use rcgen::{CertifiedKey, generate_simple_self_signed};
+use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
@@ -119,7 +120,7 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
 
 /// Writes a new certificate and its key where a node looks for them, and is
 /// a client that trusts it alone.
-fn certified(dir: &Path) -> ClientConfig {
+pub(super) fn certified(dir: &Path) -> ClientConfig {
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(["localhost".to_owned()]).unwrap();
     fs::write(dir.join("key.pem"), signing_key.serialize_pem()).unwrap();
@@ -133,11 +134,14 @@ fn certified(dir: &Path) -> ClientConfig {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"postgresql".to_vec()];
+    // Looks at the certificate each time: a client that comes back is not
+    // shown one.
+    config.resumption = Resumption::disabled();
     config
 }
 
 /// The server at `addr`, over TLS, as `config` trusts it, if it does.
-fn encrypted(addr: &str, config: &ClientConfig) -> Option<impl Read + Write> {
+pub(super) fn encrypted(addr: &str, config: &ClientConfig) -> Option<impl Read + Write> {
     let name = "localhost".try_into().unwrap();
     let mut tls = ClientConnection::new(Arc::new(config.clone()), name).unwrap();
     let mut stream = connected(addr);

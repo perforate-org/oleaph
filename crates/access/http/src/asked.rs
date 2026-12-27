@@ -1,6 +1,7 @@
 //! What a request asks: the call of an app's procedure on a space,
 //! a search of its passages, a question, or a query.
 
+mod body;
 mod domains;
 mod hosted;
 
@@ -8,17 +9,19 @@ use std::hash::{Hash as _, Hasher};
 
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
+use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Call, Face};
+use oleaph_storage::{AppName, Call, Face, Shown};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 use crate::answer::Answer;
 use crate::fetched::sent;
-use crate::signed::{Signing, Witness, target_of};
+use crate::signed::{Signing, Witness};
 use crate::{Apps, Standing};
 
 /// What a request asks of the space it names.
@@ -129,7 +132,7 @@ impl Asked {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Visit {
     space: String,
-    app: AppName,
+    shown: Shown,
     /// What it asks for of the app, where it is mounted.
     mounted: Mounted,
 }
@@ -204,24 +207,30 @@ impl Visit {
         let (space, app, mounted) = Mounted::below(target_of(uri))?;
         Some(Self {
             space,
-            app,
+            shown: app.into(),
             mounted,
         })
     }
 
-    /// The visit of a request to `uri` at the origin of the app `app` of
+    /// The visit of a request to `uri` at the origin of `shown` of
     /// `space` ([`Hosting`]): the app is mounted at
     /// `/`, and asked for the whole path.
-    pub(crate) fn hosted(space: String, app: AppName, uri: &Uri) -> Self {
+    pub(crate) fn hosted(space: String, shown: Shown, uri: &Uri) -> Self {
         Self {
             space,
-            app,
+            shown,
             mounted: Mounted::hosted(target_of(uri)),
         }
     }
 
+    /// Whether it is to a version kept beside the one its app runs, to try
+    /// it.
+    pub(crate) const fn tries(&self) -> bool {
+        self.shown.edition().is_some()
+    }
+
     /// What stands of the app it visits on `space`: the version
-    /// installed, and what `keys` of the app's space hold, as `apps` tells
+    /// installed, and what `keys` of the app's area hold, as `apps` tells
     /// now.
     ///
     /// # Errors
@@ -233,9 +242,9 @@ impl Visit {
         space: SpaceId,
         keys: impl Iterator<Item = &[u8]> + Send,
     ) -> Result<Standing, Error> {
-        let space = self.app.space();
-        let keys = keys.map(|key| [space.as_slice(), key].concat()).collect();
-        apps.standing(space, &self.app, keys).await
+        let area = self.shown.app().area();
+        let keys = keys.map(|key| [area.as_slice(), key].concat()).collect();
+        apps.standing(space, self.shown.app(), keys).await
     }
 
     /// What `answer`, of the app's handler on `space` to a request of
@@ -248,7 +257,12 @@ impl Visit {
         head: (&Method, &HeaderMap),
         answer: Answer,
     ) -> Answer {
-        sent((apps.objects(space), &self.app, apps.now()), head, answer).await
+        sent(
+            (apps.objects(space), self.shown.app(), apps.now()),
+            head,
+            answer,
+        )
+        .await
     }
 
     /// What it asks the app's handler for: a path and a query.
@@ -258,7 +272,7 @@ impl Visit {
 
     /// Tells `hasher` which app of its space it visits.
     pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
-        self.app.hash(hasher);
+        self.shown.app().hash(hasher);
     }
 
     /// What kind of thing of the app it asks for.
@@ -268,7 +282,7 @@ impl Visit {
         let mut parts = path.split('/').filter(|part| !part.is_empty());
         let begins = parts.next().unwrap_or_default();
         Kind {
-            app: &self.app,
+            app: self.shown.app(),
             begins,
             depth: parts.count(),
         }
@@ -277,13 +291,13 @@ impl Visit {
     /// The channel `name` of the app it visits on `space`, which its
     /// `WebSockets` listen and publish on.
     pub(crate) fn channel(&self, space: SpaceId, name: &str) -> Channel {
-        Channel::new(space, self.app.clone(), name)
+        Channel::new(space, self.shown.app().clone(), name)
     }
 
     /// Where the same request goes at the origin `hosting` gives its app:
     /// what the handler is asked for, below it.
     pub(crate) fn moved(&self, hosting: &Hosting) -> String {
-        let origin = hosting.origin(&self.space, &self.app);
+        let origin = hosting.origin(&self.space, &self.shown);
         format!("{origin}{}", self.mounted.target())
     }
 
@@ -291,7 +305,7 @@ impl Visit {
     /// the web there.
     pub(crate) async fn met(&self, apps: &impl Apps) -> Option<(SpaceId, Faced)> {
         let space = apps.space(&self.space).await?;
-        Some((space, apps.face(space, &self.app).await))
+        Some((space, apps.face(space, &self.shown).await))
     }
 
     /// The call of the app's handler with the request of `method`, with
@@ -312,7 +326,8 @@ impl Visit {
         let headers = headers
             .iter()
             .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()));
-        self.mounted.visit(self.app, method.as_str(), headers, body)
+        self.mounted
+            .visit(self.shown, method.as_str(), headers, body)
     }
 
     /// As [`Visit::call`], by whoever `signing` says signed the request, if
@@ -459,7 +474,7 @@ mod tests {
                 "games",
                 shop(&[b"a"], &[]).with_shared(vec![b"users/".to_vec()])
             )),
-            "keys outside the app's space"
+            "keys outside the app's area"
         );
     }
 

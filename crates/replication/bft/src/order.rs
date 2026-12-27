@@ -1353,7 +1353,7 @@ mod batches {
             let full = SignedBatch::sign(&key(1), &shard, ingresses).unwrap();
             let command = Command::new(Order::Batch(full).encode()).unwrap();
             let mut waiting = VecDeque::from([command.clone(), command]);
-            assert_eq!(Batch::fill(&mut waiting).commands().len(), 2, "{length}");
+            assert_eq!(Batch::fill(&mut waiting).commands().count(), 2, "{length}");
         }
     }
 

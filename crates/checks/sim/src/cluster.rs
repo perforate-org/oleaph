@@ -26,8 +26,8 @@ use oleaph_raft::{
 };
 use oleaph_shard::{Halves, Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_storage::{
-    Allowance, AnyMedium, AppName, Command, Deadline, Digest, Install, KvOp, KvStateOn, Lock,
-    Restrata, Spans, TxnId, WriteBatch,
+    Allowance, AnyMedium, AppName, Command, Deadline, Digest, Editions, Install, KvOp, KvStateOn,
+    Lock, Restrata, Spans, TxnId, WriteBatch,
 };
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -1488,9 +1488,9 @@ impl Shards for Cluster {
 
     /// As the client installed it: the shards' apps burn what they may by
     /// default.
-    fn installed(&self, _space: SpaceId, app: &AppName) -> Option<(Digest, Allowance)> {
+    fn installed(&self, _space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         let digest = *self.installed.lock().get(app)?;
-        Some((digest, Allowance::DEFAULT))
+        Some((Editions::new(digest), Allowance::DEFAULT))
     }
 
     async fn refresh(&self) -> Vec<Shard> {

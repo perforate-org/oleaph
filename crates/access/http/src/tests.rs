@@ -11,12 +11,12 @@ use oleaph_query::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response,
+    Access, AppName, Bodies, Call, Face, Incoming, Interpreted, Method, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, Door, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
+use super::{Apps, Door, Entrance, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One space, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -148,8 +148,8 @@ impl Apps for Echo {
         }
     }
 
-    async fn face(&self, _space: SpaceId, app: &AppName) -> Faced {
-        if *app == site() || *app == socket::chat() {
+    async fn face(&self, _space: SpaceId, shown: &Shown) -> Faced {
+        if [&site(), &socket::chat()].contains(&shown.app()) {
             Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
             Faced::new(Face::Procedures, Bodies::DEFAULT)
@@ -162,7 +162,7 @@ impl Apps for Echo {
         _app: &AppName,
         _keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        Err(Error::Unanswered)
+        Ok(Standing::new(hosted::running(), Vec::new()))
     }
 
     async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
@@ -178,7 +178,10 @@ impl Apps for Echo {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
             }
-            if let Some(response) = domains::listing(&args).or_else(|| objects::pointing(&args)) {
+            if let Some(response) = domains::listing(&args)
+                .or_else(|| objects::pointing(&args))
+                .or_else(|| hosted::keepable(&args))
+            {
                 return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
             }
             let headers = vec![
@@ -277,7 +280,7 @@ impl Apps for Echo {
 async fn exchange(apps: &Arc<Echo>, request: &[u8]) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(serve(listener, Arc::clone(apps)));
+    let server = tokio::spawn(serve(Entrance::plain(listener), Arc::clone(apps)));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request).await.unwrap();
     let mut response = Vec::new();

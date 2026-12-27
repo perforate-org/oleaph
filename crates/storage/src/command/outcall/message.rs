@@ -32,7 +32,7 @@ use crate::version::Version;
 pub const LIFE: Duration = Duration::from_secs(60 * 60);
 
 /// A call of the procedure `procedure` of the app `app`, on the keys
-/// under the prefixes `prefixes` of its space, given `args`.
+/// under the prefixes `prefixes` of its area, given `args`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     app: AppName,
@@ -44,7 +44,7 @@ pub struct Message {
 
 impl Message {
     /// A call of `procedure` of `app`, which declares the keys under
-    /// `prefixes` of the app's space, given `args`.
+    /// `prefixes` of the app's area, given `args`.
     #[must_use]
     pub fn new(app: AppName, procedure: &[u8], prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
         Self {

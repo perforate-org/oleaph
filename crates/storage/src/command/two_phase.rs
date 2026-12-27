@@ -427,7 +427,7 @@ impl Part {
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
-    /// it may write the app's space and what its grants open, which the
+    /// it may write the app's area and what its grants open, which the
     /// shard checks, with the version the app runs there.
     #[must_use]
     pub fn by(self, app: AppName, digest: Digest) -> Self {

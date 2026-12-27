@@ -22,7 +22,7 @@ use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
 use oleaph_storage::group::Slots;
-use oleaph_storage::{Allowance, AppName, Deadline, Digest, Searchable, Span, TxnId};
+use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -166,7 +166,7 @@ struct Known {
     maps: BTreeMap<SpaceId, ShardMap>,
     /// The digest of the version of each app installed, and what a
     /// call may use, by space.
-    apps: BTreeMap<SpaceId, (BTreeMap<AppName, Digest>, Allowance)>,
+    apps: BTreeMap<SpaceId, (BTreeMap<AppName, Editions>, Allowance)>,
     peers: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
@@ -1189,7 +1189,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 let id = space.id();
                 let apps = registry
                     .apps(id)
-                    .map(|(app, digest)| (app.clone(), digest))
+                    .map(|(app, editions)| (app.clone(), editions.clone()))
                     .collect();
                 (id, (apps, registry.allowance(id)))
             })
@@ -1402,7 +1402,9 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Procedures
             | Call::Query(_)
             | Call::Face(_)
+            | Call::Editions(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
@@ -1900,12 +1902,12 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.known.lock().everyone().into_keys().collect()
     }
 
-    fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Digest, Allowance)> {
+    fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         let known = self.known.lock();
         let installed = known
             .apps
             .get(&space)
-            .and_then(|(apps, allowance)| Some((*apps.get(app)?, *allowance)));
+            .and_then(|(apps, allowance)| Some((apps.get(app)?.clone(), *allowance)));
         drop(known);
         installed
     }

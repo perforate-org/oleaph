@@ -25,11 +25,13 @@ oleaph-bft.workspace = true
 oleaph-charter.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
+oleaph-console.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-join.workspace = true
 oleaph-doors.workspace = true
+oleaph-edge.workspace = true
 oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-filecoin.workspace = true
@@ -51,8 +53,10 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-tls.workspace = true
 oleaph-vault.workspace = true
 oleaph-wal.workspace = true
+serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
@@ -77,6 +81,7 @@ hmac.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
 rcgen.workspace = true
 rustls.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

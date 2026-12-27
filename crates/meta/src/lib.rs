@@ -74,8 +74,9 @@ mod registry;
 mod remote;
 mod space;
 
+pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers};
-pub use apps::{Day, Installing, Spending, module};
+pub use apps::{Day, Installing, Spending};
 pub use client::{
     Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
     controllers, create, install, keep, mix, protect, registry, report, seat, spend,

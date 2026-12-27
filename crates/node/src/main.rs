@@ -33,12 +33,13 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             format!("{key}\n{}", key.principal())
         }
         Invocation::OperatorSign(path, statement) => oleaph_node::operator_sign(&path, &statement)?,
-        Invocation::Archive(place) => oleaph_node::restore::covered(place.open()?)?,
+        Invocation::Archive(place) => oleaph_node::charter::restore::covered(place.open()?)?,
         Invocation::Seal(path) => args::archival::key::add(&path)?,
         Invocation::Recovery(making) => making.make()?,
         Invocation::Recover(recovering) => recovering.recover()?,
         Invocation::Reseal(place) => place.reseal()?.to_string(),
         Invocation::Rewind(rewinding) => oleaph_node::charter::rewind::rewind(&rewinding).await?,
+        Invocation::Console(inviting) => inviting.invite().await?,
         Invocation::Run(settings) => {
             Box::pin(oleaph_node::run(*settings)).await?;
             return Ok(None);

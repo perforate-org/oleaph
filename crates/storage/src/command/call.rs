@@ -22,7 +22,10 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
-use super::install::{Allowance, AppName, Bodies, Caller, Exceeds, Fuel, Heap, Measure, Sizes};
+use super::install::{
+    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
+    Sizes,
+};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
@@ -62,7 +65,7 @@ pub struct Call {
     target: Target,
     keys: Vec<Vec<u8>>,
     /// What a call of an app declares besides its keys in the app's
-    /// space, if anything: boxed, as few calls do.
+    /// area, if anything: boxed, as few calls do.
     beyond: Option<Box<Beyond>>,
     args: Vec<Vec<u8>>,
     body: Option<Box<[u8]>>,
@@ -73,10 +76,13 @@ pub struct Call {
     reach: Option<(Vec<u8>, End)>,
 }
 
-/// What a call of an app declares besides its keys in the app's space.
+/// What a call of an app declares besides its keys in the app's area.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Beyond {
-    /// The prefixes of the keys outside its space it declares, as they
+    /// The version of the app it runs, if not the one installed: it only
+    /// reads then.
+    edition: Option<Edition>,
+    /// The prefixes of the keys outside its area it declares, as they
     /// are: the space must grant them to the app.
     shared: Vec<Vec<u8>>,
     /// What brought it, if it is to run once.
@@ -151,11 +157,11 @@ impl Call {
     }
 
     /// The call of the procedure `name` of the app `app`, which touches
-    /// the keys of the app's space ([`AppName::space`]) that begin with
-    /// one of `prefixes` there, or every key of the space when it names
+    /// the keys of the app's area ([`AppName::area`]) that begin with
+    /// one of `prefixes` there, or every key of the area when it names
     /// none, and is given `args`: it runs the version of the app the shard
     /// has installed as it applies, and never carries a body. Its
-    /// procedure names keys from the space, as the prefixes do.
+    /// procedure names keys from the area, as the prefixes do.
     #[must_use]
     pub fn app(app: AppName, name: Vec<u8>, prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
         let mut call = Self {
@@ -167,21 +173,25 @@ impl Call {
     }
 
     /// The digest of what the call runs where `installed` tells the
-    /// digest of the version of each app installed: a call of an app runs
-    /// the version installed, and carries no body.
+    /// versions of each app installed: a call of an app runs the version
+    /// installed, or the one it names of those kept beside that, and carries
+    /// no body.
     ///
     /// # Errors
     ///
-    /// [`Abort::Uninstalled`] when it calls an app not installed, and
+    /// [`Abort::Uninstalled`] when it calls an app not installed, or a
+    /// version of one that is not kept, and
     /// [`Abort::Misdigested`] when it calls an app and carries a body.
-    pub(crate) fn installed(
+    pub(crate) fn installed<'kept>(
         &self,
-        installed: impl FnOnce(&AppName) -> Option<Digest>,
+        installed: impl FnOnce(&AppName) -> Option<&'kept Editions>,
     ) -> Result<Digest, Abort> {
         match &self.target {
             Target::Digest(digest) => Ok(*digest),
             Target::App(_) if self.body.is_some() => Err(Abort::Misdigested),
-            Target::App(app) => installed(app).ok_or(Abort::Uninstalled),
+            Target::App(app) => installed(app)
+                .and_then(|editions| editions.shown(self.edition()))
+                .ok_or(Abort::Uninstalled),
         }
     }
 
@@ -196,27 +206,50 @@ impl Call {
     }
 
     /// The call of the HTTP handler of the app `app` with `incoming`,
-    /// which touches every key of the app's space: it runs the version of
+    /// which touches every key of the app's area: it runs the version of
     /// the app the shard has installed as it applies, and only reads when
-    /// `incoming` is a `GET` or `HEAD`.
+    /// `incoming` is a `GET` or `HEAD`. Of a version kept beside that one it
+    /// runs that, which only ever reads.
     ///
     /// # Errors
     ///
     /// When `incoming` is too long to encode.
-    pub fn web(app: AppName, incoming: &Incoming) -> Result<Self> {
+    pub fn web(shown: impl Into<Shown>, incoming: &Incoming) -> Result<Self> {
+        let (app, edition) = shown.into().into_parts();
         let mut call = Self {
             callee: Callee::Web,
             ..Self::of(Target::App(app), Vec::new(), vec![Vec::try_from(incoming)?])
         };
         call.reach = call.reached();
+        if edition.is_some() {
+            call.beyond.get_or_insert_default().edition = edition;
+            return Ok(call.with_access(Access::Read));
+        }
         Ok(match incoming.method() {
             Method::Get | Method::Head | Method::Query => call.with_access(Access::Read),
             Method::Post | Method::Put | Method::Patch | Method::Delete => call,
         })
     }
 
+    /// The version it runs of the app it calls, unless it is the one the
+    /// shard has installed as it applies.
+    #[must_use]
+    pub fn edition(&self) -> Option<Edition> {
+        self.beyond.as_ref().and_then(|beyond| beyond.edition)
+    }
+
+    /// The app it calls and the version of it, if it calls one.
+    #[must_use]
+    pub fn shown(&self) -> Option<Shown> {
+        let app = self.app_name()?.clone();
+        Some(match self.edition() {
+            Some(edition) => Shown::beside(app, edition),
+            None => app.into(),
+        })
+    }
+
     /// The call of an app, which also touches the keys outside the app's
-    /// space that begin with one of `prefixes`, named as they are: the
+    /// area that begin with one of `prefixes`, named as they are: the
     /// space must grant them to the app ([`Abort::Ungranted`]). A
     /// call by digest declares no such keys, and is as it was.
     #[must_use]
@@ -376,7 +409,7 @@ impl Call {
         })
     }
 
-    /// The prefixes of the keys outside its app's space it declares.
+    /// The prefixes of the keys outside its app's area it declares.
     #[must_use]
     pub fn shared(&self) -> &[Vec<u8>] {
         self.beyond
@@ -512,11 +545,11 @@ impl Call {
     /// A key of the shard that runs it: its body's, or for a Wasm
     /// procedure, the first it may touch, or the first of all when it may
     /// touch none. For an app's HTTP handler it is the first of the app's
-    /// space, whatever keys outside it each shard opens to it.
+    /// area, whatever keys outside it each shard opens to it.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
         if let (true, Some(app)) = (self.is_web(), self.app_name()) {
-            app.space()
+            app.area()
         } else if self.is_beside() {
             self.reach
                 .as_ref()
@@ -551,20 +584,20 @@ impl Call {
     }
 
     /// The keys of each name or prefix it declares, from the first to
-    /// where they end: for a call of an app, within the app's space, all
+    /// where they end: for a call of an app, within the app's area, all
     /// of it when it declares none.
     fn groups(&self) -> impl Iterator<Item = (Vec<u8>, End)> + '_ {
         let beside = self.is_beside();
-        let space = self.space();
-        let whole = match (&space, self.keys.is_empty()) {
-            (Some(space), true) => Some((space.clone(), End::past_prefix(space))),
+        let area = self.area();
+        let whole = match (&area, self.keys.is_empty()) {
+            (Some(area), true) => Some((area.clone(), End::past_prefix(area))),
             _ => None,
         };
         self.keys
             .iter()
-            .map(move |declared| match &space {
-                Some(space) => {
-                    let prefix = [space.as_slice(), declared].concat();
+            .map(move |declared| match &area {
+                Some(area) => {
+                    let prefix = [area.as_slice(), declared].concat();
                     let end = End::past_prefix(&prefix);
                     (prefix, end)
                 }
@@ -579,11 +612,11 @@ impl Call {
             )
     }
 
-    /// The keys a call of an app names its keys from, its app's space; none
+    /// The keys a call of an app names its keys from, its app's area; none
     /// for a call by digest, which names keys as they are.
     #[must_use]
-    pub fn space(&self) -> Option<Vec<u8>> {
-        self.app_name().map(AppName::space)
+    pub fn area(&self) -> Option<Vec<u8>> {
+        self.app_name().map(AppName::area)
     }
 
     /// The keys it may touch: those of each name or prefix it declares.
@@ -794,7 +827,8 @@ impl Call {
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `count u32 | shared prefix*`, what brought it as
+    /// call of an app `0`, or `1 | version` when it runs one that is not
+    /// installed, `count u32 | shared prefix*`, what brought it as
     /// [`Cause`] puts it, the caller as [`Caller`] puts it and the
     /// request that proves them as [`SignedRequest`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
@@ -821,6 +855,13 @@ impl Call {
             }
         }
         if matches!(self.target, Target::App(_)) {
+            match self.edition() {
+                None => out.push(INSTALLED),
+                Some(edition) => {
+                    out.push(BESIDE);
+                    edition.encode(out);
+                }
+            }
             let shared = self.shared();
             let count = u32::try_from(shared.len()).map_err(|_| Error::BatchTooLarge)?;
             out.extend_from_slice(&count.to_le_bytes());
@@ -872,11 +913,17 @@ impl Call {
         }
         let [keys, args] = lists;
         let beyond = if matches!(target, Target::App(_)) {
+            let edition = match reader.read::<u8>()? {
+                INSTALLED => None,
+                BESIDE => Some(Edition::decode(reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            };
             let mut shared = Vec::new();
             for _ in 0..reader.read::<u32>()? {
                 shared.push(reader.bytes()?.to_vec());
             }
             let beyond = Beyond {
+                edition,
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
@@ -909,7 +956,10 @@ impl Call {
             Callee::Web => by_app,
             Callee::Script | Callee::Function(_) => !by_app,
         };
-        if !fitting {
+        let is_beside = beyond
+            .as_ref()
+            .is_some_and(|beyond| beyond.edition.is_some());
+        if !fitting || (is_beside && access == Access::Write) {
             return Err(DecodeError::Invalid);
         }
         let mut call = Self {
@@ -980,6 +1030,10 @@ impl Ran {
 
 const BY_DIGEST: u8 = 0;
 const BY_APP: u8 = 1;
+/// The tag of a call of the version of an app that is installed.
+const INSTALLED: u8 = 0;
+/// The tag of a call of a version of an app kept beside that one.
+const BESIDE: u8 = 1;
 const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
 const SCRIPT: u8 = 0;

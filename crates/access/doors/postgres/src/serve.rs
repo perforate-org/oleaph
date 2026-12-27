@@ -19,10 +19,10 @@ use crate::connection::{After, Connection};
 use crate::frame::{First, Key, Malformed};
 use crate::guard::{Guard, no_database};
 use crate::line::{Came, Duplex, Line};
+use crate::privacy::Privacy;
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
 use crate::startup::Startup;
-use crate::tls::Privacy;
 
 /// How long a client has to begin and show who it is, as in `PostgreSQL`:
 /// those who are not let in yet would take the room of others.

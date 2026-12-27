@@ -595,7 +595,7 @@ fn handling(span: Span, grants: &str) -> ShardState {
 /// The call of the handler of `notes` with a request to put `key`.
 fn putting(key: &str) -> Command {
     let incoming = Incoming::new(Method::Post, "/", Vec::new(), key.as_bytes().to_vec());
-    Command::Call(Call::web("notes".parse().unwrap(), &incoming).unwrap())
+    Command::Call(Call::web("notes".parse::<AppName>().unwrap(), &incoming).unwrap())
 }
 
 #[test]

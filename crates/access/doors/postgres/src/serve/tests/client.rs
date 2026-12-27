@@ -19,7 +19,7 @@ use crate::cancel::Running;
 use crate::guard::Guard;
 use crate::guests::Guests;
 use crate::line::Duplex;
-use crate::tls::Privacy;
+use crate::privacy::Privacy;
 
 /// A simulated cluster, whose one space is the database `default`.
 pub(super) struct Server {

@@ -362,7 +362,7 @@ where an app needs more or less:
 - `crypto`: `createHash` and `createHmac` (MD5, SHA-1, SHA-2) from
   `@noble/hashes`, random bytes from the call's seed.
 - `fs` and `fs/promises`: the files `--files` bundled, and what the app
-  writes in its space (below).
+  writes in its area (below).
 - `zlib`: none, so a compressed request body is refused.
 - `stream` and `events`: `readable-stream` and `events`, Node's own.
 - `iconv-lite`: the encodings `TextDecoder` knows (UTF-8, UTF-16LE,
@@ -387,14 +387,14 @@ the packages that asked for one. A package that falls back to JavaScript
 when its addon fails to load works as it is;
 one that does not fails when it loads. Use a package written in
 JavaScript in its place, such as `bcryptjs` for `bcrypt` or
-`@noble/hashes` for `argon2` and `scrypt`, keep data in the app's space
+`@noble/hashes` for `argon2` and `scrypt`, keep data in the app's area
 instead of a database driver, and write a part that needs native speed as
 an app in Rust.
 
 ### Files
 
 An app has no disk: the files it reads are bundled into it, and what it
-writes lies in its space.
+writes lies in its area.
 
 ```sh
 oleaph-js build app.ts app.wasm --files public --files views
@@ -407,7 +407,7 @@ directory the build runs in, which is the app's working directory `/`:
 
 What the app writes (`writeFile`, `appendFile`, `mkdir`, `rm`, `rename`,
 `copyFile`, `createWriteStream`, ...) is kept in the map `oleaph.fs` of its
-space, a record by path, over what was bundled: a bundled file can be
+area, a record by path, over what was bundled: a bundled file can be
 written over or removed. It is written by the call as its other writes
 are, so a call that only reads (a `GET`, a query) fails to write with
 `EROFS`. Each call reads and writes these records through `oleaph:db`;

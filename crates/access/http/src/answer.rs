@@ -4,7 +4,7 @@
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
-use hyper::{Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_query::{Broken, Unanswered};
 use oleaph_storage::{
@@ -271,6 +271,28 @@ impl Answer {
         });
         headers.append(&mut given);
         Self::object(self.status, headers, body)
+    }
+
+    /// The answer to a request of `method` at the origin of a version of an
+    /// app that is only tried, if that would do more than read.
+    pub(crate) fn unwritten(method: &Method) -> Option<Self> {
+        if [Method::GET, Method::HEAD, Method::OPTIONS].contains(method) || method == "QUERY" {
+            return None;
+        }
+        Some(Self::why(
+            StatusCode::FORBIDDEN,
+            "this version of the app is only tried: it reads what the app keeps, and writes nothing"
+                .to_owned(),
+        ))
+    }
+
+    /// The answer to a request for a version of an app that its space
+    /// does not keep, or that has no handler to try.
+    pub(crate) fn untried() -> Self {
+        Self::why(
+            StatusCode::NOT_FOUND,
+            "no such version of the app is kept to be tried here".to_owned(),
+        )
     }
 
     /// The answer to a request that names no space there is, `name`.

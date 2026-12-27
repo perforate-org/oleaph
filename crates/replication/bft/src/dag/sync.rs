@@ -27,6 +27,12 @@
 //! and a member that holds the block without them asks for them
 //! ([`Message::Need`]).
 //!
+//! Those it does carry go ahead of it, section by section, as they come to
+//! wait for it ([`Message::Section`]), and the block follows with their
+//! names ([`Message::Lean`]). They come in that order, so a member that
+//! lacks a section when the block comes was never to get it: it asks for
+//! the block, which then comes whole.
+//!
 //! A member that let go of the blocks another still lacks cannot bring
 //! it up by blocks. It shows the committee's word for a ledger it
 //! applied, and what that ledger says of the state kept last before it
@@ -46,17 +52,13 @@ use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_storage::StateLeaves;
 
 use super::core::{Core, Step};
-use super::{Block, Carried, Parcel, Vertex};
+use super::{Block, Carried, Lean, Parcel, Section, Vertex};
 use super::{BlockId, Round};
 use crate::Time;
 use crate::checkpoint::{Height, Manifest, Part, Succession};
 use crate::replica::FAN;
 use crate::view::Epoch;
 use crate::wire::{put_count, put_node, read_count, read_node};
-
-/// The most blocks one message carries, and the most it asks for by
-/// name: what is beyond comes with the next.
-pub const BURST: usize = 64;
 
 /// The most authors a message says how far it holds the blocks of.
 pub const AUTHORS: usize = 1024;
@@ -78,6 +80,8 @@ const AWAITS_TAG: u8 = 13;
 const TWIGS_TAG: u8 = 14;
 const LEAVES_TAG: u8 = 15;
 const MORE_TAG: u8 = 16;
+const SECTION_TAG: u8 = 17;
+const LEAN_TAG: u8 = 18;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -106,6 +110,12 @@ pub enum Message {
     /// The same, once the sender took in a whole burst of the receiver's:
     /// it asks for the next ([`Reach::onward`]).
     More(Round, BTreeMap<NodeId, Round>),
+    /// Some of the commands that a block the sender is to make next, or
+    /// makes now, carries.
+    Section(Section),
+    /// A block the sender made, with the names of its sections, which the
+    /// sender sent before it.
+    Lean(Box<Lean>),
     /// The commands a block names and does not carry.
     Parcel(Parcel),
     /// Asks for the parcel of this name.
@@ -151,14 +161,16 @@ impl Message {
         Self::Holds(core.first_kept(), core.holds())
     }
 
-    /// The blocks or the parcel it brings, or else the message as it is.
+    /// The blocks, the section or the parcel it brings, or else the message as it is.
     ///
     /// # Errors
     ///
-    /// Returns the message when it brings neither.
+    /// Returns the message when it brings none of them.
     pub fn supply(self) -> Result<Supply, Self> {
         match self {
             Self::Blocks(blocks) => Ok(Supply::Blocks(blocks)),
+            Self::Section(section) => Ok(Supply::Section(section)),
+            Self::Lean(lean) => Ok(Supply::Lean(lean)),
             Self::Parcel(parcel) => Ok(Supply::Parcel(parcel)),
             other @ (Self::Want(_)
             | Self::Round(..)
@@ -202,6 +214,8 @@ impl Message {
     /// for a member's round the member and the round, a `u64` each, for
     /// a round the round, and for how far blocks are held the first round
     /// kept, then the count of authors and each with its round, for a
+    /// section the count of its bytes and the bytes, for a block without its
+    /// commands the block ([`Lean::encode`]), for a
     /// parcel the count of its bytes and the bytes, and for a parcel's name
     /// its length, `u32`, and its hash; for a state the certificate and the outline, for a
     /// part of one its height and whether the manifest, which chunk or
@@ -215,51 +229,33 @@ impl Message {
     ///
     /// When `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&[self.tag()])?;
         match self {
             Self::Blocks(blocks) => {
-                out.write_all(&[BLOCKS_TAG])?;
                 put_count(out, blocks.len())?;
                 blocks.iter().try_for_each(|block| block.encode(out))
             }
             Self::Want(names) => {
-                out.write_all(&[WANT_TAG])?;
                 put_count(out, names.len())?;
                 names
                     .iter()
                     .try_for_each(|name| out.write_all(name.as_bytes()))
             }
             Self::Round(author, round) => {
-                out.write_all(&[ROUND_TAG])?;
                 put_node(out, *author)?;
                 out.write_all(&round.get().to_le_bytes())
             }
-            Self::All(round) => {
-                out.write_all(&[ALL_TAG])?;
-                out.write_all(&round.get().to_le_bytes())
-            }
-            Self::Holds(first, held) => {
-                out.write_all(&[HOLDS_TAG])?;
-                put_held(out, *first, held)
-            }
-            Self::More(first, held) => {
-                out.write_all(&[MORE_TAG])?;
-                put_held(out, *first, held)
-            }
-            Self::Parcel(parcel) => {
-                out.write_all(&[PARCEL_TAG])?;
-                put_bytes(out, parcel.packed())
-            }
+            Self::All(round) => out.write_all(&round.get().to_le_bytes()),
+            Self::Holds(first, held) | Self::More(first, held) => put_held(out, *first, held),
+            Self::Section(section) => put_bytes(out, section.packed()),
+            Self::Lean(lean) => lean.encode(out),
+            Self::Parcel(parcel) => put_bytes(out, parcel.packed()),
             Self::Need(named) => {
-                out.write_all(&[NEED_TAG])?;
                 out.write_all(&named.size().to_le_bytes())?;
                 out.write_all(named.digest().as_bytes())
             }
-            Self::State(stated) => {
-                out.write_all(&[STATE_TAG])?;
-                stated.encode(out)
-            }
+            Self::State(stated) => stated.encode(out),
             Self::Part(height, part) => {
-                out.write_all(&[PART_TAG])?;
                 out.write_all(&height.get().to_le_bytes())?;
                 match part {
                     Part::Chunk(index) => {
@@ -274,25 +270,21 @@ impl Message {
                 }
             }
             Self::Manifest(height, manifest) => {
-                out.write_all(&[MANIFEST_TAG])?;
                 out.write_all(&height.get().to_le_bytes())?;
                 manifest.encode(out)
             }
             Self::Chunk(height, index, bytes) => {
-                out.write_all(&[CHUNK_TAG])?;
                 out.write_all(&height.get().to_le_bytes())?;
                 out.write_all(&index.to_le_bytes())?;
                 put_bytes(out, bytes)
             }
             Self::Twigs(height, way, twigs) => {
-                out.write_all(&[TWIGS_TAG])?;
                 out.write_all(&height.get().to_le_bytes())?;
                 way.encode(out)?;
                 put_count(out, twigs.len())?;
                 twigs.iter().try_for_each(|twig| twig.encode(out))
             }
             Self::Leaves(height, way, leaves) => {
-                out.write_all(&[LEAVES_TAG])?;
                 out.write_all(&height.get().to_le_bytes())?;
                 way.encode(out)?;
                 put_count(out, leaves.len())?;
@@ -301,15 +293,34 @@ impl Message {
                     put_bytes(out, content)
                 })
             }
-            Self::Sits(epoch) => {
-                out.write_all(&[SITS_TAG])?;
-                out.write_all(&epoch.get().to_le_bytes())
-            }
-            Self::Succeeded(succession) => {
-                out.write_all(&[SUCCEEDED_TAG])?;
-                succession.encode(out)
-            }
-            Self::Awaits => out.write_all(&[AWAITS_TAG]),
+            Self::Sits(epoch) => out.write_all(&epoch.get().to_le_bytes()),
+            Self::Succeeded(succession) => succession.encode(out),
+            Self::Awaits => Ok(()),
+        }
+    }
+
+    /// What it starts with.
+    const fn tag(&self) -> u8 {
+        match self {
+            Self::Blocks(_) => BLOCKS_TAG,
+            Self::Want(_) => WANT_TAG,
+            Self::Round(..) => ROUND_TAG,
+            Self::Holds(..) => HOLDS_TAG,
+            Self::All(_) => ALL_TAG,
+            Self::Parcel(_) => PARCEL_TAG,
+            Self::Need(_) => NEED_TAG,
+            Self::State(_) => STATE_TAG,
+            Self::Part(..) => PART_TAG,
+            Self::Manifest(..) => MANIFEST_TAG,
+            Self::Chunk(..) => CHUNK_TAG,
+            Self::Sits(_) => SITS_TAG,
+            Self::Succeeded(_) => SUCCEEDED_TAG,
+            Self::Awaits => AWAITS_TAG,
+            Self::Twigs(..) => TWIGS_TAG,
+            Self::Leaves(..) => LEAVES_TAG,
+            Self::More(..) => MORE_TAG,
+            Self::Section(_) => SECTION_TAG,
+            Self::Lean(_) => LEAN_TAG,
         }
     }
 
@@ -319,8 +330,8 @@ impl Message {
     ///
     /// When the bytes end early or go on, a part is none, it carries or
     /// asks for more than [`BURST`], it names more than [`AUTHORS`] or
-    /// not each once, in order, its bytes are no parcel, or it names more
-    /// subtrees than one that keeps the state puts in a message.
+    /// not each once, in order, its bytes are no parcel or section, or it
+    /// names more subtrees than one that keeps the state puts in a message.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let tag: u8 = reader.read()?;
@@ -349,6 +360,8 @@ impl Message {
                 Self::More(first, held)
             }
             ALL_TAG => Self::All(Round::new(reader.read()?)),
+            SECTION_TAG => Self::Section(Section::unpack(reader.bytes()?)?),
+            LEAN_TAG => Self::Lean(Box::new(Lean::decode(&mut reader)?)),
             PARCEL_TAG => Self::Parcel(Parcel::unpack(reader.bytes()?.to_vec())?),
             NEED_TAG => Self::Need(Carried::new(reader.read()?, Digest::new(reader.read()?))),
             STATE_TAG => Self::State(Box::new(Stated::decode(&mut reader)?)),
@@ -474,9 +487,32 @@ pub enum Reply {
 }
 
 impl Reply {
+    /// Those of the blocks `names`, the first of them first, that go with one
+    /// message ([`Burst`]), if any.
+    fn first<'b>(blocks: impl IntoIterator<Item = (BlockId, &'b Vertex)>) -> Option<Self> {
+        let mut burst = Burst::default();
+        let blocks = blocks.into_iter();
+        let first = blocks.take_while(|(_, block)| burst.takes(block));
+        Self::blocks(first.map(|(name, _)| name).collect())
+    }
+
     /// The blocks `names`, if any.
     fn blocks(names: Vec<BlockId>) -> Option<Self> {
         (!names.is_empty()).then_some(Self::Blocks(names))
+    }
+
+    /// The blocks without the last, if that is `name`, which `core`'s
+    /// member made: it goes after them, and names the sections it sent
+    /// before.
+    pub(super) fn lean(self, core: &Core, name: BlockId) -> (Option<Self>, Option<Message>) {
+        let last = core.block(name).map(Lean::of);
+        match (self, last) {
+            (Self::Blocks(mut names), Some(lean)) if names.last() == Some(&name) => {
+                let _last = names.pop();
+                (Self::blocks(names), Some(Message::Lean(Box::new(lean))))
+            }
+            (whole, _) => (Some(whole), None),
+        }
     }
 
     /// The message it makes, with the blocks as `core` holds them, or
@@ -512,9 +548,11 @@ impl Reply {
 /// parts of a state its node holds, not the consensus.
 #[must_use]
 pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
-    let names: Vec<BlockId> = match asked {
-        Message::Need(named) => return core.parcel(*named).cloned().map(Reply::Parcel),
+    match asked {
+        Message::Need(named) => core.parcel(*named).cloned().map(Reply::Parcel),
         Message::Blocks(_)
+        | Message::Section(_)
+        | Message::Lean(_)
         | Message::Holds(..)
         | Message::More(..)
         | Message::Parcel(_)
@@ -526,22 +564,14 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Leaves(..)
         | Message::Sits(_)
         | Message::Succeeded(_)
-        | Message::Awaits => Vec::new(),
-        Message::Want(names) => names
-            .iter()
-            .filter(|name| core.vertex(**name).is_some())
-            .copied()
-            .collect(),
-        Message::Round(author, round) => {
-            let made = core.made(*author, *round);
-            made.map(|(name, _)| name).collect()
+        | Message::Awaits => None,
+        Message::Want(names) => {
+            let held = names.iter().map(|name| Some((*name, core.vertex(*name)?)));
+            Reply::first(held.flatten())
         }
-        Message::All(round) => {
-            let made = core.of(*round).take(BURST);
-            made.map(|(name, _)| name).collect()
-        }
-    };
-    Reply::blocks(names)
+        Message::Round(author, round) => Reply::first(core.made(*author, *round)),
+        Message::All(round) => Reply::first(core.of(*round)),
+    }
 }
 
 /// What a message brings of the DAG: a member takes in all that came at
@@ -551,6 +581,10 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
 pub enum Supply {
     /// Blocks, those before others first.
     Blocks(Vec<Block>),
+    /// A section of a block to come.
+    Section(Section),
+    /// A block whose sections came before.
+    Lean(Box<Lean>),
     /// A parcel a block names.
     Parcel(Parcel),
 }
@@ -764,7 +798,11 @@ impl Reach {
     /// Notes that `peer` sent `blocks` in one message: when they are a
     /// whole burst, there may be more.
     pub fn sent(&mut self, peer: NodeId, blocks: &[Block]) {
-        if let Some(last) = blocks.last().filter(|_| blocks.len() == BURST) {
+        let mut burst = Burst::default();
+        let taken = blocks
+            .iter()
+            .take_while(|block| burst.takes(block.vertex()));
+        if let Some(last) = taken.last().filter(|_| burst.is_full()) {
             let header = last.header();
             let _before = self.bursts.insert(peer, (header.author(), header.round()));
         }
@@ -888,7 +926,8 @@ impl Reach {
             let (author, round) = (block.header().author(), block.header().round());
             round.gt(&from(author)) && goes(author, round)
         });
-        for (name, block) in lacking.take(BURST) {
+        let mut burst = Burst::default();
+        for (name, block) in lacking.take_while(|(_, block)| burst.takes(block)) {
             raise(shown, block.header().author(), block.header().round());
             names.push(name);
         }
@@ -917,7 +956,7 @@ impl Reach {
             if self.reaches(peer, node, round) {
                 break;
             }
-            news.push((id, block.header().round()));
+            news.push((id, block));
             next = block
                 .cited()
                 .iter()
@@ -926,8 +965,10 @@ impl Reach {
         }
         let sent = self.shown.entry(peer).or_default();
         let mut names = Vec::new();
-        for (id, round) in news.into_iter().rev().take(BURST) {
-            raise(sent, node, round);
+        let mut burst = Burst::default();
+        let news = news.into_iter().rev();
+        for (id, block) in news.take_while(|(_, block)| burst.takes(block)) {
+            raise(sent, node, block.header().round());
             names.push(id);
         }
         Reply::blocks(names)
@@ -1010,8 +1051,13 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
     *reached = round.max(*reached);
 }
 
+mod burst;
+mod stash;
 mod transfer;
 
+pub use self::burst::BURST;
+use self::burst::Burst;
+pub(in crate::dag) use self::stash::Stash;
 pub use self::transfer::Stated;
 pub(in crate::dag) use self::transfer::{Namer, Taken, Transfer};
 

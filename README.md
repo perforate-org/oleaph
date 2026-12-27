@@ -106,7 +106,8 @@ Oleaph DB is the base. The services keep their state in its spaces.
 ## Not there yet
 
 - Packages: the clients are not on npm or PyPI, and there are no binaries to download.
-- HTTPS: put a proxy such as Caddy in front of `--http`. PostgreSQL connections have TLS.
+- Certificates made by an authority such as Let's Encrypt: a node speaks [HTTPS](docs/https.md) with
+  the ones you bring.
 - Shortest paths in GQL, and `COPY` and `LISTEN` for PostgreSQL clients.
 - Independent operators for `bft`, and an audit.
 
@@ -114,10 +115,11 @@ Oleaph DB is the base. The services keep their state in its spaces.
 
 - **Use it**: [cluster](docs/cluster.md) · [Redis](docs/redis.md) · [GQL and SQL](docs/queries.md)
   · [tables](docs/tables.md) · [PostgreSQL](docs/postgresql.md) · [search](docs/search.md)
-- **Operate it**: [backup and restore](docs/backup.md) · [copies elsewhere](docs/copies.md) ·
-  [`bft` committees](docs/bft.md) · [sharing a shard](docs/shared-shards.md)
+- **Operate it**: [HTTPS](docs/https.md) · [backup and restore](docs/backup.md) ·
+  [copies elsewhere](docs/copies.md) · [`bft` committees](docs/bft.md) ·
+  [sharing a shard](docs/shared-shards.md)
 - **Understand it**: [architecture, guarantees and how they are checked](docs/architecture.md) ·
-  [specifications](specs/README.md) (in Japanese) · [proofs](verus/README.md) ·
+  [specifications](specs/README.md) · [proofs](verus/README.md) ·
   [tests from outside](outside/README.md)
 
 All pages are listed in [`docs`](docs/README.md).

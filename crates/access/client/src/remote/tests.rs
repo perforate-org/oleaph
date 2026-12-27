@@ -1264,7 +1264,7 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     use oleaph_storage::{Bodies, Face};
     // The process knows how to run the app from here on.
     let _known = crate::fixture::call("get", &[]);
-    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop()));
+    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop().into()));
     let bare = Fake::whole(Route::Here);
     assert_eq!(faced(&bare), Reply::Refused(Abort::Uninstalled));
     assert_eq!(
@@ -1285,6 +1285,18 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
 }
 
 #[test]
+fn a_replica_tells_which_versions_of_an_app_it_keeps() {
+    let kept = |replica: &Fake| ask(replica, Call::Editions(crate::fixture::shop()));
+    let bare = Fake::whole(Route::Here);
+    assert_eq!(kept(&bare), Reply::Refused(Abort::Uninstalled));
+    let body = oleaph_storage::Digest::component(b"procedures");
+    assert_eq!(
+        kept(&with_app(bare, b"procedures")),
+        Reply::Editions(oleaph_storage::Editions::new(body))
+    );
+}
+
+#[test]
 fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
     // The process knows how to run apps from here on.
     let _known = crate::fixture::call("get", &[]);
@@ -1296,6 +1308,21 @@ fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
     let ready = Some(oleaph_storage::Readiness::Ready);
     assert_eq!(readiness(b"procedures"), Reply::Readiness(ready));
     assert_eq!(readiness(crate::fixture::UNTOLD), Reply::Readiness(None));
+}
+
+#[test]
+fn a_replica_tells_which_parts_no_app_installed_has() {
+    let replica = with_app(Fake::whole(Route::Here), b"handler");
+    let [has, lacks] = [b"handler".as_slice(), b"another"].map(oleaph_storage::Digest::component);
+    assert_eq!(
+        ask(&replica, Call::Lacking(vec![lacks, has])),
+        Reply::Lacking(vec![lacks])
+    );
+    assert_eq!(
+        ask(&Fake::whole(Route::Here), Call::Lacking(vec![has])),
+        Reply::Lacking(vec![has]),
+        "what another shard installed"
+    );
 }
 
 #[test]

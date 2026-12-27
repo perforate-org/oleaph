@@ -4,15 +4,16 @@ use std::io;
 
 use oleaph_crypto::{Principal, Trust};
 use oleaph_storage::Deadline;
+use oleaph_tls::Tls;
 
 use crate::frame::Malformed;
 use crate::guests::{Guests, PUBLIC, Rights, User};
 use crate::line::Line;
 use crate::pass::Pass;
+use crate::privacy::Privacy;
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
 use crate::startup::Startup;
-use crate::tls::{Privacy, Tls};
 
 /// How a server meets those who connect.
 #[derive(Debug)]

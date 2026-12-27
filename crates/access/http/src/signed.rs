@@ -8,8 +8,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::Uri;
 use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
+use hyper::http::request::Parts;
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_edge::{host, target_of};
 use oleaph_storage::{Call, Clock, Deadline, Face, Header, RequestHead, SignedRequest};
 use oleaph_web::{Unasked, called_by, proven};
 
@@ -147,7 +149,8 @@ pub(crate) struct Signing {
 
 /// Why a request that names its caller is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Forged {
+#[non_exhaustive]
+pub enum Forged {
     /// A header is missing, or does not decode.
     #[error("the oleaph-chain, oleaph-signature and oleaph-expiry headers go together, and decode")]
     Malformed,
@@ -234,10 +237,9 @@ impl Signing {
         (space, face): (&str, Face),
         witness: Witness,
     ) -> Result<Call, Unasked> {
-        match (witness, call.app_name()) {
-            (Witness::Caller, Some(app)) => {
-                let app = app.clone();
-                proven(self.request, &self.body, (space, &app), face)
+        match (witness, call.shown()) {
+            (Witness::Caller, Some(shown)) => {
+                proven(self.request, &self.body, (space, &shown), face)
             }
             (Witness::Node | Witness::Caller, _) => {
                 called_by(&self.request, &self.body, call).map_err(|_| Unasked::Malformed)
@@ -246,20 +248,21 @@ impl Signing {
     }
 }
 
-/// The host a request to `uri` with `headers` names: the URI's authority
-/// when it is in absolute form, or else its `Host` header.
-pub(crate) fn host<'request>(
-    uri: &'request Uri,
-    headers: &'request HeaderMap,
-) -> Option<&'request str> {
-    uri.authority()
-        .map(hyper::http::uri::Authority::as_str)
-        .or_else(|| headers.get(HOST).and_then(|host| host.to_str().ok()))
-}
-
-/// The path and query of `uri`, which a request's caller signs.
-pub(crate) fn target_of(uri: &Uri) -> &str {
-    uri.path_and_query().map_or("/", |target| target.as_str())
+/// Who signed the request of `parts` with `body`, as `trust` checks at
+/// `now`: `None` when nobody did. For what is no app but takes requests
+/// signed as those to one, such as a node's console.
+///
+/// # Errors
+///
+/// As [`Forged`] says.
+pub fn caller(
+    parts: &Parts,
+    body: &[u8],
+    checking: (Deadline, &Trust),
+) -> Result<Option<Principal>, Forged> {
+    let asked = (&parts.method, &parts.uri);
+    let signing = Signing::of(asked, &parts.headers, body, checking)?;
+    Ok(signing.map(|signing| signing.sender))
 }
 
 /// The headers the signature of a request with `headers` covers, as

@@ -242,3 +242,22 @@ fn a_controller_finds_the_leader_before_it_sends_what_to_install() {
         "none that holds it"
     );
 }
+
+#[test]
+fn an_operator_installs_no_app_here_that_its_committee_is_to_install() {
+    let app = Install::App {
+        app: "shop".parse().unwrap(),
+        body: b"a body".to_vec(),
+    };
+    let (meta, ledger) = (controlled(), name("ledger"));
+    for install in [app, Install::Writers(Writers::Apps)] {
+        let installing = crate::install(&meta, &ledger, &install).now_or_never();
+        assert!(
+            matches!(
+                installing,
+                Some(Ok(Installing::Uninstalled(space))) if space.id() == SpaceId::new(7)
+            ),
+            "{install:?}"
+        );
+    }
+}

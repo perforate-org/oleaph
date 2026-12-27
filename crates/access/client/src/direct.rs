@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Span, Stamp, Version,
-    Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -1388,16 +1388,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.call(held.id(), Call::Query(Box::new(query))).await
     }
 
-    /// The digest of the body of `app` that the shards of `space`
-    /// installed, and how it meets the web, as they tell.
+    /// The digest of the body of the version `shown` of an app that the
+    /// shards of `space` keep, and how it meets the web, as they tell.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] with [`Abort::Uninstalled`] when they have not,
+    /// [`Error::Refused`] with [`Abort::Uninstalled`] when they keep none,
     /// and as [`Direct::get`].
-    pub async fn face(self, space: SpaceId, app: &AppName) -> Result<(Digest, Faced), Error> {
+    pub async fn face(self, space: SpaceId, shown: &Shown) -> Result<(Digest, Faced), Error> {
         let shard = self.locate(space, &[])?;
-        let reply = self.call(shard, Call::Face(app.clone())).await?;
+        let reply = self.call(shard, Call::Face(shown.clone())).await?;
         if let Reply::Face(digest, faced) = reply {
             Ok((digest, faced))
         } else {
@@ -1422,7 +1422,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         };
         let kept = || {
             let installed = self.shards.installed(space, app);
-            let (digest, allowance) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
+            let (digest, allowance) = installed
+                .and_then(|(kept, allowance)| Some((kept.shown(call.edition())?, allowance)))
+                .ok_or(Error::Refused(Abort::Uninstalled))?;
             let body = oleaph_storage::module(digest);
             Ok(oleaph_storage::Kept::installed(body, allowance, digest))
         };
@@ -1951,7 +1953,6 @@ mod fast;
 mod held;
 pub(crate) mod installs;
 mod moment;
-mod readying;
 mod removing;
 mod snapshot;
 mod swept;

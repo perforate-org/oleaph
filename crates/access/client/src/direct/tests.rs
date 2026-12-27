@@ -66,12 +66,14 @@ struct Scripted {
     /// How ready each member of a shard says it is at each look, the last
     /// for good, when this client knows the members.
     readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
+    /// What each member of a shard says it lacks of a body.
+    lacking: Option<BTreeMap<NodeId, Reply>>,
     /// What the replica beside this client applied, if there is one.
     applied: Option<(Shard, Version)>,
     /// How often this client looks before it knows who holds a shard.
     unplaced: Mutex<usize>,
     /// The version of each app installed, and the fuel of a call.
-    installed: Option<(oleaph_storage::Digest, oleaph_storage::Allowance)>,
+    installed: Option<(oleaph_storage::Editions, oleaph_storage::Allowance)>,
 }
 
 impl Scripted {
@@ -145,6 +147,10 @@ impl Shards for Scripted {
         let Request::Shard(_, call) = request else {
             return None;
         };
+        if let Call::Lacking(_) = call {
+            self.calls.lock().push(call);
+            return self.lacking.as_ref()?.get(&node).cloned();
+        }
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);
             let mut says = self.readiness.as_ref()?.get(&node)?.lock();
@@ -173,8 +179,8 @@ impl Shards for Scripted {
         &self,
         _space: SpaceId,
         _app: &oleaph_storage::AppName,
-    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Allowance)> {
-        self.installed
+    ) -> Option<(oleaph_storage::Editions, oleaph_storage::Allowance)> {
+        self.installed.clone()
     }
 
     async fn judge(&self, judging: &crate::Judging) -> Option<Vec<crate::Placed>> {
@@ -423,7 +429,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
     let shards = Scripted {
         second: Some(b"m"),
         installed: Some((
-            oleaph_storage::Digest::component(b"shop 1"),
+            oleaph_storage::Editions::new(oleaph_storage::Digest::component(b"shop 1")),
             oleaph_storage::Allowance::DEFAULT,
         )),
         ..Scripted::new([
@@ -506,10 +512,10 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
     let faced = |reply: Reply| {
         let shards = Scripted::new([reply]);
         let face = Direct::new(&shards)
-            .face(SpaceId::DEFAULT, &app)
+            .face(SpaceId::DEFAULT, &app.clone().into())
             .now_or_never()
             .expect("ready");
-        assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
+        assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone().into())]);
         face
     };
     let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);

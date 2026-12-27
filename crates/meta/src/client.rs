@@ -5,10 +5,11 @@ use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Install, Language, Unadmitted};
+use oleaph_storage::{Digest, Install, Packed};
 use oleaph_wal::Protection;
 
 use crate::apps::Spending;
+use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
@@ -303,6 +304,10 @@ pub(crate) async fn install_as(
     install: &Install,
     installer: Installer<'_>,
 ) -> Result<Installing> {
+    if let Some(version) = Consignment::version(install) {
+        let send = |sent| async move { deliver(meta, name, &sent, installer).await };
+        return Consignment::send(version, send).await;
+    }
     retried(|| try_install(meta, name, install, installer)).await
 }
 
@@ -313,38 +318,84 @@ async fn try_install(
     installer: Installer<'_>,
 ) -> Result<Installing> {
     let mut txn = meta.begin().await?;
-    let Some(space) = recorded(&mut txn, name)? else {
-        return Ok(Installing::Unknown(name.clone()));
+    let space = match installable(&mut txn, name)? {
+        Ok(space) => space,
+        Err(other) => return Ok(other),
     };
-    if space.assurance() != Assurance::Cft {
-        return Ok(Installing::Uninstalled(space));
-    }
     match installer.leave(&mut txn, space.id(), install)? {
         Leave::Given => {}
         Leave::Uncontrolled => return Ok(Installing::Uncontrolled(space)),
         Leave::Reserved => return Ok(Installing::Reserved(space)),
     }
-    if let Install::App { body, .. } = install {
-        let sizes = apps::sizes(&mut txn, space.id())?;
-        match oleaph_storage::admit(Language::Wasm, body, &sizes) {
-            // A process that reads no Wasm measures only the body: the
-            // shards, which do, refuse to run what is no app.
-            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
-            Err(unadmitted) => return Ok(Installing::Unadmitted(space, unadmitted)),
-        }
-        for part in body.chunks(Install::PART) {
-            retried(|| keep_part(meta, part)).await?;
-        }
+    if !apps::record(&mut txn, space.id(), install)? {
+        return Ok(Installing::Unkept(space));
     }
-    apps::record(&mut txn, space.id(), install);
     let _version = txn.commit().await?;
     Ok(Installing::Installed(space))
 }
 
-/// Has `meta` keep `part` of an app's body.
-async fn keep_part(meta: &impl Replicated, part: &[u8]) -> Result<()> {
+/// Has the shards of the space called `name` install the version
+/// `consignment` names, for `installer`, through `meta`, the meta shard's
+/// leader: once its parts lie in the records or in the consignment, and
+/// [`Installing::Lacking`] says which do not.
+pub(crate) async fn deliver(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    consignment: &Consignment,
+    installer: Installer<'_>,
+) -> Result<Installing> {
+    retried(|| try_deliver(meta, name, consignment, installer)).await
+}
+
+async fn try_deliver(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    consignment: &Consignment,
+    installer: Installer<'_>,
+) -> Result<Installing> {
     let mut txn = meta.begin().await?;
-    apps::keep_part(&mut txn, part)?;
+    let space = match installable(&mut txn, name)? {
+        Ok(space) => space,
+        Err(other) => return Ok(other),
+    };
+    if !installer.controls(&mut txn, space.id())? {
+        return Ok(Installing::Uncontrolled(space));
+    }
+    let sizes = apps::sizes(&mut txn, space.id())?;
+    let fresh = match consignment.weigh(&mut txn, &sizes)? {
+        Weighed::Fit(fresh) => fresh,
+        Weighed::Lacking(parts) => return Ok(Installing::Lacking(parts)),
+        Weighed::Unadmitted(unadmitted) => {
+            return Ok(Installing::Unadmitted(space, unadmitted));
+        }
+    };
+    for (digest, part) in &fresh {
+        retried(|| keep_part(meta, *digest, part)).await?;
+    }
+    if !consignment.record(&mut txn, space.id())? {
+        return Ok(Installing::Unkept(space));
+    }
+    let _version = txn.commit().await?;
+    Ok(Installing::Installed(space))
+}
+
+/// The space called `name`, if its apps are recorded here, or what
+/// installing any comes to.
+fn installable(
+    txn: &mut impl Transaction,
+    name: &SpaceName,
+) -> Result<std::result::Result<Space, Installing>> {
+    Ok(match recorded(txn, name)? {
+        None => Err(Installing::Unknown(name.clone())),
+        Some(space) if space.assurance() == Assurance::Cft => Ok(space),
+        Some(space) => Err(Installing::Uninstalled(space)),
+    })
+}
+
+/// Has `meta` keep `part`, of `digest`, of an app's body.
+async fn keep_part(meta: &impl Replicated, digest: Digest, part: &Packed) -> Result<()> {
+    let mut txn = meta.begin().await?;
+    bodies::keep_part(&mut txn, digest, part)?;
     let _version = txn.commit().await?;
     Ok(())
 }
@@ -602,7 +653,8 @@ mod tests {
 
     use super::{ATTEMPTS, Reported, announce, install, registry, retried, seat};
     use crate::alone::Alone;
-    use crate::apps::{Installing, module};
+    use crate::apps::Installing;
+    use crate::apps::bodies::{Module, module};
     use crate::keepers::{Keeper, Layouts, Room};
     use crate::space::{Space, SpaceName};
     use crate::{Announcement, MetaError, Result};
@@ -667,7 +719,7 @@ mod tests {
     #[test]
     fn an_app_installs_with_every_part_of_its_body() {
         let meta = Alone::empty();
-        let body = vec![7; Install::PART + 1];
+        let body = vec![7; oleaph_storage::Packed::PART + 1];
         let digest = Digest::component(&body);
         let app = Install::App {
             app: "shop".parse().unwrap(),
@@ -679,7 +731,8 @@ mod tests {
             Installing::Installed(Space::founding())
         );
         let kept = meta.read(|state| module(state.kv(), digest)).now_or_never();
-        assert_eq!(kept.unwrap().unwrap().unwrap(), Some(body));
+        let kept = kept.unwrap().unwrap().unwrap();
+        assert_eq!(kept.and_then(Module::body), Some(body));
     }
 
     #[test]

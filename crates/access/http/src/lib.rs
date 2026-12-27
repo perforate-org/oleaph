@@ -10,9 +10,9 @@
 //! POST /<space>/<app>/<procedure>?key=<prefix>&arg=<argument>
 //! ```
 //!
-//! The prefixes are named from the app's space, `app/<app>/`, as its
+//! The prefixes are named from the app's area, `app/<app>/`, as its
 //! procedures name keys; a request that names none lets the call touch the
-//! whole space. A `shared=<prefix>` field declares keys outside the space,
+//! whole area. A `shared=<prefix>` field declares keys outside the area,
 //! named as they are, which the space must grant the app (`403`
 //! otherwise).
 //!
@@ -48,6 +48,18 @@
 //! other methods, as a client's calls make, are answered where they are
 //! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
 //! object of its space as below.
+//!
+//! A version of an app that its space keeps beside the one that runs is
+//! tried at an origin of its own ([`Shown`]):
+//!
+//! ```text
+//! GET <scheme>://0<version>-<app>.<space>.<base>/<path>?<query>
+//! ```
+//!
+//! It reads what the app keeps and writes nothing: `GET`, `HEAD`, `OPTIONS`
+//! and `QUERY` are answered, and any other method, as well as a
+//! `WebSocket`, is refused (`403`). `x-robots-tag: noindex` goes with each
+//! answer, and the node keeps none of its pages.
 //!
 //! Such a server may serve apps at domains of their owners' own too
 //! ([`Apps::texts`]). The domain names its app, `<app>.<space>`, in the
@@ -142,7 +154,7 @@
 //!
 //! The first (RFC 9213) says for how long; once `max-age` passed, the page
 //! is still served as another is drawn, for `stale-while-revalidate` more.
-//! The second names keys of the app's space and the values they are to hold,
+//! The second names keys of the app's area and the values they are to hold,
 //! or none, both in unpadded base64url, at most 128: the node looks at them,
 //! and at which version of the app is installed, each time before it serves
 //! the page, so whoever asks after a change was answered gets a page that
@@ -306,23 +318,22 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
+use hyper::header::HeaderValue;
 use hyper::http::request::Parts;
-use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
-use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_crypto::{Principal, Trust};
+use oleaph_edge::Entrance;
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted};
+use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted, Shown};
 pub use oleaph_web::MOUNTED;
-use tokio::net::TcpListener;
 
 use crate::answer::Answer;
 use crate::asked::{Asked, Domains, Visit};
@@ -335,7 +346,7 @@ use crate::socket::Opening;
 pub use answer::POINTER;
 pub use asked::{Hosting, LISTED, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
-pub use signed::{Signer, Witness};
+pub use signed::{Forged, Signer, Witness, caller};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
 /// The most bytes a message to a WebSocket may hold.
@@ -438,10 +449,10 @@ pub trait Apps: Send + Sync + 'static {
     /// The space called `name`, if there is one.
     fn space(&self, name: &str) -> impl Future<Output = Option<SpaceId>> + Send;
 
-    /// How `app`, as `space` installed it, meets the web: by its
+    /// How `shown`, as `space` keeps it, meets the web: by its
     /// procedures, within [`Bodies::DEFAULT`], unless the server learns
     /// otherwise.
-    fn face(&self, _space: SpaceId, _app: &AppName) -> impl Future<Output = Faced> + Send {
+    fn face(&self, _space: SpaceId, _shown: &Shown) -> impl Future<Output = Faced> + Send {
         async { Faced::new(Face::Procedures, Bodies::DEFAULT) }
     }
 
@@ -516,18 +527,18 @@ pub trait Apps: Send + Sync + 'static {
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
 
-/// Answers the HTTP/1.1 requests of every connection to `listener` with
-/// the calls they ask `apps` for, until the task that runs it is
+/// Answers the requests of every connection that comes in by `entrance`
+/// with the calls they ask `apps` for, until the task that runs it is
 /// dropped.
-pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
+pub async fn serve<A: Apps>(entrance: Entrance, apps: Arc<A>) {
     let channels = Arc::new(Channels::default());
-    serve_with(listener, apps, (channels, Keeping::default())).await;
+    serve_with(entrance, apps, (channels, Keeping::default())).await;
 }
 
 /// Serves as [`serve`] does, with the apps' `WebSockets` listening and
 /// publishing on `channels`, and the pages they draw kept as `keeping` says.
 pub async fn serve_with<A: Apps>(
-    listener: TcpListener,
+    entrance: Entrance,
     apps: Arc<A>,
     (channels, keeping): (Arc<Channels>, Keeping),
 ) {
@@ -536,19 +547,8 @@ pub async fn serve_with<A: Apps>(
         pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
     };
-    loop {
-        let stream = oleaph_doors::next(&listener).await;
-        let apps = Arc::clone(&apps);
-        let kept = kept.clone();
-        let service = service_fn(move |request| answer((Arc::clone(&apps), kept.clone()), request));
-        drop(tokio::spawn(async move {
-            // A connection that breaks ends; the others go on.
-            let _ended = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades()
-                .await;
-        }));
-    }
+    let answered = move |request| answer((Arc::clone(&apps), kept.clone()), request);
+    entrance.each(answered).await;
 }
 
 /// What the connections to one server share.
@@ -561,6 +561,29 @@ struct Kept {
 
 /// The response to `request`.
 async fn answer<A: Apps>(
+    (apps, kept): (Arc<A>, Kept),
+    request: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let hosted = apps
+        .hosting()
+        .and_then(|hosting| hosting.hosted(request.uri(), request.headers()));
+    let tries = hosted.is_some_and(|(_, shown)| shown.edition().is_some());
+    let refused = tries.then(|| Answer::unwritten(request.method()));
+    let mut response = match refused.flatten() {
+        Some(refused) => refused.into_response(),
+        None => answered((apps, kept), request).await?,
+    };
+    if tries {
+        // What is tried is for whoever is told of it.
+        let hidden = HeaderValue::from_static("noindex");
+        let _was = response.headers_mut().insert("x-robots-tag", hidden);
+    }
+    Ok(response)
+}
+
+/// The answer to `request`, which only reads if it is to a version of an app
+/// that is tried.
+async fn answered<A: Apps>(
     (apps, kept): (Arc<A>, Kept),
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
@@ -579,7 +602,7 @@ async fn answer<A: Apps>(
     };
     let visit = match (&fetch, hosted) {
         (Some(_), _) => None,
-        (None, Some((space, app))) => Some(Visit::hosted(space, app, &parts.uri)),
+        (None, Some((space, shown))) => Some(Visit::hosted(space, shown, &parts.uri)),
         (None, None) => Visit::of(&parts.uri),
     };
     let met = match &visit {
@@ -587,10 +610,10 @@ async fn answer<A: Apps>(
         None => None,
     };
     let bodies = met.map_or(Bodies::DEFAULT, |(_, faced)| faced.bodies());
-    let Ok(body) = Limited::new(body, bodies.request()).collect().await else {
-        return Ok(Answer::too_long(bodies).into_response());
+    let body = match asked::whole(body, bodies).await {
+        Ok(body) => body,
+        Err(unread) => return Ok(unread.into_response()),
     };
-    let body = body.to_bytes().to_vec();
     let asking = (&parts.method, &parts.uri);
     let checking = (Deadline::of(apps.now()), apps.trust());
     let signing = match Signing::of(asking, &parts.headers, &body, checking) {
@@ -610,6 +633,9 @@ async fn answer<A: Apps>(
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)
         .map(|(space, _)| space);
+    if handled.is_none() && visit.as_ref().is_some_and(Visit::tries) {
+        return Ok(Answer::untried().into_response());
+    }
     if let (Some(visit), Some(space)) = (visit, handled) {
         if socket::claims_events(&parts.headers) {
             return Ok(Answer::claimed_events().into_response());
@@ -625,13 +651,18 @@ async fn answer<A: Apps>(
             )
         });
         if let Some(opening) = opening {
+            if visit.tries() {
+                // What comes over it would be the app's to write.
+                return Ok(Answer::refused_socket().into_response());
+            }
             return Ok(opening.open(shared, &kept.channels).await);
         }
-        let address = match signing {
-            Some(_) => None,
-            None => Address::of((space, &visit), &parts.method, &parts.headers)
-                .map(|address| address.at(parts.extensions.get())),
-        };
+        // Pages are kept of the version that runs alone.
+        let keeps = signing.is_none() && !visit.tries();
+        let address = keeps
+            .then(|| Address::of((space, &visit), &parts.method, &parts.headers))
+            .flatten()
+            .map(|address| address.at(parts.extensions.get()));
         let head = (&parts.method, &parts.headers);
         let told = (signing, apps.witness(space));
         let own = async {
