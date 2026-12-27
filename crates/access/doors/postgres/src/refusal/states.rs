@@ -119,6 +119,7 @@ impl From<&SqlError> for State {
                 Self::BadPosition
             }
             SqlError::Type { .. } | SqlError::NoWindow(_) => Self::NoSetting,
+            SqlError::Copy(_) => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
         }

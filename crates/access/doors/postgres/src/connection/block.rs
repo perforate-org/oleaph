@@ -189,6 +189,29 @@ impl<'a, S: Shards> Block<'a, S> {
         Cow::Owned(told)
     }
 
+    /// Nothing, unless a statement that is to do `verb` is refused whatever
+    /// else it says.
+    ///
+    /// # Errors
+    ///
+    /// Why it is.
+    pub(super) fn may(&self, verb: Verb) -> Result<(), Refusal> {
+        self.check()?;
+        self.locks.check()?;
+        if verb != Verb::Select && matches!(self.client, Client::Reads(_)) {
+            let said =
+                format!("permission denied: you may read here, and {verb} changes something");
+            return Err(Refusal::new(State::Forbidden, said));
+        }
+        let work = self.open.as_ref().map(|open| &open.work);
+        let reads_only = matches!(work, Some(Work::Reads(_) | Work::Nothing(Access::ReadOnly)));
+        if verb != Verb::Select && reads_only {
+            let said = format!("cannot execute {verb} in a read-only transaction");
+            return Err(Refusal::new(State::ReadOnly, said));
+        }
+        Ok(())
+    }
+
     /// The answer to `text`, which is to do `verb`, over a connection with
     /// these `settings`.
     ///
@@ -202,14 +225,8 @@ impl<'a, S: Shards> Block<'a, S> {
         (company, entry): (Company, &Entry),
         settings: &Settings,
     ) -> Result<Answer, Refusal> {
-        self.check()?;
-        self.locks.check()?;
+        self.may(verb)?;
         let parameters = &*settings.placed(self.told(text, parameters, settings));
-        if verb != Verb::Select && matches!(self.client, Client::Reads(_)) {
-            let said =
-                format!("permission denied: you may read here, and {verb} changes something");
-            return Err(Refusal::new(State::Forbidden, said));
-        }
         if self.open.is_none() && company == Company::Alone {
             return match &self.client {
                 Client::Whole(queries) if verb != Verb::Select => {
@@ -230,30 +247,27 @@ impl<'a, S: Shards> Block<'a, S> {
         let open = self
             .open
             .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
-        if let Work::Nothing(access) = open.work {
-            open.work = match &self.client {
-                Client::Whole(queries) if access != Access::ReadOnly => {
-                    open.relies = self.locks.held().collect();
-                    Work::Changes(Box::new(Transaction::new(queries, self.namespace)))
-                }
-                Client::Whole(_) | Client::Reads(_) => Work::Reads(self.shards.now()),
-            };
+        if matches!(open.work, Work::Nothing(access) if access != Access::ReadOnly)
+            && let Client::Whole(queries) = &self.client
+        {
+            open.relies = self.locks.held().collect();
+            open.work = Work::Changes(Box::new(Transaction::new(queries, self.namespace)));
         }
-        match &mut open.work {
+        let moment = match &mut open.work {
             Work::Changes(transaction) => {
                 let asked = transaction.ask(text.clone(), parameters);
-                entry.unless_stopped(asked).await
+                return entry.unless_stopped(asked).await;
             }
-            Work::Reads(moment) if verb == Verb::Select => {
-                let at = (self.namespace, *moment);
-                let asked = self.client.read_at(at, text.clone(), parameters);
-                entry.unless_stopped(asked).await
+            Work::Reads(moment) => *moment,
+            Work::Nothing(_) => {
+                let now = self.shards.now();
+                open.work = Work::Reads(now);
+                now
             }
-            Work::Reads(_) | Work::Nothing(_) => {
-                let said = format!("cannot execute {verb} in a read-only transaction");
-                Err(Refusal::new(State::ReadOnly, said))
-            }
-        }
+        };
+        let at = (self.namespace, moment);
+        let asked = self.client.read_at(at, text.clone(), parameters);
+        entry.unless_stopped(asked).await
     }
 
     /// Begins, ends or goes back as `session` says, which is about nothing

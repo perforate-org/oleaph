@@ -5,6 +5,8 @@
 //! where the length counts itself. All integers are big-endian, and a text
 //! ends in a zero.
 
+use std::mem;
+
 /// The most bytes that one message may have: a client that sends more is
 /// refused before they are held.
 const LONGEST: usize = 64 << 20;
@@ -90,6 +92,12 @@ pub(crate) enum Message {
     Flush,
     /// `S`: what came since the last one belongs together, and ends here.
     Sync,
+    /// `d`: a part of the rows of a `COPY`.
+    CopyData(Vec<u8>),
+    /// `c`: those were all.
+    CopyDone,
+    /// `f`: they are not to be added after all, as this says why.
+    CopyFail(String),
     /// `X`: the client leaves.
     Terminate,
     /// Any other, by its tag.
@@ -101,6 +109,12 @@ impl Message {
     /// comes after it is done.
     pub(crate) const fn is_end(&self) -> bool {
         matches!(self, Self::Query(_) | Self::Sync | Self::Terminate)
+    }
+
+    /// Whether the client waits for what it is to be told.
+    pub(crate) const fn is_waiting(&self) -> bool {
+        let is_copied = matches!(self, Self::CopyDone | Self::CopyFail(_));
+        self.is_end() || is_copied || matches!(self, Self::Flush)
     }
 }
 
@@ -225,6 +239,9 @@ pub(crate) fn message(arrived: &[u8]) -> Read<Message> {
         b'C' => Message::Close(body.kept()?),
         b'H' => Message::Flush,
         b'S' => Message::Sync,
+        b'd' => Message::CopyData(mem::take(&mut body.0).to_vec()),
+        b'c' => Message::CopyDone,
+        b'f' => Message::CopyFail(body.text()?),
         b'X' => Message::Terminate,
         tag => Message::Other(*tag),
     };
@@ -435,13 +452,22 @@ mod tests {
         assert_eq!(read(&told(b'D', &[b"Sk\0"])), Ok(statement));
         let portal = Message::Close(Kept::Portal(portal));
         assert_eq!(read(&told(b'C', &[b"Pk\0"])), Ok(portal));
+        let rows = Message::CopyData(b"a\0b".to_vec());
+        assert_eq!(read(&told(b'd', &[b"a\0b"])), Ok(rows));
+        let failed = Message::CopyFail("no".to_owned());
+        assert!(failed.is_waiting());
+        assert_eq!(read(&told(b'f', &[b"no\0"])), Ok(failed));
         for (tag, bare, is_end) in [
             (b'H', Message::Flush, false),
             (b'S', Message::Sync, true),
             (b'X', Message::Terminate, true),
-            (b'd', Message::Other(b'd'), false),
+            (b'd', Message::CopyData(Vec::new()), false),
+            (b'c', Message::CopyDone, false),
+            (b'p', Message::Other(b'p'), false),
         ] {
             assert_eq!(bare.is_end(), is_end, "{bare:?}");
+            let waits = is_end || matches!(bare, Message::Flush | Message::CopyDone);
+            assert_eq!(bare.is_waiting(), waits, "{bare:?}");
             assert_eq!(read(&told(tag, &[])), Ok(bare));
         }
     }

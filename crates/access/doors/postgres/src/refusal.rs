@@ -51,6 +51,8 @@ pub(crate) enum State {
     Mistyped,
     /// A text that says no value of its type.
     Unreadable,
+    /// Rows of a `COPY` that are none.
+    Miscopied,
     OutOfRange,
     TooLong,
     DivisionByZero,
@@ -137,6 +139,7 @@ impl State {
             Self::TooDeep => "54001",
             Self::Mistyped => "42804",
             Self::Unreadable => "22P02",
+            Self::Miscopied => "22P04",
             Self::OutOfRange => "22003",
             Self::TooLong => "22001",
             Self::DivisionByZero => "22012",
@@ -196,6 +199,8 @@ pub(crate) struct Refusal {
     severity: Severity,
     state: State,
     said: String,
+    /// Where it was, if there is more to say of that than which statement.
+    place: Option<String>,
 }
 
 impl Refusal {
@@ -205,6 +210,15 @@ impl Refusal {
             severity: Severity::Error,
             state,
             said: said.into(),
+            place: None,
+        }
+    }
+
+    /// It, where something at `place` is why.
+    pub(crate) fn at(self, place: String) -> Self {
+        Self {
+            place: Some(place),
+            ..self
         }
     }
 
@@ -253,12 +267,15 @@ impl Refusal {
             Severity::Notice => "00000",
             Severity::Error | Severity::Fatal | Severity::Warning => self.state.code(),
         };
-        vec![
+        let mut fields = vec![
             (b'S', severity.to_owned()),
             (b'V', severity.to_owned()),
             (b'C', code.to_owned()),
             (b'M', self.said.clone()),
-        ]
+        ];
+        let place = self.place.iter();
+        fields.extend(place.map(|place| (b'W', place.clone())));
+        fields
     }
 }
 

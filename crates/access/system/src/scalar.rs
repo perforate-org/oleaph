@@ -363,7 +363,8 @@ impl Scalar {
     }
 
     /// Its name in the catalog, and the one that SQL has for it.
-    pub(crate) fn names(self) -> (&'static str, &'static str) {
+    #[must_use]
+    pub fn names(self) -> (&'static str, &'static str) {
         self.facts().names
     }
 
