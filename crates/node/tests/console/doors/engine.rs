@@ -4,8 +4,8 @@ use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use super::apps::http_to;
-use super::{Console, OLEAPH, ask_for};
+use crate::apps::http_to;
+use crate::{Console, OLEAPH, ask_for};
 
 /// The arguments of a node on the directory of an engine.
 const NODE: [&str; 4] = ["--id", "1", "--listen", "127.0.0.1:0"];

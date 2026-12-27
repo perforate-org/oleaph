@@ -8,9 +8,9 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Access, Allowance, Command, Deadline, Decide, Decision, Delivery, Digest, Draft, End,
-    Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Prepare, Primary, Span, TxnId,
-    Version, WriteBatch,
+    Abort, Access, Allowance, Command, Deadline, Decide, Decision, Delivery, Digest, Draft,
+    Editions, End, Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Prepare, Primary,
+    Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -165,8 +165,13 @@ impl Shards for Pair {
         &self,
         _namespace: NamespaceId,
         app: &oleaph_storage::AppName,
-    ) -> Option<(Digest, Allowance)> {
-        (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Allowance::DEFAULT))
+    ) -> Option<(Editions, Allowance)> {
+        (*app == crate::fixture::shop()).then(|| {
+            (
+                Editions::new(Digest::component(b"shop")),
+                Allowance::DEFAULT,
+            )
+        })
     }
 
     fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {

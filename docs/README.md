@@ -39,6 +39,6 @@ Start with the [quick start](../README.md#quick-start), then
 | Page | About |
 | --- | --- |
 | [Architecture](architecture.md) | consensus, transactions, guarantees, checks, and where the code is |
-| [Specifications](../specs/README.md) | the protocols in Quint (in Japanese) |
+| [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
 | [Breaking real nodes](../outside/README.md) | tests from outside |

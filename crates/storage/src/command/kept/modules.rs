@@ -13,11 +13,12 @@
 //! from the shard that applied it, so a call of the app rarely waits on
 //! its compilation: see [`Interpret::prepare`](crate::Interpret::prepare).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::command::body::Digest;
 use crate::command::call;
+use crate::command::install::Manifest;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -30,8 +31,16 @@ pub trait Modules: Send + Sync {
 /// The source of the bodies this process lacks.
 static SOURCE: OnceLock<Arc<dyn Modules>> = OnceLock::new();
 
+/// A body this process has.
+#[derive(Debug, Clone)]
+struct Held {
+    body: Arc<[u8]>,
+    /// What it is made of, once asked for.
+    made: Arc<OnceLock<Manifest>>,
+}
+
 /// The bodies this process has.
-static BODIES: OnceLock<Mutex<HashMap<Digest, Arc<[u8]>>>> = OnceLock::new();
+static BODIES: OnceLock<Mutex<HashMap<Digest, Held>>> = OnceLock::new();
 
 /// Fetches the bodies of apps this process lacks from `source` from now
 /// on. A process given none runs only the apps it saw installed.
@@ -51,7 +60,11 @@ pub fn keep(digest: Digest, body: Arc<[u8]>) {
     if bodies.contains_key(&digest) {
         return;
     }
-    let _new = bodies.insert(digest, Arc::clone(&body));
+    let held = Held {
+        body: Arc::clone(&body),
+        made: Arc::default(),
+    };
+    let _new = bodies.insert(digest, held);
     drop(bodies);
     let _readiness = call::prepare(digest, body);
 }
@@ -98,12 +111,36 @@ pub fn body(digest: Digest) -> Option<Arc<[u8]>> {
 
 /// The body of `digest`, if this process has it: none fetched.
 pub(crate) fn had(digest: Digest) -> Option<Arc<[u8]>> {
-    bodies().get(&digest).cloned()
+    bodies().get(&digest).map(|held| Arc::clone(&held.body))
+}
+
+/// The digest of each part of the body of `digest`, in order, if this
+/// process has it: none fetched.
+fn parts_of(digest: Digest) -> Option<Vec<Digest>> {
+    let held = bodies().get(&digest).cloned()?;
+    let made = held.made.get_or_init(|| Manifest::of(&held.body).0);
+    Some(made.parts().to_vec())
+}
+
+/// Which of `parts` lie in none of the bodies of `versions`, as far as this
+/// process has those: what is still to be sent of a body to who has them.
+#[must_use]
+pub fn lacking(versions: impl IntoIterator<Item = Digest>, parts: &[Digest]) -> Vec<Digest> {
+    let held: BTreeSet<Digest> = versions
+        .into_iter()
+        .filter_map(parts_of)
+        .flatten()
+        .collect();
+    parts
+        .iter()
+        .filter(|part| !held.contains(part))
+        .copied()
+        .collect()
 }
 
 /// The bodies, locked: a panic elsewhere while they were locked leaves
 /// them whole, as each change is one insertion.
-fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
+fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Held>> {
     BODIES
         .get_or_init(Mutex::default)
         .lock()
@@ -114,8 +151,25 @@ fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Modules, body, expect, fetch_modules_with, had, keep};
+    use super::{Modules, body, expect, fetch_modules_with, had, keep, lacking};
     use crate::command::body::Digest;
+
+    #[test]
+    fn a_part_is_lacking_that_no_body_of_the_versions_has() {
+        let [one, two, never] = [
+            b"a body with one part",
+            b"a body of another v.",
+            b"a body no one ever k",
+        ]
+        .map(|body| (Digest::component(body), Arc::<[u8]>::from(&body[..])));
+        for (digest, body) in [&one, &two] {
+            keep(*digest, Arc::clone(body));
+        }
+        // A body this small is its own only part.
+        let parts = [one.0, two.0, never.0];
+        assert_eq!(lacking([one.0, never.0], &parts), [two.0, never.0]);
+        assert_eq!(lacking([], &parts), parts);
+    }
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";

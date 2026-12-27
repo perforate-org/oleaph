@@ -10,7 +10,7 @@ use oleaph_meta::NamespaceName;
 use oleaph_postgres::{MOST_AHEAD, Pass};
 use oleaph_storage::Deadline;
 
-use super::{UsageError, read};
+use crate::args::{UsageError, read};
 
 /// How long a pass is good for unless told.
 const USUAL: Duration = Duration::from_secs(60 * 60);
@@ -28,7 +28,9 @@ pub struct Passing {
 
 impl Passing {
     /// Reads the arguments after `pass`.
-    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
         let dir = args.next().ok_or(UsageError::Missing("pass"))?.into();
         let database = args.next().ok_or(UsageError::Missing("pass <dir>"))?;
         let mut passing = Self {

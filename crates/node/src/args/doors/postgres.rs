@@ -9,7 +9,7 @@ use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
 use oleaph_postgres::{Guests, Known};
 
-use super::{Certificate, UsageError, addr, read};
+use crate::args::{Certificate, UsageError, addr, read};
 
 /// The options that say who is let in.
 const ANYONE: &str = "--postgres-anyone";
@@ -50,7 +50,7 @@ impl Postgres {
 
 /// What the options read so far ask, in whatever order they come.
 #[derive(Debug, Default)]
-pub(super) struct Asked {
+pub(in crate::args) struct Asked {
     addr: Option<SocketAddr>,
     anyone: Option<Guests>,
     writers: BTreeSet<Principal>,
@@ -62,7 +62,7 @@ pub(super) struct Asked {
 impl Asked {
     /// Takes `option`, and its `value` if it has one. It is one of those
     /// that start with `--postgres`, or unknown.
-    pub(super) fn note(
+    pub(in crate::args) fn note(
         &mut self,
         option: &str,
         mut value: impl FnMut(&'static str) -> Result<String, UsageError>,
@@ -90,7 +90,7 @@ impl Asked {
     ///
     /// Who is let in is to be said: that anyone may change everything is
     /// nothing to find out later.
-    pub(super) fn settled(self) -> Result<Option<Postgres>, UsageError> {
+    pub(in crate::args) fn settled(self) -> Result<Option<Postgres>, UsageError> {
         let given = [
             (ANYONE, self.anyone.is_some()),
             (WRITER, !self.writers.is_empty()),
