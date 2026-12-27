@@ -29,5 +29,5 @@ clients may see a value that is a little old.
 - Whether a read ends. The code gives up after 96 tries with `Error::Contended`.
 
 Instance `g2` has two shards, two transactions, two readers that ask and one client that waits. In
-the simulator, [`glance.rs`](../../crates/checks/sim/tests/isolation/glance.rs) and
-[`early.rs`](../../crates/checks/sim/tests/isolation/early.rs) check the same on the real code.
+the simulator, [`glance.rs`](../../crates/checks/sim/tests/sim/isolation/glance.rs) and
+[`early.rs`](../../crates/checks/sim/tests/sim/isolation/early.rs) check the same on the real code.
