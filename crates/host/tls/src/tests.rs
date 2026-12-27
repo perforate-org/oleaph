@@ -7,6 +7,8 @@ use tokio_rustls::rustls::{ClientConfig, HandshakeKind, RootCertStore};
 
 use super::{Spoken, Tls, Unusable, is_agreed};
 
+mod names;
+
 fn certificate() -> CertifiedKey<KeyPair> {
     generate_simple_self_signed(["localhost".to_owned()]).unwrap()
 }
@@ -107,12 +109,4 @@ async fn a_certificate_of_no_use_leaves_the_one_before() {
     let none = tls.renew(chain.as_bytes(), b"none");
     assert!(matches!(none, Err(Unusable::Pem(_))));
     assert!(met(&tls, &trusting(&certificate, &[])).await.is_some());
-}
-
-#[test]
-fn what_a_server_shows_is_not_told_with_its_key() {
-    let (chain, key) = pem(&certificate());
-    let tls = Tls::new((chain.as_bytes(), key.as_bytes()), &[]).unwrap();
-    let told = format!("{:?}", tls.shown);
-    assert_eq!(told, "Shown { .. }");
 }
