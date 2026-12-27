@@ -426,10 +426,13 @@ impl<'a> Walk<'a> {
             }
         }
         // Every term to come has a passage.
-        Ok((!self.places.is_empty()).then_some(Shared {
-            term: &self.term,
-            places: &self.places,
-        }))
+        Ok(match self.places.as_slice() {
+            [] => None,
+            places => Some(Shared {
+                term: &self.term,
+                places,
+            }),
+        })
     }
 }
 
