@@ -313,6 +313,7 @@ pub(super) fn pointing(args: &[u8]) -> Option<Response> {
         ("/file/theirs", 200, "/_objects/attached/a/x.txt"),
         ("/file/gone", 200, "/_objects/files/none"),
         ("/file/nowhere", 200, "https://elsewhere.example/a"),
+        ("/file/formed", 200, "/_objects/files/a.js"),
         ("/file/denied", 403, "/_objects/files/a%20b.txt"),
     ];
     let asks = |path: &str| args.windows(path.len()).any(|part| part == path.as_bytes());
@@ -325,8 +326,10 @@ pub(super) fn pointing(args: &[u8]) -> Option<Response> {
         ("connection", "upgrade"),
         ("Content-Length", "4"),
     ];
+    let formed = asks("/file/formed").then_some(("oleaph-packed", "br, dcz"));
+    let headers = headers.into_iter().chain(formed);
     let headers = headers.map(|(name, value)| (name.into(), value.as_bytes().to_vec()));
-    Some(Response::new(status, headers.into(), b"page".to_vec()))
+    Some(Response::new(status, headers.collect(), b"page".to_vec()))
 }
 
 #[tokio::test]
@@ -387,4 +390,55 @@ async fn a_handler_points_to_an_object_the_server_answers_with() {
     assert!(denied.starts_with("HTTP/1.1 403 "), "{denied}");
     assert!(denied.ends_with("\r\n\r\npage"), "{denied}");
     assert!(!denied.contains("_objects"), "{denied}");
+}
+
+#[tokio::test]
+async fn an_object_goes_in_the_smallest_form_the_browser_reads() {
+    let apps = vouched(bearer(Access::Read)).await;
+    let now = UNIX_EPOCH.checked_add(Duration::from_millis(NOW)).unwrap();
+    let catalog = Catalog::new(apps.objects.of_app("site"));
+    let bucket = "files".parse().unwrap();
+    catalog.create(&bucket, now).await.unwrap();
+    // The file the browser has is of the hash `0101…`.
+    let since = format!("a.js.{}.dcz", "01".repeat(32));
+    for (key, body) in [("a.js", "whole"), ("a.js.br", "brotli"), (&since, "since")] {
+        let upload = Upload::of(body.as_bytes().to_vec()).typed("text/javascript");
+        let at = (&bucket, &key.parse().unwrap());
+        let _put = catalog.put(at, upload, When::Always, now).await.unwrap();
+    }
+    let has = format!(":{}=:", "AQEB".repeat(10) + "AQE");
+    let other = format!(":{}=:", "AgIC".repeat(10) + "AgI");
+    let short = ":AQEB:".to_owned();
+    for (encodings, dictionary, body, encoding) in [
+        ("gzip, br, zstd, dcb, dcz", Some(&has), "since", Some("dcz")),
+        // What changed since that file lies nowhere.
+        ("br, dcz", Some(&other), "brotli", Some("br")),
+        ("br, dcz", Some(&short), "brotli", Some("br")),
+        ("br, dcz", None, "brotli", Some("br")),
+        ("br", Some(&has), "brotli", Some("br")),
+        ("dcz;q=1, br;q=0", Some(&has), "since", Some("dcz")),
+        ("gzip, BR;q=0.5", None, "brotli", Some("br")),
+        ("gzip, br;q=0", None, "whole", None),
+        ("br;q=0.000", None, "whole", None),
+        ("gzip", None, "whole", None),
+    ] {
+        let mut said = vec![("accept-encoding", encodings)];
+        said.extend(dictionary.map(|hash| ("available-dictionary", hash.as_str())));
+        let request = request_with("GET", "/games/site/file/formed", "", &headers(&said));
+        let got = exchange(&apps, &request).await;
+        assert_eq!(status(&got), "200", "{got}");
+        assert!(got.ends_with(&format!("\r\n\r\n{body}")), "{said:?}: {got}");
+        let told = encoding.map(|name| format!("content-encoding: {name}\r\n"));
+        assert_eq!(got.contains("content-encoding"), told.is_some(), "{got}");
+        assert!(told.is_none_or(|told| got.contains(&told)), "{got}");
+        assert!(
+            got.contains("vary: accept-encoding, available-dictionary\r\n"),
+            "{got}"
+        );
+        assert!(!got.contains("oleaph-packed"), "{got}");
+    }
+    // An object offered in no other form is none, whoever asks.
+    let whole = [("accept-encoding", "br")];
+    let request = request_with("GET", "/games/site/file/gone", "", &headers(&whole));
+    assert_eq!(status(&exchange(&apps, &request).await), "404");
 }

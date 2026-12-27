@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_http::Views;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
@@ -444,6 +445,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         shared,
         anchors,
         chunks,
+        views,
         me,
         said: restored,
     } = open(&settings, secret, &credentials).await?;
@@ -557,7 +559,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
+                    let held = replicas.all();
+                    let beside = metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
+                    drop(metrics::answer(&store, beside, stream).await);
                 }
                 continue;
             }
@@ -627,7 +631,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             break;
         };
         match execute(
-            (&store, &indexes),
+            (&store, &indexes, &views),
             &replicas.all(),
             (&quic, &anchors),
             &credentials,
@@ -933,31 +937,29 @@ fn nearby(
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
-/// if `settings` ask for it.
+/// if `settings` ask for it, and says where it counts how it answers those
+/// for pages.
 async fn http(
     settings: &Settings,
     (me, anchors): (Peer, &Anchors),
     server: &Server,
     broadcasting: Arc<client::Broadcasting>,
-) -> Result<Option<client::Web>, NodeError> {
+) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
+    let views = Arc::<Views>::default();
     let Some(http) = settings.http() else {
-        return Ok(None);
+        return Ok((None, views));
     };
     let listener = TcpListener::bind(http.addr()).await?;
     let client = inside(settings, me, server, anchors)?;
-    Ok(Some(client::Web::start(
-        listener,
-        client,
-        (
-            client::Serving::new(
-                http.trust().clone(),
-                (http.apps().cloned(), http.domains()),
-                http.open().clone(),
-            )?,
-            http.pages().keeping(settings.dir().join(PAGES)),
-        ),
-        broadcasting,
-    )?))
+    let serving = client::Serving::new(
+        http.trust().clone(),
+        (http.apps().cloned(), http.domains()),
+        http.open().clone(),
+        Arc::clone(&views),
+    )?;
+    let kept = http.pages().keeping(settings.dir().join(PAGES));
+    let web = client::Web::start(listener, client, (serving, kept), broadcasting)?;
+    Ok((Some(web), views))
 }
 
 /// Starts answering the clients of `PostgreSQL` from inside the node, if
@@ -1102,6 +1104,8 @@ struct Opened {
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
+    /// How it answers the requests for the apps' pages.
+    views: Arc<Views>,
     /// Where the others reach it, and by which key they know it.
     me: Peer,
     /// What to say of what it was restored from.
@@ -1184,7 +1188,7 @@ async fn open(
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
-    let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
+    let (http, views) = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
@@ -1208,6 +1212,7 @@ async fn open(
         shared: shared(&kept),
         anchors,
         chunks,
+        views,
         me,
         said,
     })

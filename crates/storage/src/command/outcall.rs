@@ -21,6 +21,7 @@ use oleaph_cow::Id;
 pub(crate) mod cause;
 pub(crate) mod connection;
 pub(crate) mod inbound;
+pub(crate) mod journal;
 pub(crate) mod keeping;
 pub(crate) mod message;
 pub(crate) mod signed;
@@ -461,6 +462,16 @@ impl Response {
             headers,
             body,
         }
+    }
+
+    /// Its status code.
+    pub(crate) const fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Its headers, to change.
+    pub(crate) const fn headers_mut(&mut self) -> &mut Vec<Header> {
+        &mut self.headers
     }
 
     /// Its status code, headers and body.

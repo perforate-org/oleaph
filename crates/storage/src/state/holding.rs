@@ -22,6 +22,7 @@ use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
+use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
@@ -260,6 +261,13 @@ impl<M> KvStateOn<M> {
     /// The apps installed here, each with the versions of it kept.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.procedures.apps()
+    }
+
+    /// What `app` answered HTTP requests in this process, which is no part of
+    /// the state: another replica tells otherwise.
+    #[must_use]
+    pub fn told(&self, app: &AppName) -> Told {
+        self.procedures.told(app)
     }
 
     /// The apps granted keys outside their spaces here, each with what it

@@ -6,7 +6,7 @@ use hyper::Method;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use oleaph_client::Error;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Call;
+use oleaph_storage::{AppName, Call};
 use oleaph_web::Unasked;
 
 use crate::asked::{Domain, FORWARDED, Kind, Visit};
@@ -130,6 +130,11 @@ impl Address {
     /// The namespace the page's app is on.
     pub(super) const fn namespace(&self) -> NamespaceId {
         self.namespace
+    }
+
+    /// The app that draws the page.
+    pub(super) const fn app(&self) -> &AppName {
+        self.visit.app()
     }
 
     /// What stands of the app that draws the page, as [`Visit::standing`].

@@ -31,7 +31,7 @@ use super::page::{Drawn, Fit, Holds, Page, decode, encode};
 use super::room::Room;
 use super::shelf::{SLOT, Shelf};
 use super::slot::Slot;
-use super::{Address, Keeping, Pages};
+use super::{Address, Keeping, Pages, Views};
 use crate::answer::Answer;
 use crate::asked::Visit;
 use crate::tests::Kept;
@@ -45,6 +45,7 @@ struct Shop {
     /// Lets the page be drawn, and checked, so many times.
     draws: Semaphore,
     checks: Semaphore,
+    views: Views,
 }
 
 struct State {
@@ -84,6 +85,7 @@ impl Shop {
             }),
             draws: Semaphore::new(FREELY),
             checks: Semaphore::new(FREELY),
+            views: Views::default(),
         })
     }
 
@@ -120,6 +122,13 @@ impl Shop {
         (state.asked.len(), state.checked)
     }
 
+    /// How many visitors a new page kept answered, how many one out of date,
+    /// and for how many it was drawn.
+    fn viewed(&self) -> (u64, u64, u64) {
+        let viewed = self.views.of(GAMES, &"shop".parse().unwrap());
+        (viewed.kept(), viewed.stale(), viewed.drawn())
+    }
+
     /// Nothing `of` it goes on until it is let.
     fn hold(of: &Semaphore) {
         let _forgotten = of.forget_permits(FREELY);
@@ -147,6 +156,10 @@ impl Apps for Shop {
 
     fn objects(&self, _namespace: NamespaceId) -> Kept {
         Kept::default()
+    }
+
+    fn views(&self) -> Option<&Views> {
+        Some(&self.views)
     }
 
     fn witness(&self, _namespace: NamespaceId) -> Witness {
@@ -571,6 +584,31 @@ async fn a_page_kept_stands_in_while_drawing_fails() {
         get(&empty, &shop, &[]).await,
         (500, String::new(), "6 by 1 for all".to_owned())
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn views_are_counted_by_how_they_were_answered() {
+    let (pages, shop) = kept().await;
+    assert_eq!(shop.viewed(), (0, 0, 1), "the first visitor's own");
+    let _hit = get(&pages, &shop, &[]).await;
+    let _again = get(&pages, &shop, &[]).await;
+    assert_eq!(shop.viewed(), (2, 0, 1));
+    shop.charge("6");
+    shop.respond(500);
+    let _stale = get(&pages, &shop, &[]).await;
+    assert_eq!(shop.viewed(), (2, 1, 1));
+    shop.respond(200);
+    let _renewed = get(&pages, &shop, &[]).await;
+    assert_eq!(shop.viewed(), (2, 1, 2));
+    shop.say(&[]);
+    shop.charge("7");
+    let _passing = get(&pages, &shop, &[]).await;
+    let (kept, stale, drawn) = shop.viewed();
+    assert_eq!((kept, stale), (2, 1));
+    assert!(drawn > 2, "a page not to keep is drawn: {drawn}");
+    let all = shop.views.all();
+    let viewed = shop.views.of(GAMES, &"shop".parse().unwrap());
+    assert_eq!(all, [(GAMES, "shop".parse().unwrap(), viewed)]);
 }
 
 #[tokio::test(start_paused = true)]

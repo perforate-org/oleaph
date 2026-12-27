@@ -18,6 +18,7 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -29,6 +30,7 @@ use super::install::{
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
+use super::outcall::journal::{self, Noting};
 use super::outcall::keeping::given_by;
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
@@ -715,6 +717,27 @@ impl Call {
         self.run_beside(now, (holding, &mut Graphless), kept)
     }
 
+    /// What the app's HTTP handler, `running` in `language`, answers the
+    /// request it is called with `now`, or why it does not. The journal that
+    /// `kept` has of the app notes it, as the version `digest`'s.
+    fn visited(
+        &self,
+        (language, running): (&'static dyn Interpret, Body<'_>),
+        (now, digest): (Deadline, Digest),
+        kept: &Kept,
+        session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Vec<u8>> {
+        let sent = self.args.first();
+        let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
+        let incoming = incoming.ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())?;
+        let target = incoming.target().to_owned();
+        let began = Instant::now();
+        let mut visited = language.visit(running, self, incoming, session);
+        let asked = journal::Asked::new(&target, digest, now);
+        kept.note(asked, began.elapsed(), (&mut visited, session.printed()));
+        visited
+    }
+
     /// Runs the call as [`Call::run`] does, with `graph` beside its keys, as
     /// far as `kept` says it may reach it. What it changes there is for the
     /// caller to keep, or not: a call that failed or stopped changes nothing.
@@ -764,11 +787,7 @@ impl Call {
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
         let (interpreted, effect) = match self.callee {
             Callee::Web => {
-                let sent = self.args.first();
-                let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
-                let visited = incoming
-                    .ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())
-                    .and_then(|incoming| language.visit(running, self, incoming, &mut session));
+                let visited = self.visited((language, running), (now, digest), kept, &mut session);
                 replied(visited.map(|response| given_by(response, digest)))
             }
             Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
@@ -1624,6 +1643,8 @@ pub struct Kept {
     /// What it may do in the graph, if anything.
     graph: Option<Access>,
     awaited: Awaited,
+    /// Where what an app's HTTP handler answers is noted, if anywhere.
+    noting: Option<Noting>,
     /// The index of the shard to search.
     index: Searched,
 }
@@ -1655,6 +1676,7 @@ impl Kept {
             digest: None,
             graph: None,
             awaited: Awaited::ByShard,
+            noting: None,
             index: Searched::NONE,
         }
     }
@@ -1684,7 +1706,31 @@ impl Kept {
             digest: Some(digest),
             graph: None,
             awaited: Awaited::ByShard,
+            noting: None,
             index: Searched::NONE,
+        }
+    }
+
+    /// The same, for a call of an app whose answers are noted by `noting`.
+    #[must_use]
+    pub(crate) fn noted(self, noting: Noting) -> Self {
+        Self {
+            noting: Some(noting),
+            ..self
+        }
+    }
+
+    /// Notes, where the app's answers are noted, that its handler answered
+    /// `asked` within `took` as `answered` says: with what, and having
+    /// printed what.
+    fn note(
+        &self,
+        asked: journal::Asked<'_>,
+        took: Duration,
+        answered: (&mut Result<Response, Vec<u8>>, &str),
+    ) {
+        if let Some(noting) = &self.noting {
+            noting.note(asked, took, answered);
         }
     }
 

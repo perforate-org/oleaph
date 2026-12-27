@@ -141,7 +141,9 @@
 //! one no app made, in place of the response's body, with the headers the
 //! handler gave. So an app carries no large file, and may still say who
 //! gets one. The object's type and `ETag` stand unless the handler gives a
-//! type, and ranges, `If-None-Match` and `HEAD` go for the object.
+//! type, and ranges, `If-None-Match` and `HEAD` go for the object. The
+//! header [`PACKED`] beside it says in which smaller forms the object lies
+//! too, for the browsers that read them.
 //!
 //! A handler's response to a `GET` that no one signed may let the node keep
 //! it and serve it again to all who ask for the same address (ISR), by two
@@ -345,9 +347,10 @@ use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
-pub use answer::POINTER;
+pub use answer::{PACKED, POINTER};
 pub use asked::{Hosting, LISTED, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
+pub use pages::{Viewed, Views};
 pub use signed::{Signer, Witness};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
@@ -432,6 +435,10 @@ pub trait Apps: Send + Sync + 'static {
     fn hosting(&self) -> Option<&Hosting> {
         None
     }
+
+    /// Where it counts how the requests for the apps' pages are answered, if
+    /// it does.
+    fn views(&self) -> Option<&Views>;
 
     /// The moment it is, which a signed request must not have expired by.
     fn now(&self) -> SystemTime {

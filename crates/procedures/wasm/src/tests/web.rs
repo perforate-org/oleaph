@@ -359,6 +359,27 @@ fn a_handler_may_not_send_http_itself() {
     );
 }
 
+#[test]
+fn a_handler_that_fails_leaves_why_with_the_shard() {
+    let mut state = installed();
+    assert_eq!(get(&mut state, 2, "/").0, 200);
+    let _failed = visit(&mut state, (3, 1_000), (Method::Get, "/panic?of=it", ""));
+    let told = state.told(&web());
+    let [fault] = told.faults() else {
+        panic!("one: {told:?}");
+    };
+    assert_eq!((fault.count(), fault.path()), (1, "/panic?of=it"));
+    assert!(
+        fault.why().contains("the handler gave up"),
+        "{}",
+        fault.why()
+    );
+    let [page] = told.pages() else {
+        panic!("one kind: {told:?}");
+    };
+    assert_eq!((page.route(), page.times().count()), ("other", 2));
+}
+
 /// An index that finds the first note of the keys it is asked for, and says
 /// what it was asked.
 #[derive(Debug, Default)]

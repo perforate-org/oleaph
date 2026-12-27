@@ -194,7 +194,11 @@ impl Interpret for Lines {
     ) -> Result<Response, Vec<u8>> {
         let (_, target, headers, sent) = incoming.into_parts();
         match body.bytes() {
-            b"fail" => return Err(b"failed".to_vec()),
+            b"fail" => {
+                session.print("about ");
+                session.print("to fail\n");
+                return Err(b"failed".to_vec());
+            }
             b"lines" => {
                 // The path is the status to answer, if it is one.
                 let status = target.trim_start_matches('/').parse().unwrap_or(200);
