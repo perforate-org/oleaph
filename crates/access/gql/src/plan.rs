@@ -616,6 +616,18 @@ impl Step {
         }
     }
 
+    /// Has `held`, the places that the rows before it have something in, be those
+    /// of the rows after it, but for what a branch of it finds.
+    fn holds(&self, held: &mut BTreeSet<Slot>) {
+        if let Self::Project(columns, _) = self {
+            *held = columns.iter().map(|(slot, _)| *slot).collect();
+        } else if let Self::Combine { columns, .. } = self {
+            *held = columns.iter().map(|(here, _)| *here).collect();
+        } else {
+            held.extend(self.places());
+        }
+    }
+
     /// The places it reads or fills, but for its [`Self::exprs`] and the
     /// steps [`Self::within`].
     pub(crate) fn places(&self) -> Vec<Slot> {

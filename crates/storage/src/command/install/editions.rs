@@ -186,7 +186,7 @@ const TRIAL: u8 = 1;
 
 impl Debut {
     /// Appends its tag.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    pub fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Live => LIVE,
             Self::Trial => TRIAL,
@@ -198,7 +198,7 @@ impl Debut {
     /// # Errors
     ///
     /// When it is no tag of one.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             LIVE => Ok(Self::Live),
             TRIAL => Ok(Self::Trial),

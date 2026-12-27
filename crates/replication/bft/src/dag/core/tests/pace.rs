@@ -117,14 +117,14 @@ fn a_member_holds_an_empty_block_back_for_a_command_to_go_with() {
     assert_eq!(member.round(), Round::new(1), "no block of round 2 yet");
     let given = member.handle(Event::given(command(7, 3)));
     assert_eq!(given.made().len(), 1, "a command makes it at once");
-    assert_eq!(given.made()[0].batch().commands(), [command(7, 3)]);
+    assert!(given.made()[0].batch().commands().eq(&[command(7, 3)]));
     assert!(member.brief.is_empty(), "it forgets the hold");
     // The hold runs out with no command: the block carries none.
     let mut idle = Core::new(brisk(2, 3, 0));
     let _wait = held(&mut idle).unwrap();
     let after = idle.handle(Event::Expired(Round::new(1)));
     assert_eq!(after.made().len(), 1);
-    assert_eq!(after.made()[0].batch().commands(), []);
+    assert!(after.made()[0].batch().commands().next().is_none());
     // Nor is a block held back that says a ledger the last did not.
     let mut saying = Core::new(brisk(2, 3, 0));
     let _held = held(&mut saying).unwrap();
@@ -153,7 +153,7 @@ fn a_member_that_halts_makes_no_block_and_goes_on_with_what_it_was_given() {
     let once = member.handle(Event::Makes(Making::Once));
     assert_eq!(once.made().len(), 1, "at once");
     assert_eq!(once.made()[0].header().round(), Round::new(2));
-    assert_eq!(once.made()[0].batch().commands(), [command(7, 3)]);
+    assert!(once.made()[0].batch().commands().eq(&[command(7, 3)]));
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn a_member_that_lingers_carries_a_command_with_its_next_block_and_rests_later()
         network.act(0, Event::given(command(2, 3)));
         network.run(round + 1);
         let block = made(&network, 1, round + 1);
-        let carried = block.batch().commands().to_vec();
+        let carried = block.batch().commands().cloned().collect::<Vec<_>>();
         network.rest();
         (carried, network.clock)
     };

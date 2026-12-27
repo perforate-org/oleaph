@@ -62,14 +62,15 @@ pub use command::call::{
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     Allowance, AppName, BadAppName, BadBodies, BadCurb, BadDestination, BadEdition, BadFuel,
-    BadGrant, BadHeap, BadLimits, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, Caller,
-    Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap,
-    Install, Limits, Measure, ReadFuel, Searchable, Shown, Sizes, Writers, is_label,
+    BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters, Bodies,
+    Caller, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant,
+    Grants, Heap, Install, Limits, Manifest, Measure, Packed, ReadFuel, Searchable, Shown, Sizes,
+    Unmade, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
-    Modules, body as module, fetch_modules_with, keep as keep_module,
+    Modules, body as module, fetch_modules_with, keep as keep_module, lacking as lacking_parts,
 };
 pub use command::kept::usage::Spent;
 pub use command::outcall::cause::Cause;

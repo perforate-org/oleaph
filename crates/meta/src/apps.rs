@@ -6,9 +6,6 @@
 //! ```text
 //! app/<id u32 BE><name>   the digests of the app's versions: the one it
 //!                         runs, those it ran before and those tried
-//! module/<digest [u8; 32]> the digest of each part of the version's
-//!                         body, in order, kept once recorded
-//! part/<digest [u8; 32]>  a part of a body, 1 MiB at most
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! readfuel/<id u32 BE>    the fuel a call that only reads may burn, as text
@@ -22,7 +19,8 @@
 //!                         `stores 1000000 burns none`
 //! ```
 //!
-//! and what apps spent as [`spending`] keeps it, and who else may install
+//! and the bodies of the versions as [`bodies`] does, what apps spent as
+//! [`spending`] keeps it, and who else may install
 //! apps as [`controllers`] does.
 //!
 //! A namespace without a `writers` record lets anyone write it, one
@@ -46,7 +44,8 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Curb, Debut, Destinations, Digest, Editions, Fuel, Grants, Heap,
-    Install, KvStateOn, Limits, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted, Writers,
+    Install, KvStateOn, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent, Unadmitted,
+    Writers,
 };
 
 use self::spending::{
@@ -55,6 +54,7 @@ use self::spending::{
 use crate::Unread;
 use crate::namespace::{Namespace, NamespaceName};
 
+pub(crate) mod bodies;
 pub(crate) mod controllers;
 pub(crate) mod spending;
 
@@ -65,12 +65,6 @@ pub use spending::{Day, Spending};
 const APPS: &[u8] = b"app/";
 /// The first key after every app's.
 const APPS_END: &[u8] = b"app0";
-/// The prefix of every version's body's key.
-const MODULES: &[u8] = b"module/";
-/// What the key of a part of a body begins with.
-const PARTS: &[u8] = b"part/";
-/// The bytes of a body's digest, or of a part's.
-const DIGEST: usize = 32;
 /// The prefix of every namespace's writers' key.
 const WRITERS: &[u8] = b"writers/";
 /// The first key after every namespace's writers'.
@@ -553,38 +547,6 @@ fn decode_apps(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Editions>, D
     Ok(apps)
 }
 
-/// The body of the version of `digest`, from the meta shard's state `kv`,
-/// while an app is of it.
-///
-/// # Errors
-///
-/// When the medium fails.
-pub fn module<M: Medium>(kv: &KvStateOn<M>, digest: Digest) -> Result<Option<Vec<u8>>, M::Error> {
-    let Some(parts) = kv.get(&module_key(digest))? else {
-        return Ok(None);
-    };
-    let mut body = Vec::new();
-    for part in parts.chunks(DIGEST) {
-        let Some(part) = kv.get(&[PARTS, part].concat())? else {
-            return Ok(None);
-        };
-        body.extend_from_slice(&part);
-    }
-    Ok(Some(body))
-}
-
-/// Keeps `part` of a body in `txn`, if it is not kept yet. Each goes in a
-/// transaction of its own, before [`record`] names them all: a body whole
-/// may be more than one command holds, and parts that versions share are
-/// kept once.
-pub(crate) fn keep_part(txn: &mut impl Transaction, part: &[u8]) -> crate::Result<()> {
-    let key = part_key(part);
-    if txn.get(&key)?.is_none() {
-        txn.put(key, part.to_vec());
-    }
-    Ok(())
-}
-
 /// What [`install`](crate::install) did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -603,6 +565,9 @@ pub enum Installing {
     /// The namespace keeps no such version of the app to switch to, or has
     /// no such app to try one of. Nothing changed.
     Unkept(Namespace),
+    /// These parts of the body were neither sent nor recorded: who installs
+    /// it is to send them. Nothing changed.
+    Lacking(Vec<Digest>),
     /// Whoever asked is no controller of the namespace. Nothing changed.
     Uncontrolled(Namespace),
     /// That guards the machines the namespace is on: the operator says it,
@@ -610,13 +575,41 @@ pub enum Installing {
     Reserved(Namespace),
 }
 
-/// Records `install` for the namespace `namespace` in `txn`. A version's
-/// body, whose parts [`keep_part`] kept, is kept once recorded: a replica
-/// that starts from a snapshot fetches the body of each app it runs from
-/// here, the app's version since replaced or not.
+/// Records in `txn` that `app` of the namespace `namespace` has the version of
+/// `manifest`, whose parts [`bodies::keep_part`] kept, as `debut` says. The
+/// body is kept from then on: a replica that starts from a snapshot fetches
+/// the body of each app it runs from here, the app's version since replaced
+/// or not.
 ///
-/// Whether it is recorded: a version to try of an app that is not
-/// installed, or one to switch to that is not kept, is not.
+/// Whether it is recorded: a version to try of an app that is not installed
+/// is not.
+///
+/// # Errors
+///
+/// When the versions of the app do not read, and as [`bodies::record`].
+pub(crate) fn record_version(
+    txn: &mut impl Transaction,
+    (namespace, app): (NamespaceId, &AppName),
+    manifest: &Manifest,
+    debut: Debut,
+) -> crate::Result<bool> {
+    let taken = match (editions(txn, namespace, app)?, debut) {
+        (Some(mut editions), _) => {
+            editions.take(manifest.body(), debut);
+            editions
+        }
+        (None, Debut::Live) => Editions::new(manifest.body()),
+        (None, Debut::Trial) => return Ok(false),
+    };
+    bodies::record(txn, manifest)?;
+    txn.put(app_key(namespace, app), versions(&taken));
+    Ok(true)
+}
+
+/// Records `install` for the namespace `namespace` in `txn`: all but an
+/// app's version, which [`record_version`] does.
+///
+/// Whether it is recorded: a version to switch to that is not kept is not.
 ///
 /// # Errors
 ///
@@ -627,8 +620,6 @@ pub(crate) fn record(
     install: &Install,
 ) -> crate::Result<bool> {
     match install {
-        Install::App { app, body } => return take(txn, (namespace, app), body, Debut::Live),
-        Install::Trial { app, body } => return take(txn, (namespace, app), body, Debut::Trial),
         Install::Switch { app, digest } => {
             let kept = editions(txn, namespace, app)?;
             let Some(mut editions) = kept else {
@@ -724,29 +715,6 @@ pub(crate) fn record(
     Ok(true)
 }
 
-/// Records the version of `body` of the app `app` of `namespace`, as `debut`
-/// says: whether it does, as it does not try one of an app that is not
-/// installed.
-fn take(
-    txn: &mut impl Transaction,
-    (namespace, app): (NamespaceId, &AppName),
-    body: &[u8],
-    debut: Debut,
-) -> crate::Result<bool> {
-    let digest = Digest::component(body);
-    let taken = match (editions(txn, namespace, app)?, debut) {
-        (Some(mut editions), _) => {
-            editions.take(digest, debut);
-            editions
-        }
-        (None, Debut::Live) => Editions::new(digest),
-        (None, Debut::Trial) => return Ok(false),
-    };
-    txn.put(module_key(digest), parts_of(body));
-    txn.put(app_key(namespace, app), versions(&taken));
-    Ok(true)
-}
-
 /// How large the namespace `namespace` lets the body of an app be, as
 /// `txn` reads its record: [`Sizes::DEFAULT`] unless the operator said.
 ///
@@ -830,23 +798,6 @@ fn editions(
     let editions = Editions::decode(&mut reader)?;
     reader.finish()?;
     Ok(Some(editions))
-}
-
-/// The key of the body of the version of `digest`.
-fn module_key(digest: Digest) -> Vec<u8> {
-    [MODULES, digest.bytes()].concat()
-}
-
-/// The key of `part` of a body.
-fn part_key(part: &[u8]) -> Vec<u8> {
-    [PARTS, Digest::component(part).bytes()].concat()
-}
-
-/// The digest of each part of `body`, in order.
-fn parts_of(body: &[u8]) -> Vec<u8> {
-    body.chunks(Install::PART)
-        .flat_map(|part| Digest::component(part).bytes().to_vec())
-        .collect()
 }
 
 /// The key of who may write the namespace `namespace`.
@@ -960,15 +911,15 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{
         Allowance, Bodies, Command, Curb, Destinations, Digest, Editions, Fuel, Grants, Heap,
-        Install, KeyValue, KvState, Limits, ReadFuel, Searchable, Sizes, Spent, Version,
-        WriteBatch, Writers,
+        Install, KeyValue, KvState, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Spent,
+        Version, WriteBatch, Writers,
     };
 
+    use super::bodies::{Consignment, Module, keep_part, module};
     use super::{
-        APPS, Apps, JUDGED, MODULES, ONLY_APPS, PARTS, SPENT, TEXT, WRITERS, app_key, app_of,
-        bodies_key, fuel_key, grants_key, heap_key, id_of, keep_part, limits_key, module,
-        module_key, outcalls_key, part_key, read_fuel_key, record, searchable_key, sizes, spend,
-        versions, writers_key,
+        APPS, Apps, JUDGED, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, bodies_key, fuel_key,
+        grants_key, heap_key, id_of, limits_key, outcalls_key, read_fuel_key, record,
+        record_version, searchable_key, sizes, spend, versions, writers_key,
     };
     use crate::apps::spending::{WINDOWS, WINDOWS_END};
     use crate::apps::{Day, Spending};
@@ -1025,10 +976,7 @@ mod tests {
         let mut kv = KvState::default();
         let (games, notes) = (NamespaceId::new(2), NamespaceId::new(3));
         let small: Sizes = "body 1 code 2 functions 3 globals 4".parse().unwrap();
-        assert_eq!(
-            record(&mut Applying(&mut kv), games, &Install::Sizes(small)).ok(),
-            Some(true)
-        );
+        recording(&mut kv, games, &Install::Sizes(small));
         let mut txn = Applying(&mut kv);
         assert!(txn.get(b"sizes/\0\0\0\x02").unwrap().is_some(), "recorded");
         assert_eq!(sizes(&mut txn, games).unwrap(), small);
@@ -1041,17 +989,36 @@ mod tests {
         assert_eq!(txn.get(b"sizes/\0\0\0\x02").unwrap(), None, "no record");
     }
 
+    /// Has `install` recorded for `namespace` in `state`, an app's body in
+    /// parts: whether it is.
+    fn is_recorded(state: &mut KvState, namespace: NamespaceId, install: &Install) -> bool {
+        let mut txn = Applying(state);
+        let Some((app, body, debut)) = Consignment::version(install) else {
+            return record(&mut txn, namespace, install).unwrap();
+        };
+        let (manifest, parts) = Manifest::of(body);
+        for (digest, part) in manifest.parts().iter().zip(parts) {
+            keep_part(&mut txn, *digest, &Packed::new(part)).unwrap();
+        }
+        record_version(&mut txn, (namespace, app), &manifest, debut).unwrap()
+    }
+
+    /// Has `install` recorded for `namespace` in `state`.
+    fn recording(state: &mut KvState, namespace: NamespaceId, install: &Install) {
+        assert!(is_recorded(state, namespace, install), "{install:?}");
+    }
+
+    /// The body `state` keeps as that of `digest`.
+    fn body_of(state: &KvState, digest: Digest) -> Option<Vec<u8>> {
+        module(state, digest).unwrap().and_then(Module::body)
+    }
+
     #[test]
     fn records_keep_the_versions_an_app_ran_and_those_tried() {
         let mut kv = KvState::default();
         let games = NamespaceId::new(2);
         let version = |body: &[u8]| Digest::component(body);
-        let recording = |state: &mut KvState, install: Install| {
-            if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
-                keep_part(&mut Applying(state), body).unwrap();
-            }
-            record(&mut Applying(state), games, &install).unwrap()
-        };
+        let recording = |state: &mut KvState, install: Install| is_recorded(state, games, &install);
         let running = |body: &[u8]| Install::App {
             app: shop(),
             body: body.to_vec(),
@@ -1076,7 +1043,7 @@ mod tests {
         assert!(recording(&mut kv, trying(b"new")));
         assert_eq!(kept(&kv), (version(b"old"), vec![], vec![version(b"new")]));
         assert_eq!(
-            module(&kv, version(b"new")).unwrap(),
+            body_of(&kv, version(b"new")),
             Some(b"new".to_vec()),
             "with its body"
         );
@@ -1092,10 +1059,7 @@ mod tests {
         let mut kv = KvState::default();
         let games = NamespaceId::new(2);
         let installing = |state: &mut KvState, install: Install| {
-            if let Install::App { body, .. } = &install {
-                keep_part(&mut Applying(state), body).unwrap();
-            }
-            assert!(record(&mut Applying(state), games, &install).unwrap());
+            recording(state, games, &install);
         };
         let version = |name: &str, body: &[u8]| Install::App {
             app: name.parse().unwrap(),
@@ -1104,7 +1068,7 @@ mod tests {
         installing(&mut kv, version("shop", b"one"));
         installing(&mut kv, version("cart", b"one"));
         installing(&mut kv, version("shop", b"two"));
-        let kept = |state: &KvState, body: &[u8]| module(state, Digest::component(body)).unwrap();
+        let kept = |state: &KvState, body: &[u8]| body_of(state, Digest::component(body));
         assert_eq!(kept(&kv, b"one"), Some(b"one".to_vec()), "cart is of it");
         assert_eq!(kept(&kv, b"two"), Some(b"two".to_vec()));
         installing(&mut kv, Install::Removal("cart".parse().unwrap()));
@@ -1245,47 +1209,13 @@ mod tests {
     }
 
     #[test]
-    fn a_long_body_is_kept_in_parts_that_versions_share() {
-        let (first, second) = (vec![1; Install::PART], vec![2; Install::PART]);
-        let mut kv = KvState::default();
-        for last in [b"one".as_slice(), b"two"] {
-            let body = [&first, &second, last].concat();
-            for part in [&first, &second, last] {
-                keep_part(&mut Applying(&mut kv), part).unwrap();
-            }
-            let install = Install::App {
-                app: shop(),
-                body: body.clone(),
-            };
-            assert_eq!(
-                record(&mut Applying(&mut kv), NamespaceId::new(2), &install).ok(),
-                Some(true)
-            );
-            assert_eq!(module(&kv, Digest::component(&body)).unwrap(), Some(body));
-        }
-        let parts = kv.range(Bound::Included(PARTS), Bound::Excluded(b"part0".as_slice()));
-        assert_eq!(parts.count(), 4, "two shared, and the last of each");
-        let _applied = kv
-            .apply(
-                Version::new(99),
-                Command::Kv(WriteBatch::new().delete(part_key(&second))),
-            )
-            .unwrap_or_else(|never| match never {});
-        let lacking = [&first, &second, b"one".as_slice()].concat();
-        assert_eq!(module(&kv, Digest::component(&lacking)).unwrap(), None);
-    }
-
-    #[test]
     fn a_namespace_listed_twice_does_not_decode() {
         let mut kv = KvState::default();
         let install = Install::App {
             app: shop(),
             body: b"one".to_vec(),
         };
-        assert_eq!(
-            record(&mut Applying(&mut kv), NamespaceId::new(2), &install).ok(),
-            Some(true)
-        );
+        recording(&mut kv, NamespaceId::new(2), &install);
         let (mut out, mut none) = (Vec::new(), Vec::new());
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
         Apps::default().encode(&mut none).unwrap();
@@ -1548,8 +1478,6 @@ mod tests {
                     app_key(NamespaceId::new(3), &shop()),
                     versions(&Editions::new(digest)),
                 )
-                .put(module_key(digest), digest.bytes().to_vec())
-                .put(part_key(b"body"), b"body".to_vec())
                 .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS])
                 .put(fuel_key(NamespaceId::new(3)), 7_u64.to_le_bytes().to_vec())
                 .put(read_fuel_key(NamespaceId::new(3)), b"10000000000".to_vec())
@@ -1606,8 +1534,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("shop", "write:orders/".to_owned())]
         );
-        assert_eq!(module(&kv, digest).unwrap(), Some(b"body".to_vec()));
-        assert_eq!(module(&kv, Digest::component(b"other")).unwrap(), None);
     }
 
     #[test]
@@ -1849,7 +1775,7 @@ mod tests {
             "not a name"
         );
         assert_eq!(app_of(&[APPS, &[0, 0]].concat()), Err(DecodeError::Invalid));
-        assert_eq!(app_of(MODULES), Err(DecodeError::Invalid), "not an app");
+        assert_eq!(app_of(b"module/"), Err(DecodeError::Invalid), "not an app");
         assert_eq!(
             id_of(&[WRITERS, &[0, 0, 0, 7]].concat(), WRITERS),
             Ok(NamespaceId::new(7))

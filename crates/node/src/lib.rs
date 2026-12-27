@@ -359,7 +359,7 @@ impl oleaph_storage::Modules for FromMeta {
                     .ok()
                     .flatten()
             });
-            if let Some(body) = recorded {
+            if let Some(body) = recorded.and_then(oleaph_meta::Module::body) {
                 return Some(body.into());
             }
             std::thread::sleep(MODULE_WAIT);
