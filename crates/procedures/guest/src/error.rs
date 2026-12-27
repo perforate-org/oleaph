@@ -50,6 +50,12 @@ pub enum Refusal {
     /// The graph refused for another reason.
     #[error("the graph refused")]
     Declined,
+    /// The call may write, and only one that only reads searches.
+    #[error("only a call that only reads may search")]
+    Writing,
+    /// There is no index to search where the call runs.
+    #[error("there is no index to search")]
+    Unindexed,
 }
 
 impl From<keys::Refusal> for Refusal {

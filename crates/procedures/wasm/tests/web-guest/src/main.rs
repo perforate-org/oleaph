@@ -3,6 +3,7 @@
 //! takes the firing of the timers it sets.
 
 use axum::Router;
+use axum::extract::Path;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use std::num::NonZeroU64;
@@ -29,6 +30,35 @@ fn counted() -> Result<String, StatusCode> {
         .add(&counts(), &Raw::new("count"), 1)
         .map(|sum| sum.to_string())
         .map_err(|_| StatusCode::FORBIDDEN)
+}
+
+/// The notes, under whose they are and their number.
+fn notes() -> Map<(u64, u64), String> {
+    Map::named("notes")
+}
+
+/// Keeps `text` as the note `at`.
+fn wrote(at: (u64, u64), text: &String) -> Result<&'static str, StatusCode> {
+    handling()
+        .put(&notes(), &at, text)
+        .map(|_before| "kept")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// The notes of `whose` that `query` finds, best first, a line each, or why
+/// it was not searched.
+fn found(whose: u64, query: &str) -> (StatusCode, String) {
+    let theirs = (whose, 0)..=(whose, u64::MAX);
+    match handling().search(&notes(), query, &theirs, 10) {
+        Ok(hits) => {
+            let lines = hits.iter().map(|hit| {
+                let ((_, note), score) = (hit.key(), hit.score());
+                format!("{note} #{} {score} {}\n", hit.passage(), hit.text())
+            });
+            (StatusCode::OK, lines.collect())
+        }
+        Err(refused) => (StatusCode::CONFLICT, refused.to_string()),
+    }
 }
 
 /// Sets a timer for the moment `at`, in milliseconds, whose firing adds
@@ -147,6 +177,19 @@ fn main() -> Router {
             get(|| async { count().map(|count| count.to_string()) }).post(|| async { counted() }),
         )
         .route("/add", get(|| async { counted() }))
+        .route(
+            "/notes/{whose}/{note}",
+            axum::routing::post(|Path(at): Path<(u64, u64)>, text: String| async move {
+                wrote(at, &text)
+            }),
+        )
+        .route(
+            "/find/{whose}/{query}",
+            get(|Path((whose, query)): Path<(u64, String)>| async move { found(whose, &query) })
+                .post(|Path((whose, query)): Path<(u64, String)>| async move {
+                    found(whose, &query)
+                }),
+        )
         .route(
             "/caller",
             get(|| async { format!("{:?}", handling().caller()) }),
