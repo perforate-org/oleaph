@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 use oleaph_raft::Rate;
 use oleaph_shard::{Ceiling, Reading, ShardId, ShardState};
 
-use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
+use oleaph_storage::{Command, Debut, Keeping, Sure as _, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 
 use super::{
@@ -652,6 +652,39 @@ fn a_line_changes_the_apps_of_a_space() {
         (
             "apps --dir c --charter r install shop",
             UsageError::Option("install shop".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad}");
+    }
+}
+
+#[test]
+fn a_line_deploys_an_app_from_where_it_was_built() {
+    let common = "deploy site --dir c --charter r --space ledger";
+    let read = |line: &str| {
+        let Ok(Invocation::Deploy(deploying)) = parse(args(line)) else {
+            panic!("parses: {line}");
+        };
+        deploying
+    };
+    let built = read(common);
+    assert_eq!(built.app().as_str(), "site", "app");
+    assert_eq!(built.joining().space().as_str(), "ledger", "space");
+    assert_eq!(built.debut(), Debut::Live, "it is to run");
+    assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
+    let tried = read(&format!("{common} --preview --from out"));
+    assert_eq!(tried.debut(), Debut::Trial, "beside the one that runs");
+    assert_eq!(tried.folder(), Path::new("out"), "folder");
+    for (bad, error) in [
+        ("deploy", UsageError::Missing("deploy <app>")),
+        ("deploy site --dir c", UsageError::Missing("--peer")),
+        (
+            "deploy site --dir c --charter r --from",
+            UsageError::Missing("--from"),
+        ),
+        (
+            "deploy site --dir c --charter r out",
+            UsageError::Option("out".to_owned()),
         ),
     ] {
         assert_eq!(parse(args(bad)), Err(error), "{bad}");

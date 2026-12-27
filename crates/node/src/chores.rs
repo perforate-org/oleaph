@@ -13,11 +13,14 @@ pub mod report;
 pub mod split;
 pub mod sweep;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use tokio::sync::watch;
+
 /// One of the chores a node does on its own, each on its own interval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Chore {
     /// Tells the meta shard that the node is alive, and what it leads.
@@ -92,5 +95,129 @@ impl FromStr for Chore {
             .iter()
             .find_map(|(name, chore)| (*name == word).then_some(*chore))
             .ok_or(NoChore)
+    }
+}
+
+/// The rounds of each chore that began and ended, for whoever waits for
+/// one.
+#[derive(Debug)]
+pub struct Turns(watch::Sender<BTreeMap<Chore, Turn>>);
+
+/// How many rounds of a chore began and ended, one at a time, and whether
+/// more come.
+#[derive(Debug, Clone, Copy, Default)]
+struct Turn {
+    begun: u64,
+    ended: u64,
+    ahead: Ahead,
+}
+
+/// Whether rounds of a chore come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Ahead {
+    /// They do.
+    #[default]
+    Rounds,
+    /// Nothing is left for it to do.
+    Nothing,
+}
+
+/// What came of waiting for a round of a chore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Came {
+    /// A round that began after the wait did ran to its end.
+    Ran(Chore),
+    /// Nothing is left for the chore to do.
+    Nothing(Chore),
+}
+
+impl fmt::Display for Came {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ran(chore) => write!(f, "{chore} ran"),
+            Self::Nothing(chore) => write!(f, "nothing to {chore}"),
+        }
+    }
+}
+
+impl Default for Turns {
+    fn default() -> Self {
+        Self(watch::Sender::new(BTreeMap::new()))
+    }
+}
+
+impl Turns {
+    /// Notes that a round of `chore` begins.
+    pub fn begin(&self, chore: Chore) {
+        self.note(chore, |turn| turn.begun = turn.begun.saturating_add(1));
+    }
+
+    /// Notes that the round of `chore` that began last ended.
+    pub fn end(&self, chore: Chore) {
+        self.note(chore, |turn| turn.ended = turn.begun);
+    }
+
+    /// Notes that no more rounds of `chore` come: nothing is left for it.
+    pub fn over(&self, chore: Chore) {
+        self.note(chore, |turn| turn.ahead = Ahead::Nothing);
+    }
+
+    /// Waits until a round of `chore` that begins from now on ends, or
+    /// none comes.
+    pub async fn after(&self, chore: Chore) -> Came {
+        let mut heard = self.0.subscribe();
+        let turn = |turns: &BTreeMap<Chore, Turn>| turns.get(&chore).copied().unwrap_or_default();
+        let next = turn(&heard.borrow()).begun.saturating_add(1);
+        let came = |turns: &BTreeMap<Chore, Turn>| match turn(turns) {
+            Turn { ended, .. } if ended >= next => Some(Came::Ran(chore)),
+            Turn { ahead, .. } => (ahead == Ahead::Nothing).then_some(Came::Nothing(chore)),
+        };
+        let told = heard.wait_for(|turns| came(turns).is_some()).await;
+        // It holds the sender itself, so the wait does not fail.
+        told.ok()
+            .and_then(|turns| came(&turns))
+            .unwrap_or(Came::Nothing(chore))
+    }
+
+    fn note(&self, chore: Chore, note: impl FnOnce(&mut Turn)) {
+        self.0
+            .send_modify(|turns| note(turns.entry(chore).or_default()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+
+    use super::{Came, Chore, Turns};
+
+    #[test]
+    fn a_wait_ends_with_the_first_round_that_begins_after_it_did() {
+        let turns = Turns::default();
+        turns.begin(Chore::Beat);
+        let mut waits = Box::pin(turns.after(Chore::Beat));
+        assert_eq!(waits.as_mut().now_or_never(), None, "one is under way");
+        turns.end(Chore::Beat);
+        turns.begin(Chore::Reap);
+        turns.end(Chore::Reap);
+        assert_eq!(waits.as_mut().now_or_never(), None, "it began before");
+        turns.begin(Chore::Beat);
+        assert_eq!(waits.as_mut().now_or_never(), None, "the next has begun");
+        turns.end(Chore::Beat);
+        let came = waits.now_or_never();
+        assert_eq!(came, Some(Came::Ran(Chore::Beat)));
+        assert_eq!(came.unwrap().to_string(), "beat ran");
+    }
+
+    #[test]
+    fn nobody_waits_for_a_chore_with_nothing_left_to_do() {
+        let turns = Turns::default();
+        let mut waits = Box::pin(turns.after(Chore::Record));
+        assert_eq!(waits.as_mut().now_or_never(), None, "a round comes");
+        turns.over(Chore::Record);
+        let came = waits.now_or_never();
+        assert_eq!(came, Some(Came::Nothing(Chore::Record)));
+        assert_eq!(came.unwrap().to_string(), "nothing to record");
     }
 }

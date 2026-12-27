@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-coding"
-description = "The codings a response body is sent in: which of them a client takes, and Brotli"
+description = "The codings a response body is sent in: which of them a client takes, Brotli, and what changed since an older file"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ categories.workspace = true
 [dependencies]
 brotli.workspace = true
 bytes = "1"
+sha2.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

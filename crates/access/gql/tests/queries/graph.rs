@@ -9,16 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
     Distance, End, Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered, Outline,
     Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared,
-    Unfit, Unindexed, Unkept, Value, View, Viewed,
+    Unfit, Unindexed, Unkept, Uuids, Value, View, Viewed,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors,
@@ -105,6 +107,8 @@ pub(crate) struct Held {
     found: AtomicUsize,
     /// How often all vertices were looked at.
     scans: AtomicUsize,
+    /// How often something random was asked for.
+    draws: AtomicUsize,
     /// How often edges of a vertex were, whatever they lead to.
     sides: AtomicUsize,
     /// Why it tells of no edge between two vertices.
@@ -133,6 +137,7 @@ impl Held {
             looks: AtomicUsize::new(0),
             found: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
+            draws: AtomicUsize::new(0),
             sides: AtomicUsize::new(0),
             refusal: None,
         };
@@ -740,5 +745,11 @@ impl Graph for Held {
             }
         });
         Ok(found.collect())
+    }
+
+    fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Infallible> {
+        let draw = self.draws.fetch_add(1, Ordering::Relaxed);
+        let seed = *blake3::hash(&draw.to_le_bytes()).as_bytes();
+        Ok(uuids.drawn(&seed, Duration::ZERO, count))
     }
 }

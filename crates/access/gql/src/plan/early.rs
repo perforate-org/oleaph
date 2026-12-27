@@ -86,6 +86,11 @@ impl Lifted {
                 let there = began.iter().copied().chain(filled).collect();
                 self.lift_later(&mut ahead, &there);
                 out.push(self.project(&mut step, &mut ahead, columns));
+            } else if let Step::Draw(..) = &step {
+                let filled = out.iter().flat_map(Step::places);
+                let there = began.iter().copied().chain(filled).collect();
+                self.lift_later(&mut ahead, &there);
+                out.push(self.project(&mut step, &mut ahead, columns));
             } else if let Step::Sort(keys) = &mut step {
                 self.lift_all(keys.iter_mut().map(|(key, _)| key));
                 out.push(self.project(&mut step, &mut ahead, columns));
@@ -342,7 +347,10 @@ fn read_after(ahead: &mut VecDeque<Step>) -> Vec<&mut Expr> {
         let is_last = matches!(step, Step::Project(..) | Step::Fold { .. });
         let is_of_these = is_last
             || step.sorts()
-            || matches!(step, Step::Filter(_) | Step::Let(..) | Step::Beside(_));
+            || matches!(
+                step,
+                Step::Filter(_) | Step::Let(..) | Step::Draw(..) | Step::Beside(_)
+            );
         if is_of_these {
             exprs.extend(step.exprs());
         }
@@ -436,6 +444,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use leaph_gql::ast::{AggregateFunc, WindowFrame, WindowFunction};
+    use leaph_gql::postgres::Drawn;
     use oleaph_data::PropertyId;
 
     use super::{early, mentions};
@@ -588,6 +597,23 @@ mod tests {
         };
         assert_eq!(reading(vec![summed(None)]), 0);
         assert_eq!(reading(vec![summed(Some(Expr::Bound(c)))]), 1);
+    }
+
+    #[test]
+    fn what_is_read_past_a_draw_is_worked_out_before_it() {
+        let [a, b, c] = slots();
+        let draw = Step::Draw(c.next(), Drawn::Random);
+        let both = Step::Project(vec![(a, all(&[b, c]))], Repeats::Kept);
+        assert_eq!(
+            after_scans([draw.clone(), both.clone()]),
+            "Let Let Project Draw Project"
+        );
+        // Between it and what reads as well.
+        let sorted = Step::Sort(vec![(read(a), Order::default())]);
+        assert_eq!(
+            after_scans([numbered(c.next().next()), draw, sorted, both]),
+            "Let Let Let Project Window Draw Sort Project"
+        );
     }
 
     #[test]

@@ -826,6 +826,12 @@ impl Core {
         self.ledger.since()
     }
 
+    /// The votes `member` gave in its epoch so far ([`Ledger::votes`]).
+    #[must_use]
+    pub fn votes(&self, member: NodeId) -> u64 {
+        self.ledger.votes(member)
+    }
+
     /// Starts where `base` has the ledger: the slots up to its own are
     /// decided, and the blocks it names committed.
     fn found(&mut self, base: Base) {

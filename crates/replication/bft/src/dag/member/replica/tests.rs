@@ -459,6 +459,12 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
             assert_eq!(replica.epoch(), Epoch::FIRST);
         }
         assert!(cluster.replica(1).height().get() > 0);
+        // Each member's votes count, and no stranger's.
+        let replica = cluster.replica(1);
+        let votes = |member: u64| replica.votes(NodeId::new(member));
+        assert!((1..=4).all(|member| votes(member) > 0));
+        assert_eq!(votes(5), 0);
+        assert!(replica.opened() > Some(Time::ZERO), "the epoch began");
         let waiting = cluster.replica(2).listeners.commands().len();
         assert_eq!(waiting, 0, "nobody waits any more");
     }

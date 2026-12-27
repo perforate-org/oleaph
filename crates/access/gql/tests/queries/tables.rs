@@ -4,12 +4,15 @@ mod aggregates;
 mod asides;
 mod beside;
 mod documents;
+mod drawn;
 mod functions;
 mod groupings;
 mod joins;
 mod kinds;
 mod operators;
 mod recursive;
+mod returned;
+mod spoken;
 mod windows;
 
 use std::collections::BTreeMap;

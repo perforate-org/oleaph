@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -14,11 +15,15 @@ use hyper::{Method, Request, StatusCode};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_http::Signer;
 use oleaph_storage::Deadline;
+use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::site::{Coding, File, Site};
-use super::{Console, Folder, Invitation, LASTS, MOST_BODY, Unenrolled, Watched, serve};
+use super::{
+    Console, Folder, Invitation, LASTS, MOST_BODY, Measure, Measures, Unenrolled, Watched, record,
+    serve,
+};
 
 /// The host the tests open the console at.
 const HOST: &str = "localhost:7500";
@@ -54,6 +59,10 @@ impl Watched for Counted {
         Looks {
             looks: before.saturating_add(1),
         }
+    }
+
+    fn measures(&self) -> Measures {
+        Measures::from([(7, Measure::new(3, 2, 1))])
     }
 }
 
@@ -99,6 +108,7 @@ fn console(dir: &Path) -> Console<Counted> {
         folder: Folder::of(dir),
         watched: Counted::default(),
         site: Site::of(FILES),
+        minute: Mutex::default(),
     }
 }
 
@@ -384,4 +394,55 @@ async fn a_console_is_served_over_tcp() {
     let long = ask("POST /api/operators HTTP/1.1", &[b'a'; MOST_BODY + 1]).await;
     assert!(long.starts_with("HTTP/1.1 413 "), "{long}");
     serving.abort();
+}
+
+/// An operator's browser on the console of a node.
+fn operator(console: &Console<Counted>) -> Browser {
+    let browser = Browser::new(1);
+    let invitation = console.folder.invite(NOW).unwrap();
+    let enrolled = console.folder.enrol(&browser.principal(), &invitation, NOW);
+    enrolled.unwrap();
+    browser
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_operator_reads_what_a_node_served_each_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Arc::new(console(dir.path()));
+    let browser = operator(&console);
+    let looked = AtomicU64::new(0);
+    let clock = move || {
+        let looks = looked.fetch_add(1, Ordering::Relaxed);
+        NOW.after(Duration::from_secs(30 * looks))
+    };
+    let recording = tokio::spawn(record(Arc::clone(&console), Duration::from_secs(30), clock));
+    let later = NOW.after(Duration::from_secs(300));
+    let asked = browser.asks(Method::GET, "/api/history/7", "", later);
+    let mut seen = Vec::new();
+    let two = loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (status, track) = answer(&console, &asked, "", later).await;
+        assert_eq!(status, StatusCode::OK);
+        seen.push(track.contains("\"reads\":[3]"));
+        if track.contains("[3,3]") {
+            break track;
+        }
+    };
+    recording.abort();
+    assert!(seen.contains(&true), "the first minute is told as it goes");
+    let first = NOW.millis().next_multiple_of(60_000).saturating_sub(60_000);
+    let second = first.saturating_add(60_000);
+    let expected =
+        format!("{{\"at\":[{first},{second}],\"reads\":[3,3],\"writes\":[2,2],\"bytes\":[1,1]}}");
+    assert_eq!(two, expected);
+
+    let other = browser.asks(Method::GET, "/api/history/8", "", NOW);
+    let (_, none) = answer(&console, &other, "", NOW).await;
+    assert!(none.starts_with("{\"at\":[]"), "{none}");
+    let stranger = Browser::new(2).asks(Method::GET, "/api/history/7", "", NOW);
+    let refused = answer(&console, &stranger, "", NOW).await.0;
+    assert_eq!(refused, StatusCode::FORBIDDEN);
+    let nameless = browser.asks(Method::GET, "/api/history/x", "", NOW);
+    let unknown = answer(&console, &nameless, "", NOW).await.0;
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
 }
