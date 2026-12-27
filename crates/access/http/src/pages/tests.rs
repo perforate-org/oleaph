@@ -1020,6 +1020,17 @@ fn the_small_queue_gives_way_only_if_it_takes_more_than_its_part() {
     assert_eq!(room.shrink(), [name(0)]);
 }
 
+#[test]
+fn as_many_make_room_for_a_large_one_as_it_takes() {
+    let mut room = Room::new(10, Duration::from_secs(60));
+    for number in 0..9 {
+        room.put(&name(number), (), 1);
+    }
+    room.put(&name(9), (), 10);
+    assert_eq!(room.shrink(), [0, 1, 2, 3, 4, 5, 6, 7, 8].map(name));
+    assert_eq!(room.size(), 10);
+}
+
 /// A shelf with room for `most` pages, and what stands on it.
 struct Shown {
     shelf: Shelf,
