@@ -13,7 +13,7 @@ use crate::{
     control, enrol, install,
 };
 
-fn enrolments() -> impl Strategy<Value = Enrolment> {
+pub(crate) fn enrolments() -> impl Strategy<Value = Enrolment> {
     let grants = prop_oneof![
         Just(Grant::PullRequests),
         ".{1,8}".prop_map(|branch| Grant::Live(Source::Branch(branch))),
@@ -217,14 +217,9 @@ fn a_controller_enrols_and_a_stranger_does_not_even_read() {
 struct Leader(Alone);
 
 impl crate::Ask for Leader {
-    async fn ask(
-        &self,
-        _: NodeId,
-        _: &oleaph_consensus::Peer,
-        call: &Call,
-    ) -> std::io::Result<Answer> {
+    async fn ask(&self, _: NodeId, _: &oleaph_consensus::Peer, call: &Call) -> io::Result<Answer> {
         let answer = answer_client(&self.0, call, &key(1)).await;
-        answer.ok_or_else(|| std::io::Error::other("not a client's to ask"))
+        answer.ok_or_else(|| io::Error::other("not a client's to ask"))
     }
 }
 
