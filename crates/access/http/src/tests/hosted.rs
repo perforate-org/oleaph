@@ -73,6 +73,19 @@ async fn an_apps_origin_reaches_its_handler_mounted_at_the_root() {
 }
 
 #[tokio::test]
+async fn versions_are_put_at_the_shared_origin_alone() {
+    let apps = hosted();
+    let shared = exchange(&apps, &request("POST", "/_publish/games/1", "")).await;
+    assert!(shared.starts_with("HTTP/1.1 202 "), "{shared}");
+    // The path is the app's own at its origin.
+    let own = at("site.games.apps.example", "POST", "/_publish/games/1", "");
+    let answered = exchange(&apps, &own).await;
+    assert!(answered.starts_with("HTTP/1.1 201 "), "{answered}");
+    let other = exchange(&apps, &request("POST", "/nowhere/1", "")).await;
+    assert!(other.starts_with("HTTP/1.1 404 "), "{other}");
+}
+
+#[tokio::test]
 async fn a_browser_at_the_shared_origin_goes_to_the_apps() {
     let apps = hosted();
     for method in ["GET", "HEAD"] {

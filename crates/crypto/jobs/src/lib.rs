@@ -46,5 +46,7 @@ pub use errand::Errand;
 pub use issuer::{InvalidConfiguration, InvalidIssuer, Issuer, Service};
 pub use job::{Job, Protection, Repository, Trigger, Untold};
 pub use key::{InvalidKeys, ServiceKey};
-pub use publisher::{BadPublisher, Grant, Incomplete, Publisher, Refused, Right, Source};
+pub use publisher::{
+    BadPublisher, Grant, Incomplete, Keyring, Publisher, Refused, Right, Source, Unvouched,
+};
 pub use token::{Malformed, Token, Untrusted, Vouched};

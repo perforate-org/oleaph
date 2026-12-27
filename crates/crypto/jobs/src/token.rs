@@ -2,6 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use oleaph_crypto::Derived;
 use serde::Deserialize;
 
 use crate::claims::told;
@@ -11,6 +12,9 @@ use crate::{Issuer, Job, ServiceKey, Untold, job};
 const LONGEST: usize = 16 * 1024;
 /// How long the id a service gives a token may be.
 const LONGEST_ID: usize = 128;
+
+/// What the hash of a token's name is keyed by.
+const CONTEXT: &str = "oleaph 2026-12 a job's token";
 
 /// A token as it came. Nothing it says is known to be so: [`Token::check`]
 /// tells.
@@ -86,6 +90,7 @@ struct Claims {
 /// What a service says of a job, by a token its key signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vouched {
+    issuer: Issuer,
     id: String,
     audience: String,
     issued: u64,
@@ -154,6 +159,7 @@ impl Token {
             return Err(Untrusted::Claims);
         }
         Ok(Vouched {
+            issuer: issuer.clone(),
             id: claims.jti,
             audience: claims.aud,
             issued: claims.iat,
@@ -165,6 +171,21 @@ impl Token {
 }
 
 impl Vouched {
+    /// The service that says so.
+    #[must_use]
+    pub const fn issuer(&self) -> &Issuer {
+        &self.issuer
+    }
+
+    /// The hash of the token's issuer and of its id, which no other token
+    /// has: whoever takes a token once knows it by this.
+    #[must_use]
+    pub fn fingerprint(&self) -> [u8; 32] {
+        // No URL of an issuer has a space, so neither runs into the other.
+        let parts = [self.issuer.url().as_bytes(), b" ", self.id.as_bytes()];
+        Derived::from_context(CONTEXT).hash(parts)
+    }
+
     /// The token's id, which its issuer gives to no other.
     #[must_use]
     pub fn id(&self) -> &str {
@@ -181,6 +202,12 @@ impl Vouched {
     #[must_use]
     pub const fn issued(&self) -> u64 {
         self.issued
+    }
+
+    /// From when it holds, in seconds since 1970.
+    #[must_use]
+    pub const fn from(&self) -> u64 {
+        self.from
     }
 
     /// From when it no longer holds, in seconds since 1970.

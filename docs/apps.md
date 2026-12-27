@@ -93,8 +93,24 @@ owner, the workflow's file, and what its jobs may do:
 not change when a repository is renamed, and nobody gets them by taking a name that has become free:
 `gh api repos/<owner>/<repository> --jq '.id, .owner.id'` prints both.
 
-Uninstalling an app removes its publishers. Nodes do not take versions from publishers yet: this
-says who will be allowed to.
+Uninstalling an app removes its publishers.
+
+Any node of the cluster that runs with `--http` then takes versions of the app from those jobs. It
+needs no key: GitHub or GitLab signs a short-lived token for each job, and the node checks it. The
+address the jobs use has to be reachable from where they run, and the node has to reach the service
+to read its public keys.
+
+| Request | What it does |
+| --- | --- |
+| `GET /_publish/<space>/<publisher>` | names the app, and how often its live version has changed |
+| `POST /_publish/<space>/<publisher>?right=…&turn=…&body=…&files=…` | puts a version, with the job's token |
+
+A token is good for one version. A job is refused when the live version changed after the job
+looked, so a slow job does not undo a newer one or a rollback. `crates/host/publish` describes the
+requests and the answers in full.
+
+This works for the apps of `cft` spaces. In a `bft` space the controllers sign each version
+themselves.
 
 ## Try a version, and go back
 
