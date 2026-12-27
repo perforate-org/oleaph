@@ -80,7 +80,7 @@ const fn hop(way: Way, heading: Heading, (from, to): (Slot, Slot)) -> Step {
 
 /// The vertices that `rows` have in `slot`.
 fn vertices(rows: &[Row], slot: Slot) -> BTreeSet<GlobalVertexId> {
-    let vertices = rows.iter().filter_map(|row| Element::node(row.get(slot)));
+    let vertices = rows.iter().filter_map(|row| row.held(slot).vertex());
     vertices.collect()
 }
 
@@ -155,8 +155,8 @@ impl<'j, G: Graph> Judge<'j, G> {
         };
         let both = <[_; 2]>::from(try_join(own, lead).await?);
         let owners = |rows: Vec<Row>| -> BTreeSet<_> {
-            let owners = rows.iter().filter_map(|row| Element::owner(row.get(START)));
-            owners.collect()
+            let starts = rows.iter().flat_map(|row| row.held(START).elements());
+            starts.filter_map(Element::owner).collect()
         };
         let held = both.into_iter().flatten().map(owners);
         Ok(held.fold(asked, |held, more| &held & &more))
@@ -170,7 +170,7 @@ impl<'j, G: Graph> Judge<'j, G> {
         if let Some(near) = lead.near() {
             let mut found = self.after(&steps, rows).await?;
             let is_near = |vertex: GlobalVertexId| near.contains(&vertex);
-            found.retain(|row| Element::node(row.get(NEXT)).is_some_and(is_near));
+            found.retain(|row| row.held(NEXT).vertex().is_some_and(is_near));
             return Ok(found);
         }
         steps.push(Step::Filter(vec![carries(first.to, NEXT)]));
