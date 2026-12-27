@@ -30,12 +30,12 @@ use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
-use self::batch::{Batching, Taken, Turn};
+use self::batch::{Batching, Joined, Taken, Turn, yielded};
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
 use self::hand::{Absent, Budget, Hearing, Usual, Write, settle};
 #[cfg(feature = "bft")]
-use self::signs::Signs;
+use self::signs::{Signs, proposed};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Lodging};
 use crate::across::Mixed;
@@ -1076,7 +1076,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         // A registry never splits, and is no space's.
         let target = Shard::whole(SpaceId::DEFAULT, registry);
-        let told = signs::batched((self, signer), members, &target, command).await;
+        let told = self.batched((signer, members), &target, command).await;
         matches!(
             told,
             Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
@@ -1384,6 +1384,83 @@ impl<R: Reach, T: Time> Client<R, T> {
         proved::answer(call, &vouched, moment(self.time.now()), floor)
     }
 
+    /// Writes `call`, a proposal, to the shard `shard` that `committee`
+    /// keeps, as an ingress `signer` signs: hands it to as many
+    /// members as must agree, then asks what became of it until one
+    /// member proves, or enough agree, it settled.
+    #[cfg(feature = "bft")]
+    async fn write(
+        &self,
+        (signer, committee): (&Signer, &BTreeSet<NodeId>),
+        shard: ShardId,
+        call: Call,
+    ) -> Option<Reply> {
+        let (command, grounds) = proposed(call)?;
+        let target = self.target(shard)?;
+        if grounds.is_some() {
+            let calls = signer.sign(&target, command, self.time.now(), grounds.as_ref())?;
+            return self.settle_one(committee, shard, calls).await;
+        }
+        let bytes = command.encode().ok()?.payload().to_vec();
+        self.batched((signer, committee), &target, bytes).await
+    }
+
+    /// Writes `command`, the bytes of a command, to the shard `target`
+    /// that `committee` keeps, signed by `signer` with the writes to it
+    /// that wait meanwhile, as the docs of [`batch`] tell.
+    #[cfg(feature = "bft")]
+    async fn batched(
+        &self,
+        (signer, committee): (&Signer, &BTreeSet<NodeId>),
+        target: &Shard,
+        command: Vec<u8>,
+    ) -> Option<Reply> {
+        let shard = target.id();
+        // From here on the signing, once this write's, goes on to the next
+        // write however this one ends: `lead` gives it back when dropped.
+        let (mine, lead) = match self.batching.join(shard, command, self.time.now()) {
+            Joined::Lead(mine, lead) => (mine, lead),
+            Joined::First(turn, taken) => match self.patient(shard, turn, taken).await? {
+                Turn::Lead(mine, lead) => (mine, lead),
+                Turn::Told(reply) => return reply,
+            },
+            Joined::Wait(turn) => match turn.await.ok()? {
+                Turn::Lead(mine, lead) => (mine, lead),
+                Turn::Told(reply) => return reply,
+            },
+        };
+        // The writes ready at the same moment join it first.
+        yielded().await;
+        let bound = (committee, self.time.now());
+        let (flight, others) = self.batching.lead(&lead, bound, |others| {
+            let lengths = std::iter::once(mine.len()).chain(others);
+            oleaph_bft::SignedBatch::share(lengths).saturating_sub(1)
+        });
+        let commands = std::iter::once(mine)
+            .chain(others.iter().map(|other| other.command().to_vec()))
+            .collect();
+        let calls = signer.sign_batch(target, commands, self.time.now());
+        // Signed: the writes that came meanwhile sign theirs.
+        drop(lead);
+        let Some((submit, asks)) = calls else {
+            for other in others {
+                other.tell(None);
+            }
+            return None;
+        };
+        let mut replies = self
+            .settle_each(committee, shard, submit, asks)
+            .await
+            .into_iter();
+        let reply = replies.next().flatten();
+        // The writes that queued meanwhile go in the next batch.
+        flight.land(self.time.now());
+        for (other, told) in others.into_iter().zip(replies) {
+            other.tell(told);
+        }
+        reply
+    }
+
     /// Hands `submit`, a signed ingress, to the shard `shard` that
     /// `committee` keeps, then asks with `ask` what became of it until
     /// enough members agree it settled.
@@ -1472,7 +1549,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         if matches!(call, Call::Propose(_) | Call::Grounded(..)) {
             // A write waits as long as its ingress may still apply.
             let reply = if let Some(signer) = self.signs.to(self.beside, &committee) {
-                signs::write((self, signer), &committee, shard, call).await
+                self.write((signer, &committee), shard, call).await
             } else {
                 self.call_nodes(shard, call).await
             };

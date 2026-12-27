@@ -15,7 +15,6 @@ use super::agree::Asks;
 use super::anchor::Anchor;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands, Usual};
-use super::signs;
 use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
 use super::{Client, Missed, Time};
 use crate::remote::{Call, Reach, Reply, Request};
@@ -111,7 +110,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         let target = self.target(shard)?;
         let signer = self.signs.all()?;
         let reply = match grounds {
-            None => signs::batched((self, signer), &committee, &target, command).await,
+            None => self.batched((signer, &committee), &target, command).await,
             Some(grounds) => {
                 let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
                 self.settle(&committee, shard, calls).await
