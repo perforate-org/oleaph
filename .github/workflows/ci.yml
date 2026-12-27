@@ -382,12 +382,13 @@ jobs:
           fi
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
 
-  # Each part of each spec's checks in a job of its own, side by side:
-  # the scenarios and their mutants, the simulations, and trace
-  # validation. Within one, check.sh runs the mutants and the simulations
-  # side by side too.
+  # The parts of each spec's checks: the scenarios and their mutants, the
+  # simulations, and trace validation. The long ones run in jobs of their
+  # own, side by side, and the short ones several to a job (specs/parts.sh).
+  # Within one, check.sh runs the mutants and the simulations side by side
+  # too.
   quint:
-    name: quint specs (${{ matrix.spec }}, ${{ matrix.part }} ${{ matrix.shard }})
+    name: quint specs (${{ matrix.name }})
     needs: quint-parts
     if: needs.quint-parts.outputs.parts != '[]'
     runs-on: ubuntu-latest
@@ -396,7 +397,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # On main they are some eighty jobs that nothing waits for: at once,
+      # On main they are some thirty jobs that nothing waits for: at once,
       # they took every runner from the pull requests.
       max-parallel: ${{ github.event_name == 'push' && 10 || 256 }}
       matrix:
@@ -407,10 +408,10 @@ jobs:
           persist-credentials: false
       # Trace validation replays the models' runs against the crates their
       # check.sh names.
-      - if: matrix.part == 'replay'
+      - if: matrix.replay
         name: Install the pinned toolchain
         run: rustup toolchain install
-      - if: matrix.part == 'replay'
+      - if: matrix.replay
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -420,10 +421,21 @@ jobs:
           node-version: 22
       - name: Install quint
         run: npm install --global @informalsystems/quint@0.35.0
-      - run: specs/${{ matrix.spec }}/check.sh ${{ matrix.part }}
+      - name: Check them
         env:
+          CHECKS: ${{ toJSON(matrix.checks) }}
           QUINT_SAMPLES: 3000
-          QUINT_SHARD: ${{ matrix.shard }}
+        run: |
+          failed=()
+          while read -r spec part shard; do
+            echo "::group::$spec, $part $shard"
+            QUINT_SHARD="$shard" "specs/$spec/check.sh" "$part" < /dev/null || failed+=("$spec, $part $shard")
+            echo "::endgroup::"
+          done < <(jq -r '.[] | "\(.spec) \(.part) \(.shard)"' <<< "$CHECKS")
+          if [ "${#failed[@]}" -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
 
   # The simulations' tests, built once for the jobs below: each built them
   # itself, four minutes or so in every one of the seven.
