@@ -20,9 +20,8 @@ use std::str::FromStr;
 
 use hyper::Uri;
 use hyper::header::HeaderMap;
+use oleaph_edge::host;
 use oleaph_storage::{AppName, is_label};
-
-use crate::signed::host;
 
 /// Where a server serves each app at an origin of its own: a scheme, a
 /// base domain and a port, as the origin `<scheme>://<base>[:<port>]`
@@ -39,7 +38,7 @@ pub struct Hosting {
 enum Scheme {
     /// Plain HTTP, as for `localhost`.
     Http,
-    /// HTTP over TLS, as a reverse proxy in front of the server ends it.
+    /// HTTP over TLS, which the server ends, or a reverse proxy in front.
     Https,
 }
 
@@ -118,6 +117,18 @@ impl Hosting {
     pub(crate) fn host(&self, namespace: &str, app: &AppName) -> String {
         let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
         format!("{}.{namespace}.{}{port}", app.as_str(), self.base)
+    }
+
+    /// Whether browsers reach the origins over TLS alone.
+    #[must_use]
+    pub const fn is_secure(&self) -> bool {
+        matches!(self.scheme, Scheme::Https)
+    }
+
+    /// The port the origins name, if they name one.
+    #[must_use]
+    pub const fn port(&self) -> Option<u16> {
+        self.port
     }
 
     /// Whether `name`, in lowercase, is the base domain or one below it.

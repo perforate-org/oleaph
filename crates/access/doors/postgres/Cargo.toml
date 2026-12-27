@@ -26,10 +26,10 @@ oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-system.workspace = true
+oleaph-tls.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "macros", "time"] }
-tokio-rustls.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
@@ -40,6 +40,7 @@ openraft-rt-sim.workspace = true
 proptest.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true
