@@ -247,10 +247,11 @@ fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
     asked.changes("INSERT INTO t (id) VALUES (41), (42)");
     let set = "SELECT setval(pg_get_serial_sequence('t', 'id'), max(id), true) FROM t";
     assert_eq!(listed(&asked.returned(set)), ["42"]);
-    let next = "SELECT id, nextval('S'::text) FROM t ORDER BY id";
+    let next = "SELECT id, nextval('S'::regclass) FROM t ORDER BY id";
     assert_eq!(listed(&asked.returned(next)), ["41 | 1", "42 | 2"]);
-    let none = "SELECT nextval(NULL::text), nextval(pg_get_serial_sequence('t', 'name'))";
-    assert_eq!(listed(&asked.returned(none)), ["NULL | NULL"]);
+    let none = "SELECT nextval(NULL), nextval(pg_get_serial_sequence('t'::text, NULL::text)), \
+                nextval(pg_get_serial_sequence('t', 'name'))";
+    assert_eq!(listed(&asked.returned(none)), ["NULL | NULL | NULL"]);
     for (text, why) in [
         ("SELECT nextval('x')", "the sequence x does not exist"),
         (
