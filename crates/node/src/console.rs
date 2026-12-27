@@ -30,7 +30,14 @@
 //! install <name> <app> <file>
 //!                          install in a cft namespace the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
-//! uninstall <name> <app>   remove the app from the namespace
+//! try <name> <app> <file>  keep the Wasm component <file> holds beside the version the app runs, to be tried: a node
+//!                          that serves apps at origins of their own shows it at `0<version>-<app>.<name>.<base>`,
+//!                          where it reads the app's keys and writes none. The last three are kept
+//! switch <name> <app> <version>
+//!                          have the app run a version of it that is kept, by the 12 digits `try` and `apps` tell
+//! rollback <name> <app>    have the app run the version it ran before; again, the one before that, of the last three.
+//!                          The version goes back, and what the app wrote stays as it is
+//! uninstall <name> <app>   remove the app from the namespace, and every version kept of it
 //! controllers <name> [<key>…|none]
 //!                          let the clients of these keys, and no others, install a cft namespace's apps from afar with
 //!                          `oleaph apps`, remove them, and say their grants and who writes the namespace; `none` for no one
@@ -69,7 +76,7 @@
 //! gql <name> <statement…>  what the namespace's graph answers to the statement, in JSON: this is how an operator makes the
 //!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
 //! apps                     every namespace with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
-//!                          what its replicas index, and its apps with the digests of their versions, their grants,
+//!                          what its replicas index, and its apps with the digests of their versions, those they ran `before` and those `tried`, their grants,
 //!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
 //! protection <name> checksummed
@@ -161,8 +168,8 @@ use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
-    Announcement, Assurance, Controllers, Controlling, Day, Durability, Keeping, Meta, MetaError,
-    Mix, Mixing, Namespace, NamespaceName, Protecting, Protection, Reported,
+    Announcement, Assurance, Controllers, Controlling, Durability, Keeping, Meta, MetaError, Mix,
+    Mixing, Namespace, NamespaceName, Protecting, Protection, Reported,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_objects::Depot;
@@ -171,7 +178,7 @@ use oleaph_raft::Busy;
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, Curb, FieldedState, Grants, Limits, Outcome, Spent, WriteBatch};
+use oleaph_storage::{FieldedState, Outcome, WriteBatch};
 
 use crate::Net;
 use crate::args::installation::Installation;
@@ -181,16 +188,16 @@ use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::directory::Asking;
 use crate::charter::proposal::{self, Proposal};
 use crate::charter::registration::Registration;
+use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
-use crate::chores::install::told;
+use crate::chores::install::asked;
 use crate::chores::report;
 use crate::client::gql;
 use crate::namespace::{self, Region};
-use crate::restore::Unrestored;
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 
@@ -375,7 +382,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -520,10 +527,16 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
-        Command::Install(name, installation) => install(store, ask, name, installation).await,
+        Command::Install(name, installation) => match meta(store).await {
+            Some(meta) => asked::install(&Meta::new(&meta, ask), name, installation).await,
+            None => no_meta(),
+        },
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
-        Command::Apps => apps(store, ask).await,
+        Command::Apps => match meta(store).await {
+            Some(meta) => asked::apps(&Meta::new(&meta, ask)).await,
+            None => no_meta(),
+        },
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Gql(name, statement) => Box::pin(gql::ask(net, &name, &statement)).await,
         Command::Region(region) => match meta(store).await {
@@ -1303,29 +1316,6 @@ async fn namespaces(store: &Store, ask: &Quic) -> String {
     }
 }
 
-/// Has the shards of the namespace `name` install `installation`.
-async fn install(
-    store: &Store,
-    ask: &Quic,
-    name: NamespaceName,
-    installation: Installation,
-) -> String {
-    let Some(meta) = meta(store).await else {
-        return no_meta();
-    };
-    let install = match installation.read() {
-        Ok(install) => install,
-        Err(error) => return format!("error: {error}"),
-    };
-    match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
-        Ok(installing) => match told(&name, installing) {
-            Ok(installed) => installed,
-            Err(uninstalled) => format!("error: {uninstalled}"),
-        },
-        Err(error) => format!("error: {error}"),
-    }
-}
-
 /// Has `controllers`, and no one else, control the namespace `name`.
 async fn control(
     store: &Store,
@@ -1395,62 +1385,6 @@ async fn search(
 /// How many passages `search` shows.
 const SEARCHED: usize = 10;
 
-async fn apps(store: &Store, ask: &Quic) -> String {
-    let Some(meta) = meta(store).await else {
-        return no_meta();
-    };
-    match Meta::new(&meta, ask).registry().await {
-        Ok(registry) => registry
-            .namespaces()
-            .map(|(name, namespace)| {
-                let id = namespace.id();
-                let grants: BTreeMap<&AppName, &Grants> = registry.grants(id).collect();
-                let spent: BTreeMap<&AppName, Spent> = registry.spent(id).collect();
-                let limits: BTreeMap<&AppName, Limits> = registry.limits(id).collect();
-                let curbs: BTreeMap<&AppName, Curb> = registry.curbs(id, Day::today()).collect();
-                let installed: Vec<String> = registry
-                    .apps(id)
-                    .map(|(app, digest)| {
-                        let granted = grants
-                            .get(app)
-                            .map_or_else(String::new, |granted| format!(" grants {granted}"));
-                        let used = spent.get(app).copied().unwrap_or_default();
-                        let limited = limits
-                            .get(app)
-                            .map_or_else(String::new, |limits| format!(" limits {limits}"));
-                        let curbed = curbs
-                            .get(app)
-                            .map_or_else(String::new, |curb| format!(" curbed {curb}"));
-                        format!(
-                            "{app} {}{granted} burned {} stores {}{limited}{curbed}",
-                            digest.hex(),
-                            used.fuel(),
-                            used.stored()
-                        )
-                    })
-                    .collect();
-                let may = registry.allowance(id);
-                std::iter::once(format!(
-                    "{name} {} writes {} fuel {} read-fuel {} memory {} http calls {} searches {}",
-                    registry.writers(id),
-                    may.fuel(),
-                    may.read_fuel(),
-                    may.heap(),
-                    may.bodies(),
-                    registry.destinations(id),
-                    registry.searchable(id)
-                ))
-                .chain(installed)
-                .collect::<Vec<String>>()
-                .join(" ")
-            })
-            .collect::<Vec<String>>()
-            .join("\n"),
-        Err(error) => format!("error: {error}"),
-    }
-}
-
-/// `grants`, one after another, as the console names them.
 /// Has the replicas of the namespace `name` keep its writes as
 /// `durability` says.
 async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durability) -> String {

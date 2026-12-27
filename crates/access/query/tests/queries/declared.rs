@@ -722,9 +722,9 @@ fn each_row_has_a_uuid_of_its_own() {
             for uuid in &all {
                 assert_eq!(uuid.into_bytes()[6] >> 4, version, "{uuid}");
             }
-            // What was there before is in no order.
+            // What was there before is in no order, and by chance others are.
             let made = &all[3..];
-            assert_eq!(made.is_sorted(), version == 7, "{made:?}");
+            assert!(version == 4 || made.is_sorted(), "{made:?}");
         }
         asked
             .does("CREATE TABLE user (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), no INTEGER)")

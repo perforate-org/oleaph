@@ -13,8 +13,8 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
-    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, ReadFuel, Span,
-    TxnId, Version, WriteBatch,
+    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
+    ReadFuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -158,7 +158,7 @@ fn laid_with(
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
         put_bytes(&mut out, app.as_bytes()).unwrap();
-        digest.encode(&mut out);
+        Editions::new(digest).encode(&mut out);
         out.extend_from_slice(&0_u32.to_le_bytes());
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
@@ -1618,7 +1618,7 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let shop: AppName = "shop".parse().unwrap();
     assert_eq!(
         client.installed(NamespaceId::DEFAULT, &shop),
-        Some((digest, allowance))
+        Some((Editions::new(digest), allowance))
     );
     let other: AppName = "other".parse().unwrap();
     assert_eq!(
@@ -1638,7 +1638,7 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
             NamespaceId::DEFAULT,
             &shop
         ),
-        Some((digest, allowance)),
+        Some((Editions::new(digest), allowance)),
         "shared, as the HTTP entry holds it"
     );
 }

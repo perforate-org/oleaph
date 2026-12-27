@@ -28,6 +28,7 @@ use leaph_gql::ast::SetOp;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
+use self::eval::Sight;
 use self::facts::Facts;
 use self::facts::changed::Changes;
 use self::fault::Fault;
@@ -559,7 +560,7 @@ impl<'run, G: Graph> Run<'run, G> {
         let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
         let first = first.await?.into_iter().map(|found| {
             let columns = fixpoint.columns.iter();
-            Row::of(columns.map(|(_, [from, to])| (*to, found.get(*from).clone())))
+            Row::of(columns.map(|(_, [from, to])| (*to, found.held(*from).clone())))
         });
         let mut newest = kept(first.collect());
         let mut out = Vec::new();
@@ -628,9 +629,7 @@ impl<'run, G: Graph> Run<'run, G> {
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
-            found.extend(
-                vertices.map(|vertex| row.with([(slot, Element::Node(*vertex).into_value())])),
-            );
+            found.extend(vertices.map(|vertex| row.with([(slot, Element::Node(*vertex))])));
             found = within_bounds(found)?;
         }
         Ok(found)
@@ -653,9 +652,7 @@ impl<'run, G: Graph> Run<'run, G> {
             .await?;
         let rows = rows.into_iter().zip(found);
         Ok(rows
-            .filter_map(|(row, vertex)| {
-                Some(row.with([(slot, Element::Node(vertex?).into_value())]))
-            })
+            .filter_map(|(row, vertex)| Some(row.with([(slot, Element::Node(vertex?))])))
             .collect())
     }
 
@@ -669,12 +666,8 @@ impl<'run, G: Graph> Run<'run, G> {
         let projected = self
             .known
             .settle(|sight| {
-                let project = |row: &Row| {
-                    let columns = columns.iter();
-                    let values = columns.map(|(slot, value)| Ok((*slot, sight.eval(value, row)?)));
-                    Ok(Row::of(values.collect::<Result<Vec<_>, Fault>>()?))
-                };
-                rows.iter().map(project).collect::<Result<Vec<_>, Fault>>()
+                let rows = rows.iter().map(|row| projected(sight, columns, row));
+                rows.collect::<Result<Vec<_>, _>>()
             })
             .await?;
         Ok(match repeats {
@@ -725,6 +718,19 @@ impl<'run, G: Graph> Run<'run, G> {
     }
 }
 
+/// The row of `columns` alone, for `row`.
+fn projected(sight: &Sight<'_>, columns: &[(Slot, Expr)], row: &Row) -> Result<Row, Fault> {
+    let mut projected = Row::default();
+    // The last place first, for the row to ask for its memory once.
+    if let Some(last) = columns.iter().map(|(slot, _)| *slot).max() {
+        projected.put(last, Value::Null);
+    }
+    for (slot, value) in columns {
+        projected.put(*slot, sight.eval(value, row)?);
+    }
+    Ok(projected)
+}
+
 /// The entries of `value`, if it is a list.
 const fn entries(value: &Value) -> Option<&[Value]> {
     if let Value::List(entries) = value {
@@ -748,7 +754,7 @@ fn putting(slot: Slot, values: Vec<Value>, rows: Cow<'_, [Row]>) -> Vec<Row> {
 fn combined(how: SetOp, columns: &[(Slot, Slot)], rows: Vec<Row>, others: &[Row]) -> Vec<Row> {
     let others = others.iter().map(|other| {
         let columns = columns.iter();
-        Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
+        Row::of(columns.map(|(here, there)| (*here, other.held(*there).clone())))
     });
     let slots: Vec<_> = columns.iter().map(|(here, _)| *here).collect();
     group::combine(how, &slots, rows, others.collect())
@@ -798,11 +804,8 @@ fn trails(rows: Cow<'_, [Row]>, slots: &[Slot]) -> Vec<Row> {
 /// Whether no edge comes twice among those that `row` has in `slots`.
 fn is_trail(row: &Row, slots: &[Slot]) -> bool {
     let mut taken = BTreeSet::new();
-    let edges = slots.iter().flat_map(|slot| {
-        let held = row.get(*slot);
-        entries(held).unwrap_or_else(|| std::slice::from_ref(held))
-    });
-    edges.filter_map(Element::of).all(|edge| taken.insert(edge))
+    let mut edges = slots.iter().flat_map(|slot| row.held(*slot).elements());
+    edges.all(|edge| taken.insert(edge))
 }
 
 #[cfg(test)]

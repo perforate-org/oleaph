@@ -100,7 +100,10 @@ impl<'r> Table<'r> {
     /// That of `found`, as `beside` joins them.
     fn of(beside: &Beside, found: &'r [Row]) -> Self {
         let rows = found.iter().filter_map(|row| {
-            let values = beside.on.iter().map(|[_, there]| row.get(*there).clone());
+            let values = beside
+                .on
+                .iter()
+                .map(|[_, there]| row.held(*there).value().into_owned());
             Some((Keys::of(values.collect())?, row))
         });
         let rows: Vec<_> = rows.collect();
@@ -164,7 +167,10 @@ impl<'r> Joined<'r> {
         let mut seen = 0;
         let mut placed = Vec::with_capacity(rows.len());
         for row in rows {
-            let values = beside.on.iter().map(|[here, _]| row.get(*here).clone());
+            let values = beside
+                .on
+                .iter()
+                .map(|[here, _]| row.held(*here).value().into_owned());
             let place = match Keys::of(values.collect()) {
                 Some(keys) => table.place(&keys, &mut seen)?,
                 None => 0,

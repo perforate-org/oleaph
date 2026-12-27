@@ -236,7 +236,9 @@ pub(crate) async fn answer<G: Graph>(
         .settle(|sight| {
             let shown = Shown::new(sight, catalog);
             let show = |row: &Row| -> Result<Vec<_>, _> {
-                let values = places.iter().map(|(_, slot)| shown.value(row.get(*slot)));
+                let values = places
+                    .iter()
+                    .map(|(_, slot)| shown.value(&row.held(*slot).value()));
                 values.collect()
             };
             let all: Vec<_> = rows.iter().map(show).collect::<Result<_, _>>()?;
