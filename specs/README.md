@@ -64,6 +64,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`ahead`](ahead/README.md) | Does an app's call across `bft` shards run once, even if its coordinator lies? |
 | [`messages`](messages/README.md) | Is a message between apps handled at most once? |
 | [`letters`](letters/README.md) | Is that still true between `bft` shards, when whoever carries the message lies? |
+| [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
 
 ### Files
