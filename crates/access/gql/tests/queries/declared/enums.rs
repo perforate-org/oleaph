@@ -175,3 +175,38 @@ fn a_column_may_become_one_of_labels() {
     );
     asked.sql_fails("CREATE TABLE u (m nothing)", "of this type");
 }
+
+#[test]
+fn a_type_is_made_anew_with_fewer_labels() {
+    // What Prisma's migrations say, within one transaction.
+    const ANEW: [&str; 7] = [
+        "CREATE TYPE \"mood_new\" AS ENUM ('happy', 'sad')",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" DROP DEFAULT",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" TYPE \"mood_new\" \
+         USING (\"m\"::text::\"mood_new\")",
+        "ALTER TABLE \"person\" ALTER COLUMN \"each\" TYPE \"mood_new\"[] \
+         USING (\"each\"::text::\"mood_new\"[])",
+        "ALTER TYPE \"mood\" RENAME TO \"mood_old\"",
+        "ALTER TYPE \"mood_new\" RENAME TO \"mood\"",
+        "DROP TYPE \"mood_old\"",
+    ];
+    let mut asked = there();
+    asked.does(ANEW[0]);
+    asked.does(ANEW[1]);
+    asked.does(ANEW[2]);
+    asked.sql_fails(ANEW[3], "is none of the labels of its type");
+    asked.changes("UPDATE person SET each = '{sad,happy}' WHERE id = 1");
+    for statement in &ANEW[3..] {
+        asked.does(statement);
+    }
+    asked.does("ALTER TABLE \"person\" ALTER COLUMN \"m\" SET DEFAULT 'sad'");
+    asked.changes("INSERT INTO person (id) VALUES (4)");
+    asked.agrees(&[
+        (
+            "SELECT id, m, each FROM person ORDER BY m, id",
+            "1 | happy | {sad,happy} ; 2 | sad | NULL ; 4 | sad | NULL ; 3 | NULL | NULL",
+        ),
+        ("SELECT enum_range(NULL::mood)", "{happy,sad}"),
+    ]);
+    asked.change_fails("UPDATE person SET m = 'ok'", "is none of the labels");
+}

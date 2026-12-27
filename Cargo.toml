@@ -117,11 +117,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "bc38
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "1854f8936d1822ca5798dc08c6ac02683ce3f0d6", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "1854f8936d1822ca5798dc08c6ac02683ce3f0d6", default-features = false, features = ["cypher", "zones"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "1854f8936d1822ca5798dc08c6ac02683ce3f0d6", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "2eb493ff94483433ec58753e659fcd0a3b39d022", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "2eb493ff94483433ec58753e659fcd0a3b39d022", default-features = false, features = ["cypher", "zones"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "2eb493ff94483433ec58753e659fcd0a3b39d022", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "1854f8936d1822ca5798dc08c6ac02683ce3f0d6", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "2eb493ff94483433ec58753e659fcd0a3b39d022", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "b1889aaa69ec95a14fdf28f569705d2f1a3224b9", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "a178fcb258f6c2e18fb62459351cb62ffb469058" }
