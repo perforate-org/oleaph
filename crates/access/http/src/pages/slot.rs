@@ -89,10 +89,21 @@ impl Turn {
 pub(crate) enum Next {
     /// It has the handler answer it: no page is kept.
     Own,
-    /// It waits for the first page to keep.
-    Drawn(Receiver<Answered>),
+    /// It waits for the first page to keep, which it has drawn if it is its
+    /// turn.
+    Drawn(Receiver<Answered>, Turn),
     /// It waits for a check of the page kept.
     Checked(Receiver<Checked>, Turn),
+}
+
+/// Whether a page that is not kept is one that may be, as far as anyone can
+/// tell before it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expected {
+    /// It is: it is drawn to keep at once.
+    Kept,
+    /// Nobody knows.
+    Unknown,
 }
 
 /// How a page came to be served.
@@ -105,6 +116,8 @@ pub(crate) enum Served {
     Stale,
     /// It was drawn again first.
     Renewed,
+    /// None was kept: it was drawn to keep.
+    First,
     /// None was kept: it was drawn for who asked.
     Own,
 }
@@ -116,6 +129,7 @@ impl Served {
             Self::Hit => "oleaph; hit",
             Self::Stale => "oleaph; hit; detail=stale",
             Self::Renewed => "oleaph; fwd=stale; stored",
+            Self::First => "oleaph; fwd=uri-miss; stored",
             Self::Own => "oleaph; fwd=uri-miss",
         }
     }
@@ -127,9 +141,10 @@ impl Slot {
         self.0.lock().come()
     }
 
-    /// What the request that came at `came` does next.
-    pub(super) fn next(&self, came: Came) -> Next {
-        self.0.lock().next(came)
+    /// What the request that came at `came` does next, for a page that is
+    /// `expected`.
+    pub(super) fn next(&self, came: Came, expected: Expected) -> Next {
+        self.0.lock().next(came, expected)
     }
 
     /// The page to check, and all who wait for that by now; `None`, and the
@@ -150,11 +165,17 @@ impl Slot {
         self.0.lock().begin()
     }
 
+    /// `page`, which was drawn once, is kept again, unless another is: the
+    /// bytes of the one kept now.
+    pub(super) fn recall(&self, page: Page) -> usize {
+        self.0.lock().recall(page)
+    }
+
     /// The drawing that was on came to `drawn`: a page is kept, and answers
     /// the requests that had come as the drawing began; the others look
     /// again. If it failed, the page kept before answers them. The bytes of
     /// the page kept now, if there is one.
-    pub(super) fn drew(&self, drawn: Drawn) -> Option<usize> {
+    pub(super) fn drew(&self, drawn: &Drawn) -> Option<usize> {
         let (drawing, answered, size) = self.0.lock().drew(drawn);
         if let Some(drawing) = drawing {
             drawing.answer(&answered);
@@ -170,10 +191,14 @@ impl State {
         came
     }
 
-    fn next(&mut self, came: Came) -> Next {
+    fn next(&mut self, came: Came, expected: Expected) -> Next {
         if self.page.is_none() {
+            let turn = match expected {
+                Expected::Kept => self.begin(),
+                Expected::Unknown => Turn::Later,
+            };
             let drawing = self.drawing.as_mut();
-            return drawing.map_or(Next::Own, |drawing| Next::Drawn(drawing.wait(came)));
+            return drawing.map_or(Next::Own, |drawing| Next::Drawn(drawing.wait(came), turn));
         }
         let (asker, checked) = channel();
         let turn = if let Some(group) = &mut self.checking {
@@ -202,13 +227,18 @@ impl State {
         Some((drawn, turn))
     }
 
+    fn recall(&mut self, page: Page) -> usize {
+        self.page.get_or_insert_with(|| Arc::new(page)).size()
+    }
+
     /// The drawing that was on came to `drawn`: it, what answers those who
     /// were there as it began, and the bytes of the page kept now.
-    fn drew(&mut self, drawn: Drawn) -> (Option<Drawing>, Answered, Option<usize>) {
+    fn drew(&mut self, drawn: &Drawn) -> (Option<Drawing>, Answered, Option<usize>) {
         let answered = match drawn {
             Drawn::Page(page) => {
-                self.page = Some(Arc::clone(&page));
-                Some((page, Served::Renewed))
+                let before = self.page.replace(Arc::clone(page));
+                let served = before.map_or(Served::First, |_| Served::Renewed);
+                Some((Arc::clone(page), served))
             }
             Drawn::Passing(_) => {
                 self.page = None;

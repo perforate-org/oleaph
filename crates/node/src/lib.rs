@@ -65,6 +65,8 @@ use oleaph_join::secret;
 const REPLICAS: &str = "bft";
 /// Where in its directory a node saves its search indexes.
 const INDEXES: &str = "index";
+/// Where in its directory a node keeps the pages its apps drew.
+const PAGES: &str = "pages";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -606,7 +608,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     turns.end(Chore::Errand);
                 }
                 _ = looks.tick(), if !shared.is_empty() => {
-                    movers.look(&replicas.all(), shared.keys());
+                    let kept = replicas.all();
+                    movers.look(&kept, shared.keys());
+                    follow::follow_awaiting((&store, &quic, &anchors), &kept, shared.keys()).await;
                 }
                 _ = indexings.tick() => {
                     // One round at a time: embedding may take longer than a tick.
@@ -903,11 +907,14 @@ async fn http(
     Ok(Some(client::Web::start(
         listener,
         client,
-        client::Serving::new(
-            http.trust().clone(),
-            (http.apps().cloned(), http.domains()),
-            http.open().clone(),
-        )?,
+        (
+            client::Serving::new(
+                http.trust().clone(),
+                (http.apps().cloned(), http.domains()),
+                http.open().clone(),
+            )?,
+            http.pages().keeping(settings.dir().join(PAGES)),
+        ),
         broadcasting,
     )?))
 }

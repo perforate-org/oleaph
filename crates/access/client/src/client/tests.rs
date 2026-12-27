@@ -858,7 +858,6 @@ fn value(byte: u8) -> Reply {
 #[cfg(feature = "bft")]
 fn anchored(client: Client<Nodes, Stopped>) -> Client<Nodes, Stopped> {
     let charter = oleaph_meta::global::Standing::new(
-        oleaph_bft::Epoch::FIRST,
         crate::proved::fixture::vouchers(),
         peers(&[1, 2, 3, 4]),
     );
@@ -1433,7 +1432,7 @@ fn a_shard_s_standing_is_proved_with_no_trace_of_the_transaction_asked_for() {
         (4, Node::Proves(shows.clone())),
     ]);
     let peers = client.known.lock().peers.clone();
-    let standing = oleaph_meta::global::Standing::new(oleaph_bft::Epoch::FIRST, vouchers(), peers);
+    let standing = oleaph_meta::global::Standing::new(vouchers(), peers);
     let stands = |shard| client.stands(shard, &standing, id).now_or_never().unwrap();
     let told = stands(ledger().id()).unwrap();
     assert_eq!(encoded(&told), shows);

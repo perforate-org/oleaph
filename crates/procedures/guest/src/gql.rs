@@ -81,7 +81,9 @@ impl From<Refusal> for Cause {
             | Refusal::Declined
             | Refusal::Undeclared
             | Refusal::NotAnInteger
-            | Refusal::Overflow => Self::Refused,
+            | Refusal::Overflow
+            | Refusal::Writing
+            | Refusal::Unindexed => Self::Refused,
         }
     }
 }

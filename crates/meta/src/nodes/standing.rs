@@ -13,28 +13,22 @@ use crate::whole;
 /// epoch, and where they listen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
-    epoch: Epoch,
     vouchers: Vouchers,
     peers: BTreeMap<NodeId, Peer>,
 }
 
 impl Standing {
-    /// In `epoch`, vouched for by `vouchers`, who listen at `peers`.
+    /// Vouched for by `vouchers`, in their epoch, who listen at `peers`.
     #[must_use]
-    pub const fn new(epoch: Epoch, vouchers: Vouchers, peers: BTreeMap<NodeId, Peer>) -> Self {
-        Self {
-            epoch,
-            vouchers,
-            peers,
-        }
+    pub const fn new(vouchers: Vouchers, peers: BTreeMap<NodeId, Peer>) -> Self {
+        Self { vouchers, peers }
     }
 
     /// The standing after `succession`, if a quorum of this one's
     /// committee closed its epoch so.
     pub(crate) fn after(&self, succession: &Succession) -> Result<Self, Rejection> {
         Ok(Self::new(
-            succession.epoch(),
-            succession.follow(&self.vouchers, self.epoch)?,
+            succession.follow(&self.vouchers)?,
             succession.peers().collect(),
         ))
     }
@@ -49,7 +43,7 @@ impl Standing {
     /// The epoch.
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
-        self.epoch
+        self.vouchers.epoch()
     }
 
     /// The committee of the epoch, and the domain it signs in.
@@ -58,12 +52,12 @@ impl Standing {
         &self.vouchers
     }
 
-    /// The epoch, `u64`, the vouchers, then each member's node, `u64`,
+    /// The vouchers, then each member's node, `u64`,
     /// and peer, in the committee's order: what the registry keeps of
     /// the shard.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.epoch.get().to_le_bytes().to_vec();
+        let mut bytes = Vec::new();
         // Writing to a vector does not fail, and a committee read from a
         // mutation holds fewer members than a `u32` counts.
         let _written = self.vouchers.encode(&mut bytes);
@@ -86,14 +80,13 @@ impl Standing {
 
     /// Reads what [`Standing::to_bytes`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let epoch = Epoch::new(reader.read()?);
         let vouchers = Vouchers::decode(reader)?;
         let peers = vouchers
             .committee()
             .members()
             .map(|member| read_peer(reader, member))
             .collect::<Result<_, _>>()?;
-        Ok(Self::new(epoch, vouchers, peers))
+        Ok(Self::new(vouchers, peers))
     }
 }
 

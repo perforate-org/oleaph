@@ -22,7 +22,7 @@ use crate::fixture::{change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::replica::fixture::{called, installed};
 use crate::replica::{Depot, Ledger, Parted, Settled};
-use crate::view::{Epoch, Rank, Time};
+use crate::view::{Rank, Time};
 
 /// How long a test waits for a thread at most.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -71,7 +71,7 @@ impl Stand {
         let ledger =
             Ledger::new(ShardState::default()).every(Interval::new(every.try_into().unwrap()));
         let ledger = ledger.housed(&depot.keys()).unwrap();
-        let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+        let config = Config::new(NodeId::new(1), key(1), vouchers());
         let runner = Runner::new(
             ledger,
             Archive::new(depot, None),
@@ -474,7 +474,7 @@ fn when_heights_are_applied_says_which_it_is() {
 fn a_height_tells_what_fuel_its_calls_burned() {
     let dir = TempDir::new().unwrap();
     let depot = Depot::open(dir.path().join("states")).unwrap();
-    let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+    let config = Config::new(NodeId::new(1), key(1), vouchers());
     let holding = Holding::new(Runner::new(
         installed(),
         Archive::new(depot, None),

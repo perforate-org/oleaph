@@ -341,7 +341,7 @@ mod tests {
     /// How each of the `count` epochs after the first began, each with
     /// the committee of the first.
     fn handovers(count: u64) -> Vec<Handover> {
-        let mut member = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+        let mut member = Config::new(NodeId::new(1), key(1), vouchers());
         let began = (1..=count).map(|epoch| {
             let change = closed_in(member.vouchers().domain(), epoch, &[1, 2, 3, 4], &[1, 2, 3]);
             let handover = Handover::after(&member, &[], &change, Scores::default()).unwrap();
