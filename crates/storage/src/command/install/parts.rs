@@ -323,7 +323,6 @@ fn deflated(part: &[u8], window: i32, dictionary: &[u8]) -> io::Result<Vec<u8>> 
     let params = BrotliEncoderParams {
         quality: QUALITY,
         lgwin: window,
-        size_hint: part.len(),
         ..BrotliEncoderParams::default()
     };
     let mut packed = Vec::new();

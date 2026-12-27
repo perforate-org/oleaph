@@ -3,11 +3,12 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
+use brotli::enc::BrotliEncoderParams;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::{
     BROTLI, Backed, BadPart, COMPONENT, CORE_MODULE, Lacked, Manifest, NESTED, OVER, PLAIN, Packed,
-    SECTION, Unpacked, WINDOW_OVER, deflated, parts,
+    QUALITY, SECTION, Unpacked, WINDOW, WINDOW_OVER, deflated, parts,
 };
 use crate::command::body::Digest;
 use crate::command::install::{Sizes, Unmade};
@@ -293,6 +294,44 @@ fn a_part_packs_over_one_more_than_twice_as_large() {
         twice += usize::from(over * 2 == whole);
     }
     assert!(twice > 0, "one that is half as large was among them");
+}
+
+/// `part` as Brotli packs it by `params`.
+fn by(params: &BrotliEncoderParams, part: &[u8]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    let _written = brotli::BrotliCompress(&mut &*part, &mut packed, params).unwrap();
+    packed
+}
+
+#[test]
+fn a_part_packs_as_hard_and_as_far_back_as_was_settled() {
+    // Words that come again, of a part as long as one may be.
+    let words = noise(1, 4_096);
+    let words: Vec<&[u8]> = words.chunks(16).collect();
+    let part: Vec<u8> = noise(2, Packed::PART >> 4)
+        .iter()
+        .flat_map(|word| words[usize::from(*word)].iter().copied())
+        .collect();
+    let settled = BrotliEncoderParams {
+        quality: QUALITY,
+        lgwin: WINDOW,
+        ..BrotliEncoderParams::default()
+    };
+    let packed = deflated(&part, WINDOW, &[]).unwrap();
+    assert!(packed == by(&settled, &part), "as settled");
+    let plain = BrotliEncoderParams::default();
+    for other in [
+        BrotliEncoderParams {
+            quality: plain.quality,
+            ..settled.clone()
+        },
+        BrotliEncoderParams {
+            lgwin: plain.lgwin,
+            ..settled.clone()
+        },
+    ] {
+        assert!(packed != by(&other, &part), "{other:?}");
+    }
 }
 
 /// The digest of a part called `name`.
