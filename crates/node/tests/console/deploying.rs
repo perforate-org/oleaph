@@ -152,7 +152,7 @@ fn a_controller_deploys_what_a_build_left_with_its_files() {
 }
 
 #[test]
-fn a_controller_deploys_on_a_bft_namespace() {
+fn a_controller_deploys_on_a_bft_space() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let stranger = tempfile::tempdir().unwrap();
     let keys = (afar.path(), stranger.path());
@@ -165,7 +165,7 @@ fn a_controller_deploys_on_a_bft_namespace() {
         |rest| {
             let afar = afar.path().to_str().unwrap();
             let joins = ["site", "--dir", afar, "--charter", &charter];
-            let named = ["--namespace", "ledger"];
+            let named = ["--space", "ledger"];
             once("deploy", &[joins.as_slice(), &named, rest].concat())
         },
         |target, answer| {

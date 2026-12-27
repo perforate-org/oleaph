@@ -15,7 +15,7 @@ use oleaph_gql::{
     Rows, Sequence, Stretch, Unindexed, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
 
@@ -60,16 +60,16 @@ impl<'w> Work<'w> {
     }
 }
 
-/// A namespace whose tables and indexes are changed as it goes on.
+/// A space whose tables and indexes are changed as it goes on.
 #[derive(Debug)]
 pub(crate) struct Live<'shards, S> {
     shards: &'shards S,
-    namespace: NamespaceId,
+    space: SpaceId,
 }
 
 impl<S: Shards> Site for Live<'_, S> {
     async fn read(&mut self) -> Result<Arc<Catalog>, Unanswered> {
-        let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
+        let catalog = Catalogs::new(self.shards).read(self.space).await?;
         Ok(Arc::new(catalog))
     }
 
@@ -81,7 +81,7 @@ impl<S: Shards> Site for Live<'_, S> {
         Error: From<E>,
     {
         let catalogs = Catalogs::new(self.shards);
-        Ok(Arc::new(catalogs.change(self.namespace, change).await?))
+        Ok(Arc::new(catalogs.change(self.space, change).await?))
     }
 
     async fn mark(&mut self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
@@ -192,7 +192,7 @@ impl<S: Shards> Site for Live<'_, S> {
     }
 
     async fn pass(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        numbers::pass((self.shards, self.namespace), sequence, number).await
+        numbers::pass((self.shards, self.space), sequence, number).await
     }
 
     async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {
@@ -202,9 +202,9 @@ impl<S: Shards> Site for Live<'_, S> {
 }
 
 impl<'shards, S: Shards> Live<'shards, S> {
-    /// `namespace` on `shards`.
-    pub(crate) const fn new(shards: &'shards S, namespace: NamespaceId) -> Self {
-        Self { shards, namespace }
+    /// `space` on `shards`.
+    pub(crate) const fn new(shards: &'shards S, space: SpaceId) -> Self {
+        Self { shards, space }
     }
 
     /// Marks every partition, so that nobody changes a vertex any more who
@@ -259,7 +259,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         for some in keys.chunks(EACH) {
             let batch = some.iter().cloned();
             let batch = batch.fold(WriteBatch::new(), WriteBatch::delete);
-            let gone = direct.write(self.namespace, batch).await;
+            let gone = direct.write(self.space, batch).await;
             let _at = gone.map_err(Broken::Unread)?;
         }
         Ok(())
@@ -269,7 +269,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Unanswered> {
         let mut tries = Tries::default();
         loop {
-            let graph = Moment::now(self.shards, self.namespace);
+            let graph = Moment::now(self.shards, self.space);
             match graph.paged(pages).await {
                 Ok(found) => return Ok(found),
                 Err(error) => tries.again(self.shards, error.into()).await?,
@@ -281,7 +281,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
     async fn page(&self, left: &[Roster]) -> Result<(Vec<Listed>, Vec<Roster>), Unanswered> {
         let mut tries = Tries::default();
         loop {
-            let graph = Snapshot::now(self.shards, self.namespace);
+            let graph = Snapshot::now(self.shards, self.space);
             match graph.page(left).await {
                 Ok(page) => return Ok(page),
                 Err(error) => tries.again(self.shards, error.into()).await?,
@@ -298,7 +298,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
     ) -> Result<Vec<Numbered>, Unanswered> {
         let mut tries = Tries::default();
         loop {
-            let graph = Moment::now(self.shards, self.namespace);
+            let graph = Moment::now(self.shards, self.space);
             match numbered_edges(&graph, carriers, vertices).await {
                 Ok(edges) => return Ok(edges),
                 Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
@@ -321,7 +321,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut trial = Trial::by(catalog);
         let numbers = Numbers::none();
         loop {
-            let basis = Basis::now(self.shards, self.namespace);
+            let basis = Basis::now(self.shards, self.space);
             let graph = Numbering::new(self.shards, &basis, &numbers);
             let unmade = match changes(work, &graph, &trial.catalog).await {
                 Ok(changes) => match basis.commit(&changes, &trial.tries).await {
@@ -362,7 +362,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         // the vertices themselves.
         let mut trial = Trial::by(catalog);
         loop {
-            let graph = Moment::now(self.shards, self.namespace);
+            let graph = Moment::now(self.shards, self.space);
             let unmade = match adapt(&graph, (&trial.catalog, rows), part).await {
                 Ok(adapted) => return Ok(adapted.greatest().clone()),
                 Err(broken) => unmade(broken)?,
@@ -378,7 +378,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         };
         let mut tries = Tries::default();
         loop {
-            let graph = Moment::now(self.shards, self.namespace);
+            let graph = Moment::now(self.shards, self.space);
             match ends_from(&graph, label, vertices).await {
                 Ok(ends) => return Ok(ends.into_iter().collect()),
                 Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
@@ -412,7 +412,7 @@ impl<'c> Trial<'c> {
         unmade: Unmade,
     ) -> Result<Self, Unanswered> {
         if unmade == Unmade::Outdated {
-            let newest = Catalogs::new(live.shards).read(live.namespace).await?;
+            let newest = Catalogs::new(live.shards).read(live.space).await?;
             self.catalog = Cow::Owned(newest);
         }
         self.tries.again(live.shards, unmade).await?;

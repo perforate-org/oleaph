@@ -49,7 +49,7 @@ fn app() -> AppName {
     "asking".parse().unwrap()
 }
 
-/// A cluster whose namespace is on two shards and has the app, granted
+/// A cluster whose space is on two shards and has the app, granted
 /// `grants`.
 async fn cluster(seed: u64, grants: &str) -> Cluster {
     let cluster = whole(seed, grants).await;
@@ -131,7 +131,7 @@ async fn market(cluster: &Cluster) {
 }
 
 #[test]
-fn an_app_answers_as_the_namespace_does() {
+fn an_app_answers_as_the_space_does() {
     SimRuntime::with_seed(81).block_on(async {
         let cluster = cluster(81, "read-graph").await;
         let queries = Queries::new(&cluster);

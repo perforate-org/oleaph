@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-objects"
-description = "Oleaph Storage: buckets of objects whose catalog lies in a namespace's keys"
+description = "Oleaph Storage: buckets of objects whose catalog lies in a space's keys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

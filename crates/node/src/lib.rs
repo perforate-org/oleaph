@@ -15,8 +15,8 @@ pub mod charter;
 pub mod chores;
 pub mod client;
 pub mod console;
-pub mod namespace;
 pub mod shown;
+pub mod space;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -55,7 +55,7 @@ use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
-use crate::namespace::Uncreated;
+use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret;
@@ -83,14 +83,14 @@ pub enum NodeError {
     /// It did not join its cluster as a client, or a charter is wrong.
     #[error(transparent)]
     Join(#[from] oleaph_join::Error),
-    /// A namespace that shares its shard with others is not opened, or not
+    /// A space that shares its shard with others is not opened, or not
     /// erased.
     #[error(transparent)]
     Unopened(#[from] oleaph_client::Unopened),
     /// The meta shard was not reached, or failed.
     #[error(transparent)]
     Meta(#[from] MetaError),
-    /// The meta shard did not record what a namespace was to install.
+    /// The meta shard did not record what a space was to install.
     #[error(transparent)]
     Unrecorded(#[from] Unrecorded),
     /// A charter of a shard this node keeps could not be read, or is
@@ -104,10 +104,10 @@ pub enum NodeError {
     /// shard yet and keeps no BFT shard: no leader could ever add it.
     #[error("a node that joins needs --peer, --found or --restore")]
     Unpeered,
-    /// A program's state would be in a namespace whose nodes do not trust
+    /// A program's state would be in a space whose nodes do not trust
     /// one another, while one of them alone runs it.
-    #[error("{0} is a byzantine fault tolerant namespace: a daemon needs a CFT one")]
-    Untrusting(oleaph_meta::NamespaceName),
+    #[error("{0} is a byzantine fault tolerant space: a daemon needs a CFT one")]
+    Untrusting(oleaph_meta::SpaceName),
     /// The daemon cannot go on without its operator.
     #[cfg(unix)]
     #[error("the daemon stopped: {0}")]
@@ -135,7 +135,7 @@ pub enum NodeError {
     /// The bucket that is to keep an app's files did not.
     #[error(transparent)]
     Undeployed(#[from] oleaph_deploy::Unrecorded),
-    /// The buckets of a namespace, or their copies, could not be read or
+    /// The buckets of a space, or their copies, could not be read or
     /// written.
     #[error(transparent)]
     Kept(#[from] oleaph_keeper::Trouble),
@@ -178,7 +178,7 @@ pub enum NodeError {
     /// The file of an app's body could not be read.
     #[error(transparent)]
     Untold(#[from] args::installation::Untold),
-    /// An app's body is not one a namespace takes.
+    /// An app's body is not one a space takes.
     #[error("no such app is taken: {0}")]
     Unadmitted(#[from] oleaph_storage::Unadmitted),
     /// The client that sends an app's outcalls could not be made.
@@ -337,7 +337,7 @@ pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
 ///
 /// # Errors
 ///
-/// When it is no component, or larger than a namespace lets an app be.
+/// When it is no component, or larger than a space lets an app be.
 #[cfg(feature = "wasm")]
 pub(crate) fn weigh_app(body: &[u8]) -> Result<(), NodeError> {
     Ok(oleaph_wasm::weigh(body, &oleaph_storage::Sizes::DEFAULT)?)
@@ -378,11 +378,11 @@ impl oleaph_storage::Modules for FromMeta {
     }
 }
 
-/// Keeps each replica `store` holds as its namespace's records say: how
+/// Keeps each replica `store` holds as its space's records say: how
 /// it syncs and protects its log, and the apps its shard installs. What is
 /// left as it was is kept on the next round.
-async fn keep_namespaces(store: &Store) {
-    drop(namespace::keep(store));
+async fn keep_spaces(store: &Store) {
+    drop(space::keep(store));
     let _applied = install::install(store).await;
 }
 
@@ -472,7 +472,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut checks = rounds(split::EVERY);
     let mut records = rounds(report::EVERY);
     let mut follows = rounds(follow::EVERY);
-    let mut keeps = rounds(namespace::KEPT_EVERY);
+    let mut keeps = rounds(space::KEPT_EVERY);
     let mut replaces = rounds(committees::endorse::EVERY);
     let mut errands = rounds(errand::EVERY);
     let mover = within(&settings, me.clone(), (&store, &server), &anchors)?;
@@ -500,8 +500,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut seating = balance::seat::Seating::default();
-    let mut placing = namespace::Placing::default();
-    let mut flushes = namespace::Flushes::default();
+    let mut placing = space::Placing::default();
+    let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
     let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
     let indexes = match reader(&settings)? {
@@ -526,7 +526,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = keeps.tick() => {
-                keep_namespaces(&store).await;
+                keep_spaces(&store).await;
                 placing.next(&store);
                 flushes.next(&store, &quic, &anchors).await;
                 awaited.ran(Chore::Keep, &mut out).await?;
@@ -1050,7 +1050,7 @@ fn divisible<'shards>(
         .collect()
 }
 
-/// Has each of `shared`, the shards many namespaces share and their
+/// Has each of `shared`, the shards many spaces share and their
 /// directories, take what the others prove for it.
 async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId, Keeps>) {
     let committees = replicas.all();
@@ -1060,7 +1060,7 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
     }
 }
 
-/// The shards of `charters` that many namespaces share, and those that keep
+/// The shards of `charters` that many spaces share, and those that keep
 /// their directories.
 fn shared(charters: &[Charter]) -> BTreeMap<ShardId, Keeps> {
     charters
@@ -1080,7 +1080,7 @@ async fn tell(started: Result<oleaph_net::Taken, NodeError>) -> io::Result<()> {
     Ok(())
 }
 
-/// Records each namespace of `chartered` in the meta shard, and returns
+/// Records each space of `chartered` in the meta shard, and returns
 /// those to try again: the ones the meta shard could not be asked about,
 /// from here or yet. A charter the meta shard refuses is told on stderr.
 async fn record(
@@ -1089,17 +1089,17 @@ async fn record(
     chartered: Vec<Chartered>,
 ) -> io::Result<Vec<Chartered>> {
     let mut left = Vec::new();
-    for namespace in chartered {
-        match namespace::charter(store, quic, namespace.clone()).await {
+    for space in chartered {
+        match space::charter(store, quic, space.clone()).await {
             Ok(_) => {}
             Err(error @ (Uncreated::Taken(_) | Uncreated::Spent)) => {
                 let told = format!(
-                    "oleaph: the namespace {} of a charter is not recorded: {error}\n",
-                    namespace.name()
+                    "oleaph: the space {} of a charter is not recorded: {error}\n",
+                    space.name()
                 );
                 tokio::io::stderr().write_all(told.as_bytes()).await?;
             }
-            Err(_) => left.push(namespace),
+            Err(_) => left.push(space),
         }
     }
     Ok(left)
@@ -1123,10 +1123,10 @@ struct Opened {
     lineage: Lineage,
     /// Where the node hears of those shards.
     born: mpsc::UnboundedReceiver<Birth>,
-    /// The namespaces its charters make, which the meta shard is yet to
+    /// The spaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
-    /// Those of its shards many namespaces share, and their directories.
+    /// Those of its shards many spaces share, and their directories.
     shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
@@ -1280,7 +1280,7 @@ struct Started {
     replica: Arc<oleaph_net::BftReplica>,
     /// What the replicas of the shards its splits make start like.
     kin: Kin,
-    /// The namespace the charter makes, if it makes one.
+    /// The space the charter makes, if it makes one.
     chartered: Option<Chartered>,
     /// What to say of what it started from.
     said: Option<String>,
@@ -1460,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shard_splits_unless_namespaces_share_it_or_it_lists_them() {
+    fn a_shard_splits_unless_spaces_share_it_or_it_lists_them() {
         let [ledger, directory, east] = [40, 90, 91].map(ShardId::new);
         let shared = BTreeMap::from([
             (directory, Keeps::Directory(Tenants::new([]))),

@@ -226,7 +226,7 @@ pub enum Recipient {
     /// A server on the web, which the shard's leader sends an HTTP
     /// request.
     Web(Request),
-    /// An app of the same namespace, whose procedure the shard's leader
+    /// An app of the same space, whose procedure the shard's leader
     /// calls.
     App(Message),
     /// The app's own handler, once the shard's clock reaches this moment:
@@ -533,7 +533,7 @@ impl TryFrom<&[u8]> for Response {
 pub enum Unanswered {
     /// The server did not answer in time.
     TimedOut,
-    /// The namespace does not let its apps call this place.
+    /// The space does not let its apps call this place.
     Forbidden,
     /// The answer's body held more than the request's limit.
     TooLarge,

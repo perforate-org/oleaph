@@ -66,17 +66,17 @@ shard shows how old the copies are:
 
 | Metric | Meaning |
 | --- | --- |
-| `oleaph_bucket_copy_asked{namespace,bucket,place}` | 1 for each place that a bucket is to be copied to |
-| `oleaph_bucket_copied_timestamp_seconds{namespace,bucket,place}` | the moment that the last copy there holds |
+| `oleaph_bucket_copy_asked{space,bucket,place}` | 1 for each place that a bucket is to be copied to |
+| `oleaph_bucket_copied_timestamp_seconds{space,bucket,place}` | the moment that the last copy there holds |
 
 Alerts for a keeper that runs every hour, at three times its interval. Write another one for places
 that are copied to once a day:
 
 ```yaml
 - alert: OleaphCopyBehind
-  expr: time() - max by (namespace, bucket, place) (oleaph_bucket_copied_timestamp_seconds) > 3 * 3600
+  expr: time() - max by (space, bucket, place) (oleaph_bucket_copied_timestamp_seconds) > 3 * 3600
 - alert: OleaphCopyMissing
-  expr: oleaph_bucket_copy_asked unless on (namespace, bucket, place) oleaph_bucket_copied_timestamp_seconds
+  expr: oleaph_bucket_copy_asked unless on (space, bucket, place) oleaph_bucket_copied_timestamp_seconds
   for: 3h
 ```
 
@@ -151,4 +151,4 @@ oleaph run … --restore restored/ --at 2026-12-26T03:00:00Z
 - `oleaph bring` fails if any file is missing. Try a restore on another machine now and then, all
   the way to `--restore`.
 - Members of a `bft` committee each copy their own archive, under an `--as` of their own, and
-  [restore](backup.md#restore-a-bft-namespace) from the place they brought it to.
+  [restore](backup.md#restore-a-bft-space) from the place they brought it to.

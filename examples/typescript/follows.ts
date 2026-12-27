@@ -4,7 +4,7 @@ import { t } from "@oleaph/client";
 import { join } from "./cluster.ts";
 
 const cluster = await join();
-const db = await cluster.namespace("default");
+const db = await cluster.space("default");
 const graph = db.graph;
 
 // What an earlier run left.

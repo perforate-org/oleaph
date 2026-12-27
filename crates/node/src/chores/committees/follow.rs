@@ -12,10 +12,10 @@
 //! them only when they list a later version than the terms follow, so
 //! members offer nothing while the registry stands still.
 //!
-//! While a namespace moves, its directory and the shard it goes to [look
+//! While a space moves, its directory and the shard it goes to [look
 //! sooner](follow_awaiting): each takes the word of another shard only once
 //! it knows that one's committee, by the directory, and nobody writes to the
-//! namespace until then.
+//! space until then.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -91,9 +91,9 @@ pub async fn follow(
 
 /// Has each of `shards` that waits for another shard [`follow`] its directory.
 ///
-/// One that a namespace is on its way to waits, and so does a directory that
+/// One that a space is on its way to waits, and so does a directory that
 /// is to learn what came of one. The directory may tell of the other shard
-/// only since the namespace was to move.
+/// only since the space was to move.
 pub async fn follow_awaiting(
     net: Net<'_>,
     committees: &Committees,

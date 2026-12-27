@@ -217,16 +217,16 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     // The meta shard elects its own leader, which the console waits for.
     assert_eq!(
         ask("shards", 1),
-        "s1 [, ..) at e0 in ns0 on n1",
+        "s1 [, ..) at e0 in sp0 on n1",
         "one shard"
     );
     let members = ask("members", 4);
     assert!(
-        members.starts_with("s0 [, ..) at e0 in ns0\nvoter 1 127.0.0.1:"),
+        members.starts_with("s0 [, ..) at e0 in sp0\nvoter 1 127.0.0.1:"),
         "the meta shard: {members}"
     );
     assert!(
-        members.contains("\ns1 [, ..) at e0 in ns0\nvoter 1 127.0.0.1:"),
+        members.contains("\ns1 [, ..) at e0 in sp0\nvoter 1 127.0.0.1:"),
         "the first shard: {members}"
     );
     assert!(
@@ -250,7 +250,7 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     );
     assert_eq!(
         ask("split m", 1),
-        "ok: s1 [, m) at e1 in ns0 | s2 [m, ..) at e1 in ns0",
+        "ok: s1 [, m) at e1 in sp0 | s2 [m, ..) at e1 in sp0",
         "split"
     );
     until_ok(
@@ -262,30 +262,30 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     assert_eq!(ask("get greeting", 1), "hello", "still in the first");
     assert_eq!(
         ask("shards", 2),
-        "s1 [, m) at e1 in ns0 on n1\ns2 [m, ..) at e1 in ns0 on n1",
+        "s1 [, m) at e1 in sp0 on n1\ns2 [m, ..) at e1 in sp0 on n1",
         "the registry records both halves"
     );
     assert_eq!(
-        ask("namespace payments cft", 1),
-        "ok: payments starts as s3 [, ..) at e0 in ns1",
-        "a namespace of its own"
+        ask("space payments cft", 1),
+        "ok: payments starts as s3 [, ..) at e0 in sp1",
+        "a space of its own"
     );
     assert_eq!(
-        ask("namespace payments cft", 1),
-        "error: there is a namespace of that name already: ns1 cft",
+        ask("space payments cft", 1),
+        "error: there is a space of that name already: sp1 cft",
         "a name once"
     );
     until_ok(
         &mut ask,
         "put melon red in payments",
-        "the namespace's shard never elected a leader",
+        "the space's shard never elected a leader",
     );
     assert_eq!(ask("get melon in payments", 1), "red", "its own value");
     assert_eq!(ask("get melon", 1), "green", "the default's, apart");
     assert_eq!(
         ask("get melon in ledger", 1),
-        "error: there is no namespace ledger",
-        "no such namespace"
+        "error: there is no space ledger",
+        "no such space"
     );
     let me = key_of(dir.path());
     assert_eq!(
@@ -298,18 +298,18 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     assert!(console.quit().is_empty(), "says nothing after quit");
 }
 
-/// The operator sets how the namespace payments, in the cluster in
+/// The operator sets how the space payments, in the cluster in
 /// `dir`, keeps its writes and protects its logs.
 fn payments_settings(console: &mut Console, dir: &Path) {
     assert_eq!(
         console.ask("durability payments interval 50", 1),
-        "ok: ns1 cft keeps writes interval 50ms, on each node within 5s",
+        "ok: sp1 cft keeps writes interval 50ms, on each node within 5s",
         "synced every so often"
     );
     assert_eq!(
         console.ask("durability ledger sync", 1),
-        "error: there is no namespace ledger",
-        "no such namespace"
+        "error: there is no space ledger",
+        "no such space"
     );
     assert!(
         console
@@ -319,13 +319,13 @@ fn payments_settings(console: &mut Console, dir: &Path) {
     );
     assert_eq!(
         console.ask("protection payments signed", 1),
-        "ok: ns1 cft keeps its logs signed, on each node within 5s",
+        "ok: sp1 cft keeps its logs signed, on each node within 5s",
         "signed logs"
     );
     assert_eq!(signed_segments(dir), 0, "every log checksummed");
-    // The node keeps the namespace as the meta shard records it on a
+    // The node keeps the space as the meta shard records it on a
     // round of its own, and the replica signs what it writes after. The
-    // namespace syncs every 50 ms, after it acknowledges a write, so a
+    // space syncs every 50 ms, after it acknowledges a write, so a
     // signed segment may reach the disk a while after the write does.
     assert!(
         console.rounds_until("keep", |console| {
@@ -334,12 +334,12 @@ fn payments_settings(console: &mut Console, dir: &Path) {
                 .starts_with("ok at");
             written && signed_segments(dir) > 0
         }),
-        "the namespace's replica signs its log"
+        "the space's replica signs its log"
     );
     assert_eq!(
         console.ask("protection ledger signed", 1),
-        "error: there is no namespace ledger",
-        "no such namespace"
+        "error: there is no space ledger",
+        "no such space"
     );
     assert!(
         console
@@ -348,9 +348,9 @@ fn payments_settings(console: &mut Console, dir: &Path) {
         "no such protection"
     );
     assert_eq!(
-        console.ask("namespaces", 2),
-        "default ns0 cft sync checksummed\npayments ns1 cft interval 50ms signed",
-        "both namespaces"
+        console.ask("spaces", 2),
+        "default sp0 cft sync checksummed\npayments sp1 cft interval 50ms signed",
+        "both spaces"
     );
 }
 
@@ -400,7 +400,7 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         "ok: move 0: payments a..m to pages, recorded",
         "the operator moves keys"
     );
-    // The node gives the namespace's replica pages to keep the span in,
+    // The node gives the space's replica pages to keep the span in,
     // and it reads as it did.
     let pages = dir.join("shards").join("3").join("pages");
     assert!(
@@ -413,11 +413,11 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         "read as before"
     );
     // The meta shard's replica keeps its keys in memory, whatever the
-    // default namespace's moves say.
+    // default space's moves say.
     assert_eq!(
         console.ask("move default n.. to pages", 1),
         "ok: move 1: default n.. to pages, recorded",
-        "the default namespace's keys"
+        "the default space's keys"
     );
     let shards = dir.join("shards");
     assert!(
@@ -431,12 +431,12 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
     assert_eq!(console.ask("get melon", 1), "green", "read as before");
     assert_eq!(
         console.ask("move payments m.. into ledger", 1),
-        "error: there is no namespace ledger",
-        "into a namespace there is"
+        "error: there is no space ledger",
+        "into a space there is"
     );
     assert_eq!(
         console.ask("move payments m.. into default", 1),
-        "error: ns0 cft is not byzantine fault tolerant: moves go into a bft one",
+        "error: sp0 cft is not byzantine fault tolerant: moves go into a bft one",
         "into a bft one"
     );
     let moves = console.ask("moves", 3);
@@ -467,12 +467,12 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
 }
 
 /// The region's operator flushes a span of `payments` into the default
-/// namespace: each round writes what changed, and carries deletes; once
+/// space: each round writes what changed, and carries deletes; once
 /// stopped, a flush runs no more.
 fn operator_flushes_keys(console: &mut Console) {
     assert_eq!(
         console.ask("move payments a..m flush payments", 1),
-        "error: a flush writes into another namespace",
+        "error: a flush writes into another space",
         "not into itself"
     );
     assert_eq!(
@@ -515,9 +515,9 @@ fn operator_flushes_keys(console: &mut Console) {
         "error: no flush 2 goes on",
         "a flush stopped runs no more"
     );
-    // A flush that runs on its own once its namespace holds more than a
+    // A flush that runs on its own once its space holds more than a
     // byte, on the node that leads the shard where its span starts; and
-    // one whose namespace never holds that much.
+    // one whose space never holds that much.
     assert_eq!(
         console.ask("move payments a..z flush default above 1", 1),
         "ok: move 3: payments a..z to flush default above 1, recorded",
@@ -728,12 +728,12 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
 }
 
 /// An `oleaph redis` that joins as `args` say, and where it serves
-/// `namespace` to Redis clients.
-fn redis(args: &[&str], namespace: &str) -> (Child, String) {
+/// `space` to Redis clients.
+fn redis(args: &[&str], space: &str) -> (Child, String) {
     let mut gateway = Command::new(OLEAPH)
         .arg("redis")
         .args(args)
-        .args(["--namespace", namespace, "--listen", "127.0.0.1:0"])
+        .args(["--space", space, "--listen", "127.0.0.1:0"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -743,12 +743,12 @@ fn redis(args: &[&str], namespace: &str) -> (Child, String) {
         .unwrap();
     let addr = ready
         .trim()
-        .strip_prefix(&format!("serving {namespace} to Redis clients at "))
+        .strip_prefix(&format!("serving {space} to Redis clients at "))
         .unwrap_or_else(|| panic!("serving: {ready:?}"));
     (gateway, addr.to_owned())
 }
 
-/// Serves the default namespace to Redis clients through `oleaph redis`
+/// Serves the default space to Redis clients through `oleaph redis`
 /// with the client key in `dir`, and talks RESP to it.
 fn redis_clients_read_and_write(dir: &str, peer: &str) {
     let (mut gateway, addr) = redis(&["--dir", dir, "--peer", peer], "default");
@@ -805,11 +805,11 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     assert!(
         console.rounds_within("check", SLOW_ROUNDS, |console| {
             shards = console.ask("shards", 1);
-            shards.starts_with("s1 [, d) at e1 in ns0")
+            shards.starts_with("s1 [, d) at e1 in sp0")
         }),
         "never split: {shards}"
     );
-    assert_eq!(console.read(1), "s2 [d, ..) at e1 in ns0 on n1", "{shards}");
+    assert_eq!(console.read(1), "s2 [d, ..) at e1 in sp0 on n1", "{shards}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -870,13 +870,13 @@ fn a_backup_restores_as_a_new_cluster() {
     );
     drop(ask_for(&mut second, "put kiwi brown", 1, "ok at"));
     assert_eq!(
-        ask_for(&mut second, "shards", 2, "s1 [, m) at e1 in ns0 on n2"),
-        "s1 [, m) at e1 in ns0 on n2\ns2 [m, ..) at e1 in ns0 on n2",
+        ask_for(&mut second, "shards", 2, "s1 [, m) at e1 in sp0 on n2"),
+        "s1 [, m) at e1 in sp0 on n2\ns2 [m, ..) at e1 in sp0 on n2",
         "the new node holds every shard"
     );
     assert_eq!(
         ask_for(&mut second, "split t", 1, "ok"),
-        "ok: s2 [m, t) at e2 in ns0 | s3 [t, ..) at e2 in ns0",
+        "ok: s2 [m, t) at e2 in sp0 | s3 [t, ..) at e2 in sp0",
         "ids go on from the backup's"
     );
     assert!(second.quit().is_empty(), "nothing more");
@@ -937,7 +937,7 @@ fn a_node_serves_its_metrics() {
         &mut console,
         "durability default interval 40",
         1,
-        "ok: ns0 cft keeps writes interval 40ms",
+        "ok: sp0 cft keeps writes interval 40ms",
     ));
     // The node keeps its replicas as the record says on its next look.
     let kept = "oleaph_raft_flush_millis{shard=\"1\"} 40\n";
@@ -1302,11 +1302,11 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
 }
 
 /// Has the operator of the node `console` runs, keeping its keys in
-/// `dir`, claim namespace 5 in the registry s90, and s40 take its word,
+/// `dir`, claim space 5 in the registry s90, and s40 take its word,
 /// through the registration `file`.
 fn take_word(console: &mut Console, dir: &Path, file: &str) {
     let (_, operator) = operator_of(dir);
-    let claim = format!("registry 90\nnamespace 5 logs {operator}\n");
+    let claim = format!("registry 90\nspace 5 logs {operator}\n");
     std::fs::write(file, &claim).unwrap();
     let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{claim}{signature}\n")).unwrap();
@@ -1315,7 +1315,7 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     std::fs::write(file, &leave).unwrap();
     let printed = console.ask(&format!("vouch {file}"), 2);
     let Some((endorsement, statement)) = printed.split_once('\n') else {
-        panic!("as a member of the ledger, and for the namespace's operator: {printed}")
+        panic!("as a member of the ledger, and for the space's operator: {printed}")
     };
     assert!(
         endorsement.starts_with("endorsement 1 ml-dsa-65-ed25519:"),
@@ -1348,7 +1348,7 @@ fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     );
 }
 
-/// Finds the namespace `logs`, which the operator of the node `console`
+/// Finds the space `logs`, which the operator of the node `console`
 /// runs, keeping its keys in `dir`, claimed, as a client that starts from
 /// the charter `registry` does: before and after the operator says where
 /// its region meta listens, through the registration `file`.
@@ -1357,18 +1357,18 @@ fn find_logs(console: &mut Console, dir: &Path, file: &str, transport: &str, reg
     let find = format!("find {registry} logs");
     assert_eq!(
         console.ask(&find, 1),
-        format!("logs is ns5, run by {caller}, who has not said where its region meta listens"),
+        format!("logs is sp5, run by {caller}, who has not said where its region meta listens"),
         "before its operator said"
     );
     locate(console, dir, file, transport);
     assert_eq!(
         console.ask(&find, 1),
-        format!("logs is ns5, run by {caller} with region meta 1@127.0.0.1:1"),
+        format!("logs is sp5, run by {caller} with region meta 1@127.0.0.1:1"),
         "once its operator said"
     );
     assert_eq!(
         console.ask(&format!("find {registry} nowhere"), 1),
-        "no namespace is named nowhere",
+        "no space is named nowhere",
         "no name"
     );
 }
@@ -1431,7 +1431,7 @@ fn follow(console: &mut Console, dir: &Path) {
     // The node offers the listing on its own, now and then.
     // The version counts the key the node pledged, once, by itself.
     let followed =
-        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 7\ns90 terms 0: proven";
+        "s40 terms 2: proven, peer s40, peer s90, mix sp5, follow s90 at 7\ns90 terms 0: proven";
     let terms = awaited(console, "follow", ("terms", 2), |terms| terms == followed);
     assert_eq!(terms, followed, "whom the registry lists");
     assert_eq!(
@@ -1568,7 +1568,7 @@ fn a_shard_follows_a_registry_that_only_other_nodes_keep() {
     let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     let [mut registry, mut ledger] = apart(
         (one.path(), 90, "registry"),
-        (two.path(), 40, "namespace 7 ledger"),
+        (two.path(), 40, "space 7 ledger"),
     );
     let file = one.path().join("registration");
     let file = file.to_str().unwrap();
@@ -1598,7 +1598,7 @@ fn a_shard_follows_a_registry_that_only_other_nodes_keep() {
 }
 
 #[test]
-fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
+fn a_client_finds_a_bft_space_by_name_in_the_registry() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let client_key = key_of(client_dir.path());
     // Where the node listens, as the charters say: a client that starts
@@ -1612,7 +1612,7 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     let seat = alone(dir.path(), 90, &listen);
     let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
     std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
-    let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
+    let charter = format!("shard 40\nspace 7 ledger\n{member}");
     std::fs::write(&ledger, &charter).unwrap();
     let (registry, ledger) = (registry.to_str().unwrap(), ledger.to_str().unwrap());
     let node = [
@@ -1635,14 +1635,14 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
             client_dir,
             "--charter",
             registry,
-            "--namespace",
+            "--space",
             "ledger",
         ];
         client(&[common.as_slice(), args].concat())
     };
     let (unnamed, why) = in_ledger(&["get", "a"]);
     assert!(!unnamed, "not recorded yet: {why}");
-    assert!(why.contains("no namespace ledger"), "{why}");
+    assert!(why.contains("no space ledger"), "{why}");
 
     let file = dir.path().join("registration");
     let file = file.to_str().unwrap();
@@ -1681,7 +1681,7 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     }
     let found = console.ask(&format!("find {registry} ledger"), 1);
     assert!(
-        found.starts_with("ledger is ns7, kept by s40 in epoch 0 with members ")
+        found.starts_with("ledger is sp7, kept by s40 in epoch 0 with members ")
             && found.contains("; s91 in epoch 0 with members "),
         "{found}"
     );
@@ -1738,7 +1738,7 @@ fn conveying(console: &mut Console, shards: usize) {
 }
 
 #[test]
-fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
+fn a_charter_makes_a_bft_space_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let client_key = key_of(client_dir.path());
     // Where the node listens, as the charter says: no client asks a region
@@ -1752,7 +1752,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     std::fs::write(
         &charter,
         format!(
-            "shard 40\nnamespace 7 ledger\n{}",
+            "shard 40\nspace 7 ledger\n{}",
             alone(dir.path(), 40, &listen)
         ),
     )
@@ -1774,8 +1774,8 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     );
     drop(ask_for(&mut console, "put a plain", 1, "ok at"));
     assert_eq!(
-        console.ask("namespace audit bft", 1),
-        "error: a bft namespace is made by its committee's charter: `namespace <id> <name>`",
+        console.ask("space audit bft", 1),
+        "error: a bft space is made by its committee's charter: `space <id> <name>`",
         "not from the console"
     );
     // The meta shard and the first, each with its one voter.
@@ -1796,25 +1796,18 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
         &peer,
         "--charter",
         charter,
-        "--namespace",
+        "--space",
         "ledger",
     ];
     let ledger = |args: &[&str]| client(&[common.as_slice(), args].concat());
-    // The node records the namespace in the meta shard once it leads it.
+    // The node records the space in the meta shard once it leads it.
     console.after("record");
-    let uncharted = [
-        "--dir",
-        client_dir,
-        "--peer",
-        &peer,
-        "--namespace",
-        "ledger",
-    ];
+    let uncharted = ["--dir", client_dir, "--peer", &peer, "--space", "ledger"];
     let (believed, why) = client(&[uncharted.as_slice(), &["get", "a"]].concat());
     assert!(!believed, "on a region meta's word alone: {why}");
     assert_eq!(
         why,
-        "oleaph: ledger is a byzantine fault tolerant namespace: name its charter with --charter"
+        "oleaph: ledger is a byzantine fault tolerant space: name its charter with --charter"
     );
     let wrote = ledger(&["put", "a", "chartered"]);
     assert!(wrote.1.starts_with("committed at"), "{wrote:?}");
@@ -1824,14 +1817,14 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
     daemon::no_daemon_in(&common, dir.path());
     assert_eq!(
-        console.ask("namespaces", 2),
-        "default ns0 cft sync checksummed\nledger ns7 bft sync signed",
+        console.ask("spaces", 2),
+        "default sp0 cft sync checksummed\nledger sp7 bft sync signed",
         "listed"
     );
     assert!(console.ask("operator", 1).starts_with("ok: "), "claimed");
     assert_eq!(
         console.ask("move ledger a.. to pages", 1),
-        "error: ns7 bft is not crash fault tolerant: its committee keeps its keys",
+        "error: sp7 bft is not crash fault tolerant: its committee keeps its keys",
         "not out of one"
     );
 
@@ -1840,7 +1833,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// The region's operator moves a span of the default namespace's keys
+/// The region's operator moves a span of the default space's keys
 /// into the BFT `ledger` from the console: it is recorded and stops while
 /// the ledger's terms do not feed the operator, and lands and leaves the
 /// default once they do.
@@ -1856,7 +1849,7 @@ fn moves_into_ledger(
     );
     assert_eq!(
         console.ask("move default k..n into ledger", 1),
-        "error: move 0: default k..n to namespace ledger, recorded, \
+        "error: move 0: default k..n to space ledger, recorded, \
          but stopped: the shard refused the import: Unfed",
         "not fed yet"
     );
@@ -1865,9 +1858,8 @@ fn moves_into_ledger(
     amend(console, dir, 1, &format!("feed {operator} 0 k..n"));
     let carried = console.ask("move default k..n into ledger", 1);
     assert!(
-        carried.starts_with(
-            "ok: move 1: default k..n to namespace ledger, recorded; moved, landed at "
-        ),
+        carried
+            .starts_with("ok: move 1: default k..n to space ledger, recorded; moved, landed at "),
         "{carried}"
     );
     let moves = console.ask("moves", 3);
@@ -1891,7 +1883,7 @@ fn moves_into_ledger(
         peer,
         "--charter",
         charter,
-        "--namespace",
+        "--space",
         "ledger",
         "get",
         "m",
@@ -1903,7 +1895,7 @@ fn moves_into_ledger(
     assert_eq!(gone.lines().next(), Some("m = (none)"), "{gone}");
 }
 
-/// One transaction across the default namespace and the BFT `ledger`
+/// One transaction across the default space and the BFT `ledger`
 /// commits only once the console gives them leave to mix, and the
 /// ledger's committee amends its terms to take the default's word.
 fn mixing_needs_leave(
@@ -1925,13 +1917,13 @@ fn mixing_needs_leave(
     );
     assert_eq!(
         console.ask("mix default ledger", 1),
-        "ok: default and ledger may share a transaction, as ns0+ns7; \
+        "ok: default and ledger may share a transaction, as sp0+sp7; \
          amend the bft side's terms with `mix 0`",
         "leave"
     );
     assert_eq!(console.ask("terms", 1), "s40 terms 0: proven", "proven");
     let file = dir.join("amendment");
-    let amendment = "# take the default namespace's word\nshard 40\nserial 0\nmix 0\n";
+    let amendment = "# take the default space's word\nshard 40\nserial 0\nmix 0\n";
     std::fs::write(&file, amendment).unwrap();
     let file = file.to_str().unwrap();
     assert_eq!(
@@ -1952,7 +1944,7 @@ fn mixing_needs_leave(
     );
     assert_eq!(
         console.ask("terms", 1),
-        "s40 terms 1: proven, mix ns0",
+        "s40 terms 1: proven, mix sp0",
         "takes the default's word"
     );
     let (mixed, said) = default(&both);
@@ -1966,8 +1958,8 @@ fn mixing_needs_leave(
         "{shown}"
     );
     assert_eq!(
-        console.ask("namespaces", 3),
-        "default ns0 cft sync checksummed\nledger ns7 bft sync signed\nmix ns0+ns7",
+        console.ask("spaces", 3),
+        "default sp0 cft sync checksummed\nledger sp7 bft sync signed\nmix sp0+sp7",
         "and the pair"
     );
 }

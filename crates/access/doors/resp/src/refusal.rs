@@ -76,7 +76,7 @@ pub enum Refusal {
     /// A cursor this server did not give, or forgot.
     #[error("ERR invalid cursor")]
     Cursor,
-    /// A database the server does not serve: which namespace each number
+    /// A database the server does not serve: which space each number
     /// names is chosen when the server starts.
     #[error("ERR DB index is out of range")]
     Database,

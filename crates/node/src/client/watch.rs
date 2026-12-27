@@ -9,10 +9,10 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::Replicated as _;
 use oleaph_http::{Viewed, Views};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_metrics::{Exposition, Histograms, Label, Values};
 use oleaph_net::Store;
-use oleaph_shard::{NamespaceId, Shard};
+use oleaph_shard::{Shard, SpaceId};
 use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told};
 
 use crate::Net;
@@ -79,13 +79,13 @@ async fn seen((store, committees): (&Store, &Committees)) -> Vec<Seen> {
 }
 
 impl Watch {
-    /// What it comes to of the app `app` of the namespace `name`, by the
+    /// What it comes to of the app `app` of the space `name`, by the
     /// replicas of the node and by `views`.
     pub(crate) async fn show(
         self,
         (net, committees): (Net<'_>, &Committees),
         views: &Views,
-        (name, app): (&NamespaceName, &AppName),
+        (name, app): (&SpaceName, &AppName),
     ) -> String {
         let client = match crate::transacting(net) {
             Ok(client) => client,
@@ -93,15 +93,15 @@ impl Watch {
         };
         // Its leaders may still be unknown to it.
         let _learned = client.learn().await;
-        let Some(namespace) = client.namespace(name) else {
-            return format!("error: there is no namespace {name}");
+        let Some(space) = client.space(name) else {
+            return format!("error: there is no space {name}");
         };
         let (store, _, _) = net;
         let mut seen = seen((store, committees)).await;
-        seen.retain(|seen| seen.shard.namespace() == namespace && seen.app == *app);
+        seen.retain(|seen| seen.shard.space() == space && seen.app == *app);
         match self {
             Self::Errors => failures(app, &seen, Deadline::of(SystemTime::now())),
-            Self::Pages => pages(app, &seen, views.of(namespace, app)),
+            Self::Pages => pages(app, &seen, views.of(space, app)),
         }
     }
 }
@@ -204,7 +204,7 @@ pub async fn metrics(held: (&Store, &Committees), views: &Views) -> String {
 }
 
 /// The page that says what was `seen` and `viewed`.
-fn exposed(seen: &[Seen], viewed: &[(NamespaceId, AppName, Viewed)]) -> String {
+fn exposed(seen: &[Seen], viewed: &[(SpaceId, AppName, Viewed)]) -> String {
     let mut out = Exposition::default();
     for on in seen {
         let of = [
@@ -218,14 +218,14 @@ fn exposed(seen: &[Seen], viewed: &[(NamespaceId, AppName, Viewed)]) -> String {
             out.histogram(&TOOK, &kind, page.times());
         }
     }
-    for (namespace, app, counts) in viewed {
+    for (space, app, counts) in viewed {
         for (answer, count) in [
             ("kept", counts.kept()),
             ("stale", counts.stale()),
             ("drawn", counts.drawn()),
         ] {
             let labels = [
-                Label::new("namespace", &namespace.get()),
+                Label::new("space", &space.get()),
                 Label::new("app", app),
                 Label::new("answer", &answer),
             ];

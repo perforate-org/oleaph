@@ -573,7 +573,7 @@ mod tests {
     use crate::command::hand::Passage;
     use crate::command::two_phase::{Decided, Prepare};
     use crate::draft::Draft;
-    use crate::span::{End, NamespaceId, Span};
+    use crate::span::{End, SpaceId, Span};
     use crate::version::Version;
 
     /// Locks fenced at `fence` with the transactions `prepared`, then
@@ -585,9 +585,9 @@ mod tests {
         for id in prepared {
             let prepare = Prepare::alone(
                 TxnId::new(*id),
-                Primary::new(NamespaceId::DEFAULT, "p"),
+                Primary::new(SpaceId::DEFAULT, "p"),
                 Deadline::from_nanos(1),
-                Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT),
+                Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT),
             )
             .unwrap();
             prepare.encode(&mut out).unwrap();
@@ -598,7 +598,7 @@ mod tests {
         out.extend_from_slice(&u32::try_from(decided.len()).unwrap().to_le_bytes());
         for (id, committed) in decided {
             out.extend_from_slice(&id.to_le_bytes());
-            Primary::new(NamespaceId::DEFAULT, "p")
+            Primary::new(SpaceId::DEFAULT, "p")
                 .encode(&mut out)
                 .unwrap();
             out.extend_from_slice(&1_u64.to_le_bytes());
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn a_span_is_held_still_until_decided_or_fenced() {
         let id = TxnId::new(1);
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let span = Span::new("b", End::Unbounded).unwrap();
         let held = || {
             let mut locks = decode(&encode(0, &[], &[])).unwrap();
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn a_lane_goes_by_the_span_held_still() {
         let mut locks = decode(&encode(0, &[], &[])).unwrap();
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let span = Span::new("b", End::Unbounded).unwrap();
         let passage = Passage::new(TxnId::new(1), primary, Deadline::from_millis(5), span);
         locks.hold_still(passage).unwrap();

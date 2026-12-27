@@ -1,7 +1,7 @@
 //! Sending what the apps of the shards this node leads asked for.
 //!
 //! A call of an app may ask for HTTP requests, send messages to other
-//! apps of its namespace, and set timers; the shard keeps each in its
+//! apps of its space, and set timers; the shard keeps each in its
 //! outbox until an answer applies. The leader of each shard looks at its outbox every
 //! [`EVERY`], sends each request or message it is not sending already,
 //! and hands what came back, or why nothing did, to the handler the app
@@ -35,7 +35,7 @@ use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
 use oleaph_net::{Inbox, Near, Replica, Wall};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Destinations, Interpreted, OutcallId, Outcalled, Outcome,
     Recipient, Replied, Request, Sent, Unanswered,
@@ -80,13 +80,13 @@ impl Sending {
         });
         let now = Deadline::of(SystemTime::now());
         for replica in replicas {
-            let (namespace, destinations, outbox) = replica.read_local(|state| {
+            let (space, destinations, outbox) = replica.read_local(|state| {
                 let kv = state.kv();
                 let outbox: Vec<(OutcallId, Sent, Recipient)> = kv
                     .outbox()
                     .filter_map(|(id, sent)| Some((id, sent.clone(), sent.outcall().sending(now)?)))
                     .collect();
-                (state.shard().namespace(), kv.destinations().clone(), outbox)
+                (state.shard().space(), kv.destinations().clone(), outbox)
             });
             let shard = replica.shard_id();
             let starts = outbox.into_iter().filter_map(|(id, sent, awaited)| {
@@ -96,7 +96,7 @@ impl Sending {
             for (flight, id, sent, awaited) in starts {
                 self.start(
                     (Arc::clone(&replica), flight),
-                    (namespace, id),
+                    (space, id),
                     (sent, awaited),
                     &destinations,
                 );
@@ -144,8 +144,8 @@ impl Sending {
                 }
                 Asked::App(letter) => bags.add(&*self.client, replica, (letter, flight)),
                 Asked::Handler(call) => {
-                    let namespace = replica.shard().namespace();
-                    flight.lasts(shared::run(Arc::clone(&self.client), namespace, call));
+                    let space = replica.shard().space();
+                    flight.lasts(shared::run(Arc::clone(&self.client), space, call));
                 }
             }
         }
@@ -155,11 +155,11 @@ impl Sending {
     }
 
     /// Starts sending `sent`, the outcall `id` of `replica`'s shard of
-    /// `namespace`, whose apps may call the places `allowed`, to `awaited`.
+    /// `space`, whose apps may call the places `allowed`, to `awaited`.
     fn start(
         &self,
         (replica, flight): (Arc<Replica>, Flight),
-        (namespace, id): (NamespaceId, OutcallId),
+        (space, id): (SpaceId, OutcallId),
         (sent, awaited): (Sent, Recipient),
         allowed: &Destinations,
     ) {
@@ -177,7 +177,7 @@ impl Sending {
             let client = Arc::clone(&self.client);
             let call = Call::delivered(&sent);
             tokio::spawn(async move {
-                let (reply, at) = deliver(&client, namespace, &call?).await?;
+                let (reply, at) = deliver(&client, space, &call?).await?;
                 Some((Outcalled::replied(id, reply), at))
             })
         } else {
@@ -190,7 +190,7 @@ impl Sending {
                 // An answer that does not apply is sent again, or the
                 // message delivered again and answered alike, on a later
                 // look.
-                hand(&client, (&replica, namespace), (sent, outcalled), at).await;
+                hand(&client, (&replica, space), (sent, outcalled), at).await;
             }
         });
     }
@@ -301,11 +301,11 @@ impl Handed {
 }
 
 /// Hands `outcalled` to the handler `sent`, asked for by an app of
-/// `replica`'s shard of `namespace`, names, once `at` passed on the shard's
+/// `replica`'s shard of `space`, names, once `at` passed on the shard's
 /// clock; or drops it, when that cannot run.
 async fn hand(
     client: &Client<Near, Wall>,
-    of: (&Replica, NamespaceId),
+    of: (&Replica, SpaceId),
     (sent, outcalled): (Sent, Outcalled),
     at: Option<Deadline>,
 ) {
@@ -319,12 +319,12 @@ async fn hand(
 }
 
 /// Runs `handler`, the call that hands an answer to what an app of
-/// `replica`'s shard of `namespace` asked for, once: on that shard, after
+/// `replica`'s shard of `space` asked for, once: on that shard, after
 /// `at` on the clock of the one that answered, or through `client` across
 /// the shards it needs.
 async fn handle(
     client: &Client<Near, Wall>,
-    (replica, namespace): (&Replica, NamespaceId),
+    (replica, space): (&Replica, SpaceId),
     handler: &Call,
     at: Option<Deadline>,
 ) -> Handed {
@@ -344,7 +344,7 @@ async fn handle(
         return handed;
     }
     let _learned = client.learn().await;
-    ran_across(&Direct::new(client).run_call(namespace, handler).await)
+    ran_across(&Direct::new(client).run_call(space, handler).await)
 }
 
 /// What a handler that `ran` across shards came to.
@@ -357,17 +357,17 @@ const fn ran_across(ran: &Result<Interpreted, Error>) -> Handed {
     }
 }
 
-/// Delivers a message that a shard of `namespace` keeps through `client`,
+/// Delivers a message that a shard of `space` keeps through `client`,
 /// by making `call`: what it came to, and what the clock of the shard that took it showed, or
 /// `None` when it is to be delivered again.
 async fn deliver(
     client: &Client<Near, Wall>,
-    namespace: NamespaceId,
+    space: SpaceId,
     call: &Call,
 ) -> Option<(Replied, Option<Deadline>)> {
     // A client that learned nothing new routes as it knew.
     let _learned = client.learn().await;
-    let ran = Direct::new(client).run_seen(namespace, call).await;
+    let ran = Direct::new(client).run_seen(space, call).await;
     let at = ran.as_ref().ok().map(|(_, at)| *at);
     Some((replied(ran.map(|(reply, _)| reply))?, at))
 }

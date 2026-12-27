@@ -66,7 +66,7 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
     assert_eq!(rest, "", "the program ended too");
 }
 
-/// A Byzantine fault tolerant namespace, which `joining` names, keeps no
+/// A Byzantine fault tolerant space, which `joining` names, keeps no
 /// daemon's state.
 pub(crate) fn no_daemon_in(joining: &[&str], dir: &Path) {
     let token = dir.join("token");
@@ -76,7 +76,7 @@ pub(crate) fn no_daemon_in(joining: &[&str], dir: &Path) {
     let (ran, why) = once("daemon", &args);
     assert!(!ran, "refused: {why}");
     assert_eq!(
-        why, "oleaph: ledger is a byzantine fault tolerant namespace: a daemon needs a CFT one",
+        why, "oleaph: ledger is a byzantine fault tolerant space: a daemon needs a CFT one",
         "says why"
     );
 }

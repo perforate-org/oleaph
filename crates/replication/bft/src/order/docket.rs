@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::DecodeError;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Call, Command, Deadline, Decide, Face, NamespaceId, Script};
+use oleaph_storage::{Call, Command, Deadline, Decide, Face, Script, SpaceId};
 use oleaph_web::{Unproven, asks, stands};
 use parking_lot::Mutex;
 
@@ -182,7 +182,7 @@ pub(crate) struct Gist {
     /// What each ingress asks, in order.
     asked: Vec<Asked>,
     /// Whether the last key of the order's chain signed it for this shard.
-    signed: OnceLock<(NamespaceId, ShardId, Result<(), Forgery>)>,
+    signed: OnceLock<(SpaceId, ShardId, Result<(), Forgery>)>,
 }
 
 impl Gist {
@@ -253,10 +253,10 @@ impl Gist {
         trust: &Trust,
     ) -> Result<impl Iterator<Item = (&'g Ingress, &'g Asked)> + use<'g>, Forgery> {
         self.order.stands(time, trust)?;
-        let here = (shard.namespace(), shard.id());
+        let here = (shard.space(), shard.id());
         let check = || (here.0, here.1, self.order.is_signed(shard));
-        let (namespace, id, signed) = self.signed.get_or_init(check);
-        if (*namespace, *id) == here {
+        let (space, id, signed) = self.signed.get_or_init(check);
+        if (*space, *id) == here {
             (*signed)?;
         } else {
             self.order.is_signed(shard)?;
@@ -279,7 +279,7 @@ pub(crate) struct Asked {
     /// Its command: none when it is not one.
     command: Option<Command>,
     /// Whether the request its call carries asks for that call of the
-    /// namespace of this name, whose app meets the web so.
+    /// space of this name, whose app meets the web so.
     by_user: OnceLock<(Box<str>, Face, Result<(), Unproven>)>,
 }
 
@@ -359,7 +359,7 @@ impl Asked {
     }
 
     /// Checks that `call`, which is its own, is the one its user signed the
-    /// request for, at `now` with `trust`, of the namespace called `name`,
+    /// request for, at `now` with `trust`, of the space called `name`,
     /// whose app meets the web as `face`.
     ///
     /// # Errors

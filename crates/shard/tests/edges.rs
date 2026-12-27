@@ -18,7 +18,7 @@ use oleaph_graph::{
     Failure, Found, GlobalVertexId, GraphRead, Neighbors, PropertyType, PropertyValue, Refusal,
     Removal, Vgp,
 };
-use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, AppName, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, Install,
@@ -29,7 +29,7 @@ use proptest::prelude::*;
 use tempfile as _;
 use thiserror as _;
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const SPACE: SpaceId = SpaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 const EXPIRES: Deadline = Deadline::from_millis(1_000_000);
 

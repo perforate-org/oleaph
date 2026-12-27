@@ -10,7 +10,7 @@ use hyper::client::conn::http1::handshake;
 use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -749,7 +749,7 @@ async fn a_put_too_long_or_over_an_object_is_refused() {
     );
 }
 
-/// A gate that takes one key, [`KEY`], to the namespace kept in memory.
+/// A gate that takes one key, [`KEY`], to the space kept in memory.
 #[derive(Debug, Default)]
 struct Hall(Memory);
 
@@ -785,10 +785,10 @@ impl Gate for Hall {
     type Store<'gate> = &'gate Memory;
 
     async fn access(&self, id: &str) -> Option<Access> {
-        (id == KEY).then(|| Access::new(NamespaceId::new(3), SECRET.to_owned()))
+        (id == KEY).then(|| Access::new(SpaceId::new(3), SECRET.to_owned()))
     }
 
-    fn store(&self, _namespace: NamespaceId) -> Self::Store<'_> {
+    fn store(&self, _space: SpaceId) -> Self::Store<'_> {
         &self.0
     }
 
@@ -965,15 +965,12 @@ fn a_keyring_reads_a_key_on_each_line() {
         panic!("{keyring:?}");
     };
     let notes = keyring.get("NOTESAPP");
-    assert_eq!(notes.map(Keyed::namespace), Some("notes"));
+    assert_eq!(notes.map(Keyed::space), Some("notes"));
     assert_eq!(
-        notes.map(|keyed| keyed.opens(NamespaceId::new(3))),
-        Some(Access::new(
-            NamespaceId::new(3),
-            "0123456789abcdef".to_owned()
-        ))
+        notes.map(|keyed| keyed.opens(SpaceId::new(3))),
+        Some(Access::new(SpaceId::new(3), "0123456789abcdef".to_owned()))
     );
-    assert_eq!(keyring.get("LOGS").map(Keyed::namespace), Some("logs"));
+    assert_eq!(keyring.get("LOGS").map(Keyed::space), Some("logs"));
     assert_eq!(keyring.get("notes"), None);
     assert_eq!("".parse(), Ok(Keyring::default()));
     assert_eq!("A notes".parse::<Keyring>(), Err(Unreadable::Line(1)));
@@ -1252,8 +1249,8 @@ impl Gate for Open {
         self.0.access(id).await
     }
 
-    fn store(&self, namespace: NamespaceId) -> Self::Store<'_> {
-        self.0.store(namespace)
+    fn store(&self, space: SpaceId) -> Self::Store<'_> {
+        self.0.store(space)
     }
 }
 

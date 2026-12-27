@@ -33,7 +33,7 @@ pub(super) struct Foresight {
     shard: Shard,
     trust: Trust,
     callers: Callers,
-    /// The name of the shard's namespace, if it has one.
+    /// The name of the shard's space, if it has one.
     name: Option<Arc<str>>,
 }
 
@@ -248,8 +248,8 @@ mod tests {
     use oleaph_crypto::{Chain, SigningKey, Trust};
     use oleaph_shard::ShardState;
     use oleaph_storage::{
-        Ahead, Call, Claim, Command, Deadline, Digest, Face, NamespaceId, Primary, RequestHead,
-        Scout, Span, TxnId, Version,
+        Ahead, Call, Claim, Command, Deadline, Digest, Face, Primary, RequestHead, Scout, SpaceId,
+        Span, TxnId, Version,
     };
     use oleaph_wal::Options;
 
@@ -283,11 +283,11 @@ mod tests {
 
     /// The first phase of [`asking`]'s call, which runs across shards.
     fn ahead(by: &SigningKey, what: u8) -> Ingress {
-        let made = (NamespaceId::DEFAULT, called(by, what));
+        let made = (SpaceId::DEFAULT, called(by, what));
         let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
         let shards = vec![(Span::FULL.into(), Version::new(1))];
         let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
-        let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
+        let primary = Primary::new(SpaceId::DEFAULT, "app/shop/n");
         let txn = (TxnId::new(7), primary, Deadline::from_millis(1_000));
         let ahead = Ahead::new(txn, claim, 0).unwrap();
         let command = Command::Ahead(Box::new(ahead)).encode().unwrap();
@@ -400,7 +400,7 @@ mod tests {
             2,
             "its own and the request's"
         );
-        assert_eq!(good(ledger().named("other")), 1, "of another namespace");
+        assert_eq!(good(ledger().named("other")), 1, "of another space");
         assert_eq!(good(ledger()), 1, "of none that has a name");
     }
 

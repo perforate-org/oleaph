@@ -46,7 +46,7 @@ pub trait Holding {
     /// When the keys cannot be read.
     fn held(&mut self, key: &[u8]) -> Result<Option<Held>, Self::Error>;
 
-    /// What each of `keys` holds, in their order: keys that a namespace
+    /// What each of `keys` holds, in their order: keys that a space
     /// keeps beside its graph, which no call declares. Whoever reads them
     /// from other shards reads all of them at once.
     ///

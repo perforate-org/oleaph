@@ -1,5 +1,5 @@
 /**
- * The namespace's graph, read and changed by the names queries use: nodes with
+ * The space's graph, read and changed by the names queries use: nodes with
  * labels and properties, and directed edges between them, each with a label
  * and properties.
  *

@@ -8,13 +8,13 @@
 //! <dir>/snapshot/   the latest snapshot of the state machine
 //! ```
 //!
-//! - **Durability, set by the namespace.** Under [`Flush::EachAppend`]
+//! - **Durability, set by the space.** Under [`Flush::EachAppend`]
 //!   a replica syncs every append before it acknowledges it, so a write
 //!   that returned survives any minority of crashes. Under
 //!   [`Flush::Every`] a quorum holds it in memory until the next sync,
 //!   and under [`Flush::Leader`] the leader answers once its own log
 //!   holds it.
-//! - **Protection, set by the namespace.** Every record of the log
+//! - **Protection, set by the space.** Every record of the log
 //!   carries a checksum, which finds torn and damaged writes. Under
 //!   [`Protection::Signature`] it also carries the digest of the record
 //!   before it, and each synced batch the replica's signature, so a

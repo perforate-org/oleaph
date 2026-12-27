@@ -11,7 +11,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_meta::Assurance;
 use oleaph_meta::keepers::layout::{Group, Layout};
 use oleaph_pieces::Code;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use super::PATIENCE;
 use crate::Shards;
@@ -25,8 +25,8 @@ enum Among {
     Replicas(ShardId),
     /// As the members of the committee of a shard, some of which may lie.
     Committee(ShardId),
-    /// As keepers of what is of a namespace.
-    Keepers(NamespaceId),
+    /// As keepers of what is of a space.
+    Keepers(SpaceId),
 }
 
 impl Among {
@@ -37,7 +37,7 @@ impl Among {
             Self::Replicas(shard) | Self::Committee(shard) => {
                 Request::Shard(shard, Call::Share(sharing))
             }
-            Self::Keepers(namespace) => Request::Share(namespace, sharing),
+            Self::Keepers(space) => Request::Share(space, sharing),
         };
         shards.ask_one(node, request).await
     }
@@ -95,13 +95,13 @@ impl Seats {
         })
     }
 
-    /// The keepers `layout` seats for the chunk named `name` of `namespace`.
-    pub(super) fn of_keepers(namespace: NamespaceId, layout: &Layout, name: ChunkName) -> Self {
+    /// The keepers `layout` seats for the chunk named `name` of `space`.
+    pub(super) fn of_keepers(space: SpaceId, layout: &Layout, name: ChunkName) -> Self {
         let code = layout.code();
         let parts = code.indexes().map(|index| Part::of(code, index));
         let nodes = layout.seats(Group::of(name.as_bytes()));
         Self {
-            among: Among::Keepers(namespace),
+            among: Among::Keepers(space),
             seats: nodes.iter().copied().zip(parts).collect(),
         }
     }

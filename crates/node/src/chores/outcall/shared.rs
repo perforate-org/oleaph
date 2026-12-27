@@ -29,7 +29,7 @@ use oleaph_client::{Client, Direct, Error, Shards};
 use oleaph_consensus::Replicated as _;
 use oleaph_http::Sender;
 use oleaph_net::{BftReplica, Near, Wall};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Call, Deadline, Interpreted, OutcallId, Outcalled, Request, Response};
 
 use super::Flight;
@@ -125,7 +125,7 @@ impl Bags {
         letter: (Letter, Flight),
     ) {
         let from = replica.shard();
-        let to = shards.locate(from.namespace(), letter.0.home());
+        let to = shards.locate(from.space(), letter.0.home());
         let new = || (Arc::clone(replica), Bag::new());
         let (_, bag) = self.0.entry((from.id(), to)).or_insert_with(new);
         bag.push(letter);
@@ -189,7 +189,7 @@ async fn trip(client: &Client<Near, Wall>, replica: &BftReplica, mut bag: Bag) -
     let Some((first, _)) = bag.first() else {
         return Trip::Vain(bag);
     };
-    let (namespace, home) = (replica.shard().namespace(), first.home().to_vec());
+    let (space, home) = (replica.shard().space(), first.home().to_vec());
     let Some((vouched, proof)) = replica.sent(bag.iter().map(|(each, _)| each.id()).collect())
     else {
         return Trip::Early;
@@ -197,7 +197,7 @@ async fn trip(client: &Client<Near, Wall>, replica: &BftReplica, mut bag: Bag) -
     // So it is with the others: they land here.
     bag.retain(|(letter, _)| vouched.contains(&letter.id()));
     let ids = bag.iter().map(|(letter, _)| letter.message()).collect();
-    let Some(came) = client.deliver((namespace, &home), &ids, proof).await else {
+    let Some(came) = client.deliver((space, &home), &ids, proof).await else {
         return Trip::Vain(bag);
     };
     let shown = came.clone();
@@ -213,12 +213,12 @@ async fn trip(client: &Client<Near, Wall>, replica: &BftReplica, mut bag: Bag) -
     Trip::Made(bag)
 }
 
-/// Runs `handler`, which an app of a shard of `namespace` has take an answer or
+/// Runs `handler`, which an app of a shard of `space` has take an answer or
 /// a message, across the shards its keys lie on with `client`. One that did not run is
 /// run again on a later look, while the shard owes it that.
-pub(super) async fn run(client: Arc<Client<Near, Wall>>, namespace: NamespaceId, handler: Call) {
+pub(super) async fn run(client: Arc<Client<Near, Wall>>, space: SpaceId, handler: Call) {
     let _learned = client.learn().await;
-    let ran = Direct::new(&*client).run_call(namespace, &handler).await;
+    let ran = Direct::new(&*client).run_call(space, &handler).await;
     tokio::time::sleep(pause(&ran)).await;
 }
 

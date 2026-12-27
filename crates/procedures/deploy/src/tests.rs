@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use crate::{Bucket, Built, Deployed, Destination, Families, FileName, Unbuilt, Version, deploy};
 
-/// A namespace that keeps the versions of one app, and its files in a bucket.
+/// A space that keeps the versions of one app, and its files in a bucket.
 #[derive(Debug)]
 struct Space {
     catalog: Catalog<Memory>,

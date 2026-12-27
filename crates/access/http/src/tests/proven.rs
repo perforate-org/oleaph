@@ -1,4 +1,4 @@
-//! Signed requests to a namespace that believes only their callers, and
+//! Signed requests to a space that believes only their callers, and
 //! what headers a signature covers.
 
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use oleaph_web::vouched;
 use super::{Echo, NOW, exchange, request_with, signer_of, soon};
 use crate::Witness;
 
-/// The apps of [`Echo`], whose namespace believes only callers.
+/// The apps of [`Echo`], whose space believes only callers.
 fn doubting() -> Arc<Echo> {
     let apps = Echo::default();
     apps.witness.set(Witness::Caller).unwrap();
@@ -44,7 +44,7 @@ fn headed(target: &str, body: &[u8]) -> HeaderMap {
 }
 
 #[tokio::test]
-async fn a_namespace_that_believes_only_callers_is_handed_their_requests() {
+async fn a_space_that_believes_only_callers_is_handed_their_requests() {
     let (_, signer) = signer_of(1);
     for (target, face) in [
         ("/games/shop/buy?arg=7", Face::Procedures),

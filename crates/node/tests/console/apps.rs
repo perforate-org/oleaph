@@ -1,4 +1,4 @@
-//! Apps a namespace installs, called over HTTP from inside a node.
+//! Apps a space installs, called over HTTP from inside a node.
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
@@ -193,9 +193,9 @@ fn an_app_that_stores_too_much_writes_no_more(console: &mut Console, addr: &str)
     ));
 }
 
-/// A call runs within the fuel and the memory its namespace gives it.
-fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str) {
-    // A namespace that gives each read little fuel fails the reads that
+/// A call runs within the fuel and the memory its space gives it.
+fn an_app_runs_within_what_its_space_gives(console: &mut Console, addr: &str) {
+    // A space that gives each read little fuel fails the reads that
     // burn more, on every shard once it switched, until it gives more.
     drop(ask_for(console, "read-fuel default 100", 1, "ok"));
     let starving = console.ask("apps", 1);
@@ -289,7 +289,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     );
     the_leader_reports_what_the_app_spent(&mut console);
     an_app_that_stores_too_much_writes_no_more(&mut console, addr);
-    // The operator has the namespace indexed for search, and then not.
+    // The operator has the space indexed for search, and then not.
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = console.ask("apps", 1);
     assert!(
@@ -299,8 +299,8 @@ fn an_app_the_operator_installs_answers_http_requests() {
         "{indexed}"
     );
     drop(ask_for(&mut console, "searchable default none", 1, "ok"));
-    // Only apps write the default namespace's shards, but not the meta
-    // shard, which holds the default namespace's first keys: once the
+    // Only apps write the default space's shards, but not the meta
+    // shard, which holds the default space's first keys: once the
     // shards had a round to switch, the meta shard still takes writes.
     drop(ask_for(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
@@ -316,7 +316,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
         guarded.ends_with("\r\n\r\nx"),
         "apps still write: {guarded}"
     );
-    an_app_runs_within_what_its_namespace_gives(&mut console, addr);
+    an_app_runs_within_what_its_space_gives(&mut console, addr);
     drop(http_until(
         &mut console,
         (addr, "GET", "/default/shop/echo?arg=a"),
@@ -333,7 +333,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
 }
 
 /// A node that founds a cluster in `dir` which the key of `afar` may join,
-/// and whose namespace no key controls yet: its console, where it answers
+/// and whose space no key controls yet: its console, where it answers
 /// HTTP, and what a client joins it by.
 pub(super) fn controlled_from(
     dir: &std::path::Path,
@@ -359,7 +359,7 @@ pub(super) fn controlled_from(
         &mut console,
         "controllers default",
         1,
-        "ok: ns0 cft's controllers are none",
+        "ok: sp0 cft's controllers are none",
     ));
     let members = console.ask("members", 4);
     let addr = members
@@ -372,7 +372,7 @@ pub(super) fn controlled_from(
 }
 
 #[test]
-fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
+fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
     let web = web.as_str();
@@ -392,7 +392,7 @@ fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
         &mut console,
         &format!("controllers default {client_key}"),
         1,
-        &format!("ok: ns0 cft's controllers are {client_key}"),
+        &format!("ok: sp0 cft's controllers are {client_key}"),
     ));
     let (installed, shown) = installs(&install);
     assert!(installed, "{shown}");
@@ -440,7 +440,7 @@ fn price_server() -> (u16, std::thread::JoinHandle<String>) {
 }
 
 #[test]
-fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
+fn an_app_calls_out_where_its_space_lets_it_and_takes_the_answer() {
     let dir = tempfile::tempdir().unwrap();
     let mut console = Console::start(
         &[
@@ -758,14 +758,14 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
         "{other}"
     );
     let unknown = console.ask("errors nowhere site", 1);
-    assert_eq!(unknown, "error: there is no namespace nowhere");
+    assert_eq!(unknown, "error: there is no space nowhere");
 
     let page = http_get(&metrics, "/metrics");
     assert!(
         page.contains("oleaph_app_failures_total{shard=\"1\",app=\"site\"} 1\n"),
         "{page}"
     );
-    assert!(page.contains("oleaph_app_views_total{namespace="), "{page}");
+    assert!(page.contains("oleaph_app_views_total{space="), "{page}");
     drop(console);
 }
 
@@ -1047,7 +1047,7 @@ fn an_app_answers_at_a_domain_that_names_it_and_it_names() {
 }
 
 #[test]
-fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
+fn a_node_answers_the_queries_of_a_space_it_is_told_to() {
     let asked = |flags: &[&str], (path, query): (&str, &str), wanted: &str| {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
@@ -1178,9 +1178,9 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// A BFT namespace installs what the controller its charter names signs,
+/// A BFT space installs what the controller its charter names signs,
 /// from outside, and nothing of anyone else.
-/// A node that alone decides the BFT namespace `ledger`, whose controller
+/// A node that alone decides the BFT space `ledger`, whose controller
 /// is the client of the first of `clients`: its console, where it answers
 /// HTTP, and its charter.
 pub(super) fn committee_of_one(
@@ -1197,7 +1197,7 @@ pub(super) fn committee_of_one(
     std::fs::write(
         &charter,
         format!(
-            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n{}",
+            "shard 40\nspace 7 ledger\ncontroller {controller}\n{}",
             alone(dir, 40, &listen)
         ),
     )
@@ -1229,7 +1229,7 @@ pub(super) fn committee_of_one(
 }
 
 /// Runs `oleaph` once with `command`, joining as the client of `joins`,
-/// on the namespace `ledger` of `charter`.
+/// on the space `ledger` of `charter`.
 pub(super) fn on_ledger(
     (command, joins, charter): (&str, &std::path::Path, &str),
     rest: &[&str],
@@ -1239,7 +1239,7 @@ pub(super) fn on_ledger(
         joins.to_str().unwrap(),
         "--charter",
         charter,
-        "--namespace",
+        "--space",
         "ledger",
     ];
     once(command, &[common.as_slice(), rest].concat())
@@ -1253,7 +1253,7 @@ fn took(app: &str, file: &str) -> (bool, String) {
 }
 
 #[test]
-fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
+fn an_app_on_a_bft_space_calls_out_and_takes_the_answer() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keys = (client_dir.path(), client_dir.path());
     let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
@@ -1285,7 +1285,7 @@ fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
 /// A node outside the committee believes it of what its apps publish, as
 /// the committee's own node hands it out as it applies it.
 #[test]
-fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node() {
+fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keys = (client_dir.path(), client_dir.path());
     let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
@@ -1405,7 +1405,7 @@ fn turned_on_ledger(
 }
 
 #[test]
-fn a_controller_installs_on_a_bft_namespace() {
+fn a_controller_installs_on_a_bft_space() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let stranger_dir = tempfile::tempdir().unwrap();
     let keys = (client_dir.path(), stranger_dir.path());
@@ -1488,8 +1488,8 @@ fn a_controller_installs_on_a_bft_namespace() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// A node whose one replica keeps the namespace `ledger`, of shard 40,
-/// alone, and the registry, shard 90, that the namespace's splits go
+/// A node whose one replica keeps the space `ledger`, of shard 40,
+/// alone, and the registry, shard 90, that the space's splits go
 /// through, where the key of `keeps.1` controls the apps: its console, where
 /// it answers HTTP, and the files, in `keeps.0`, of the registry's charter
 /// and of what the console registers.
@@ -1513,7 +1513,7 @@ pub(super) fn registered_committee_with(
     let member = alone(dir, 40, &listen);
     let seat = alone(dir, 90, &listen);
     let controller = principal_of(client_dir);
-    let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
+    let charter = format!("shard 40\nspace 7 ledger\n{member}");
     let [registry, ledger, file] = ["registry", "ledger", "registration"]
         .map(|name| dir.join(name).to_str().unwrap().to_owned());
     std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
@@ -1549,7 +1549,7 @@ pub(super) fn registered_committee_with(
 /// The members of each shard run the call themselves, so neither believes
 /// the node that coordinates it of what it read on the other.
 #[test]
-fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
+fn an_app_on_a_bft_space_runs_across_the_shards_a_split_made() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
@@ -1607,7 +1607,7 @@ fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
 /// The keys of the two apps lie on two shards, so the message goes from one
 /// to the other, and its reply back, each on the proof its shard gives.
 #[test]
-fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
+fn an_app_on_a_bft_space_hands_messages_and_answers_on_after_a_split() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
@@ -1724,7 +1724,7 @@ fn say(stream: &mut std::net::TcpStream, content: &[u8]) {
 
 /// The members check each message themselves, as they do a request.
 #[test]
-fn an_app_on_a_bft_namespace_is_told_who_speaks_on_a_websocket() {
+fn an_app_on_a_bft_space_is_told_who_speaks_on_a_websocket() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keys = (client_dir.path(), client_dir.path());
     let (console, addr, charter) = committee_of_one(dir.path(), keys);
@@ -1755,7 +1755,7 @@ fn an_app_on_a_bft_namespace_is_told_who_speaks_on_a_websocket() {
 /// The committee's members check the request themselves: neither the node
 /// that took it in nor its key is who the app is told called.
 #[test]
-fn an_app_on_a_bft_namespace_is_told_who_signed_a_request() {
+fn an_app_on_a_bft_space_is_told_who_signed_a_request() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keys = (client_dir.path(), client_dir.path());
     let (console, addr, charter) = committee_of_one(dir.path(), keys);

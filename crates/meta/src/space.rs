@@ -1,4 +1,4 @@
-//! Namespaces as the meta shard records them: each one's id, name and
+//! Spaces as the meta shard records them: each one's id, name and
 //! consensus.
 
 use std::fmt;
@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 pub(crate) mod durability;
 pub(crate) mod mix;
@@ -15,26 +15,26 @@ pub(crate) mod signing;
 pub mod tenants;
 pub(crate) use oleaph_storage::is_label;
 
-/// The name of [`NamespaceId::DEFAULT`].
+/// The name of [`SpaceId::DEFAULT`].
 const DEFAULT_NAME: &str = "default";
 
-/// The name a namespace goes by: 1 to 63 lowercase ASCII letters, digits
+/// The name a space goes by: 1 to 63 lowercase ASCII letters, digits
 /// and hyphens, starting with a letter and not ending with a hyphen, as a
-/// DNS label is. No two namespaces share a name.
+/// DNS label is. No two spaces share a name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NamespaceName(String);
+pub struct SpaceName(String);
 
-/// A name that is not a [`NamespaceName`].
+/// A name that is not a [`SpaceName`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "a namespace name is 1 to 63 lowercase letters, digits and hyphens, \
+    "a space name is 1 to 63 lowercase letters, digits and hyphens, \
      starting with a letter and not ending with a hyphen"
 )]
 pub struct BadName;
 
-impl NamespaceName {
-    /// The name of [`NamespaceId::DEFAULT`]: `default`.
+impl SpaceName {
+    /// The name of [`SpaceId::DEFAULT`]: `default`.
     #[must_use]
     pub fn default_name() -> Self {
         Self(DEFAULT_NAME.to_owned())
@@ -53,7 +53,7 @@ impl NamespaceName {
         Ok(Self(name))
     }
 
-    /// Checks `bytes` against the rule [`NamespaceName`] states.
+    /// Checks `bytes` against the rule [`SpaceName`] states.
     fn check(bytes: &[u8]) -> Result<(), BadName> {
         if is_label(bytes) {
             Ok(())
@@ -63,7 +63,7 @@ impl NamespaceName {
     }
 }
 
-impl FromStr for NamespaceName {
+impl FromStr for SpaceName {
     type Err = BadName;
 
     fn from_str(name: &str) -> Result<Self, BadName> {
@@ -72,16 +72,16 @@ impl FromStr for NamespaceName {
     }
 }
 
-impl fmt::Display for NamespaceName {
+impl fmt::Display for SpaceName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-/// How a namespace's shards agree on what they hold, chosen when it is
+/// How a space's shards agree on what they hold, chosen when it is
 /// made and kept for as long as it exists.
 ///
-/// The names are those of the faults a namespace survives, not of the
+/// The names are those of the faults a space survives, not of the
 /// algorithms that survive them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -150,31 +150,31 @@ impl fmt::Display for Assurance {
     }
 }
 
-/// A namespace as the registry records it under its name: its id and its
+/// A space as the registry records it under its name: its id and its
 /// assurance. The name is the registry's key for it, not part of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Namespace {
-    id: NamespaceId,
+pub struct Space {
+    id: SpaceId,
     assurance: Assurance,
 }
 
-impl Namespace {
-    /// The namespace `id`, kept as `assurance` says.
+impl Space {
+    /// The space `id`, kept as `assurance` says.
     #[must_use]
-    pub const fn new(id: NamespaceId, assurance: Assurance) -> Self {
+    pub const fn new(id: SpaceId, assurance: Assurance) -> Self {
         Self { id, assurance }
     }
 
-    /// The namespace a cluster is founded with, called `default`:
-    /// [`NamespaceId::DEFAULT`], crash fault tolerant like the meta shard.
+    /// The space a cluster is founded with, called `default`:
+    /// [`SpaceId::DEFAULT`], crash fault tolerant like the meta shard.
     #[must_use]
     pub const fn founding() -> Self {
-        Self::new(NamespaceId::DEFAULT, Assurance::Cft)
+        Self::new(SpaceId::DEFAULT, Assurance::Cft)
     }
 
     /// Its id.
     #[must_use]
-    pub const fn id(&self) -> NamespaceId {
+    pub const fn id(&self) -> SpaceId {
         self.id
     }
 
@@ -184,7 +184,7 @@ impl Namespace {
         self.assurance
     }
 
-    /// Writes the namespace as `id u32 | assurance u8`.
+    /// Writes the space as `id u32 | assurance u8`.
     ///
     /// # Errors
     ///
@@ -194,22 +194,22 @@ impl Namespace {
         self.assurance.encode(out)
     }
 
-    /// Decodes what [`Namespace::encode`] wrote, all of `bytes`.
+    /// Decodes what [`Space::encode`] wrote, all of `bytes`.
     ///
     /// # Errors
     ///
-    /// When `bytes` is not one whole namespace.
+    /// When `bytes` is not one whole space.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
-        let id = NamespaceId::new(reader.read()?);
+        let id = SpaceId::new(reader.read()?);
         let assurance = Assurance::decode(&mut reader)?;
         reader.finish()?;
         Ok(Self::new(id, assurance))
     }
 }
 
-/// `ns2 cft`: the id and the assurance.
-impl fmt::Display for Namespace {
+/// `sp2 cft`: the id and the assurance.
+impl fmt::Display for Space {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.id, self.assurance)
     }
@@ -218,12 +218,12 @@ impl fmt::Display for Namespace {
 #[cfg(test)]
 pub(crate) mod tests {
     use oleaph_codec::DecodeError;
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use proptest::prelude::*;
 
-    use super::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
+    use super::{Assurance, BadAssurance, BadName, Space, SpaceName};
 
-    pub(crate) fn names() -> impl Strategy<Value = NamespaceName> {
+    pub(crate) fn names() -> impl Strategy<Value = SpaceName> {
         "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
     }
 
@@ -231,15 +231,15 @@ pub(crate) mod tests {
         prop_oneof![Just(Assurance::Cft), Just(Assurance::Bft)]
     }
 
-    pub(crate) fn namespaces() -> impl Strategy<Value = Namespace> {
+    pub(crate) fn spaces() -> impl Strategy<Value = Space> {
         (any::<u32>(), assurances())
-            .prop_map(|(id, assurance)| Namespace::new(NamespaceId::new(id), assurance))
+            .prop_map(|(id, assurance)| Space::new(SpaceId::new(id), assurance))
     }
 
     #[test]
     fn names_follow_the_rule() {
         for good in ["a", "payments", "eu-west-1", "a1", &"a".repeat(63)] {
-            assert!(good.parse::<NamespaceName>().is_ok(), "{good}");
+            assert!(good.parse::<SpaceName>().is_ok(), "{good}");
         }
         for bad in [
             "",
@@ -252,12 +252,12 @@ pub(crate) mod tests {
             "ä",
             &"a".repeat(64),
         ] {
-            assert_eq!(bad.parse::<NamespaceName>(), Err(BadName), "{bad:?}");
+            assert_eq!(bad.parse::<SpaceName>(), Err(BadName), "{bad:?}");
         }
-        let name: NamespaceName = "payments".parse().unwrap();
+        let name: SpaceName = "payments".parse().unwrap();
         assert_eq!(name.to_string(), "payments", "display");
         assert_eq!(name.as_str(), "payments", "as text");
-        assert_eq!(NamespaceName::default_name().as_str(), "default", "default");
+        assert_eq!(SpaceName::default_name().as_str(), "default", "default");
     }
 
     #[test]
@@ -278,42 +278,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_founding_namespace_is_the_default() {
-        let founding = Namespace::founding();
-        assert_eq!(founding.id(), NamespaceId::DEFAULT, "id");
+    fn the_founding_space_is_the_default() {
+        let founding = Space::founding();
+        assert_eq!(founding.id(), SpaceId::DEFAULT, "id");
         assert_eq!(founding.assurance(), Assurance::Cft, "assurance");
-        assert_eq!(founding.to_string(), "ns0 cft", "display");
+        assert_eq!(founding.to_string(), "sp0 cft", "display");
     }
 
     #[test]
-    fn damaged_namespaces_are_rejected() {
+    fn damaged_spaces_are_rejected() {
         let mut out = Vec::new();
-        Namespace::founding().encode(&mut out).unwrap();
+        Space::founding().encode(&mut out).unwrap();
         let mut tagged = out.clone();
         tagged[4] = 9;
         assert_eq!(
-            Namespace::decode(&tagged),
+            Space::decode(&tagged),
             Err(DecodeError::Tag(9)),
             "unknown assurance"
         );
         assert_eq!(
-            NamespaceName::from_bytes(b"a-"),
+            SpaceName::from_bytes(b"a-"),
             Err(DecodeError::Invalid),
             "a bad name"
         );
         assert_eq!(
-            NamespaceName::from_bytes(&[0xFF]),
+            SpaceName::from_bytes(&[0xFF]),
             Err(DecodeError::Invalid),
             "not a name"
         );
         assert_eq!(
-            NamespaceName::from_bytes(b"ok"),
+            SpaceName::from_bytes(b"ok"),
             Ok("ok".parse().unwrap()),
             "a name"
         );
         let longer = [out.as_slice(), &[0]].concat();
         assert_eq!(
-            Namespace::decode(&longer),
+            Space::decode(&longer),
             Err(DecodeError::Trailing),
             "trailing"
         );
@@ -321,19 +321,19 @@ pub(crate) mod tests {
 
     proptest! {
         #[test]
-        fn namespaces_roundtrip(namespace in namespaces()) {
+        fn spaces_roundtrip(space in spaces()) {
             let mut out = Vec::new();
-            namespace.encode(&mut out).unwrap();
-            prop_assert_eq!(Namespace::decode(&out), Ok(namespace));
+            space.encode(&mut out).unwrap();
+            prop_assert_eq!(Space::decode(&out), Ok(space));
             for cut in 0..out.len() {
                 let (head, _) = out.split_at(cut);
-                prop_assert!(Namespace::decode(head).is_err(), "cut at {}", cut);
+                prop_assert!(Space::decode(head).is_err(), "cut at {}", cut);
             }
         }
 
         #[test]
         fn names_parse_as_checked(name in "[a-z0-9_-]{0,65}") {
-            let parsed = name.parse::<NamespaceName>();
+            let parsed = name.parse::<SpaceName>();
             let fits = !name.is_empty()
                 && name.len() <= 63
                 && name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -346,16 +346,16 @@ pub(crate) mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::{Namespace, NamespaceName};
+    use super::{Space, SpaceName};
 
-    /// Decoding a namespace never panics, and a decoded namespace encodes
+    /// Decoding a space never panics, and a decoded space encodes
     /// back to exactly the bytes it was read from.
     #[kani::proof]
-    fn namespaces_decode_totally_and_roundtrip() {
+    fn spaces_decode_totally_and_roundtrip() {
         let buf: [u8; 6] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let bytes = &buf[..len];
-        if let Ok(decoded) = Namespace::decode(bytes) {
+        if let Ok(decoded) = Space::decode(bytes) {
             let mut out = Vec::new();
             assert!(decoded.encode(&mut out).is_ok(), "into memory");
             assert_eq!(out.as_slice(), bytes, "roundtrip");
@@ -363,7 +363,7 @@ mod proofs {
     }
 
     /// Checking a name read off the wire never panics, and a name it
-    /// accepts is ASCII, so [`NamespaceName::from_bytes`] always spells it
+    /// accepts is ASCII, so [`SpaceName::from_bytes`] always spells it
     /// as text. The check is proved alone: proving the UTF-8 conversion
     /// over symbolic bytes as well costs more than CI allows.
     #[kani::proof]
@@ -372,7 +372,7 @@ mod proofs {
         let buf: [u8; 4] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let bytes = &buf[..len];
-        if NamespaceName::check(bytes).is_ok() {
+        if SpaceName::check(bytes).is_ok() {
             assert!(!bytes.is_empty(), "not empty");
             assert!(bytes.is_ascii(), "ASCII, so UTF-8");
         }

@@ -152,7 +152,7 @@ fn an_app_that_carries_no_engine_is_told_so_when_it_asks() {
 }
 
 #[test]
-fn the_engine_an_app_carries_is_within_its_namespaces_sizes() {
+fn the_engine_an_app_carries_is_within_its_spaces_sizes() {
     assert_eq!(carried(ASKING), None);
     assert_eq!(carried(&app()), Some(ASKED));
     let most = |code: usize| format!("body 1000000 code {code} functions 5000 globals 100");

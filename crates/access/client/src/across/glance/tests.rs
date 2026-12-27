@@ -8,7 +8,7 @@ use oleaph_graph::{
     Answer, Applied, Change, EdgeIntent, EdgeIntents, Ends, Found, GraphRead, Neighbors, Vgp,
 };
 use oleaph_meta::Assurance;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decision, Draft, End, Fate, Lock, Members, Outcome, Outline,
     Part, Prepare, Primary, Scores, Span, TxnId, Version, WriteBatch,
@@ -22,7 +22,7 @@ use crate::remote::{Ask, Call, Indexing, Place, Ranking, Reply, answer};
 use crate::shards::pauses::TRIES;
 use crate::shards::{Error, Shards};
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const SPACE: SpaceId = SpaceId::DEFAULT;
 const SECOND: ShardId = ShardId::new(2);
 /// When every shard and client is.
 const NOW: u64 = 100;
@@ -102,7 +102,7 @@ impl Pair {
 }
 
 impl Shards for Pair {
-    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         Some(if key < b"m".as_slice() {
             ShardId::FIRST
         } else {
@@ -110,7 +110,7 @@ impl Shards for Pair {
         })
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(self.assurance)
     }
 

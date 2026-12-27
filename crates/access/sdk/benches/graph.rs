@@ -5,17 +5,17 @@
 //! ```sh
 //! cargo bench -p oleaph-sdk --bench graph -- <client dir> <id>=<addr>,<key> \
 //!     [nodes=20000] [degree=10] [seconds=5] [clients=1,16,64] [only=AddLink,TwoHops] \
-//!     [charter=<file> namespace=<name>]
+//!     [charter=<file> space=<name>]
 //! ```
 //!
-//! `charter` and `namespace` measure a graph in a Byzantine fault tolerant
-//! namespace, which goes by its charter, and not in the default one.
+//! `charter` and `space` measure a graph in a Byzantine fault tolerant
+//! space, which goes by its charter, and not in the default one.
 //!
 //! `only` leaves the mix out. A cluster splits a shard that is busy or large
 //! on its own, which changes what is measured part way: have its nodes run
 //! with `--split-busier` and `--split-above` out of reach, and split before.
 //!
-//! It first adds a graph to the default namespace. As in `LinkBench`, how
+//! It first adds a graph to the default space. As in `LinkBench`, how
 //! many edges leave a node and which nodes are asked for both follow a
 //! power law, one apart from the other, and every client waits for an
 //! answer before it asks again. Unlike it, an edge is told by its value as
@@ -43,7 +43,7 @@ use oleaph_client::Client;
 use oleaph_join::{Entry, peer, resolve};
 use oleaph_net::{Quic, Wall};
 use oleaph_sdk::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property, Step};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use {
     lara_graph as _, oleaph_data as _, oleaph_graph as _, oleaph_meta as _, oleaph_raft as _,
@@ -142,7 +142,7 @@ impl Dice {
 /// The graph under load.
 struct Loaded {
     shards: Cluster,
-    namespace: NamespaceId,
+    space: SpaceId,
     nodes: Vec<NodeId>,
     /// What tells one edge from the others between its ends.
     fresh: AtomicU64,
@@ -150,7 +150,7 @@ struct Loaded {
 
 impl Loaded {
     const fn graph(&self) -> Graph<'_, Cluster> {
-        Graph::new(&self.shards, self.namespace)
+        Graph::new(&self.shards, self.space)
     }
 
     /// A node, some asked for more than others: which, has nothing to do
@@ -299,10 +299,10 @@ impl Tally {
 }
 
 /// Adds `nodes` nodes, and `degree` edges to each on average.
-async fn load((shards, namespace): (Cluster, NamespaceId), nodes: u64, degree: u64) -> Arc<Loaded> {
+async fn load((shards, space): (Cluster, SpaceId), nodes: u64, degree: u64) -> Arc<Loaded> {
     let mut loaded = Loaded {
         shards,
-        namespace,
+        space,
         nodes: Vec::new(),
         fresh: AtomicU64::new(0),
     };
@@ -363,16 +363,16 @@ async fn main() {
     let charters = set("charter").into_iter().map(Into::into).collect();
     let entry = Entry::new(dir, vec![peer(&at).expect("a node")], charters);
     let (_endpoint, client) = entry.join().await.expect("a cluster");
-    let namespace = match set("namespace") {
+    let space = match set("space") {
         Some(name) => resolve(&client, &name.parse().expect("a name")).await,
-        None => Ok(NamespaceId::DEFAULT),
+        None => Ok(SpaceId::DEFAULT),
     };
-    let namespace = namespace.expect("a namespace");
+    let space = space.expect("a space");
 
     let lasting = Duration::from_secs(setting("seconds", "5")[0]);
     let crowds = setting("clients", "1,16,64");
     let loaded = load(
-        (client, namespace),
+        (client, space),
         setting("nodes", "20000")[0],
         setting("degree", "10")[0],
     )

@@ -85,7 +85,7 @@ struct Beyond {
     /// reads then.
     edition: Option<Edition>,
     /// The prefixes of the keys outside its space it declares, as they
-    /// are: the namespace must grant them to the app.
+    /// are: the space must grant them to the app.
     shared: Vec<Vec<u8>>,
     /// What brought it, if it is to run once.
     cause: Option<Cause>,
@@ -252,7 +252,7 @@ impl Call {
 
     /// The call of an app, which also touches the keys outside the app's
     /// space that begin with one of `prefixes`, named as they are: the
-    /// namespace must grant them to the app ([`Abort::Ungranted`]). A
+    /// space must grant them to the app ([`Abort::Ungranted`]). A
     /// call by digest declares no such keys, and is as it was.
     #[must_use]
     pub fn with_shared(mut self, prefixes: Vec<Vec<u8>>) -> Self {
@@ -266,7 +266,7 @@ impl Call {
 
     /// The call of an app's HTTP handler, which also touches the keys
     /// that begin with one of `prefixes`, which its app's grants open: a
-    /// request names no keys, so the shard opens what the namespace
+    /// request names no keys, so the shard opens what the space
     /// granted the app as it runs the call, as a binding of a platform's
     /// storage to a function does.
     #[must_use]
@@ -1260,11 +1260,11 @@ pub trait Interpret: Send + Sync {
     }
 }
 
-/// How an app meets the web, at `/<namespace>/<app>/`.
+/// How an app meets the web, at `/<space>/<app>/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Face {
-    /// A request names one of its procedures: `/<namespace>/<app>/<procedure>`.
+    /// A request names one of its procedures: `/<space>/<app>/<procedure>`.
     Procedures,
     /// Its HTTP handler answers every request under the app's path.
     Handler,
@@ -1409,7 +1409,7 @@ pub fn face(language: Language, body: Body<'_>) -> Face {
 }
 
 /// Whether `body`, of `language`, may be installed as an app's in a
-/// namespace whose sizes are `sizes`.
+/// space whose sizes are `sizes`.
 ///
 /// It may be no larger than they let a body be, and its modules must be
 /// within them as the process's interpreter of the language reads them.
@@ -1429,7 +1429,7 @@ pub fn admit(language: Language, body: &[u8], sizes: &Sizes) -> Result<(), Unadm
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unadmitted {
-    /// It, or a module it holds, is larger than its namespace lets it be.
+    /// It, or a module it holds, is larger than its space lets it be.
     #[error(transparent)]
     Exceeds(#[from] Exceeds),
     /// The process has no interpreter of its language.

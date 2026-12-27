@@ -1,16 +1,16 @@
-//! The buckets and objects of the namespace (Oleaph Storage), as a
+//! The buckets and objects of the space (Oleaph Storage), as a
 //! procedure reaches them.
 
 use crate::__bindings::oleaph::db::objects::{self as host, Fault as Told};
 use crate::call::{Query, Update};
 use crate::caller::Principal;
 
-/// A bucket of the namespace's objects, by name.
+/// A bucket of the space's objects, by name.
 ///
-/// Its records lie among the namespace's keys, outside the app's space:
+/// Its records lie among the space's keys, outside the app's space:
 /// the bucket's at `objects/_/<bucket>`, and its objects' under
 /// `objects/<bucket>/k/`. A call declares them among its prefixes, and
-/// the namespace grants them to the app, as it does for a
+/// the space grants them to the app, as it does for a
 /// [`Shared`](crate::Shared) map. A bucket the app makes is its own: no
 /// other app, and no S3 client, reaches it.
 ///

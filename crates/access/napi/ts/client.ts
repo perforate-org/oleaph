@@ -1,4 +1,4 @@
-/** A cluster joined, and typed reads and writes of its namespaces. */
+/** A cluster joined, and typed reads and writes of its spaces. */
 
 import type { IntegerLayout, QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
 import { asks, type Reader, Writer } from "@oleaph/data/wire";
@@ -23,7 +23,7 @@ export type ConnectOptions = {
   peers?: readonly string[];
   /**
    * Files of the charters it believes, of Byzantine fault tolerant
-   * namespaces or of the global registry that names them.
+   * spaces or of the global registry that names them.
    */
   charters?: readonly string[];
 };
@@ -58,9 +58,9 @@ export class Cluster implements Disposable {
     this.#calls = calls;
   }
 
-  /** The namespace named `name`. */
-  async namespace(name = "default"): Promise<Namespace> {
-    return new Namespace(await answered(this.#native.namespace(name)), this.#calls);
+  /** The space named `name`. */
+  async space(name = "default"): Promise<Space> {
+    return new Space(await answered(this.#native.space(name)), this.#calls);
   }
 
   /**
@@ -85,14 +85,14 @@ const TRIES = 96;
 const FIRST_PAUSE = 1;
 const MOST_PAUSE = 100;
 
-/** Typed reads and writes of the maps in one namespace, and its graph. */
-export class Namespace {
-  readonly #native: native.Namespace;
+/** Typed reads and writes of the maps in one space, and its graph. */
+export class Space {
+  readonly #native: native.Space;
   readonly #calls: Calls;
 
   /** @internal */
-  constructor(namespace: native.Namespace, calls: Calls) {
-    this.#native = namespace;
+  constructor(space: native.Space, calls: Calls) {
+    this.#native = space;
     this.#calls = calls;
   }
 
@@ -101,13 +101,13 @@ export class Namespace {
     return this.#calls.read(begin);
   }
 
-  /** The namespace's graph. */
+  /** The space's graph. */
   get graph(): Graph {
     return new Graph(this.#native, this.#calls);
   }
 
   /**
-   * What the namespace's graph answers `query`, in GQL (ISO/IEC 39075),
+   * What the space's graph answers `query`, in GQL (ISO/IEC 39075),
    * whose parameters `$name` are the values of `parameters`:
    *
    * ```ts
@@ -136,7 +136,7 @@ export class Namespace {
    *
    * Each label is a table: one of nodes has their properties as its columns,
    * and one of edges has `id`, `src` and `dst` too. It answers, changes the
-   * graph and fails as {@link Namespace.gql} does.
+   * graph and fails as {@link Space.gql} does.
    */
   async sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
     return this.#ask(asks.sql(query, parameters));
@@ -176,7 +176,7 @@ export class Namespace {
    *
    * They are read at one version of the shard that holds them: one round
    * trip, and one more to each further shard they lie on. For more entries
-   * than fit in memory, see {@link Namespace.scan}.
+   * than fit in memory, see {@link Space.scan}.
    */
   async range<K, V>(map: TypedMap<K, V>, options: RangeOptions<K> = {}): Promise<Array<[K, V]>> {
     const asked = encodeWindow(map, options);
@@ -187,7 +187,7 @@ export class Namespace {
   }
 
   /**
-   * The entries {@link Namespace.range} reads, a page of about a megabyte at
+   * The entries {@link Space.range} reads, a page of about a megabyte at
    * a time as they are taken: `for await (const [key, value] of db.scan(scores))`.
    * Each page is read at a version of its own, so a write meanwhile may show
    * in a later page.
@@ -259,7 +259,7 @@ export class Namespace {
    * If another write to the key comes between, `change` is asked again about
    * the new value, so it should depend on its input alone. It may be `async`.
    * An update takes two round trips, or one when the value stays as it is;
-   * {@link Namespace.add} and {@link Namespace.insert} do theirs in one.
+   * {@link Space.add} and {@link Space.insert} do theirs in one.
    */
   async update<K, V, R extends V | undefined>(
     map: TypedMap<K, V>,

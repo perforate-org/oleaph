@@ -5,7 +5,7 @@
 //! catalog: a question in another language than its card's, or one its
 //! movie-catalogue rule takes for out of scope ("how many …", "いくつ"),
 //! never reaches a card. When the node carries an embedding model
-//! (`--embedder`, the one that embeds searchable namespaces), the model
+//! (`--embedder`, the one that embeds searchable spaces), the model
 //! judges instead: it places a question near the card that describes it
 //! whatever the language either is written in, so the card nearest the
 //! question answers it when it lies near enough.

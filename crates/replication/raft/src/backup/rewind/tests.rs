@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use oleaph_cft::{Entry, Fast, FastId, GivenUp, Index, Machine as _, Payload, Term};
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Split};
+use oleaph_shard::{Epoch, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split};
 use oleaph_storage::{
     AnyMedium, Command, Deadline, Decide, Decision, Draft, Outcome, Outline, Part, Prepare,
     Primary, TxnId, Version, WriteBatch,
@@ -123,7 +123,7 @@ impl Cluster {
     fn rewound(&self, to: u64) -> Rewind {
         let mut rewind = Rewind::to(moment(to));
         for shard in [FIRST, SECOND] {
-            rewind.found(Shard::whole(NamespaceId::DEFAULT, shard), Index::new(1));
+            rewind.found(Shard::whole(SpaceId::DEFAULT, shard), Index::new(1));
         }
         self.play(&mut rewind);
         rewind
@@ -219,13 +219,13 @@ struct Across {
 
 impl Across {
     fn primary(&self) -> Primary {
-        Primary::new(NamespaceId::DEFAULT, self.key)
+        Primary::new(SpaceId::DEFAULT, self.key)
     }
 
     fn part(&self, on: u8) -> Part {
         let mut draft = Draft::new(Version::ZERO);
         draft.put(self.key, format!("t{}.{on}", self.id));
-        draft.into_part(NamespaceId::DEFAULT)
+        draft.into_part(SpaceId::DEFAULT)
     }
 
     fn prepare(&self, on: u8) -> Command {
@@ -341,7 +341,7 @@ fn a_split_makes_the_new_shard_unless_an_image_did() {
     let mut rewind = Rewind::to(moment(25));
     rewind.start(&image).unwrap();
     for shard in [FIRST, SECOND] {
-        rewind.found(Shard::whole(NamespaceId::DEFAULT, shard), Index::new(1));
+        rewind.found(Shard::whole(SpaceId::DEFAULT, shard), Index::new(1));
     }
     let entry = cluster.live(THIRD).log[0].clone();
     let known = Index::new(cluster.live(THIRD).start + 1);
@@ -359,7 +359,7 @@ fn an_entry_of_a_shard_not_made_yet_plays_nothing() {
         rewind.play(THIRD, Index::new(4), &entry),
         Ok(Played::Unborn)
     );
-    rewind.found(Shard::whole(NamespaceId::DEFAULT, THIRD), Index::new(3));
+    rewind.found(Shard::whole(SpaceId::DEFAULT, THIRD), Index::new(3));
     assert_eq!(
         rewind.play(THIRD, Index::new(4), &entry),
         Ok(Played::Before)

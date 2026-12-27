@@ -1,4 +1,4 @@
-//! Changing what a namespace installs, as one of its controllers.
+//! Changing what a space installs, as one of its controllers.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -6,32 +6,32 @@ use std::time::SystemTime;
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_deploy::{Bucket, Built, Deployed, Destination, Families, FileName, Files, Version};
 use oleaph_join::resolve;
-use oleaph_meta::{Assurance, NamespaceName, Outside};
+use oleaph_meta::{Assurance, Outside, SpaceName};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Editions, Install};
 
 use crate::NodeError;
 use crate::args::installation::{Deploying, Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
 use crate::chores::install::told;
-use crate::namespace::KEPT_EVERY;
+use crate::space::KEPT_EVERY;
 
-/// A namespace whose cluster a controller joined.
+/// A space whose cluster a controller joined.
 #[derive(Debug)]
 struct Joined<'a> {
     /// It is what the client asks by, and closes once dropped.
     endpoint: oleaph_net::Endpoint,
     client: Client<Quic, Wall>,
-    name: &'a NamespaceName,
-    id: NamespaceId,
+    name: &'a SpaceName,
+    id: SpaceId,
 }
 
 impl<'a> Joined<'a> {
     async fn to(joining: &'a Joining) -> Result<Self, NodeError> {
         let (endpoint, client) = joining.entry().join().await?;
-        let name = joining.namespace();
+        let name = joining.space();
         let id = resolve(&client, name).await?;
         Ok(Self {
             endpoint,
@@ -83,12 +83,12 @@ impl<'a> Joined<'a> {
     }
 }
 
-/// Has a namespace install what `installing` names, as one of its
+/// Has a space install what `installing` names, as one of its
 /// controllers, and says so.
 ///
 /// # Errors
 ///
-/// When it cannot join the cluster, the cluster has no such namespace,
+/// When it cannot join the cluster, the cluster has no such space,
 /// the file of an app cannot be read or holds none, or a shard refuses
 /// it, as one does whose terms name this client no controller, or the
 /// meta shard records it not.
@@ -110,7 +110,7 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 }
 
 /// Puts the app that `deploying` names in place with its files, as one of the
-/// namespace's controllers, and says what it did.
+/// space's controllers, and says what it did.
 ///
 /// # Errors
 ///
@@ -135,7 +135,7 @@ pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
 }
 
 /// What `deployed` did, for whoever asked for it.
-fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &NamespaceName) -> String {
+fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) -> String {
     let Files {
         sent, there, since, ..
     } = deployed.files;
@@ -164,7 +164,7 @@ fn said(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &NamespaceNa
     lines.join("\n")
 }
 
-/// A namespace as where an app and its files go: whoever joined its cluster
+/// A space as where an app and its files go: whoever joined its cluster
 /// writes the bucket as it does any key.
 #[derive(Debug)]
 struct Here<'a> {

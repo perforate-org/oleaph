@@ -7,7 +7,7 @@ use leaph_sql::{Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
 use oleaph_query::{Text, Transaction, Unanswered, Value};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use super::block::Client;
 use crate::frame::{Format, Formats};
@@ -102,8 +102,8 @@ impl Data {
 /// What says which tables there are.
 #[derive(Debug)]
 pub(super) enum Tables<'b, 'a, S> {
-    /// A namespace, as far as the client sees it.
-    Of(&'b Client<'a, S>, NamespaceId),
+    /// A space, as far as the client sees it.
+    Of(&'b Client<'a, S>, SpaceId),
     /// A transaction, which may have declared some itself.
     Within(&'b Transaction<'a, S>),
 }
@@ -112,7 +112,7 @@ impl<S: Shards> Tables<'_, '_, S> {
     /// What `parsed` takes and gives over them.
     async fn shape(self, parsed: &Parsed) -> Result<Shape, Unanswered> {
         match self {
-            Self::Of(client, namespace) => client.shape(namespace, parsed).await,
+            Self::Of(client, space) => client.shape(space, parsed).await,
             Self::Within(transaction) => transaction.shape(parsed).await,
         }
     }

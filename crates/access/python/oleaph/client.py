@@ -1,4 +1,4 @@
-"""A cluster joined, and typed reads and writes of its namespaces."""
+"""A cluster joined, and typed reads and writes of its spaces."""
 
 import asyncio
 from collections.abc import (
@@ -52,7 +52,7 @@ def connect(
     ::
 
         async with oleaph.connect(key_dir="client", peers=[...]) as cluster:
-            db = await cluster.namespace()
+            db = await cluster.space()
 
     ``cluster = await oleaph.connect(...)`` joins one until its ``close``.
 
@@ -60,7 +60,7 @@ def connect(
     none: the nodes let it in by the public key :func:`client_key` gives.
     ``peers`` are the nodes it asks first where the shards are, each
     ``<id>=<addr>,<key>``, and ``charters`` the files of the charters it
-    believes, of Byzantine fault tolerant namespaces or of the global registry
+    believes, of Byzantine fault tolerant spaces or of the global registry
     that names them.
     """
     files = [fspath(charter) for charter in charters]
@@ -106,9 +106,9 @@ class Cluster:
     def __init__(self, native: _native.Cluster) -> None:
         self._inner = native
 
-    async def namespace(self, name: str = "default") -> "Namespace":
-        """The namespace named ``name``."""
-        return Namespace(await self._inner.namespace(name))
+    async def space(self, name: str = "default") -> "Space":
+        """The space named ``name``."""
+        return Space(await self._inner.space(name))
 
     def close(self) -> None:
         """Leaves the cluster.
@@ -118,8 +118,8 @@ class Cluster:
         self._inner.close()
 
 
-class Namespace:
-    """Typed reads and writes of the maps in one namespace, and its graph.
+class Space:
+    """Typed reads and writes of the maps in one space, and its graph.
 
     Giving up a call, as ``asyncio.timeout`` does, does not call it back: a
     write given up may still apply.
@@ -127,16 +127,16 @@ class Namespace:
 
     __slots__ = ("_inner",)
 
-    def __init__(self, native: _native.Namespace) -> None:
+    def __init__(self, native: _native.Space) -> None:
         self._inner = native
 
     @property
     def graph(self) -> Graph:
-        """The namespace's graph."""
+        """The space's graph."""
         return Graph(self._inner)
 
     async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
-        """What the namespace's graph answers ``query``, in GQL (ISO/IEC 39075).
+        """What the space's graph answers ``query``, in GQL (ISO/IEC 39075).
 
         The query's parameters ``$name`` are the values of ``parameters``::
 
@@ -154,7 +154,7 @@ class Namespace:
         return await self._query(_ask.gql(query, parameters))
 
     async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
-        """What the namespace's graph answers ``query``, in SQL.
+        """What the space's graph answers ``query``, in SQL.
 
         The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
 

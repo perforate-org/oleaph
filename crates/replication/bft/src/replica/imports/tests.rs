@@ -5,8 +5,8 @@ use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
-    Command, Cut, Deadline, Decision, End, Export, KvState, NamespaceId, Outcome, Parcel, Span,
-    Spans, Version, WriteBatch,
+    Command, Cut, Deadline, Decision, End, Export, KvState, Outcome, Parcel, SpaceId, Span, Spans,
+    Version, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -54,7 +54,7 @@ fn parcels_of(pairs: &[(&str, &str)]) -> Vec<Parcel> {
 /// The setting that lets the tests' client feed a shard every key.
 pub(crate) fn feeding() -> Setting {
     let client = Principal::of(&caller().verifying_key());
-    Setting::Feed(Feed::new(client, NamespaceId::DEFAULT, Span::FULL))
+    Setting::Feed(Feed::new(client, SpaceId::DEFAULT, Span::FULL))
 }
 
 /// A ledger of `state` whose terms let the tests' client feed it
@@ -244,7 +244,7 @@ fn a_replacing_import_removes_what_it_does_not_hold() {
 fn only_an_operator_a_feed_lets_in_opens_an_import_and_only_inside_it() {
     let parcels = parcels(&PAIRS, 64);
     let client = Principal::of(&caller().verifying_key());
-    let feed = Feed::new(client, NamespaceId::new(3), span("a", "m"));
+    let feed = Feed::new(client, SpaceId::new(3), span("a", "m"));
     // Writers that leave the client out: an import needs none.
     let writers = Writers::Only(BTreeSet::from([Principal::of(
         &crate::fixture::client(1).verifying_key(),
@@ -440,9 +440,9 @@ fn a_seal_waits_for_a_prepared_transaction() {
     draft.put("b", "v");
     let prepare = Prepare::alone(
         TxnId::new(1),
-        Primary::new(NamespaceId::DEFAULT, "b"),
+        Primary::new(SpaceId::DEFAULT, "b"),
         Deadline::ZERO,
-        draft.into_part(NamespaceId::DEFAULT),
+        draft.into_part(SpaceId::DEFAULT),
     );
     let _prepared = state.apply(Version::new(1), Command::Prepare(prepare.unwrap()));
     let mut ledger = fed(state);
@@ -481,12 +481,12 @@ const DECIDED_BY: u64 = 2;
 const LATE: u64 = 3_000_000;
 
 /// Joining transaction `txn` of the part `part` alone, decided in
-/// namespace `namespace` at `a`, by [`DECIDED_BY`].
-fn joining(txn: u128, namespace: NamespaceId, part: PartDigest) -> Joining {
+/// space `space` at `a`, by [`DECIDED_BY`].
+fn joining(txn: u128, space: SpaceId, part: PartDigest) -> Joining {
     use oleaph_storage::{Primary, TxnId};
     Joining::new(
         TxnId::new(txn),
-        Primary::new(namespace, "a"),
+        Primary::new(space, "a"),
         Deadline::from_millis(DECIDED_BY),
         Outline::of([part]).unwrap(),
     )
@@ -495,11 +495,11 @@ fn joining(txn: u128, namespace: NamespaceId, part: PartDigest) -> Joining {
 /// `ledger` with import `id` of `parcels` of `a..m` opened in view
 /// `view`, landing in place of what is there, staged, drafted and
 /// readied, in the next view, to join transaction `txn` decided in
-/// `namespace`: what came of the ready.
+/// `space`: what came of the ready.
 fn readied(
     ledger: &mut Ledger,
     (view, id, txn): (u64, u128, u128),
-    namespace: NamespaceId,
+    space: SpaceId,
     parcels: &[Parcel],
 ) -> Settled {
     let import = ImportId::new(id);
@@ -520,7 +520,7 @@ fn readied(
         panic!("{drafted:?}");
     };
     assert_eq!(drafted_id, import);
-    let ready = ImportStep::Ready(import, joining(txn, namespace, part));
+    let ready = ImportStep::Ready(import, joining(txn, space, part));
     let settled = steps(ledger, view.checked_add(1).unwrap(), 0, &[ready]);
     settled.last().cloned().unwrap()
 }
@@ -539,7 +539,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     let id = ImportId::new(1);
     assert!(
         matches!(
-            readied(&mut ledger, (1, 1, 5), NamespaceId::DEFAULT, &parcels),
+            readied(&mut ledger, (1, 1, 5), SpaceId::DEFAULT, &parcels),
             Settled::Applied(Applied::Data(Outcome::Prepared(_)))
         ),
         "prepared"
@@ -553,7 +553,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
         ImportStep::Seal(id),
         ImportStep::Abandon(id),
         ImportStep::Draft(id),
-        ImportStep::Ready(id, joining(6, NamespaceId::DEFAULT, part)),
+        ImportStep::Ready(id, joining(6, SpaceId::DEFAULT, part)),
     ];
     assert_eq!(
         steps(&mut ledger, 3, 0, &others),
@@ -633,10 +633,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
     let unjoined = [
         ImportStep::Open(opening(1, span("a", "m"), Landing::Replace, &parcels)),
         settle(id, Decision::Commit(Deadline::ZERO)),
-        ImportStep::Ready(
-            id,
-            joining(5, NamespaceId::DEFAULT, PartDigest::new([0; 32])),
-        ),
+        ImportStep::Ready(id, joining(5, SpaceId::DEFAULT, PartDigest::new([0; 32]))),
         ImportStep::Abandon(id),
     ];
     assert_eq!(
@@ -647,7 +644,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
         ],
         "nothing to settle, nor drafted to ready"
     );
-    let _readied = readied(&mut ledger, (2, 1, 5), NamespaceId::DEFAULT, &parcels);
+    let _readied = readied(&mut ledger, (2, 1, 5), SpaceId::DEFAULT, &parcels);
     let settled = steps(&mut ledger, 4, 0, &[settle(id, Decision::Abort)]);
     assert!(
         matches!(
@@ -676,7 +673,7 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
     let id = ImportId::new(1);
-    let _readied = readied(&mut ledger, (1, 1, 5), NamespaceId::DEFAULT, &parcels);
+    let _readied = readied(&mut ledger, (1, 1, 5), SpaceId::DEFAULT, &parcels);
     let _before = steps(&mut ledger, 3, DECIDED_BY * 1_000_000, &[]);
     assert!(
         ledger.kv().prepared(TxnId::new(5)).is_some(),
@@ -709,7 +706,7 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
     let id = ImportId::new(1);
-    let elsewhere = NamespaceId::new(9);
+    let elsewhere = SpaceId::new(9);
     let _readied = readied(&mut ledger, (1, 1, 5), elsewhere, &parcels);
     let _late = steps(&mut ledger, 3, LATE, &[]);
     assert!(
@@ -747,10 +744,10 @@ fn command_by(shard: &Shard, signer: u64, nonce: u8, command: &Command) -> Vec<u
 }
 
 /// The decision `decision` on the tests' transaction `txn`, decided in
-/// the default namespace at `a`.
+/// the default space at `a`.
 fn decision(txn: u128, decision: Decision) -> Command {
     use oleaph_storage::{Decide, Primary, TxnId};
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
     let decide = Decide::new(
         TxnId::new(txn),
         primary,
@@ -772,7 +769,7 @@ fn a_ready_import_decided_another_way_closes() {
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
     let id = ImportId::new(1);
-    let elsewhere = NamespaceId::new(9);
+    let elsewhere = SpaceId::new(9);
     let _readied = readied(&mut ledger, (1, 1, 5), elsewhere, &parcels);
     // A writer who ran into its lock decides it as its primary did.
     let primary = Primary::new(elsewhere, "a");
@@ -808,11 +805,11 @@ fn a_ready_import_decided_another_way_closes() {
 
 /// The tests' client's transaction `txn`, which writes `key` and is
 /// decided at a key of `primary`, prepared.
-fn prepared_at(txn: u128, key: &str, primary: NamespaceId) -> Command {
+fn prepared_at(txn: u128, key: &str, primary: SpaceId) -> Command {
     use oleaph_storage::{Draft, Prepare, Primary, TxnId};
     let mut draft = Draft::new(Version::new(1));
     draft.put(key.as_bytes().to_vec(), b"new".to_vec());
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = draft.into_part(SpaceId::DEFAULT);
     let primary = Primary::new(primary, "a");
     let prepare = Prepare::alone(
         TxnId::new(txn),
@@ -832,9 +829,9 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
     let shard = ledger.shard().clone();
     // A transaction the tests' client prepares, its primary here, and one
     // decided elsewhere, at a key this shard's span holds in another
-    // namespace.
-    let prepare = prepared_at(7, "c", NamespaceId::DEFAULT);
-    let elsewhere = prepared_at(8, "d", NamespaceId::new(9));
+    // space.
+    let prepare = prepared_at(7, "c", SpaceId::DEFAULT);
+    let elsewhere = prepared_at(8, "d", SpaceId::new(9));
     let by_client = |nonce, command: &Command| {
         let bytes = command.clone().encode().unwrap().payload().to_vec();
         let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), caller, bytes);
@@ -870,7 +867,7 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
     let late = command_by(&shard, 3, 3, &abort);
     let decide = Decide::new(
         TxnId::new(8),
-        Primary::new(NamespaceId::new(9), "a"),
+        Primary::new(SpaceId::new(9), "a"),
         Deadline::from_millis(DECIDED_BY),
         Decision::Abort,
     );
@@ -1126,7 +1123,7 @@ fn a_patch_stages_only_the_parcels_the_shard_does_not_hold() {
 fn a_sender_asks_the_shard_split_only_in_an_empty_span_it_feeds() {
     let terms = Terms::first().with(Setting::Feed(Feed::new(
         Principal::of(&caller().verifying_key()),
-        NamespaceId::DEFAULT,
+        SpaceId::DEFAULT,
         span("k", "t"),
     )));
     let mut ledger = Ledger::new(put(&[("b", "1"), ("x", "2")])).on(terms.clone());
@@ -1214,7 +1211,7 @@ proptest! {
         part in any::<[u8; 32]>(),
     ) {
         let parcels = cut(&pairs, target);
-        let joined = joining(id, NamespaceId::DEFAULT, PartDigest::new(part));
+        let joined = joining(id, SpaceId::DEFAULT, PartDigest::new(part));
         let step = match which {
             0 => ImportStep::Open(opening(id, Span::FULL, Landing::Replace, &parcels)),
             1 => ImportStep::Stage(ImportId::new(id), parcels[0].clone()),
@@ -1261,7 +1258,7 @@ proptest! {
         pending.drafted = drafted.map(Version::new);
         if let Some(txn) = joined {
             let part = PartDigest::new([3; 32]);
-            pending.joined = Some(joining(txn, NamespaceId::DEFAULT, part));
+            pending.joined = Some(joining(txn, SpaceId::DEFAULT, part));
             pending.staged.clear();
         }
         let mut bytes = Vec::new();
@@ -1292,7 +1289,7 @@ fn a_ready_names_at_most_max_parts_parts() {
     };
     let most = u16::try_from(MAX_PARTS).unwrap();
     let outline = Outline::of((0..most).map(digest)).unwrap();
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let primary = Primary::new(SpaceId::DEFAULT, "a");
     let joining = Joining::new(TxnId::new(1), primary, Deadline::from_millis(9), outline);
     let ready = ImportStep::Ready(ImportId::new(1), joining);
     let mut bytes = ready.encode().unwrap();

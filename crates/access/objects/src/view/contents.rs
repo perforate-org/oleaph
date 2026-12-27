@@ -10,7 +10,7 @@ use crate::name::{BucketName, ObjectKey};
 use crate::store::{PAGE, Store};
 
 /// What the buckets of a [`Catalog`] hold, whoever owns them: whoever runs
-/// the namespace reads it, not an app.
+/// the space reads it, not an app.
 #[derive(Debug)]
 pub struct Contents<'c, S> {
     catalog: &'c Catalog<S>,

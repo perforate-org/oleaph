@@ -109,8 +109,8 @@ fn an_operator_s_browser_sees_the_node() {
         assert_eq!(shard["members"][0]["id"], "1", "{shard}");
         assert_eq!(shard["members"][0]["votes"], "voter", "{shard}");
     }
-    assert_eq!(seen["cluster"]["namespaces"][0]["name"], "default");
-    assert_eq!(seen["cluster"]["namespaces"][0]["assurance"], "cft");
+    assert_eq!(seen["cluster"]["spaces"][0]["name"], "default");
+    assert_eq!(seen["cluster"]["spaces"][0]["assurance"], "cft");
 }
 
 #[test]
