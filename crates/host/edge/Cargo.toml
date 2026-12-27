@@ -1,0 +1,28 @@
+[package]
+name = "oleaph-edge"
+description = "How the clients of Oleaph DB that speak HTTP come in: as they are, or over TLS as the edge browsers reach"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+oleaph-doors.workspace = true
+oleaph-tls.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+
+[dev-dependencies]
+futures-util.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

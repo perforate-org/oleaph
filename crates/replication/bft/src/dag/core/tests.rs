@@ -901,14 +901,11 @@ fn command(tag: u8, len: usize) -> Command {
 #[test]
 fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights() {
     let mut network = Network::new(CALM, &[]);
-    // One command fills a block: the next waits for the member's next.
-    let full = command(3, Batch::LIMIT - 4);
-    let given = [
-        (1, command(1, 10)),
-        (1, command(2, 0)),
-        (2, full.clone()),
-        (2, command(4, 1)),
-    ];
+    // Four commands fill a block: the next waits for the member's next.
+    let full = [3, 4, 5, 6].map(|tag| (2, command(tag, Command::LIMIT)));
+    let mut given = vec![(1, command(1, 10)), (1, command(2, 0))];
+    given.extend(full);
+    given.push((2, command(7, 1)));
     for (seat, command) in &given {
         network.act(*seat, Event::given(command.clone()));
     }
@@ -923,7 +920,7 @@ fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights(
         let carried: Vec<Command> = subdag
             .blocks()
             .iter()
-            .flat_map(|id| reader.block(*id).unwrap().batch().commands().to_vec())
+            .flat_map(|id| reader.block(*id).unwrap().batch().commands().cloned())
             .collect();
         assert_eq!(subdag.height().is_some(), !carried.is_empty());
         assert_eq!(subdag.time().is_some(), !carried.is_empty());
@@ -935,7 +932,12 @@ fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights(
     let place = |command: &Command| run.iter().position(|other| other == command).unwrap();
     assert_eq!(run.len(), given.len(), "{heights:?}");
     assert!(place(&given[0].1) < place(&given[1].1));
-    assert!(place(&full) < place(&given[3].1));
+    assert!(
+        given
+            .windows(2)
+            .skip(2)
+            .all(|two| place(&two[0].1) < place(&two[1].1))
+    );
     // The full block and the one after it are committed apart: two
     // heights at least, counted from 1 with none left out, and the
     // ledger's time, the members' clocks', never runs back.
@@ -945,7 +947,11 @@ fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights(
     assert!(times[0] > Time::ZERO, "{times:?}");
     // No block is longer than a block may be.
     for block in &network.seats[2].kept {
-        assert!(block.batch().packed().len() <= Batch::LIMIT + 1);
+        let framed = block
+            .batch()
+            .commands()
+            .map(|command| command.as_bytes().len() + 4);
+        assert!(framed.sum::<usize>() <= Batch::LIMIT);
     }
 }
 
@@ -1076,7 +1082,7 @@ fn a_member_goes_on_until_it_has_said_what_it_applied() {
     let mut given = Core::new(resting(2));
     let proposed = given.handle(Event::given(command(1, 3)));
     assert_eq!(proposed.made().len(), 1);
-    assert_eq!(proposed.made()[0].batch().commands(), []);
+    assert_eq!(proposed.made()[0].batch(), &Batch::EMPTY);
 }
 
 #[test]
@@ -1116,8 +1122,8 @@ fn rationed(node: u64) -> Config {
 #[test]
 fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
     let mut network = Network::of(CALM, &[], rationed);
-    // Each fills a block.
-    let given: Vec<Command> = (0..8).map(|tag| command(tag, Batch::LIMIT - 4)).collect();
+    // Four fill a block.
+    let given: Vec<Command> = (0..32).map(|tag| command(tag, Command::LIMIT)).collect();
     for command in &given {
         network.act(0, Event::given(command.clone()));
     }
@@ -1127,7 +1133,7 @@ fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
     let run: Vec<Command> = ordered
         .iter()
         .flat_map(Subdag::blocks)
-        .flat_map(|id| reader.block(*id).unwrap().batch().commands().to_vec())
+        .flat_map(|id| reader.block(*id).unwrap().batch().commands().cloned())
         .collect();
     assert_eq!(run, given, "the others take its blocks in, and all commit");
     // A leader block that a block claims committed is of two rounds
@@ -1670,7 +1676,7 @@ fn a_member_carries_again_what_its_blocks_carried_that_came_under_the_floor() {
     let mut network = Network::of(CALM, &[], shedding);
     // Member 4 hears the others, and its blocks reach none of them.
     network.seats[3].hears = Vec::new();
-    let given = [command(1, 10), command(2, Batch::LIMIT - 4), command(3, 10)];
+    let given = [command(1, 10), command(2, Command::LIMIT), command(3, 10)];
     let load = parcel(9, 1);
     for command in &given {
         network.act(3, Event::given(command.clone()));

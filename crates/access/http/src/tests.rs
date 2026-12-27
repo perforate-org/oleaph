@@ -16,7 +16,7 @@ use oleaph_storage::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, Door, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
+use super::{Apps, Door, Entrance, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -277,7 +277,7 @@ impl Apps for Echo {
 async fn exchange(apps: &Arc<Echo>, request: &[u8]) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(serve(listener, Arc::clone(apps)));
+    let server = tokio::spawn(serve(Entrance::plain(listener), Arc::clone(apps)));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request).await.unwrap();
     let mut response = Vec::new();

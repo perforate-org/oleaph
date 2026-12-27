@@ -518,9 +518,8 @@ fn commands_handed_in_during_a_step_travel_in_one_block() {
     let mut most = 0;
     let next = || cluster.net.flights.lock().pop_front();
     while let Some((from, to, message)) = next() {
-        if let Message::Blocks(blocks) = &message {
-            let commands = blocks.iter().map(|block| block.batch().commands().len());
-            most = commands.max().unwrap_or_default().max(most);
+        if let Message::Section(section) = &message {
+            most = most.max(section.commands().len());
         }
         cluster.replica(to.get()).receive(from, message);
     }
@@ -727,42 +726,53 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     let forged = SignedIngress::sign(&caller(), &elsewhere, command);
     assert_eq!(good(&order(forged)), 0, "forged");
     let _given = cluster.put(2, signed);
-    let mut carried = None;
-    while carried.is_none() {
+    let mut ahead = None;
+    let lean = loop {
         let next = cluster.net.flights.lock().pop_front();
         let (from, to, message) = next.expect("a block carries the ingress");
-        if let Message::Blocks(blocks) = &message
-            && blocks
-                .iter()
-                .any(|block| !block.batch().commands().is_empty())
+        if let Message::Section(_) = &message {
+            ahead = Some(message.clone());
+        }
+        if let Message::Lean(lean) = &message
+            && !lean.names().is_empty()
         {
-            carried = Some(blocks.clone());
+            break lean.clone();
         }
         cluster.replica(to.get()).receive(from, message);
-    }
-    let blocks = carried.unwrap_or_default();
-    let count = blocks.len();
-    let first = blocks.first().map(crate::vertex::Block::header);
-    let (author, id) = first.map(|header| (header.author(), header.id())).unwrap();
+    };
+    let (author, id) = (lean.header().author(), lean.header().id());
     let made = cluster.replica(author.get());
     assert!(made.inner.lock().member.knows(id), "its author's");
     assert!(!made.inner.lock().member.knows(BlockId::new([7; 32])));
-    let message = Message::Blocks(blocks);
-    assert!(Foresight::signed(&message));
+    let whole = made.inner.lock().member.core.block(id).cloned().unwrap();
+    let (lean, message) = (Message::Lean(lean), Message::Blocks(vec![whole]));
     let mut checked = BTreeSet::new();
-    let mut fresh = |given: &Message| {
+    let fresh = |given: &Message, among: &mut BTreeSet<BlockId>| {
         let mut due = Vec::new();
-        foresight.gather(given, Time::ZERO, &mut checked, &mut due);
+        foresight.gather(given, Time::ZERO, among, &mut due);
         foresight.check(due)
     };
+    let ahead = ahead.expect("its commands go before it");
+    assert!([&ahead, &lean, &message].into_iter().all(Foresight::signed));
+    assert_eq!(fresh(&ahead, &mut checked), 1, "the ingress's");
+    assert_eq!(fresh(&lean, &mut checked), 1, "the block's");
+    assert_eq!(fresh(&lean, &mut checked), 0, "none again");
+    assert_eq!(fresh(&message, &mut checked), 0, "nor for the whole block");
+    checked.clear();
     assert_eq!(
-        fresh(&message),
-        count.saturating_add(1),
-        "each block's, and the ingress's"
+        fresh(&message, &mut checked),
+        2,
+        "the block's, and the ingress's"
     );
-    assert_eq!(fresh(&message), 0, "none again");
-    assert_eq!(fresh(&Message::Awaits), 0);
+    assert_eq!(fresh(&message, &mut checked), 0, "none again");
+    assert_eq!(fresh(&Message::Awaits, &mut checked), 0);
     assert_eq!(Foresight::named([&message]), checked, "the blocks it names");
+    assert_eq!(
+        Foresight::named([&lean]),
+        checked,
+        "and without its commands"
+    );
+    assert!(Foresight::named([&ahead]).is_empty());
     assert!(!Foresight::signed(&Message::Awaits));
     assert!(Foresight::named([&Message::Awaits]).is_empty());
 }
