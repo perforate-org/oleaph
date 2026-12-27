@@ -1,5 +1,8 @@
 //! What a job asks for, in full, and how its token says so.
 
+use std::fmt;
+use std::str::FromStr;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_crypto::Derived;
@@ -32,6 +35,32 @@ impl PublisherId {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
+    }
+}
+
+/// The text is no publisher's number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a publisher's number is 32 digits, 0 to 9 and a to f")]
+#[non_exhaustive]
+pub struct BadPublisherId;
+
+impl fmt::Display for PublisherId {
+    /// Its bytes in lowercase hexadecimal.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl FromStr for PublisherId {
+    type Err = BadPublisherId;
+
+    fn from_str(text: &str) -> Result<Self, BadPublisherId> {
+        // `from_str_radix` takes a sign and capitals too.
+        u128::from_str_radix(text, 16)
+            .map(|number| Self(number.to_be_bytes()))
+            .ok()
+            .filter(|id| id.to_string() == text)
+            .ok_or(BadPublisherId)
     }
 }
 
@@ -158,6 +187,24 @@ mod tests {
         let audiences: std::collections::BTreeSet<String> =
             asks.iter().map(Ask::audience).collect();
         assert_eq!(audiences.len(), asks.len());
+    }
+
+    #[test]
+    fn a_publishers_number_has_one_spelling() {
+        let mut bytes = [0; 16];
+        bytes[15] = 0xAB;
+        let text = "000000000000000000000000000000ab";
+        assert_eq!(PublisherId::new(bytes).to_string(), text);
+        assert_eq!(text.parse(), Ok(PublisherId::new(bytes)));
+        for bad in [
+            "",
+            "ab",
+            &text.to_uppercase(),
+            &text.replacen('0', "", 1),
+            &text.replacen('0', "+", 1),
+        ] {
+            assert_eq!(bad.parse::<PublisherId>(), Err(BadPublisherId), "{bad}");
+        }
     }
 
     /// Tools of other languages make the same one.

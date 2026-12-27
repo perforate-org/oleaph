@@ -4,6 +4,10 @@
 
 use crate::{Issuer, Job, Protection, Trigger};
 
+mod text;
+
+pub use self::text::BadPublisher;
+
 /// What a job asks to do with a version of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
