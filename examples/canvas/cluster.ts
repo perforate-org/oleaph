@@ -119,12 +119,13 @@ export class Cluster {
   }
 
   /**
-   * Waits until a member that was restored keeps up with the others: until
+   * Waits until a member that started again keeps up with the others: until
    * then the committee is one short, and another that stops is one too many.
    */
   async returned(node: Node): Promise<void> {
+    const { conduct } = node;
     let since = performance.now();
-    while (node.conduct === "returning" && performance.now() - since < KEEPS_UP) {
+    while (node.conduct === conduct && performance.now() - since < KEEPS_UP) {
       await new Promise((resolve) => setTimeout(resolve, 200));
       const keepsUp = await this.#keepsUp(node).catch(() => false);
       if (!keepsUp) since = performance.now();
