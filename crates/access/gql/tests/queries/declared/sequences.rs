@@ -139,8 +139,8 @@ fn a_sequence_stays_as_long_as_a_column_counts_by_it() {
     asked.does("DROP SEQUENCE IF EXISTS r");
     asked.does("DROP SEQUENCE s CASCADE");
     asked.changes("INSERT INTO t (a) VALUES ('z')");
-    let ids = asked.sql("SELECT id FROM t ORDER BY id NULLS FIRST");
-    assert_eq!(listed(&ids), ["NULL", "1", "2"]);
+    let after = asked.sql("SELECT id FROM t ORDER BY id NULLS FIRST");
+    assert_eq!(listed(&after), ["NULL", "1", "2"]);
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn a_session_recalls_the_numbers_it_had_last() {
     let asked = having(&["CREATE SEQUENCE s", "CREATE SEQUENCE r"]);
     let [s, r] = ["s", "r"].map(|named| sequence(asked.held().catalog(), named));
     let mut memory = Memory::default();
-    let has = |memory: &Memory| (memory.current(&s), memory.current(&r), memory.last());
+    let has = |of: &Memory| (of.current(&s), of.current(&r), of.last());
     assert_eq!(has(&memory), (None, None, None));
     // One that is set is none that was given last.
     memory.keep(&[Recalled::set(&s, 30)]);
