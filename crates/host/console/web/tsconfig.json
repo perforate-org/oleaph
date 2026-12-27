@@ -1,0 +1,13 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["host", "tests/*.browser.ts", "node_modules", "dist"],
+  "compilerOptions": {
+    "paths": {
+      "nsh": ["./.nsh/types/nsh/index.d.ts"],
+      "nsh/*": ["./.nsh/types/nsh/*.d.ts"],
+      "*": ["./.nsh/types/*.d.ts"],
+      "@/*": ["./*"]
+    }
+  }
+}

@@ -5,20 +5,23 @@
 //! The page is [`Store::metrics`], then what became of the chunks of large
 //! objects ([`Chunks::metrics`]), then how far the copies of buckets are
 //! ([`copies::metrics`]), then how the archiving goes when the node archives
-//! ([`Archiving::metrics`]), built when it is asked for.
+//! ([`Archiving::metrics`]), then how the apps answered ([`watch::metrics`]),
+//! built when it is asked for.
 
 use std::future;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use oleaph_http::Views;
 use oleaph_net::Store;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::charter::Committees;
 use crate::chores::archive::Archiving;
 use crate::client::chunks::Chunks;
-use crate::client::copies;
+use crate::client::{copies, watch};
 
 /// How long a scraper may take to send its request and read the page.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -71,38 +74,58 @@ impl Endpoint {
     }
 }
 
-/// Answers one request on `stream`: the page of `store`,
-/// `chunks` and `archiving` for `GET /metrics`, and 404 for anything else. A scraper slower than
+/// What a node's page of metrics tells of besides its replicas' logs.
+#[derive(Debug, Clone, Copy)]
+pub struct Beside<'node> {
+    chunks: &'node Chunks,
+    archiving: Option<&'node Archiving>,
+    committees: &'node Committees,
+    views: &'node Views,
+}
+
+impl<'node> Beside<'node> {
+    /// The large objects in `chunks`, and the archives of `archiving`, if the
+    /// node makes any; and how the apps of its replicas, `committees` among
+    /// them, answered, and it with their pages, as `views` counts.
+    #[must_use]
+    pub const fn new(
+        (chunks, archiving): (&'node Chunks, Option<&'node Archiving>),
+        (committees, views): (&'node Committees, &'node Views),
+    ) -> Self {
+        Self {
+            chunks,
+            archiving,
+            committees,
+            views,
+        }
+    }
+}
+
+/// Answers one request on `stream`: the page of `store` and what is
+/// `beside` it for `GET /metrics`, and 404 for anything else. A scraper slower than
 /// five seconds is dropped.
 ///
 /// # Errors
 ///
 /// When the stream fails or the scraper is too slow.
-pub async fn answer(
-    store: &Store,
-    (chunks, archiving): (&Chunks, Option<&Archiving>),
-    stream: TcpStream,
-) -> io::Result<()> {
-    tokio::time::timeout(PATIENCE, respond(store, (chunks, archiving), stream))
+pub async fn answer(store: &Store, beside: Beside<'_>, stream: TcpStream) -> io::Result<()> {
+    tokio::time::timeout(PATIENCE, respond(store, beside, stream))
         .await
         .map_err(io::Error::other)?
 }
 
-async fn respond(
-    store: &Store,
-    (chunks, archiving): (&Chunks, Option<&Archiving>),
-    mut stream: TcpStream,
-) -> io::Result<()> {
+async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io::Result<()> {
     let head = read_head(&mut stream).await?;
     let (status, body) = if head.starts_with(b"GET /metrics ") {
-        let archived = archiving.map(Archiving::metrics);
+        let archived = beside.archiving.map(Archiving::metrics);
         (
             "200 OK",
             [
                 store.metrics(),
-                chunks.metrics(),
+                beside.chunks.metrics(),
                 copies::metrics(store),
                 archived.unwrap_or_default(),
+                watch::metrics((store, beside.committees), beside.views).await,
             ]
             .concat(),
         )

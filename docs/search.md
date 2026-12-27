@@ -1,7 +1,8 @@
 # Search
 
 A space can index the text of its values and answer searches by words, in Japanese and English,
-and by meaning.
+and by meaning. To search JSON documents without a database, run
+[Oleaph Search on its own](search-engine.md).
 
 ```text
 searchable default text           # index the space; `none` stops it

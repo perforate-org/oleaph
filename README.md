@@ -17,8 +17,9 @@ of them cheat. Both kinds live in the same database, side by side.
 
 ## What it offers
 
-- **Trust chosen per space.** Decide for each part of your data whether you trust one operator
-  or need a committee whose members check each other.
+- **Trust chosen per space.** A _space_ is where an app keeps its data and code. Most apps need
+  only one. For each space, you decide whether you trust one operator or need a committee whose
+  members check each other.
 - **One graph, two languages.** Write a row in SQL and follow its edges in GQL. Both read the same
   data, and each query sees the data as it was at one moment.
 - **Clients you already have.** Redis and PostgreSQL clients connect directly. Buckets speak S3.
@@ -100,7 +101,7 @@ Oleaph DB is the base. The services keep their state in its spaces.
 | [**Oleaph Apps**](docs/apps.md) | backends in JavaScript or Rust, called over HTTP and WebSocket | works |
 | [**Oleaph Daemons**](docs/daemons.md) | unmodified Discord, Slack, Telegram and Twitch bots that keep running when a machine dies | works, on `cft` |
 | [**Oleaph Storage**](docs/storage.md) | files over the S3 protocol | works |
-| **Oleaph Search** | text search in Japanese and English | works [inside the database](docs/search.md); running it alone is in progress |
+| [**Oleaph Search**](docs/search-engine.md) | a search engine for JSON documents, in Japanese and English | works on one machine; [the database](docs/search.md) searches its own values too |
 | **Oleaph Front** | web sites drawn next to their data, with Astro | in progress |
 
 ## Not there yet

@@ -11,6 +11,9 @@ pub use packed::Packed;
 pub enum Coding {
     /// Brotli.
     Brotli,
+    /// Zstandard with a file that the client has for its dictionary (RFC
+    /// 9842).
+    DictionaryZstandard,
 }
 
 impl Coding {
@@ -19,6 +22,7 @@ impl Coding {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Brotli => "br",
+            Self::DictionaryZstandard => "dcz",
         }
     }
 }
@@ -155,6 +159,18 @@ mod tests {
             assert!(!takes(&[value]), "{value}");
         }
         assert!(!takes(&[]));
+    }
+
+    #[test]
+    fn the_first_of_what_a_client_likes_as_much_is_sent() {
+        let offered = [Coding::DictionaryZstandard, Coding::Brotli];
+        for (value, best) in [
+            ("br, dcz", Coding::DictionaryZstandard),
+            ("br, dcz;q=0.9", Coding::Brotli),
+            ("br, dcb", Coding::Brotli),
+        ] {
+            assert_eq!(Accepted::of([value]).best(offered), Some(best), "{value}");
+        }
     }
 
     #[test]

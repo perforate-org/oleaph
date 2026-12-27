@@ -29,7 +29,7 @@ use self::readable::Readable;
 use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
-use super::visible::Visible;
+use super::permit::visible::Visible;
 use crate::catalog::bond::Numbered;
 
 /// The number of an index: none has it again, for the entries of one that
@@ -58,6 +58,16 @@ pub enum Sharing {
     /// As many as there are.
     Many,
     /// One.
+    One,
+}
+
+/// What a query may look for in an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sought {
+    /// Whatever it has in order.
+    Any,
+    /// What has one value under each of its properties: how long it takes to
+    /// look through more would tell how many there are of what is hidden.
     One,
 }
 
@@ -210,6 +220,7 @@ pub struct Index {
     of: Carriers,
     by: By,
     sharing: Sharing,
+    sought: Sought,
     purpose: Purpose,
     phase: Phase,
     /// The mark of the [`Indexes`] that first had it at its phase.
@@ -286,16 +297,90 @@ impl Index {
         entry::stretches(id, self.layout())
     }
 
-    /// Whether its entries tell of nothing but what is `visible`. Those of
-    /// edges would tell of the ones whose ends are hidden.
-    fn is_seen(&self, visible: &Visible) -> bool {
+    /// Appends `name | carriers u8 | label u16 | by | use u8 | purpose u8 |
+    /// phase u8 | since u64`.
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        put_bytes(out, self.name.as_str().as_bytes())?;
+        out.push(self.of.tag());
+        out.extend_from_slice(&self.of.number().to_le_bytes());
+        self.by.encode(out);
+        out.push(self.use_tag());
+        out.push(match self.purpose {
+            Purpose::Asked => 0,
+            Purpose::Referring => 1,
+        });
+        out.push(self.phase.tag());
+        out.extend_from_slice(&self.since.encode());
+        Ok(())
+    }
+
+    /// Reads what [`Self::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+        let of = Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?;
+        let by = By::decode(reader)?;
+        let (sharing, sought) = Self::use_of(reader.read()?).ok_or(DecodeError::Invalid)?;
+        Ok(Self {
+            name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
+            of,
+            by,
+            sharing,
+            sought,
+            purpose: match reader.read::<u8>()? {
+                0 => Purpose::Asked,
+                1 => Purpose::Referring,
+                _ => return Err(DecodeError::Invalid),
+            },
+            phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
+            since: Mark::read(reader)?,
+        })
+    }
+
+    /// The label of the vertices that are all it tells of, where some of them
+    /// may be hidden from whoever looks into it.
+    pub(crate) fn secret(&self) -> Option<NodeLabel> {
         match self.carriers() {
-            Carriers::Nodes(label) => {
-                let mut by = self.by.properties();
-                by.all(|property| visible.node_shows(&[label], property))
-            }
-            Carriers::Edges(_) | Carriers::EdgesAt(..) => false,
+            Carriers::Nodes(label) if self.sought == Sought::One => Some(label),
+            Carriers::Nodes(_) | Carriers::Edges(_) | Carriers::EdgesAt(..) => None,
         }
+    }
+
+    /// The number of what it can be used for.
+    const fn use_tag(&self) -> u8 {
+        match (self.sharing, self.sought) {
+            (Sharing::Many, _) => 0,
+            (Sharing::One, Sought::Any) => 1,
+            (Sharing::One, Sought::One) => 2,
+        }
+    }
+
+    /// What `tag` says it can be used for.
+    const fn use_of(tag: u8) -> Option<(Sharing, Sought)> {
+        match tag {
+            0 => Some((Sharing::Many, Sought::Any)),
+            1 => Some((Sharing::One, Sought::Any)),
+            2 => Some((Sharing::One, Sought::One)),
+            _ => None,
+        }
+    }
+
+    /// It, as whoever sees what is `visible` may look into it; `None` where
+    /// they may not. Its entries tell of what has its label: where some of
+    /// that is hidden, only a look for the one that may have a value tells of
+    /// no other. Those of edges would tell of the ones whose ends are hidden.
+    fn seen(&self, visible: &Visible) -> Option<Self> {
+        let Carriers::Nodes(label) = self.carriers() else {
+            return None;
+        };
+        let mut by = self.by.properties();
+        let is_read = by.all(|property| visible.nodes_show(label, property));
+        let sought = match self.sharing {
+            _ if visible.always_has_nodes(label) => self.sought,
+            Sharing::One => Sought::One,
+            Sharing::Many => return None,
+        };
+        let seen = self.clone();
+        is_read.then_some(Self { sought, ..seen })
     }
 
     /// How its entries lie.
@@ -400,9 +485,28 @@ impl Indexes {
 
     /// Those that tell of nothing but what is `visible`, by the same mark.
     pub(super) fn seen(&self, visible: &Visible) -> Self {
-        let mut seen = self.clone();
-        seen.held.retain(|_, index| index.is_seen(visible));
-        seen
+        let held = self.iter();
+        let held = held.filter_map(|(id, index)| Some((id, index.seen(visible)?)));
+        Self {
+            mark: self.mark,
+            next: self.next,
+            held: held.collect(),
+        }
+    }
+
+    /// Whether one of them is not there for all that it was made for.
+    pub(super) fn hide(&self) -> bool {
+        let mut held = self.held.values();
+        held.any(|index| index.sought == Sought::One)
+    }
+
+    /// The index among whose entries all of `stretch` lies.
+    pub(crate) fn of(&self, stretch: &Stretch) -> Option<&Index> {
+        let is_in = |(id, index): &(IndexId, &Index)| {
+            let mut whole = index.stretches(*id).into_iter();
+            whole.any(|(_, whole)| whole.and(stretch.clone()) == *stretch)
+        };
+        self.iter().find(is_in).map(|(_, index)| index)
     }
 
     /// Each index, by its number.
@@ -580,6 +684,7 @@ impl Indexes {
             of,
             by,
             sharing,
+            sought: Sought::Any,
             purpose,
             phase: Phase::Building,
             since: with.mark,
@@ -621,29 +726,15 @@ impl Indexes {
         Ok(next)
     }
 
-    /// Appends `mark u64 | next u32 | count u32 | (id u32 | name |
-    /// carriers u8 | label u16 | by | sharing u8 | purpose u8 | phase u8 |
-    /// since u64) * count`, the numbers ascending.
+    /// Appends `mark u64 | next u32 | count u32 | (id u32 | index) * count`,
+    /// the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.extend_from_slice(&self.mark.encode());
         out.extend_from_slice(&self.next.to_le_bytes());
         put_count(out, self.held.len())?;
         for (id, index) in self.iter() {
             out.extend_from_slice(&id.0.to_le_bytes());
-            put_bytes(out, index.name.as_str().as_bytes())?;
-            out.push(index.of.tag());
-            out.extend_from_slice(&index.of.number().to_le_bytes());
-            index.by.encode(out);
-            out.push(match index.sharing {
-                Sharing::Many => 0,
-                Sharing::One => 1,
-            });
-            out.push(match index.purpose {
-                Purpose::Asked => 0,
-                Purpose::Referring => 1,
-            });
-            out.push(index.phase.tag());
-            out.extend_from_slice(&index.since.encode());
+            index.encode(out)?;
         }
         Ok(())
     }
@@ -657,24 +748,7 @@ impl Indexes {
         };
         for _ in 0..reader.read::<u32>()? {
             let id = IndexId(reader.read()?);
-            let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-            let index = Index {
-                name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
-                of: Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?,
-                by: By::decode(reader)?,
-                sharing: match reader.read::<u8>()? {
-                    0 => Sharing::Many,
-                    1 => Sharing::One,
-                    _ => return Err(DecodeError::Invalid),
-                },
-                purpose: match reader.read::<u8>()? {
-                    0 => Purpose::Asked,
-                    1 => Purpose::Referring,
-                    _ => return Err(DecodeError::Invalid),
-                },
-                phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
-                since: Mark::read(reader)?,
-            };
+            let index = Index::decode(reader)?;
             let last = indexes.held.last_key_value();
             let ascends = last.is_none_or(|(last, _)| *last < id);
             let was = id.0 < indexes.next && index.since <= indexes.mark;

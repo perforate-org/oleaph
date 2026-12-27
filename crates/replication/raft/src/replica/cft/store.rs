@@ -170,16 +170,7 @@ impl<C: Config, T: Transport> Store<C, T> {
         shard: Shard,
         voters: impl IntoIterator<Item = (NodeId, Peer)>,
     ) -> Result<()> {
-        let voters: BTreeMap<NodeId, Peer> = voters.into_iter().collect();
-        {
-            let _opening = self.shared.opening.lock();
-            let held = self.shared.replicas.lock().get(&shard.id()).cloned();
-            if held.is_some_and(|replica| replica.is_initialized()) {
-                return Err(Error::Initialized);
-            }
-            self.shared.sow_founding(&founded(shard), &voters)?;
-        }
-        self.shared.plant()
+        self.shared.found(shard, &voters.into_iter().collect())
     }
 
     /// Has `herald` pass on what the apps of the store's shards publish
@@ -353,6 +344,19 @@ impl<C: Config, T: Transport> Shared<C, T> {
         self.layout.sow_state(state.shard().id(), &held, state)
     }
 
+    /// Starts `shard` with `voters`, as [`Store::found_shard`] says.
+    fn found(&self, shard: Shard, voters: &BTreeMap<NodeId, Peer>) -> Result<()> {
+        {
+            let _opening = self.opening.lock();
+            let held = self.replicas.lock().get(&shard.id()).cloned();
+            if held.is_some_and(|replica| replica.is_initialized()) {
+                return Err(Error::Initialized);
+            }
+            self.sow_founding(&founded(shard), voters)?;
+        }
+        self.plant()
+    }
+
     /// Plants every seed sown since the last call. It takes them while it
     /// holds `opening`, so a call that finds none returns once the seeds
     /// another took are planted: its replicas are open then.
@@ -465,6 +469,25 @@ impl<C: Config, T: Transport> Inbox<C, T> {
     #[must_use]
     pub fn replicas(&self) -> Vec<Arc<Replica<C>>> {
         self.shared.replicas.lock().values().cloned().collect()
+    }
+
+    /// The node whose store it is.
+    #[must_use]
+    pub fn id(&self) -> NodeId {
+        self.shared.member.id()
+    }
+
+    /// [`Store::found_shard`], for what holds no store.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::found_shard`].
+    pub fn found_shard(
+        &self,
+        shard: Shard,
+        voters: impl IntoIterator<Item = (NodeId, Peer)>,
+    ) -> Result<()> {
+        self.shared.found(shard, &voters.into_iter().collect())
     }
 
     /// [`Store::split`], asked by another node.

@@ -1,0 +1,22 @@
+{
+  "name": "@oleaph/console",
+  "version": "0.0.0",
+  "description": "The web app of a node's console",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit --project host",
+    "host": "rolldown host/host.ts --file host.js --minify",
+    "test:browser": "node --test tests/*.browser.ts"
+  },
+  "dependencies": {
+    "@oleaph/signer": "file:../../../access/http/js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "playwright-core": "1.66.1",
+    "rolldown": "1.5.1",
+    "typescript": "^7"
+  }
+}

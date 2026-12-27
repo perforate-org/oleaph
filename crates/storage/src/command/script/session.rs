@@ -35,6 +35,8 @@ pub struct Session<'held, H: ?Sized> {
     now: Deadline,
     asked: Asked,
     burned: u64,
+    /// What the program that the interpreter runs printed.
+    printed: String,
     /// The graph beside the keys, if there is one.
     graph: Option<Bounded<'held>>,
     beside: Beside,
@@ -59,6 +61,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             now,
             asked: Asked::nothing(),
             burned: 0,
+            printed: String::new(),
             graph: None,
             beside: Beside::NONE,
             index: &Searched::NONE,
@@ -392,6 +395,18 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     /// Counts `fuel` burned by the interpreter that runs the session.
     pub const fn burn(&mut self, fuel: u64) {
         self.burned = self.burned.saturating_add(fuel);
+    }
+
+    /// Keeps `text`, which the program printed after what it did before, for
+    /// whoever looks after it: it is no part of what the session comes to.
+    pub fn print(&mut self, text: &str) {
+        self.printed.push_str(text);
+    }
+
+    /// What the program printed.
+    #[must_use]
+    pub(crate) fn printed(&self) -> &str {
+        &self.printed
     }
 
     /// The fuel the interpreter that runs the session burned so far.

@@ -15,11 +15,11 @@ use oleaph_codec::Reader;
 use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
 };
-use oleaph_crypto::SigningKey;
+use oleaph_crypto::{Principal, SigningKey};
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Source, Split};
 use oleaph_storage::{
-    Abort, Barred, Collect, Command as Write, Deadline, End, KvState, Outcome, SpaceId, Span,
-    Version, WriteBatch,
+    Abort, Barred, Collect, Command as Write, Deadline, Digest, End, Install, KvState, Lacked,
+    Outcome, Packed, SpaceId, Span, Version, WriteBatch,
 };
 use oleaph_wal::Options;
 use parking_lot::Mutex;
@@ -461,6 +461,32 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
         assert!(cluster.replica(1).height().get() > 0);
         let waiting = cluster.replica(2).listeners.commands().len();
         assert_eq!(waiting, 0, "nobody waits any more");
+    }
+}
+
+#[test]
+fn any_replica_tells_a_controller_of_the_parts_of_apps_it_holds() {
+    let controlled: Shape = (
+        |ledger| {
+            let me = Principal::of(&caller().verifying_key());
+            ledger.on(Terms::first().with(Setting::Control(me)))
+        },
+        |config| config,
+    );
+    let cluster = Cluster::shaped(controlled);
+    let packed = Packed::plain(b"part");
+    let command = Write::Install(Install::Part(packed.clone())).encode();
+    let command = command.unwrap().payload().to_vec();
+    let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, 1, command));
+    cluster.run(1, signed);
+    let [held, lacking] = [b"part".as_slice(), b"none"].map(Digest::component);
+    let app = "shop".parse().unwrap();
+    for node in 1..=4 {
+        let replica = cluster.replica(node);
+        assert_eq!(replica.part(held).as_ref(), Some(&packed), "{node}");
+        assert_eq!(replica.part(lacking), None, "{node}");
+        let lacked = replica.lacked(&app, &[held, lacking]);
+        assert_eq!(lacked, [Lacked::new(lacking, None)], "{node}");
     }
 }
 
