@@ -10,8 +10,8 @@ use oleaph_shard::{Reading, Source};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Access, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
-    KvStateOn, Lock, Medium, Outcome, ParcelDigest, Script, Sought, Span, Spans, Stamp, Unreadable,
-    Version, Window,
+    KvStateOn, Lock, Medium, Outcome, ParcelDigest, Script, Searched, Sought, Span, Spans, Stamp,
+    Unreadable, Version, Window,
 };
 
 use self::writers::Writers;
@@ -32,6 +32,12 @@ static WRITERS: LazyLock<Writers> = LazyLock::new(Writers::default);
 /// A read checks that the shard holds what it reads in the very state it
 /// reads: keys come to a shard and leave it as it applies commands.
 pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
+    answer_indexed(replica, Searched::NONE, call).await
+}
+
+/// Runs `call` as [`answer`] does, where a call of an app that only reads may
+/// search `searched`, which this node keeps of the shard.
+pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call: Call) -> Reply {
     match call {
         Call::Begin => match replica.read(|state| KvStateOn::version(state.kv())).await {
             Ok(at) => Reply::Begun {
@@ -61,7 +67,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Query(asked) => {
-            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
+            Box::pin(asked.answer(replica, searched, Deadline::of(SystemTime::now()))).await
         }
         Call::Rehearse(asked) => {
             Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
@@ -76,7 +82,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         // Boxed: its read and its proposal would make every call's
         // future larger.
         Call::Propose(Command::Script(script)) => Box::pin(scripted(replica, script)).await,
-        Call::Propose(Command::Call(call)) => Box::pin(called(replica, call)).await,
+        Call::Propose(Command::Call(call)) => Box::pin(called(replica, searched, call)).await,
         Call::Propose(command) => propose(replica, command).await,
         Call::Accept {
             id,
@@ -251,7 +257,7 @@ fn unwritten<M: Medium>(
 /// through the log without a try, for a while ([`Writers`]); so does one
 /// that runs once, as one that delivers a message: what it would come to
 /// now is not what it came to when it ran.
-async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply {
+async fn called(replica: &impl Replicated, index: Searched, call: oleaph_storage::Call) -> Reply {
     if call.cause().is_some() || !WRITERS.tries(&call) {
         return propose(replica, Command::Call(call)).await;
     }
@@ -260,7 +266,7 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
         .read_apart(move |state| {
             let held = state.shard().keys();
             let fits = call.fits(held);
-            unwritten_call(state, &state.kv().opened(&call, held), moment)
+            unwritten_call(state, index, &state.kv().opened(&call, held), moment)
                 .map(|tried| (tried, fits, call))
         })
         .await;
@@ -282,12 +288,18 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
 
 /// What a call that `state` answers runs with, of what it keeps for `call`: a
 /// call that only reads may burn more than one that writes, but not where the
-/// shard's writes wait for it.
-fn answering<M>(state: Reading<'_, M>, kept: Kept, call: &oleaph_storage::Call) -> Kept {
-    match state.source() {
+/// shard's writes wait for it. One that only reads may search `index`.
+fn answering<M>(
+    state: Reading<'_, M>,
+    index: Searched,
+    kept: Kept,
+    call: &oleaph_storage::Call,
+) -> Kept {
+    let kept = match state.source() {
         Source::Copy => kept.answering(call.access()),
         Source::State | _ => kept,
-    }
+    };
+    kept.searching(index)
 }
 
 /// What `call` comes to on the newest values of `state`, judged at `moment` or
@@ -295,6 +307,7 @@ fn answering<M>(state: Reading<'_, M>, kept: Kept, call: &oleaph_storage::Call) 
 /// a transaction is prepared there.
 pub(super) fn unwritten_call<M: Medium>(
     state: Reading<'_, M>,
+    index: Searched,
     call: &oleaph_storage::Call,
     moment: Deadline,
 ) -> Result<Option<Outcome>, M::Error> {
@@ -303,7 +316,7 @@ pub(super) fn unwritten_call<M: Medium>(
         return Ok(None);
     }
     let kept = match kv.resolve(call) {
-        Ok(resolved) => answering(state, resolved, call),
+        Ok(resolved) => answering(state, index, resolved, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
