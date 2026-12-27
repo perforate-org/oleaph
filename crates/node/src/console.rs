@@ -55,12 +55,12 @@
 //! outcalls <name> <place>… let the space's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! grant <name> <app> <grant>…
-//!                          let the app reach keys outside its space: read:<prefix> to read those that begin
+//!                          let the app reach keys outside its area: read:<prefix> to read those that begin
 //!                          with <prefix>, write:<prefix> to write them too; read-graph to read the space's
 //!                          graph, write-graph to change it too. `none` for nothing (the default).
 //!                          A procedure declares the keys it reaches; the app's HTTP handler reaches them all
 //! limit <name> <app> stores <bytes> burns <fuel>
-//!                          let the app's space store at most <bytes> on all the space's shards together, and its
+//!                          let the app's area store at most <bytes> on all the space's shards together, and its
 //!                          calls burn at most <fuel> a day (UTC), either `none` for no limit; an app that stores more
 //!                          has its calls that write refused, one that burned more all its calls until the next day.
 //!                          `limit <name> <app> none` for no limits (the default)
@@ -77,7 +77,7 @@
 //!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
 //! apps                     every space with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, those they ran `before` and those `tried`, their grants,
-//!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported,
+//!                          the fuel they burned and the bytes their areas store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
 //! protection <name> checksummed
 //!                          have a cft space's replicas checksum each entry of their logs (the default)
@@ -1577,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_grants_an_app_keys_outside_its_space() {
+    fn a_line_grants_an_app_keys_outside_its_area() {
         let shop = || "shop".parse().unwrap();
         let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
