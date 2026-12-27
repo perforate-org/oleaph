@@ -346,7 +346,7 @@ use crate::socket::Opening;
 pub use answer::POINTER;
 pub use asked::{Hosting, LISTED, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
-pub use signed::{Signer, Witness};
+pub use signed::{Forged, Signer, Witness, caller};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
 /// The most bytes a message to a WebSocket may hold.
