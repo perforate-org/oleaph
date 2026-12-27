@@ -1,5 +1,6 @@
 //! Rows that are alike: groups of them, sets, and what is made of a group.
 
+pub(super) mod joined;
 mod sets;
 pub(super) mod window;
 

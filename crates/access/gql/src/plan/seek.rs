@@ -120,6 +120,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Leading(_)
             | Step::Optional(_)
             | Step::Each { .. }
+            | Step::Beside(_)
             | Step::Fixpoint(_)
             | Step::Fold { .. }
             | Step::Alike { .. }
