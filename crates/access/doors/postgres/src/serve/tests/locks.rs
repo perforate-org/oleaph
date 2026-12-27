@@ -246,6 +246,51 @@ fn a_lock_is_named_by_what_a_statement_is_given() {
 }
 
 #[test]
+fn what_is_begun_goes_by_the_locks_that_are_not_given_back() {
+    over(41, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        fill(&mut one).await;
+        let begun = [
+            ("SELECT pg_advisory_lock(8) AS l", TAKEN),
+            ("SELECT pg_advisory_lock(9) AS l", TAKEN),
+            ("BEGIN", "BEGIN, within"),
+            ("DELETE FROM t WHERE k = 1", "DELETE 1, within"),
+            (
+                "SELECT pg_advisory_unlock(8) AS l",
+                "gives [l:16], (t), SELECT 1, within",
+            ),
+        ];
+        follow(&mut one, &begun).await;
+        server.forget("holder").await;
+        let next = [("SELECT pg_try_advisory_lock(9) AS l", YES)];
+        follow(&mut other, &next).await;
+        assert_eq!(one.sql("COMMIT").await, "error 40001, idle");
+    });
+}
+
+#[test]
+fn who_waits_for_less_than_a_second_is_in_no_circle() {
+    over(42, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        let clients = [(&mut one, 1), (&mut other, 2)];
+        let mut waiting = Vec::new();
+        for (client, first) in clients {
+            let held = format!("SELECT pg_advisory_lock({first}) AS l");
+            let patience = "SET lock_timeout = '600ms'";
+            follow(client, &[(&held, TAKEN), (patience, "SET, idle")]).await;
+            waiting.push((client, first));
+        }
+        for (client, first) in &mut waiting {
+            let wished = format!("SELECT pg_advisory_lock({}) AS l", 3 - *first);
+            client.send(Asks::default().query(&wished)).await;
+        }
+        for (client, _) in waiting {
+            assert_eq!(client.until(b'Z').await, "error 55P03, idle");
+        }
+    });
+}
+
+#[test]
 fn what_began_with_a_lock_that_is_gone_is_not_done() {
     over(37, async |server| {
         let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
