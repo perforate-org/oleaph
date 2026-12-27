@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::{Echo, Entrance, serve};
-use crate::{CONNECTION_ID, Channels, Relay, serve_with};
+use crate::{CONNECTION_ID, Channels, Keeping, Relay, serve_with};
 
 /// The app of `games` whose handler speaks WebSocket events.
 pub(super) fn chat() -> AppName {
@@ -404,7 +404,7 @@ async fn relayed(apps: &Arc<Echo>, relay: Arc<Toward>) -> (std::net::SocketAddr,
     drop(tokio::spawn(serve_with(
         Entrance::plain(listener),
         Arc::clone(apps),
-        Arc::clone(&channels),
+        (Arc::clone(&channels), Keeping::default()),
     )));
     (addr, channels)
 }

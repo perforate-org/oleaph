@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -195,7 +195,11 @@
 //! `<addr>`, such as the machine's own `127.0.0.53:53`, tells the apps of:
 //! the domain names its app and the app its domain ([`oleaph_http::LISTED`]).
 //! Whoever answers in that server's place could have a domain show another
-//! app, so it is best one on the same machine. `--http-gql <namespace>`, once
+//! app, so it is best one on the same machine. `--http-pages <MiB>,<MiB>`
+//! says how much a node keeps, in memory and in files below `<dir>/pages`, of
+//! the pages its apps draw and let it serve again: 64 and 1024 unless given,
+//! and none on disk if that is 0. Those files can be removed at any time while
+//! it is stopped. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
 //! query can read what `GRANT` let its signer see, or all of it where nobody
@@ -341,7 +345,7 @@ pub mod tending;
 
 pub use certificate::Certificate;
 pub(crate) use certificate::Held;
-pub use http::{Entrances, Http};
+pub use http::{Entrances, Http, Pages};
 use offer::Offer;
 pub use passing::Passing;
 pub use postgres::Postgres;

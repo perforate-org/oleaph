@@ -420,7 +420,8 @@ impl Doors {
 
 impl Web {
     /// Starts answering the HTTP requests of those who come in by `doors`
-    /// through `client`, as `serving` says.
+    /// through `client`, as `serving` says, with the pages of the apps kept
+    /// as `pages` says.
     ///
     /// # Errors
     ///
@@ -428,7 +429,7 @@ impl Web {
     pub fn start(
         doors: Doors,
         client: Client<Near, Wall>,
-        serving: Serving,
+        (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
         let hosting = serving.hosting.clone();
@@ -452,7 +453,7 @@ impl Web {
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = broadcasting.serve(entrance, apps) => {}
+                () = broadcasting.serve(entrance, apps, pages) => {}
                 Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
                 Some(()) = OptionFuture::from(moving.map(|(moved, plain)| moved.serve(plain))) => {}
                 () = look(&looks.client, |_| {}) => {}
@@ -1167,9 +1168,10 @@ impl Broadcasting {
     }
 
     /// Answers the HTTP requests of whoever comes in by `entrance` with
-    /// the calls they ask `apps` for, their `WebSockets` on its channels.
-    async fn serve(&self, entrance: Entrance, apps: Arc<Apps>) {
-        oleaph_http::serve_with(entrance, apps, Arc::clone(&self.channels)).await;
+    /// the calls they ask `apps` for, their `WebSockets` on its channels, and
+    /// their pages kept as `pages` says.
+    async fn serve(&self, entrance: Entrance, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
+        oleaph_http::serve_with(entrance, apps, (Arc::clone(&self.channels), pages)).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until

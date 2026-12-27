@@ -1,0 +1,164 @@
+//! The codings the body of a response is sent in (RFC 9110, section 8.4.1):
+//! which of those a server has the client takes, and Brotli (RFC 7932).
+
+mod packed;
+
+pub use packed::Packed;
+
+/// A coding a body may be sent in, by its name in `Content-Encoding`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Coding {
+    /// Brotli.
+    Brotli,
+}
+
+impl Coding {
+    /// Its name, in `Accept-Encoding` and `Content-Encoding`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+        }
+    }
+}
+
+/// How much a client likes something, in thousandths; nothing is not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Weight(u16);
+
+impl Weight {
+    const MOST: Self = Self(1000);
+    const NONE: Self = Self(0);
+
+    /// The weight `parameters` give what they follow: `q=` with at most
+    /// three digits after the point. The most without one; none if it does
+    /// not read, as what the client meant is unknown.
+    fn of<'text>(parameters: impl Iterator<Item = &'text str>) -> Self {
+        let mut given = parameters.filter_map(|parameter| {
+            let (name, value) = parameter.split_once('=')?;
+            name.trim().eq_ignore_ascii_case("q").then(|| value.trim())
+        });
+        given
+            .next()
+            .map_or(Self::MOST, |value| Self::read(value).unwrap_or(Self::NONE))
+    }
+
+    fn read(value: &str) -> Option<Self> {
+        let (whole, part) = value.split_once('.').unwrap_or((value, ""));
+        if part.len() > 3 || !part.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        let part: u16 = format!("{part:0<3}").parse().ok()?;
+        match whole {
+            "0" => Some(Self(part)),
+            "1" => (part == 0).then_some(Self::MOST),
+            _ => None,
+        }
+    }
+}
+
+/// The codings a client takes, as its `Accept-Encoding` says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Accepted<'header> {
+    /// Each as the client named it, and how much it likes it.
+    named: Vec<(&'header str, Weight)>,
+}
+
+impl<'header> Accepted<'header> {
+    /// What the `values` of a request's `Accept-Encoding` headers say.
+    pub fn of(values: impl IntoIterator<Item = &'header str>) -> Self {
+        let items = values.into_iter().flat_map(|value| value.split(','));
+        let named = items.filter_map(|item| {
+            let mut parts = item.split(';');
+            let name = parts.next()?.trim();
+            (!name.is_empty()).then(|| (name, Weight::of(parts)))
+        });
+        Self {
+            named: named.collect(),
+        }
+    }
+
+    /// The one of `offered` that the client likes most, and the first of
+    /// those it likes as much; `None` when it is best sent the body as it
+    /// is, since it takes none of them, or likes that more.
+    pub fn best(&self, offered: impl IntoIterator<Item = Coding>) -> Option<Coding> {
+        let plain = self.named("identity").unwrap_or(Weight::NONE);
+        let mut best = None;
+        let mut most = Weight::NONE;
+        for coding in offered {
+            let weight = self.named(coding.name()).or_else(|| self.named("*"));
+            let weight = weight.unwrap_or(Weight::NONE);
+            if weight > most && weight >= plain {
+                (best, most) = (Some(coding), weight);
+            }
+        }
+        best
+    }
+
+    /// How much the client said it likes what is called `name`, if it did.
+    fn named(&self, name: &str) -> Option<Weight> {
+        let mut named = self.named.iter();
+        let found = named.find(|(named, _)| named.eq_ignore_ascii_case(name))?;
+        Some(found.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Accepted, Coding};
+
+    fn takes(values: &[&'static str]) -> bool {
+        let accepted = Accepted::of(values.iter().copied());
+        accepted.best([Coding::Brotli]) == Some(Coding::Brotli)
+    }
+
+    #[test]
+    fn a_client_is_sent_what_it_takes() {
+        for value in [
+            "br",
+            "BR",
+            "gzip, deflate, br, zstd",
+            "gzip;q=1.0, br;q=0.001",
+            "br ; Q=0.5",
+            "br;level=4",
+            "br;q=1.",
+            "br;q=1.000",
+            "*",
+            "gzip, *;q=0.1",
+            "identity;q=0.5, br;q=0.5",
+            "identity;q=0, *",
+        ] {
+            assert!(takes(&[value]), "{value}");
+        }
+        assert!(takes(&["gzip", "br"]));
+    }
+
+    #[test]
+    fn a_client_is_not_sent_what_it_does_not_take() {
+        for value in [
+            "",
+            ",",
+            "gzip",
+            "br;q=0",
+            "br;q=0.000",
+            "br;q=0, *",
+            "*;q=0",
+            "identity, br;q=0.9",
+            "br;q=1.001",
+            "br;q=2",
+            "br;q=0.1234",
+            "br;q=0.+1",
+            "br;q=",
+            "brotli",
+        ] {
+            assert!(!takes(&[value]), "{value}");
+        }
+        assert!(!takes(&[]));
+    }
+
+    #[test]
+    fn nothing_is_chosen_of_nothing() {
+        assert_eq!(Accepted::of(["*"]).best([]), None);
+    }
+}

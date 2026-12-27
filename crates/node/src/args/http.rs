@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Trust};
-use oleaph_http::{Door, Hosting};
+use oleaph_http::{Door, Hosting, Keeping};
 use oleaph_meta::NamespaceName;
 
 use super::{Certificate, UsageError, addr, read};
@@ -21,6 +21,8 @@ const ROOT_KEY: &str = "--http-ic-root-key";
 const APPS: &str = "--http-apps";
 /// The one that names who says which app a domain is of.
 const DOMAINS: &str = "--http-domains";
+/// The one that says how much it keeps of the pages its apps draw.
+const PAGES: &str = "--http-pages";
 /// Those that open a namespace.
 const QUERIES: &str = "--http-gql";
 const SEARCHES: &str = "--http-search";
@@ -48,6 +50,47 @@ pub enum Entrances {
     },
 }
 
+/// How much a node keeps of the pages its apps draw, in MiB: what
+/// `--http-pages` gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pages {
+    memory: usize,
+    disk: usize,
+}
+
+impl Pages {
+    /// Reads `<memory>,<disk>`.
+    fn read(text: &str) -> Option<Self> {
+        let bytes = |mib: &str| mib.parse::<usize>().ok()?.checked_mul(1 << 20);
+        let (memory, disk) = text.split_once(',')?;
+        Some(Self {
+            memory: bytes(memory)?,
+            disk: bytes(disk)?,
+        })
+    }
+
+    /// How it keeps them, those on disk below `dir`.
+    #[must_use]
+    pub fn keeping(self, dir: PathBuf) -> Keeping {
+        let keeping = Keeping::in_memory(self.memory);
+        if self.disk == 0 {
+            keeping
+        } else {
+            keeping.on_disk(dir, self.disk)
+        }
+    }
+}
+
+impl Default for Pages {
+    /// 64 MiB in memory, and 1 GiB on disk.
+    fn default() -> Self {
+        Self {
+            memory: 64 << 20,
+            disk: 1 << 30,
+        }
+    }
+}
+
 /// How a node answers HTTP requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Http {
@@ -55,6 +98,7 @@ pub struct Http {
     trust: Trust,
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
+    pages: Pages,
     open: BTreeSet<(Door, NamespaceName)>,
 }
 
@@ -84,6 +128,12 @@ impl Http {
         self.domains
     }
 
+    /// How much it keeps of the pages its apps draw.
+    #[must_use]
+    pub const fn pages(&self) -> Pages {
+        self.pages
+    }
+
     /// The namespaces that anyone who reaches it may read, and how.
     #[must_use]
     pub const fn open(&self) -> &BTreeSet<(Door, NamespaceName)> {
@@ -110,6 +160,7 @@ pub(super) struct Asked {
     root_key: Option<RootKey>,
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
+    pages: Option<Pages>,
     open: BTreeSet<(Door, NamespaceName)>,
 }
 
@@ -138,6 +189,7 @@ impl Asked {
             }
             APPS => self.apps = Some(read(APPS, &value(APPS)?, |text| text.parse().ok())?),
             DOMAINS => self.domains = Some(read(DOMAINS, &value(DOMAINS)?, addr)?),
+            PAGES => self.pages = Some(read(PAGES, &value(PAGES)?, Pages::read)?),
             QUERIES => self.open(Door::Queries, &value(QUERIES)?)?,
             SEARCHES => self.open(Door::Searches, &value(SEARCHES)?)?,
             _ => return Err(UsageError::Option(option.to_owned())),
@@ -177,6 +229,7 @@ impl Asked {
                 (ROOT_KEY, self.root_key.is_some()),
                 (APPS, self.apps.is_some()),
                 (DOMAINS, self.domains.is_some()),
+                (PAGES, self.pages.is_some()),
             ];
             let given = given.into_iter().filter(|(_, is_given)| *is_given);
             let opened = self.open.iter().map(|(door, _)| opening(*door));
@@ -204,6 +257,7 @@ impl Asked {
             trust,
             apps: self.apps,
             domains: self.domains,
+            pages: self.pages.unwrap_or_default(),
             open: self.open,
         }))
     }
@@ -213,6 +267,7 @@ impl Asked {
 mod tests {
     use oleaph_crypto::ic::RootKey;
     use oleaph_crypto::{Callers, Trust};
+    use oleaph_http::Keeping;
 
     use super::{Certificate, Entrances, Http};
     use crate::args::{Invocation, UsageError, parse};
@@ -302,6 +357,27 @@ mod tests {
         );
         let unknown = http(&format!("{edge} --https-port 443"));
         assert_eq!(unknown, Err(UsageError::Option("--https-port".to_owned())));
+    }
+
+    #[test]
+    fn a_node_keeps_as_many_pages_as_it_is_told() {
+        let keeping = |options| answered(options).pages().keeping("d/pages".into());
+        let mib = 1 << 20;
+        let unless = Keeping::in_memory(64 * mib).on_disk("d/pages".into(), 1024 * mib);
+        assert_eq!(keeping(""), unless);
+        let both = Keeping::in_memory(3 * mib).on_disk("d/pages".into(), mib);
+        assert_eq!(keeping("--http-pages 3,1"), both);
+        assert_eq!(keeping("--http-pages 0,0"), Keeping::in_memory(0));
+        assert_eq!(
+            http("--http-pages 3,1"),
+            Err(UsageError::Without("--http-pages", "--http"))
+        );
+        for unread in ["3", "3,", "3,1,1", "-1,1", "3,18446744073709551615"] {
+            let told = http(&format!("--http 127.0.0.1:8080 --http-pages {unread}"));
+            assert!(matches!(told, Err(UsageError::Value { .. })), "{unread}");
+        }
+        let other = http("--http 127.0.0.1:8080 --http-page 3,1");
+        assert_eq!(other, Err(UsageError::Option("--http-page".to_owned())));
     }
 
     #[test]

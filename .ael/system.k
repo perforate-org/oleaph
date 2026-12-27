@@ -56,6 +56,11 @@ ael.Component("aside") {
     statement = "Does work that takes long, such as running an app's call that only reads, off the threads a node answers on."
 }
 
+ael.Component("coding") {
+    title = "Codings of a response"
+    statement = "Chooses the coding a client is sent a body in, of those there are, and keeps a body in Brotli."
+}
+
 # --- Disk -------------------------------------------------------------------
 
 ael.Component("disk") {
@@ -396,6 +401,7 @@ impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
+impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }

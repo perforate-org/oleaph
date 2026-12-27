@@ -226,7 +226,12 @@ app.put("/items/:id", async (c) => {
   for how long after that it is served as another is drawn.
 - A page is drawn to be kept from a request with none of the visitor's
   cookies and headers. One that sets a cookie is not kept.
+- The first page of a kind (`/items/…`) is drawn twice, for its visitor and to
+  be kept. The next ones are drawn once, to be kept, and shown to whoever asked
+  first. If one may not be kept, it is drawn for its visitor after all.
 - A new version of the app has every page drawn again.
+- A node keeps pages in memory and on its disk, those asked for most, so they
+  are still there once it starts again. `--http-pages` says how much of each.
 - A procedure called with key prefixes of its own must declare
   `oleaph.tags` too, to `invalidate`.
 

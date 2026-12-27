@@ -148,10 +148,13 @@
 //! the page, so whoever asks after a change was answered gets a page that
 //! shows it. Either will do alone. What the node keeps is drawn from a
 //! request that carries no header of the visitor's but its hosts, so nothing
-//! of one visitor shows to another; a response that sets a cookie, varies by
+//! of one visitor shows to another, and the first visitor of a page gets it
+//! too if the app let pages like it be kept before; a response that sets a cookie, varies by
 //! anything but `accept-encoding`, or says `no-store`, `no-cache` or
 //! `private` is not kept. `Cache-Status` (RFC 9211) tells how a page came,
-//! and `If-None-Match` is answered `304`. If a page cannot be drawn again,
+//! and `If-None-Match` is answered `304`. A page of 1 KiB or more is kept in
+//! Brotli, and sent so to who takes it, unless the app gave it a
+//! `content-encoding` or says `cache-control: no-transform`. If a page cannot be drawn again,
 //! the one before is served.
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:
@@ -322,6 +325,7 @@ pub use oleaph_web::MOUNTED;
 use crate::answer::Answer;
 use crate::asked::{Asked, Domains, Visit};
 use crate::fetched::Fetch;
+pub use crate::pages::Keeping;
 use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
@@ -514,15 +518,20 @@ pub trait Apps: Send + Sync + 'static {
 /// with the calls they ask `apps` for, until the task that runs it is
 /// dropped.
 pub async fn serve<A: Apps>(entrance: Entrance, apps: Arc<A>) {
-    serve_with(entrance, apps, Arc::new(Channels::default())).await;
+    let channels = Arc::new(Channels::default());
+    serve_with(entrance, apps, (channels, Keeping::default())).await;
 }
 
 /// Serves as [`serve`] does, with the apps' `WebSockets` listening and
-/// publishing on `channels`.
-pub async fn serve_with<A: Apps>(entrance: Entrance, apps: Arc<A>, channels: Arc<Channels>) {
+/// publishing on `channels`, and the pages they draw kept as `keeping` says.
+pub async fn serve_with<A: Apps>(
+    entrance: Entrance,
+    apps: Arc<A>,
+    (channels, keeping): (Arc<Channels>, Keeping),
+) {
     let kept = Kept {
         channels,
-        pages: Arc::default(),
+        pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
     };
     let answered = move |request| answer((Arc::clone(&apps), kept.clone()), request);
