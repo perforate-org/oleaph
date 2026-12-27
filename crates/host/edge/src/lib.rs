@@ -267,11 +267,11 @@ fn settled<B>(mut request: Request<B>, origin: Option<IpAddr>) -> Request<B> {
 
 /// Puts the cookies of `headers` in one, if they came in several.
 fn join_cookies(headers: &mut HeaderMap) {
-    let crumbs: Vec<_> = headers.get_all(COOKIE).iter().collect();
-    if crumbs.len() < 2 {
+    let crumbs = headers.get_all(COOKIE).iter().map(HeaderValue::as_bytes);
+    let crumbs: Vec<_> = crumbs.collect();
+    if crumbs.is_empty() {
         return;
     }
-    let crumbs: Vec<_> = crumbs.into_iter().map(HeaderValue::as_bytes).collect();
     if let Ok(joined) = HeaderValue::from_bytes(&crumbs.join(b"; ".as_slice())) {
         let _crumbs = headers.insert(COOKIE, joined);
     }
