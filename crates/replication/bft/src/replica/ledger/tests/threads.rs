@@ -14,7 +14,7 @@ use proptest::prelude::*;
 
 use super::super::{Becomes, Grounds};
 use super::filed::FILES;
-use crate::fixture::{Tick, caller, client, shard, vouchers};
+use crate::fixture::{Tick, caller, client, shard, vouchers, whom};
 use crate::order::{Asked, Ingress, Nonce, Order, SignedBatch};
 use crate::replica::{Ledger, Writers};
 use crate::view::Time;
@@ -123,7 +123,7 @@ pub(super) fn block(asks: &[Ask], (time, nonce): (u64, &mut u64)) -> Tick {
             last = Some(ingress.clone());
             ingress
         });
-        let batch = SignedBatch::sign(&caller(), &shard(), signed.collect()).unwrap();
+        let batch = SignedBatch::sign(&caller(), &whom(), signed.collect()).unwrap();
         commands.push(Order::Batch(batch).encode());
         let other = Principal::of(&client(7).verifying_key());
         let stray = [Ask::Forbidden, Ask::Reap(7)].map(|ask| {
@@ -131,7 +131,7 @@ pub(super) fn block(asks: &[Ask], (time, nonce): (u64, &mut u64)) -> Tick {
             let own = Nonce::new(u128::from(*nonce).to_be_bytes());
             Ingress::new(expiry, own, other, ask.bytes())
         });
-        let stray = SignedBatch::sign(&client(7), &shard(), stray.to_vec()).unwrap();
+        let stray = SignedBatch::sign(&client(7), &whom(), stray.to_vec()).unwrap();
         commands.push(Order::Batch(stray).encode());
     }
     Tick::at(Time::new(time), commands)
@@ -163,7 +163,7 @@ fn anyone_reaps_where_few_write() {
     let me = Principal::of(&own.verifying_key());
     let puts = [Ask::Until(1, 5), Ask::Until(2, 50)];
     let puts = (1..).zip(&puts).map(|(nonce, ask)| ingress(nonce, me, ask));
-    let puts = SignedBatch::sign(&own, &shard(), puts.collect()).unwrap();
+    let puts = SignedBatch::sign(&own, &whom(), puts.collect()).unwrap();
     let _put = ledger.apply(
         &Tick::at(Time::new(1), vec![Order::Batch(puts).encode()]),
         &vouchers(),
@@ -172,7 +172,7 @@ fn anyone_reaps_where_few_write() {
     let asks = (3..)
         .zip(&asks)
         .map(|(nonce, ask)| ingress(nonce, other, ask));
-    let asks = SignedBatch::sign(&stranger, &shard(), asks.collect()).unwrap();
+    let asks = SignedBatch::sign(&stranger, &whom(), asks.collect()).unwrap();
     let settled = ledger.apply(
         &Tick::at(Time::new(9), vec![Order::Batch(asks).encode()]),
         &vouchers(),
