@@ -51,15 +51,14 @@
 
 mod land;
 
-use std::collections::BTreeSet;
-
-use oleaph_bft::{Asking, Grounds, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported};
-use oleaph_consensus::NodeId;
+use oleaph_bft::{
+    Asking, Grounds, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported, Vouchers,
+};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Decision, End, Outline, Parcel, Primary, Span, Version};
 
 pub(crate) use self::land::Lands;
-use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
+use self::land::{Drafted, Frozen, Importer, Target, freeze};
 #[cfg(doc)]
 use super::Client;
 use crate::across::telling::caught_up_on;
@@ -240,9 +239,9 @@ pub(crate) trait Carries: Lands {
     /// The shards of `space`, as it knows them.
     fn map(&self, space: SpaceId) -> Option<ShardMap>;
 
-    /// The committee of the Byzantine fault tolerant shard `shard`, if
-    /// it knows the shard as one.
-    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>>;
+    /// Who vouches for the state of the Byzantine fault tolerant shard
+    /// `shard`, if it knows the shard as one.
+    fn vouchers_of(&self, shard: ShardId) -> Option<Vouchers>;
 }
 
 /// Carries `carriage` through `client`, as [`Client::carry`]: a piece at
@@ -284,7 +283,7 @@ async fn carry_piece(
 ) -> Result<(Carried, Option<Span>), Uncarried> {
     let signer = client.signer().ok_or(Uncarried::Unsigned)?;
     let source = holder(client, carriage.from, &carriage.span)?;
-    if client.committee_of(source.id()).is_some() {
+    if client.vouchers_of(source.id()).is_some() {
         return Err(Uncarried::Unmovable(carriage.from));
     }
     let targets = targets(client, carriage)?;
@@ -343,15 +342,16 @@ pub(super) async fn divide(
     at: &[u8],
 ) -> Result<(), Uncarried> {
     let signer = client.signer().ok_or(Uncarried::Unsigned)?;
-    let target = holder(client, carriage.into, &carriage.span)?;
-    let committee = client.committee_of(target.id());
-    let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
+    let shard = holder(client, carriage.into, &carriage.span)?;
+    let vouchers = client.vouchers_of(shard.id());
+    let vouchers = vouchers.ok_or(Uncarried::Unvouched(carriage.into))?;
+    let target = Target::new(shard, &vouchers);
     let step = ImportStep::Divide(Asking::new(carriage.span.clone(), at));
-    let calls = signer
-        .sign_import(&target, &step, client.now(), &Grounds::default())
-        .ok_or(Uncarried::Full)?;
-    let reply = client.settle(&committee, target.id(), calls).await;
-    took(&step, reply).map(|_taken| ())
+    let importer = Importer::new(client, signer, &target);
+    importer
+        .step(&step, &Grounds::default())
+        .await
+        .map(|_taken| ())
 }
 
 /// The shard of `space` that holds the start of `span`, as `client`
@@ -370,9 +370,9 @@ fn targets(client: &impl Carries, carriage: &Carriage) -> Result<Vec<(Target, Sp
     let map = client.map(into).ok_or(Uncarried::Unknown(into))?;
     map.parts(&carriage.span)
         .map(|(span, shard)| {
-            let committee = client.committee_of(shard.id());
-            let committee = committee.ok_or(Uncarried::Unvouched(into))?;
-            Ok((Target::new(shard.clone(), committee), span))
+            let vouchers = client.vouchers_of(shard.id());
+            let vouchers = vouchers.ok_or(Uncarried::Unvouched(into))?;
+            Ok((Target::new(shard.clone(), &vouchers), span))
         })
         .collect()
 }
@@ -696,11 +696,11 @@ const fn fits(weight: u64, count: usize, piece: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use futures_util::FutureExt as _;
-    use oleaph_bft::{ImportId, Landing, STAGED_BYTES, Unimported};
+    use oleaph_bft::{Committee, Domain, ImportId, Landing, STAGED_BYTES, Unimported, Vouchers};
     use oleaph_codec::{Reader, put_bytes};
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_meta::Assurance;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, End, Lifetime, Parcel, Span, Stored, TxnId, Version};
@@ -710,6 +710,17 @@ mod tests {
     };
     use crate::remote::{Call, Reply};
     use crate::shards::Shards;
+
+    /// Who vouches for a shard that is imported into: any committee.
+    fn vouchers() -> Vouchers {
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]);
+        let members = [(NodeId::new(1), key.verifying_key())].into();
+        Vouchers::new(
+            oleaph_bft::Epoch::FIRST,
+            Committee::new(members).unwrap(),
+            Domain::new([1; 32]),
+        )
+    }
 
     /// A shard that holds the keys `b`, `h` and `n`, each in a parcel of
     /// its own.
@@ -763,7 +774,7 @@ mod tests {
         let targets = [(1, "a", "g"), (2, "g", "m"), (1, "m", "z")].map(|(id, start, end)| {
             let part = span(start, end);
             let shard = Shard::new(into, ShardId::new(id), part.clone(), Epoch::ZERO);
-            (Target::new(shard, BTreeSet::new()), part)
+            (Target::new(shard, &vouchers()), part)
         });
         let from = (ShardId::new(9), Version::new(1));
         let cut = lots(&Holding, from, &carriage, targets.to_vec()).now_or_never();
@@ -782,7 +793,7 @@ mod tests {
         let from = (ShardId::new(9), Version::new(1));
         let piece = |of: Span| {
             let shard = Shard::new(into, ShardId::new(1), of.clone(), Epoch::ZERO);
-            let targets = vec![(Target::new(shard, BTreeSet::new()), of.clone())];
+            let targets = vec![(Target::new(shard, &vouchers()), of.clone())];
             let cut = lots(&Holding, from, &carriage.of(of), targets).now_or_never();
             let (piece, after) = cut.unwrap().unwrap();
             let held: Vec<_> = piece

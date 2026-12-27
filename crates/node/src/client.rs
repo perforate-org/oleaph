@@ -50,7 +50,8 @@ use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Install, Language, Published,
+    Abort, Allowance, AppName, Bodies, Body, Deadline, Digest, Editions, Face, Install, Language,
+    Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -60,6 +61,7 @@ use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
 use crate::NodeError;
+use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::install::told;
@@ -111,24 +113,54 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
 /// it, as one does whose terms name this client no controller, or the
 /// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
-    let (joining, installation) = installing.into_parts();
-    let install = installation.read()?;
-    if let Install::App { body, .. } = &install {
+    let (joining, inquiry) = installing.into_parts();
+    let (endpoint, client) = joining.entry().join().await?;
+    let space = resolve(&client, joining.space()).await?;
+    let installation = match inquiry {
+        Inquiry::Change(installation) => installation,
+        Inquiry::Versions(app) => {
+            let kept = editions(&client, space, &app).await?;
+            return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
+        }
+    };
+    let kept = match installation.turns() {
+        Some(app) => editions(&client, space, app).await?,
+        None => None,
+    };
+    let install = installation.read(kept.as_ref())?;
+    let named = naming(&install, "");
+    if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    let (endpoint, client) = joining.entry().join().await?;
-    let space = resolve(&client, joining.space()).await?;
     if client.assurance(space) == Some(Assurance::Cft) {
         let name = joining.space();
         let (nodes, ask) = (client.peers(), endpoint.transport());
         let recorded = Outside::new(&nodes, &ask)
             .install(name.clone(), install)
             .await?;
-        return Ok(told(name, recorded)?);
+        return Ok(format!("{}{named}", told(name, recorded)?));
     }
     Controller::new(&client).install(space, &install).await?;
-    Ok(format!("ok: {}'s shards installed it", joining.space()))
+    let name = joining.space();
+    Ok(format!("ok: {name}'s shards installed it{named}"))
+}
+
+/// The versions of `app` that `space` keeps, if it installed it: as the
+/// registry tells of a CFT one, and the shards of a BFT one.
+async fn editions(
+    client: &Client<Quic, Wall>,
+    space: SpaceId,
+    app: &AppName,
+) -> Result<Option<Editions>, NodeError> {
+    if client.assurance(space) == Some(Assurance::Cft) {
+        return Ok(client.installed(space, app).map(|(kept, _)| kept));
+    }
+    match Controller::new(client).versions(space, app).await {
+        Ok(kept) => Ok(Some(kept)),
+        Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Opens, moves, pays for or erases the space `lodger` names, which shares
@@ -737,16 +769,19 @@ impl oleaph_http::Apps for Apps {
         }
     }
 
-    async fn face(&self, space: SpaceId, app: &AppName) -> Faced {
-        let Some((digest, allowance)) = self.client.installed(space, app) else {
+    async fn face(&self, space: SpaceId, shown: &Shown) -> Faced {
+        let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
+        let Some((editions, allowance)) = self.client.installed(space, shown.app()) else {
             // The registry tells of the apps of crash fault tolerant
             // spaces: the shards of others tell of theirs.
-            let app = (space, app.clone());
+            let app = (space, shown.clone());
             if let Some(faced) = self.told.get(&app, Wall::default().now()) {
                 return faced;
             }
-            let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
             return self.ask_face(app).await.unwrap_or(unknown);
+        };
+        let Some(digest) = editions.shown(shown.edition()) else {
+            return unknown;
         };
         let face = self.read_face(digest, allowance).await;
         Faced::new(face, allowance.bodies())
@@ -767,7 +802,8 @@ impl oleaph_http::Apps for Apps {
         keys: Vec<Vec<u8>>,
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
-        let installed = direct.face(space, app);
+        let shown = app.clone().into();
+        let installed = direct.face(space, &shown);
         let ((digest, _face), values) =
             futures_util::try_join!(installed, direct.get_all(space, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))

@@ -7,7 +7,7 @@ use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Curb, Fuel, Heap, Install, ReadFuel, Searchable,
+    Allowance, AppName, Bodies, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
 };
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -106,9 +106,9 @@ fn a_version_installs_its_app_as_its_body_would() {
         body: body.clone(),
     });
     let mut named = Procedures::default();
-    named.install(Install::Version {
+    named.install(Install::Versions {
         app: shop,
-        digest: Digest::component(&body),
+        editions: Editions::new(Digest::component(&body)),
     });
     assert_eq!(named, carried);
 }
@@ -248,7 +248,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     assert_eq!(
         awaited(&low),
         [first, third],
-        "below the split, or the space of an app below it"
+        "below the split, or the area of an app below it"
     );
     assert_eq!(awaited(&high), [second]);
     let sent = Sent::new("shop".parse().unwrap(), asked(b"m"));

@@ -6,7 +6,8 @@ use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Command, Digest, Fuel, Install, Limits, Outcome, Readiness, Sizes, Version, Writers,
+    Abort, Command, Debut, Digest, Editions, Fuel, Install, Limits, Manifest, Outcome, Packed,
+    Readiness, Sizes, Version, Writers,
 };
 use parking_lot::Mutex;
 
@@ -57,16 +58,21 @@ fn installing(
 #[test]
 fn a_body_goes_to_every_shard_in_parts() {
     let app = || "shop".parse().unwrap();
-    let body: Vec<u8> = [vec![1; Install::PART], vec![2; 3]].concat();
+    let body: Vec<u8> = [vec![1; Packed::PART], vec![2; 3]].concat();
     let parts = vec![
-        Digest::component(&vec![1; Install::PART]),
+        Digest::component(&vec![1; Packed::PART]),
         Digest::component(&[2; 3]),
     ];
+    let manifest = Manifest::new(Digest::component(&body), parts);
     let steps = [
-        Install::Part(vec![1; Install::PART]),
-        Install::Part(vec![2; 3]),
-        Install::Preparation(parts.clone()),
-        Install::Assembly { app: app(), parts },
+        Install::Part(Packed::new(&vec![1; Packed::PART])),
+        Install::Part(Packed::new(&[2; 3])),
+        Install::Preparation(manifest.clone()),
+        Install::Assembly {
+            app: app(),
+            debut: Debut::Live,
+            manifest,
+        },
     ];
     let on = |shard| steps.clone().map(|step| (ShardId::new(shard), step));
     // The second shard split off the first before the first was told.
@@ -88,11 +94,124 @@ fn an_install_whose_end_is_not_told_starts_over() {
     let (ended, told) = installing(&committees(&[&[1], &[1]], replies), &install);
     assert_eq!(ended, Ok(()), "in the end");
     let steps = told.iter().map(|(_, step)| step).collect::<Vec<_>>();
-    let parted = Install::in_parts("shop".parse().unwrap(), b"body");
-    let [part, ready, assembly] = parted.as_slice() else {
-        panic!("{} steps", parted.len());
-    };
+    let [part, ready, assembly] = &steps_of(&[b"body"], &[b"body"]);
     assert_eq!(steps, [part, ready, part, ready, assembly]);
+}
+
+#[test]
+fn a_version_to_try_goes_in_parts_too_and_is_told_as_such() {
+    let install = Install::Trial {
+        app: "shop".parse().unwrap(),
+        body: b"body".to_vec(),
+    };
+    let shards = committees(&[&[1], &[1]], vec![applied(); 3]);
+    let (ended, told) = installing(&shards, &install);
+    assert_eq!(ended, Ok(()));
+    let steps = told.into_iter().map(|(_, step)| step).collect::<Vec<_>>();
+    let [part, ready, assembly] = steps_of(&[b"body"], &[b"body"]);
+    let Install::Assembly { app, manifest, .. } = assembly else {
+        panic!("{assembly:?}");
+    };
+    let debut = Debut::Trial;
+    let tried = Install::Assembly {
+        app,
+        debut,
+        manifest,
+    };
+    assert_eq!(steps, [part, ready, tried]);
+}
+
+/// The digest of each of `parts`.
+fn digests(parts: &[&[u8]]) -> Vec<Digest> {
+    parts.iter().map(|part| Digest::component(part)).collect()
+}
+
+/// What a controller tells of the shop's body of `parts`, of which it sends
+/// `sent`.
+fn steps_of<const N: usize>(parts: &[&[u8]], sent: &[&[u8]]) -> [Install; N] {
+    let manifest = Manifest::new(Digest::component(&parts.concat()), digests(parts));
+    let sent = sent.iter().map(|part| Install::Part(Packed::new(part)));
+    let app = "shop".parse().unwrap();
+    let ends = [
+        Install::Preparation(manifest.clone()),
+        Install::Assembly {
+            app,
+            debut: Debut::Live,
+            manifest,
+        },
+    ];
+    let steps: Vec<_> = sent.chain(ends).collect();
+    steps.try_into().unwrap()
+}
+
+/// What a controller told a shard of a body of three parts, the first and
+/// the last alike, whose members say they lack `says`, and which answered
+/// `replies`.
+fn sparing(says: &[Reply], replies: Vec<Reply>) -> (Result<(), Error>, Vec<Install>) {
+    let shards = Scripted {
+        lacking: Some((1..).map(NodeId::new).zip(says.iter().cloned()).collect()),
+        readiness: Some(
+            (1..=4)
+                .map(|id| {
+                    let ready = Reply::Readiness(Some(Readiness::Ready));
+                    (NodeId::new(id), Mutex::new([ready].into()))
+                })
+                .collect(),
+        ),
+        ..committees(&[&[1], &[1]], replies)
+    };
+    let install = Install::App {
+        app: "shop".parse().unwrap(),
+        body: [ONE, TWO, ONE].concat(),
+    };
+    let (ended, told) = installing(&shards, &install);
+    (ended, told.into_iter().map(|(_, step)| step).collect())
+}
+
+const ONE: &[u8] = &[1; Packed::PART];
+const TWO: &[u8] = &[2; Packed::PART];
+
+#[test]
+fn a_shard_is_sent_only_the_parts_it_lacks() {
+    let body = &[ONE, TWO, ONE];
+    let lacks = |parts: &[&[u8]]| Reply::Lacking(digests(parts));
+    let told = |says: &[Reply]| {
+        let (ended, told) = sparing(says, vec![applied(); 5]);
+        assert_eq!(ended, Ok(()));
+        told
+    };
+    assert_eq!(told(&[lacks(&[TWO])]), steps_of::<3>(body, &[TWO]));
+    assert_eq!(told(&[lacks(&[])]), steps_of::<2>(body, &[]), "none");
+    let every = steps_of::<4>(body, &[ONE, TWO]);
+    assert_eq!(told(&[lacks(body)]), every, "each once");
+    assert_eq!(told(&[]), every, "when none answers");
+    assert_eq!(
+        told(&[Reply::NoReplica, lacks(&[TWO])]),
+        steps_of::<3>(body, &[TWO]),
+        "as the next member says"
+    );
+}
+
+#[test]
+fn a_shard_that_lacks_more_than_a_member_says_is_sent_the_rest() {
+    let body = &[ONE, TWO, ONE];
+    let refused = || Reply::Failed("no part is held".to_owned());
+    let says = |parts: &[&[u8]]| [Reply::Lacking(digests(parts))];
+    let [two, ready, assembly] = steps_of(body, &[TWO]);
+    let [one, _, _] = steps_of(body, &[ONE]);
+    let again = [two, ready.clone(), one, ready, assembly];
+    let taken = vec![applied(), refused(), applied(), applied(), applied()];
+    assert_eq!(sparing(&says(&[TWO]), taken), (Ok(()), again.to_vec()));
+    // How many steps go before it gives up.
+    let given_up = |lacked: &[&[u8]], replies: Vec<Reply>| {
+        let (ended, told) = sparing(&says(lacked), replies);
+        assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
+        told.len()
+    };
+    let twice = vec![applied(), refused(), applied(), refused()];
+    assert_eq!(given_up(&[TWO], twice), 4, "sent the rest once only");
+    let refusing = vec![applied(), applied(), refused()];
+    assert_eq!(given_up(body, refusing), 3, "nothing more to send");
 }
 
 /// A member's answer to how ready it is.
@@ -233,4 +352,24 @@ fn what_a_bft_shard_would_not_heed_is_not_told() {
         assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
         assert_eq!(told, [], "{install:?}");
     }
+}
+
+#[test]
+fn a_controller_learns_which_versions_of_an_app_are_kept() {
+    let app = crate::fixture::shop();
+    let kept = |reply: Reply| {
+        let shards = Scripted::new([reply]);
+        let kept = Controller::new(&shards)
+            .versions(SpaceId::DEFAULT, &app)
+            .now_or_never()
+            .expect("ready");
+        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone())]);
+        kept
+    };
+    let editions = Editions::new(Digest::component(b"shop 1"));
+    assert_eq!(kept(Reply::Editions(editions.clone())), Ok(editions));
+    assert_eq!(
+        kept(Reply::Refused(Abort::Uninstalled)),
+        Err(Error::Refused(Abort::Uninstalled))
+    );
 }

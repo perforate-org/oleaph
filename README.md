@@ -119,7 +119,7 @@ Oleaph DB is the base. The services keep their state in its spaces.
   [copies elsewhere](docs/copies.md) · [`bft` committees](docs/bft.md) ·
   [sharing a shard](docs/shared-shards.md)
 - **Understand it**: [architecture, guarantees and how they are checked](docs/architecture.md) ·
-  [specifications](specs/README.md) (in Japanese) · [proofs](verus/README.md) ·
+  [specifications](specs/README.md) · [proofs](verus/README.md) ·
   [tests from outside](outside/README.md)
 
 All pages are listed in [`docs`](docs/README.md).

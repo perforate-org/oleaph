@@ -9,8 +9,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
-    Allowance, AppName, Curb, Destinations, Digest, Grants, KvStateOn, Limits, Medium, Searchable,
-    Spent, WriteBatch, Writers,
+    Allowance, AppName, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
+    Searchable, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
@@ -380,9 +380,9 @@ impl Registry {
         }
     }
 
-    /// The apps installed in `space`, each with the digest of its
-    /// version, in order of their names.
-    pub fn apps(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Digest)> {
+    /// The apps installed in `space`, each with the versions of it
+    /// kept, in order of their names.
+    pub fn apps(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.apps.of(space)
     }
 
@@ -413,7 +413,7 @@ impl Registry {
         self.apps.searchable(space)
     }
 
-    /// What each app of `space` granted any keys outside its space
+    /// What each app of `space` granted any keys outside its area
     /// may reach, by name: nothing unless the operator granted it.
     pub fn grants(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.apps.grants(space)
@@ -1201,7 +1201,7 @@ mod tests {
         // No pairs mix, every space syncs, none signs, none has apps,
         // anyone writes each, every call may use the default allowance, no
         // app calls out, none is searchable, no app is granted keys outside its
-        // space or spent anything, no node serves Redis clients, none runs
+        // area or spent anything, no node serves Redis clients, none runs
         // a judge, and none keeps pieces, nor ever did.
         out.extend_from_slice(&[0; 78]);
         out

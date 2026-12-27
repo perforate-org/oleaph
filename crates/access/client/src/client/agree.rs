@@ -94,6 +94,7 @@ impl Tally {
             // history: there is nothing to agree on.
             | Reply::Found(..)
             | Reply::Judged(_)
+            | Reply::Lacking(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Held(_)
@@ -122,6 +123,7 @@ impl Tally {
             | Reply::Failed(_)
             | Reply::Status(_)
             | Reply::Face(..)
+            | Reply::Editions(_)
             | Reply::Readiness(_)
             | Reply::Rehearsed(_)
             | Reply::Statuses(_)) => self.vote(other),

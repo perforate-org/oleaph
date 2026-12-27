@@ -64,6 +64,7 @@
 //!
 //! [`PlotStore`]: lenticel_core::PlotStore
 
+mod area;
 mod board;
 mod guard;
 mod lease;
@@ -72,7 +73,6 @@ mod owned;
 mod plot;
 mod reached;
 mod redis;
-mod space;
 
 pub use board::OleaphBoard;
 pub use lease::OleaphLease;

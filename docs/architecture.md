@@ -26,7 +26,8 @@ its answer after one round trip (after CURP).
 earlier ones, and which blocks commit follows from those references. With `3f + 1` members, the
 shard stays correct even if `f` of them fail or lie. Members sign what their state holds, so a
 client can check an answer against `f + 1` signatures. Vote keys change every epoch and the old ones
-are deleted.
+are deleted. A client signs each write for the committee it checks answers against, so a write
+signed for one cluster applies in no other.
 
 Signatures carry the name of their algorithm, and nodes sign with post-quantum ones (ML-DSA-65 with
 Ed25519, unless told otherwise). Nodes talk over QUIC with TLS 1.3, know each other by their public
@@ -151,4 +152,5 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
 `crates/search` holds the [search](search.md) index and its models, and `crates/host` what a
-process needs: threads, metrics, outgoing HTTP, and [HTTPS](https.md) for clients.
+process needs: threads, metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console
+that a node shows its operators in a browser.

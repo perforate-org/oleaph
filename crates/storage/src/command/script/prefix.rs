@@ -1,9 +1,9 @@
 //! A key space inside another: what it is to a shard that all of one's keys
 //! start with the same bytes.
 //!
-//! Whoever is given such a space knows its keys without the prefix. A
+//! Whoever is given such an area knows its keys without the prefix. A
 //! [`Prefix`] puts it on what they ask of the shard, and takes it off what
-//! the shard answers, so that the space looks like a shard of its own.
+//! the shard answers, so that the area looks like a shard of its own.
 
 use crate::command::Command;
 use crate::command::script::{Edit, Member, Members, Op, Scored, Scores, Script, Watch};
@@ -28,25 +28,25 @@ use crate::span::{End, Span};
 pub struct Prefix(Vec<u8>);
 
 impl Prefix {
-    /// The space of the keys that start with `prefix`.
+    /// The area of the keys that start with `prefix`.
     #[must_use]
     pub fn new(prefix: impl Into<Vec<u8>>) -> Self {
         Self(prefix.into())
     }
 
-    /// The key the shard holds the space's `key` under.
+    /// The key the shard holds the area's `key` under.
     #[must_use]
     pub fn key(&self, key: &[u8]) -> Vec<u8> {
         [self.0.as_slice(), key].concat()
     }
 
-    /// The space's key that the shard holds under `key`, if that is one.
+    /// The area's key that the shard holds under `key`, if that is one.
     #[must_use]
     pub fn strip<'key>(&self, key: &'key [u8]) -> Option<&'key [u8]> {
         key.strip_prefix(self.0.as_slice())
     }
 
-    /// The keys of the shard that hold the space's in `span`. There is
+    /// The keys of the shard that hold the area's in `span`. There is
     /// always such a span: the prefix keeps the order of the keys.
     #[must_use]
     pub fn span(&self, span: &Span) -> Option<Span> {
@@ -57,8 +57,8 @@ impl Prefix {
         Span::new(self.key(span.start()), end)
     }
 
-    /// What has the shard do in the space what `command` does to the
-    /// space's keys; `None` for one that does more than read and write
+    /// What has the shard do in the area what `command` does to the
+    /// area's keys; `None` for one that does more than read and write
     /// keys: a call of an app, a change to the graph, a part of a
     /// transaction across shards.
     ///
@@ -84,7 +84,7 @@ impl Prefix {
         }
     }
 
-    /// `outcome`, naming the space's keys as the space does; `None` when it
+    /// `outcome`, naming the area's keys as the area does; `None` when it
     /// names a key of another.
     #[must_use]
     pub fn outcome(&self, outcome: Outcome) -> Option<Outcome> {
@@ -151,7 +151,7 @@ impl Prefix {
         Some(abort)
     }
 
-    /// `parcel`, with the space's keys as the space knows them; `None` when
+    /// `parcel`, with the area's keys as the area knows them; `None` when
     /// it holds a key of another.
     #[must_use]
     pub fn parcel(&self, parcel: Parcel) -> Option<Parcel> {

@@ -19,7 +19,7 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Digest, Outcome, Searchable, Span, TxnId, Unsettled,
+    Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Span, TxnId, Unsettled,
     Version,
 };
 
@@ -155,10 +155,10 @@ pub trait Shards: Sync {
         None
     }
 
-    /// The digest of the version of `app` installed in `space`, and
+    /// The versions of `app` that `space`, which installed it, keeps, and
     /// what a call may use there, as far as this client knows: `None`
     /// when it knows of no such app.
-    fn installed(&self, _space: SpaceId, _app: &AppName) -> Option<(Digest, Allowance)> {
+    fn installed(&self, _space: SpaceId, _app: &AppName) -> Option<(Editions, Allowance)> {
         None
     }
 
@@ -257,7 +257,7 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::searchable(self, space)
     }
 
-    fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Digest, Allowance)> {
+    fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         S::installed(self, space, app)
     }
 
@@ -461,7 +461,9 @@ impl Error {
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Face(..)
+            | Reply::Editions(_)
             | Reply::Readiness(_)
+            | Reply::Lacking(_)
             | Reply::Ran(_)
             | Reply::Rehearsed(_)
             | Reply::Held(_)

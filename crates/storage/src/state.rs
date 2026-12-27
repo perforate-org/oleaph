@@ -574,6 +574,9 @@ impl<M: Keys> KvStateOn<M> {
             Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
             Command::Install(install) => {
+                if !self.procedures.meets(&install) {
+                    return Ok(Outcome::Aborted(Abort::Uninstalled));
+                }
                 self.procedures.install(install);
                 WriteBatch::new()
             }
@@ -953,7 +956,7 @@ impl<M: Keys> KvStateOn<M> {
         // The held version's keys are no longer all here.
         self.held = None;
         let keys = self.keys.split_off(at, into, self.version)?;
-        let moved = holding::spaces_held(&keys, self.version)?;
+        let moved = holding::areas_held(&keys, self.version)?;
         Ok(Self {
             keys,
             version: self.version,

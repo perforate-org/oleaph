@@ -25,7 +25,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::lock::Mutex as Turns;
 use futures_util::stream::FuturesUnordered;
-use oleaph_bft::{Onward, Presence, Succession, Time, Vouchers};
+use oleaph_bft::{DRIFT, LIFETIME, LINGER, Onward, Presence, Succession, Time, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::global::Standing;
 use oleaph_shard::ShardId;
@@ -40,6 +40,13 @@ use crate::signed::STATUS_PAUSE;
 /// assumed of a thief is that it does not come by the keys of `f + 1`
 /// members within as long of their leaving the epoch.
 const CHECKED_FOR: Duration = Duration::from_secs(600);
+
+// Until then a client signs its writes for that committee, so the shard must
+// take one for it until the last of them expired.
+const _: () = assert!(
+    LINGER.as_secs() > CHECKED_FOR.as_secs() + LIFETIME.as_secs() + DRIFT.as_secs(),
+    "a shard forgets a committee that a client may still sign for"
+);
 
 /// Where a shard stands, as far as a client followed its epochs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,7 +437,9 @@ mod tests {
                 | Call::Procedures
                 | Call::Query(_)
                 | Call::Face(_)
+                | Call::Editions(_)
                 | Call::Readiness(_)
+                | Call::Lacking(_)
                 | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Share(_)

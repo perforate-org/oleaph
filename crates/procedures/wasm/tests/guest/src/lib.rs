@@ -202,7 +202,7 @@ impl Procedures for Guest {
             }
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
-            // Moves users/1 to users/2, outside the app's space, counts
+            // Moves users/1 to users/2, outside the app's area, counts
             // users/n up by 2, and answers what it moved, every value under
             // users/, and the last of them.
             "share" => {

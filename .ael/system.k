@@ -178,6 +178,11 @@ ael.Component("http") {
     statement = "A request calls a procedure of an app a space installed: GET is a query, the other methods are updates."
 }
 
+ael.Component("console") {
+    title = "Console in the browser"
+    statement = "A node shows its operators what it sees of itself and its cluster, waiting for no other node. A browser's key becomes an operator's by a link made on the node's machine, good once; who is one is a file in the node's directory."
+}
+
 ael.Component("entries") {
     title = "Entry points"
     statement = "Protocols of other databases, whose clients reach a space as if it were one of theirs."
@@ -384,6 +389,7 @@ ael.Decision("crypto_agility") {
 # The parents own their directories, so a new crate beside the others is
 # owned on the day it appears; the children's longer globs win.
 impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
+impl.Bind(ref.component("console")) { owns = [impl.glob("crates/host/console/**")] }
 impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }

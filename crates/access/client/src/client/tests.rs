@@ -13,8 +13,8 @@ use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
-    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, ReadFuel, Span,
-    TxnId, Version, WriteBatch,
+    Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
+    ReadFuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -150,7 +150,7 @@ fn laid_with(
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No space but the default has apps or lets a call use other than
     // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its space, or records what an
+    // search, grants an app keys outside its area, or records what an
     // app spent.
     if let Some((app, digest, allowance)) = installed {
         let default = SpaceId::DEFAULT.get().to_le_bytes();
@@ -158,7 +158,7 @@ fn laid_with(
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
         put_bytes(&mut out, app.as_bytes()).unwrap();
-        digest.encode(&mut out);
+        Editions::new(digest).encode(&mut out);
         out.extend_from_slice(&0_u32.to_le_bytes());
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
@@ -1628,7 +1628,7 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let shop: AppName = "shop".parse().unwrap();
     assert_eq!(
         client.installed(SpaceId::DEFAULT, &shop),
-        Some((digest, allowance))
+        Some((Editions::new(digest), allowance))
     );
     let other: AppName = "other".parse().unwrap();
     assert_eq!(
@@ -1644,7 +1644,7 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let shared = std::sync::Arc::new(client);
     assert_eq!(
         <std::sync::Arc<_> as crate::shards::Shards>::installed(&shared, SpaceId::DEFAULT, &shop),
-        Some((digest, allowance)),
+        Some((Editions::new(digest), allowance)),
         "shared, as the HTTP entry holds it"
     );
 }

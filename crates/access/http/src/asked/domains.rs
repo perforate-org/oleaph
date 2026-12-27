@@ -199,11 +199,11 @@ impl Domains {
         // Only a domain found to be an app's own is told of.
         let _claimed = parts.headers.remove(FORWARDED);
         self.settle(apps, hosting, parts).await;
-        let Some((space, app)) = hosting.hosted(&parts.uri, &parts.headers) else {
+        let Some((space, shown)) = hosting.hosted(&parts.uri, &parts.headers) else {
             return self.served(apps, hosting, parts).await;
         };
         (parts.method == Method::GET && parts.uri.path() == SIGNED_FOR)
-            .then(|| Answer::why(StatusCode::OK, hosting.host(&space, &app)))
+            .then(|| Answer::why(StatusCode::OK, hosting.host(&space, &shown)))
     }
 
     /// Makes the request of `parts`, if it is to a domain of an app's own,
@@ -219,7 +219,7 @@ impl Domains {
             return;
         };
         let (Ok(host), Ok(named), Ok(target)) = (
-            HeaderValue::from_str(&hosting.host(&space, &app)),
+            HeaderValue::from_str(&hosting.host(&space, &app.into())),
             HeaderValue::from_str(&named),
             target_of(&parts.uri).parse::<Uri>(),
         ) else {
@@ -312,7 +312,7 @@ async fn site_of(apps: &impl Apps, domain: &str) -> Result<Option<Site>, Untold>
 /// none when it lists nothing, or has no handler to ask.
 async fn listed(apps: &impl Apps, (space, app): (&str, &AppName)) -> Result<String, Untold> {
     let uri = Uri::from_static(LISTED);
-    let visit = Visit::hosted(space.to_owned(), app.clone(), &uri);
+    let visit = Visit::hosted(space.to_owned(), app.clone().into(), &uri);
     let id = match visit.met(apps).await {
         Some((id, faced)) if faced.face() == Face::Handler => id,
         _ => return Ok(String::new()),

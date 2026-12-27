@@ -54,8 +54,8 @@ use super::{
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
-use crate::order::Order;
 use crate::order::callers::Callers;
+use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
     Course as Checkpoints, Depot, Helping, Ledger, Posted, Settled, moment, start,
@@ -660,6 +660,12 @@ impl Member {
     #[must_use]
     pub fn shard(&self) -> Shard {
         self.reached.shard().clone()
+    }
+
+    /// Whom a client that believes what this member does signs an ingress for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        Addressee::new(self.reached.shard(), &self.vouchers)
     }
 
     /// Where the members of the committee of its epoch are, as the
