@@ -288,15 +288,13 @@ impl<G: Parted> Trip<'_, G> {
         rows: Vec<Row>,
         began: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let Some(step) = self.steps.get(at) else {
-            return Ok(rows);
-        };
+        let ahead = self.steps.get(at..).unwrap_or_default();
         let inside = Inside {
             spread: self.spread,
             list: &self.list,
             at: number(at),
         };
-        within_bounds(run.step(step, rows.into(), began, &inside).await?)
+        within_bounds(run.step(ahead, rows.into(), began, &inside).await?)
     }
 }
 

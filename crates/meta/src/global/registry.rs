@@ -45,13 +45,12 @@ use std::ops::Bound;
 use oleaph_bft::dag::Weight;
 use oleaph_bft::{
     Certified, Change, Committee, Conveyance, Directory, Disallowed, Epoch, Fault, Feeds, Grant,
-    Granted, Height, Listing, Peers, Rejection, Rules, Succession, Undone, Unproved, Vouched,
-    Vouchers,
+    Granted, Height, Listing, Peers, Rejection, Rules, Undone, Unproved, Vouched, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::whole;
-use oleaph_consensus::{NodeId, Peer};
+use oleaph_consensus::NodeId;
 use oleaph_crypto::{DualKey, Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
 use oleaph_storage::{
@@ -72,6 +71,7 @@ use super::region::{Region, RegionCertificate};
 use super::requirement::{Requirements, RequirementsCertificate, Shortfall};
 
 use crate::NamespaceName;
+use crate::nodes::standing::Standing;
 
 /// The key of the count of mutations recorded.
 const VERSION: &[u8] = b"registry/version";
@@ -227,100 +227,6 @@ fn leaves_key(shard: ShardId) -> Vec<u8> {
 /// The key of `shard`'s leave to take `namespace`'s word.
 fn leave_key(shard: ShardId, namespace: NamespaceId) -> Vec<u8> {
     [leaves_key(shard).as_slice(), &namespace.get().to_be_bytes()].concat()
-}
-
-/// Where a shard stands: the epoch it is in, who vouches for it in that
-/// epoch, and where they listen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Standing {
-    epoch: Epoch,
-    vouchers: Vouchers,
-    peers: BTreeMap<NodeId, Peer>,
-}
-
-impl Standing {
-    /// In `epoch`, vouched for by `vouchers`, who listen at `peers`.
-    #[must_use]
-    pub const fn new(epoch: Epoch, vouchers: Vouchers, peers: BTreeMap<NodeId, Peer>) -> Self {
-        Self {
-            epoch,
-            vouchers,
-            peers,
-        }
-    }
-
-    /// The standing after `succession`, if a quorum of this one's
-    /// committee closed its epoch so.
-    fn after(&self, succession: &Succession) -> Result<Self, Rejection> {
-        Ok(Self::new(
-            succession.epoch(),
-            succession.follow(&self.vouchers, self.epoch)?,
-            succession.peers().collect(),
-        ))
-    }
-
-    /// Where each member of the epoch's committee listens, and the key
-    /// it proves itself with.
-    #[must_use]
-    pub const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
-        &self.peers
-    }
-
-    /// The epoch.
-    #[must_use]
-    pub const fn epoch(&self) -> Epoch {
-        self.epoch
-    }
-
-    /// The committee of the epoch, and the domain it signs in.
-    #[must_use]
-    pub const fn vouchers(&self) -> &Vouchers {
-        &self.vouchers
-    }
-
-    /// The epoch, `u64`, the vouchers, then each member's node, `u64`,
-    /// and peer, in the committee's order: what the registry keeps of
-    /// the shard.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.epoch.get().to_le_bytes().to_vec();
-        // Writing to a vector does not fail, and a committee read from a
-        // mutation holds fewer members than a `u32` counts.
-        let _written = self.vouchers.encode(&mut bytes);
-        for (node, peer) in &self.peers {
-            bytes.extend_from_slice(&node.get().to_le_bytes());
-            peer.encode(&mut bytes);
-        }
-        bytes
-    }
-
-    /// Reads what [`Standing::to_bytes`] wrote: a peer for each member
-    /// of the committee.
-    ///
-    /// # Errors
-    ///
-    /// When the bytes are cut short, go on past it, or name no committee.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        whole(bytes, |reader| {
-            let epoch = Epoch::new(reader.read()?);
-            let vouchers = Vouchers::decode(reader)?;
-            let peers = vouchers
-                .committee()
-                .members()
-                .map(|member| read_peer(reader, member))
-                .collect::<Result<_, _>>()?;
-            Ok(Self::new(epoch, vouchers, peers))
-        })
-    }
-}
-
-/// Reads `member`'s node, `u64`, and its peer.
-fn read_peer(reader: &mut Reader<'_>, member: NodeId) -> Result<(NodeId, Peer), DecodeError> {
-    if NodeId::new(reader.read()?) == member {
-        Ok((member, Peer::decode(reader)?))
-    } else {
-        Err(DecodeError::Invalid)
-    }
 }
 
 /// The side whose consent a mutation lacks.

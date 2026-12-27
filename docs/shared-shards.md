@@ -21,6 +21,14 @@ Then:
 3. The steward runs `tenant 90 share 91` in the console of a node of the directory, here shard 90.
    New namespaces can now go to shard 91.
 
+The directory then also records the committee of shard 91 and its addresses, and follows it when it
+changes. So clients need only the directory's charter. `tenant 90 shards` lists the shards that the
+directory may use, with their epochs.
+
+If you ran `share` with the wrong charter, correct it with `tenant 90 stand 91` before the shard
+holds a namespace. Once it holds one, not even the steward can replace its committee. Also run
+`stand` once for each shard that was shared before the directory recorded committees.
+
 To let anyone in, start the nodes of both with `--guests <n>`. They then accept up to `<n>`
 connections from clients whose keys they do not know. Such a guest can read the directory, and
 open, read and write a namespace of its own, and nothing else. All guests together get at most 512
@@ -30,9 +38,9 @@ MiB.
 ## Use a namespace
 
 ```sh
-oleaph namespace --dir me --charter directory --charter shared open shop
-oleaph client --dir me --charter directory --charter shared --namespace shop put apple red
-oleaph namespace --dir me --charter directory --charter shared erase shop
+oleaph namespace --dir me --charter directory open shop
+oleaph client --dir me --charter directory --namespace shop put apple red
+oleaph namespace --dir me --charter directory erase shop
 ```
 
 - The namespace belongs to the key in `--dir`. Only that key reads, writes and erases it. `erase`
@@ -75,13 +83,29 @@ the directory's nodes move them by themselves:
 A steward can move one at any time:
 
 ```sh
-oleaph namespace --dir steward --charter directory --charter shared --charter roomy move shop 92
+oleaph namespace --dir steward --charter directory move shop 92
 ```
 
 Data, owner and usage stay the same, and clients find the new place without a change. During the
 move the namespace can be read but not written, for less than a second if it is small. If a move is
 cut short, run it again, or the other nodes finish it. In the console, `tenant 90 move 3 92` does
 the same for the namespace with number 3 in `tenants 90`.
+
+### Give a namespace a shard of its own
+
+A namespace that has grown large can have a whole shard to itself. The steward reserves a shard that
+holds no other namespace:
+
+```sh
+oleaph namespace --dir steward --charter directory reserve shop 93
+```
+
+- The namespace moves there as with `move`. After that no other namespace can be opened on shard 93
+  or moved to it, and the nodes do not move this one away by themselves.
+- Do not `share` shard 93 first. Running `tenant 90 stand 93` is enough.
+- The `shared` line in the charter of shard 93 still sets how much can be written and stored.
+- In the console, `tenant 90 reserve 3 93` does the same.
+- To undo it, `move` the namespace to a shared shard, and then run `tenant 90 share 93`.
 
 ## Charge for it
 
@@ -92,8 +116,8 @@ that principal can tell the shard what was paid. If a trillion credits are a dol
 month about $0.13.
 
 ```sh
-oleaph namespace --dir cashier --charter directory --charter shared pay shop 5000000000000
-oleaph namespace --dir me --charter directory --charter shared balance shop
+oleaph namespace --dir cashier --charter directory pay shop 5000000000000
+oleaph namespace --dir me --charter directory balance shop
 ```
 
 - `pay` names the total that was ever paid, so telling it twice does not count twice.
@@ -111,6 +135,6 @@ and it opens a namespace for the principal of whoever paid. It can neither write
 afterwards.
 
 ```sh
-oleaph namespace --dir cashier --charter directory --charter shared open-for shop <principal>
-oleaph namespace --dir cashier --charter directory --charter shared pay shop 5000000000000
+oleaph namespace --dir cashier --charter directory open-for shop <principal>
+oleaph namespace --dir cashier --charter directory pay shop 5000000000000
 ```
