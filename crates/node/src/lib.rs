@@ -1414,14 +1414,35 @@ fn starting(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::num::NonZeroU64;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_meta::tenants::Tenants;
+    use oleaph_raft::Waiting;
     use oleaph_shard::ShardId;
 
-    use super::{Awaited, Chore, divisible, told_of_room};
+    use super::{Awaited, Chore, archive, divisible, timing, told_of_room};
+    use crate::args::{Invocation, parse};
+
+    #[test]
+    fn replicas_wait_as_told_and_keep_logs_for_an_archive_alone() {
+        let told = |more: &str| {
+            let line = format!("run --id 1 --dir d --listen [::1]:1 {more}");
+            match parse(line.split_whitespace().map(str::to_owned)) {
+                Ok(Invocation::Run(settings)) => timing(&settings),
+                parsed => panic!("{parsed:?}"),
+            }
+        };
+        let usual = oleaph_raft::Settings::default();
+        assert_eq!(told(""), usual);
+        let awake = Waiting::Awake(Duration::from_micros(100));
+        assert_eq!(told("--awake 100"), usual.awaiting(awake));
+        let kept = NonZeroU64::new(archive::KEPT).unwrap();
+        assert_eq!(told("--archive a"), usual.trailing(kept));
+    }
 
     #[test]
     fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
