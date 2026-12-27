@@ -97,7 +97,7 @@ fn a_get_head_or_query_only_reads_and_the_rest_write() {
         assert_eq!(call.callee(), &Callee::Web);
         assert_eq!(call.callee().language(), Language::Wasm);
         assert_eq!(call.procedure_name(), None);
-        assert_eq!(call.home(), b"app/shop/", "the whole space");
+        assert_eq!(call.home(), b"app/shop/", "the whole area");
         assert_eq!(
             call.args(),
             [Vec::try_from(&incoming(method)).unwrap()],

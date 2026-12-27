@@ -14,7 +14,7 @@ pub const CDN_CACHE_CONTROL: &str = "cdn-cache-control";
 /// of the app hold the values it names.
 ///
 /// Its value lists, separated by commas, `<key>=<value>`, or `<key>` of a
-/// key that holds none: the key within the app's space, both in unpadded
+/// key that holds none: the key within the app's area, both in unpadded
 /// base64url.
 pub const KEPT_WHILE: &str = "oleaph-kept-while";
 

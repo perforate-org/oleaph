@@ -43,12 +43,12 @@ const SOON: Duration = Duration::from_secs(3_600);
 /// wrote. Nobody else writes meanwhile, so what a command read still stands
 /// when its writes apply.
 #[derive(Debug)]
-pub(crate) struct Space<S> {
+pub(crate) struct Area<S> {
     shared: Arc<Shared<S>>,
     placed: Placed,
 }
 
-impl<S> Clone for Space<S> {
+impl<S> Clone for Area<S> {
     fn clone(&self) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
@@ -156,7 +156,7 @@ impl Written {
     }
 }
 
-impl<S: Shards + Send + 'static> Space<S> {
+impl<S: Shards + Send + 'static> Area<S> {
     /// Database 0 of the program whose keys `names` names, which
     /// `generation` owns.
     pub(crate) fn new(
@@ -336,7 +336,7 @@ impl<S: Shards + Send + 'static> Space<S> {
     }
 }
 
-impl<S: Shards + Send + 'static> Keyspace for Space<S> {
+impl<S: Shards + Send + 'static> Keyspace for Area<S> {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.local(&[key], |local| at_once(local.get(key)))
     }
