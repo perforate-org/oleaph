@@ -329,7 +329,7 @@ impl Writing {
             passages
                 .iter()
                 .map(|(_, record, _)| Ok(Cow::Owned(record.encode()?))),
-            self.facts.into_iter().map(Ok),
+            self.facts.into_iter().map(|posted| Ok(posted.into())),
             (0..)
                 .zip(passages)
                 .filter_map(|(docid, (_, _, row))| Some(Ok((docid, Vector::coded(row.as_ref()?))))),

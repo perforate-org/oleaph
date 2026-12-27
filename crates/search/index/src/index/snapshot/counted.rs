@@ -33,7 +33,8 @@ impl Counted {
     ) -> Result<Self, IndexError> {
         let numbers = field.comparable(&Value::Int64(0)).unwrap_or_default();
         let mut counted = Self::default();
-        while let Some((term, places)) = terms.advance()? {
+        while let Some(shared) = terms.advance()? {
+            let (term, places) = (shared.term(), shared.places());
             counted.distinct = counted.distinct.saturating_add(1);
             if is_in(&numbers, term) {
                 let ends = counted

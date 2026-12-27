@@ -31,7 +31,16 @@ const TRAILER: u64 = 16;
 const DOCID: u64 = 4;
 
 /// A term, and the docids of the passages that have it, in order.
-pub(super) type Posted = (Vec<u8>, Vec<u32>);
+pub(super) struct Posted {
+    term: Vec<u8>,
+    docids: Vec<u32>,
+}
+
+impl From<(Vec<u8>, Vec<u32>)> for Posted {
+    fn from((term, docids): (Vec<u8>, Vec<u32>)) -> Self {
+        Self { term, docids }
+    }
+}
 
 /// Which outcome of a test is looked for. The rest are those it is unknown
 /// of.
@@ -340,7 +349,22 @@ pub(in crate::index) fn is_in(span: &Span, term: &[u8]) -> bool {
 
 /// A term, and where the passages that have it are: the part's place and the
 /// docid there, in order.
-pub(in crate::index) type Shared<'a> = (&'a [u8], &'a [(usize, u32)]);
+pub(in crate::index) struct Shared<'a> {
+    term: &'a [u8],
+    places: &'a [(usize, u32)],
+}
+
+impl<'a> Shared<'a> {
+    /// The term.
+    pub(in crate::index) const fn term(&self) -> &'a [u8] {
+        self.term
+    }
+
+    /// Where the passages that have it are.
+    pub(in crate::index) const fn places(&self) -> &'a [(usize, u32)] {
+        self.places
+    }
+}
 
 /// The terms of several parts together, in order, each once.
 pub(in crate::index) struct Walk<'a> {
@@ -402,7 +426,10 @@ impl<'a> Walk<'a> {
             }
         }
         // Every term to come has a passage.
-        Ok((!self.places.is_empty()).then_some((&self.term, &self.places)))
+        Ok((!self.places.is_empty()).then_some(Shared {
+            term: &self.term,
+            places: &self.places,
+        }))
     }
 }
 
@@ -438,14 +465,15 @@ impl<'a> Merging<'a> {
 
     /// The next term that a passage has which goes on.
     fn merged(&mut self) -> Result<Option<Posted>, IndexError> {
-        while let Some((term, places)) = self.terms.advance()? {
+        while let Some(Shared { term, places }) = self.terms.advance()? {
             let new = |&(part, was): &(usize, u32)| {
                 *self.docids.get(part)?.get(usize::try_from(was).ok()?)?
             };
             let mut docids: Vec<u32> = places.iter().filter_map(new).collect();
             if !docids.is_empty() {
                 docids.sort_unstable();
-                return Ok(Some((term.to_vec(), docids)));
+                let term = term.to_vec();
+                return Ok(Some(Posted { term, docids }));
             }
         }
         Ok(None)
@@ -469,7 +497,7 @@ pub(super) fn write(
     let mut written = 0_u64;
     let mut last = Vec::new();
     for (at, posted) in terms.enumerate() {
-        let (term, docids) = posted?;
+        let Posted { term, docids } = posted?;
         if at.is_multiple_of(BLOCK) {
             index.extend_from_slice(&count(blocks.len())?.to_le_bytes());
             index.extend_from_slice(&written.to_le_bytes());
@@ -510,11 +538,14 @@ mod tests {
     use concorde_segment::Deletions as _;
     use proptest::prelude::*;
 
-    use super::{Block, Columns, Merging, Posted, Walk, blocks_in, write};
+    use super::{Block, Columns, Merging, Posted, Shared, Walk, blocks_in, write};
     use crate::facts::Way;
     use crate::index::docids::Docids;
     use crate::index::error::IndexError;
     use crate::index::stored::{Section, Stored};
+
+    /// A term and its docids.
+    type Pair = (Vec<u8>, Vec<u32>);
 
     /// How many passages a part of the tests has.
     const COUNT: u32 = 300;
@@ -529,15 +560,15 @@ mod tests {
         let mut out = Vec::new();
         let terms = terms
             .iter()
-            .map(|(term, docids)| Ok((term.clone(), docids.clone())));
+            .map(|(term, docids)| Ok((term.clone(), docids.clone()).into()));
         write(&mut out, terms).unwrap_or_default();
         out
     }
 
     /// The terms of `walk`, over one part.
-    fn all(mut walk: Walk<'_>) -> Result<Vec<Posted>, IndexError> {
+    fn all(mut walk: Walk<'_>) -> Result<Vec<Pair>, IndexError> {
         let mut all = Vec::new();
-        while let Some((term, places)) = walk.advance()? {
+        while let Some(Shared { term, places }) = walk.advance()? {
             all.push((
                 term.to_vec(),
                 places.iter().map(|&(_, docid)| docid).collect(),
@@ -588,12 +619,12 @@ mod tests {
             for &docid in &wanted {
                 among.insert(docid);
             }
-            let mut told: Vec<Posted> = terms
+            let mut told: Vec<Pair> = terms
                 .range(start.clone()..end.clone())
                 .map(|(term, docids)| {
                     (term.clone(), docids.iter().copied().filter(|docid| wanted.contains(docid)).collect())
                 })
-                .filter(|(_, docids): &Posted| !docids.is_empty())
+                .filter(|(_, docids): &Pair| !docids.is_empty())
                 .collect();
             let walk = |way| all(Walk::new([(&columns, &among)].into_iter(), &span, way)).unwrap();
             prop_assert_eq!(walk(Way::Up), told.clone());
@@ -625,7 +656,8 @@ mod tests {
                 }
             }
             let [one, other] = [&one, &other].map(|terms| open(image(terms)).unwrap());
-            let read: Vec<Posted> = Merging::new(&[&one, &other], &origins)
+            let read: Vec<Pair> = Merging::new(&[&one, &other], &origins)
+                .map(|posted| posted.map(|Posted { term, docids }| (term, docids)))
                 .collect::<Result<_, _>>()
                 .unwrap();
             prop_assert_eq!(read, merged.into_iter().collect::<Vec<_>>());

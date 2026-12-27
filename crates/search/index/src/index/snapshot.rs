@@ -436,10 +436,10 @@ impl Snapshot {
             let mut terms = self.walk(&among, &span, order.way());
             while left.len() != 0
                 && let Some(more) = wanted.checked_sub(places.len()).filter(|&more| more != 0)
-                && let Some((_, same)) = terms.advance()?
+                && let Some(shared) = terms.advance()?
             {
                 // One of several values came by its first.
-                let mut same = same.to_vec();
+                let mut same = shared.places().to_vec();
                 same.retain(|&place| left.take(place));
                 places.extend(match same.as_slice() {
                     [] | [_] => same,
