@@ -20,20 +20,17 @@ impl Ahead {
         self.chain.is_empty()
     }
 
-    /// The last epoch it knows of, if it knows of a later one, and who
-    /// decides that.
-    pub(super) fn last(&self) -> Option<(Epoch, &Vouchers)> {
-        let (succession, vouchers) = self.chain.last()?;
-        Some((succession.epoch(), vouchers))
+    /// Who decides the last epoch it knows of, if it knows of a later one.
+    pub(super) fn last(&self) -> Option<&Vouchers> {
+        self.chain.last().map(|(_, vouchers)| vouchers)
     }
 
     /// Learns of `succession`, if a quorum of the committee of the last
     /// epoch it knows of, that of the member of `config` if of no later
     /// one, says that this ended so. Returns who decides next then.
     pub(super) fn learn(&mut self, config: &Config, succession: &Succession) -> Option<Vouchers> {
-        let own = (config.epoch(), config.vouchers());
-        let (epoch, vouchers) = self.last().unwrap_or(own);
-        let next = succession.follow(vouchers, epoch).ok()?;
+        let last = self.last().unwrap_or_else(|| config.vouchers());
+        let next = succession.follow(last).ok()?;
         self.chain.push((succession.clone(), next.clone()));
         Some(next)
     }

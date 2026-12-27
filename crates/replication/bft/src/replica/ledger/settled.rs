@@ -47,8 +47,12 @@ pub enum Settled {
     /// records of the shard's span made, earliest first. It takes no
     /// version.
     Listed(u64, Vec<Parted>),
-    /// Proofs of a registry the ledger did not take, for the reason
-    /// given: they change nothing.
+    /// The word of the committee the terms believed of the registry they
+    /// follow that its epoch ended, which made them believe the one that
+    /// decides this epoch. It takes no version.
+    Succeeded(Epoch),
+    /// Proofs of a registry, or the word of its committee, that the ledger
+    /// did not take, for the reason given: they change nothing.
     Unlisted(Unlisted),
     /// A command whose expiry passed, or lies more than
     /// [`WINDOW`](crate::WINDOW) ahead of the ledger's clock: it changes

@@ -12,19 +12,21 @@ use oleaph_bft::{
     Tenant, Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
-use oleaph_meta::global::Standing;
+use oleaph_meta::global::{Listings, Standing};
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Command, Deadline, End, KvState, Lifetime, Outcome, Span, Window, WriteBatch,
 };
 
-use super::fixture::{attested_at, change, committee, key, voting};
+use super::fixture::{attested_at, change, committee, key, listing, voting};
 use super::{closed, domain_of};
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
 const WEST: ShardId = ShardId::new(4);
+/// A shard the directory is told nothing of.
+const NORTH: ShardId = ShardId::new(5);
 const MEMBERS: [u64; 4] = [11, 12, 13, 14];
 const SHOP: Tenant = Tenant::new(1);
 /// How long what a client signs may wait.
@@ -43,7 +45,11 @@ const fn seconds(count: u64) -> Time {
 }
 
 fn vouchers(shard: ShardId) -> Vouchers {
-    Vouchers::new(committee(&MEMBERS), domain_of(shard.get(), &MEMBERS))
+    Vouchers::new(
+        Epoch::FIRST,
+        committee(&MEMBERS),
+        domain_of(shard.get(), &MEMBERS),
+    )
 }
 
 /// A steward of the directory.
@@ -121,6 +127,11 @@ impl Side {
         self.height(self.clock, &[order]).remove(0)
     }
 
+    /// What becomes of `order`, which a member offers.
+    fn take(&mut self, order: &Order) -> Settled {
+        self.height(self.clock, &[order.encode()]).remove(0)
+    }
+
     /// The proof of what it holds under `key`.
     fn proof(&self, key: &[u8]) -> Certified {
         let alone = Span::new(key, End::Before([key, &[0]].concat())).unwrap();
@@ -163,8 +174,7 @@ fn sides() -> (Side, Side) {
     let steward = steward();
     let rules = Tenants::new([Principal::of(&steward.verifying_key())]);
     let mut directory = Side::new(DIRECTORY, &[EAST, WEST], Arc::new(rules));
-    let share = Ask::Share(EAST).to_bytes().unwrap();
-    done(&directory.settle(&steward, share, None));
+    done(&share(&mut directory, EAST));
     (directory, sharing(EAST, WEST))
 }
 
@@ -217,8 +227,7 @@ fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
     }
 
     // As empty as a shard that never had any, and the first of the two.
-    let share = Ask::Share(WEST).to_bytes().unwrap();
-    done(&directory.settle(&steward(), share, None));
+    done(&share(&mut directory, WEST));
     done(&ask(&mut directory, &open, None));
     let reopened = directory.ledger.kv();
     let again = Tenants::named(reopened, &"shop".parse().unwrap()).unwrap();
@@ -341,8 +350,7 @@ fn three() -> (Side, Side, Side) {
     let open = Ask::Open("shop".parse().unwrap());
     done(&ask(&mut directory, &open, None));
     run(&directory, &mut east, 0);
-    let share = Ask::Share(WEST).to_bytes().unwrap();
-    done(&directory.settle(&steward(), share, None));
+    done(&share(&mut directory, WEST));
     (directory, east, sharing(WEST, EAST))
 }
 
@@ -598,8 +606,7 @@ fn strained(shop: usize, game: usize) -> (Side, Side, Side) {
         done(&ask(&mut directory, &open, None));
         run(&directory, &mut east, place);
     }
-    let share = Ask::Share(WEST).to_bytes().unwrap();
-    done(&directory.settle(&steward(), share, None));
+    done(&share(&mut directory, WEST));
     strain(&mut east, 1, [(SHOP, shop), (GAME, game)]);
     let mut west = sharing(WEST, EAST);
     west.clock = east.clock;
@@ -1062,7 +1069,12 @@ fn reserve(directory: &mut Side, tenant: Tenant, to: ShardId) -> Settled {
     directory.settle(&steward(), ask, None)
 }
 
+/// Has the directory place namespaces on `shard`, of which it is told where
+/// it stands if it was not.
 fn share(directory: &mut Side, shard: ShardId) -> Settled {
+    if stands(directory, shard).is_none() {
+        done(&stand(directory, shard, &standing(shard, 0, &MEMBERS)));
+    }
     let ask = Ask::Share(shard).to_bytes().unwrap();
     directory.settle(&steward(), ask, None)
 }
@@ -1079,7 +1091,11 @@ fn a_namespace_has_the_shard_reserved_for_it_to_itself() {
     ));
     let mine = Ask::Reserve(SHOP, WEST);
     assert!(refusal(&ask(&mut directory, &mine, None)).contains("no steward"));
-    // The directory places none on it before that.
+    // The directory places none on it before that, nor knows where it stands.
+    let astray = reserve(&mut directory, SHOP, WEST);
+    assert_eq!(refusal(&astray), "nobody said where s4 stands");
+    let west_stands = standing(WEST, 0, &MEMBERS);
+    done(&stand(&mut directory, WEST, &west_stands));
     done(&reserve(&mut directory, SHOP, WEST));
     let again = reserve(&mut directory, SHOP, WEST);
     assert!(refusal(&again).contains("t1 is still moving"), "{again:?}");
@@ -1201,9 +1217,9 @@ fn a_reserved_shard_that_is_full_keeps_its_namespace() {
 /// Where `shard` stands in `epoch`, in the hands of `members`.
 fn standing(shard: ShardId, epoch: u64, members: &[u64]) -> Standing {
     let change = change(epoch, members);
-    let vouchers = Vouchers::new(committee(members), vouchers(shard).domain());
-    let peers = change.peers().clone();
-    Standing::new(Epoch::new(epoch), vouchers, peers)
+    let domain = vouchers(shard).domain();
+    let vouchers = Vouchers::new(Epoch::new(epoch), committee(members), domain);
+    Standing::new(vouchers, change.peers().clone())
 }
 
 /// Has a steward say that `shard` stands so.
@@ -1236,11 +1252,14 @@ fn a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on() {
     let (mut directory, _, _) = three();
     let newer = [12, 13, 14, 15];
     let first = standing(EAST, 0, &MEMBERS);
-    let early = succeed(&mut directory, EAST, (1, &newer), &MEMBERS);
-    assert_eq!(refusal(&early), "nobody said where s3 stands");
-    assert_eq!(stands(&directory, EAST), None);
+    let early = succeed(&mut directory, NORTH, (1, &newer), &MEMBERS);
+    let sharing = Ask::Share(NORTH).to_bytes().unwrap();
+    let sharing = directory.settle(&steward(), sharing, None);
+    for untold in [early, sharing] {
+        assert_eq!(refusal(&untold), "nobody said where s5 stands");
+    }
+    assert_eq!(stands(&directory, NORTH), None);
 
-    done(&stand(&mut directory, EAST, &first));
     assert_eq!(stands(&directory, EAST), Some(first.clone()));
     // Too few of the committee, or the next one but one, hand nothing on.
     for (epoch, signers) in [(1, &MEMBERS[..2]), (2, &MEMBERS[..])] {
@@ -1262,7 +1281,6 @@ fn a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on() {
     let third = goes_on(&mut directory, 2, &MEMBERS, &newer);
 
     let west = standing(WEST, 0, &MEMBERS);
-    done(&stand(&mut directory, WEST, &west));
     let all = standings::all(directory.ledger.kv()).unwrap();
     assert_eq!(all, [(EAST, third), (WEST, west)]);
 }
@@ -1271,11 +1289,10 @@ fn a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on() {
 fn no_steward_puts_another_committee_under_namespaces_that_are_there() {
     let (mut directory, _, _) = three();
     let [first, other] = [&MEMBERS, &[21, 22, 23, 24]].map(|members| standing(EAST, 0, members));
-    let stranger = Ask::Stand(EAST, Box::new(first.clone()));
+    let stranger = Ask::Stand(NORTH, Box::new(first.clone()));
     let stranger = ask(&mut directory, &stranger, None);
-    assert_eq!(stands(&directory, EAST), None, "{stranger:?}");
-    // SHOP is on EAST from before anyone said where that stands.
-    done(&stand(&mut directory, EAST, &first));
+    assert_eq!(stands(&directory, NORTH), None, "{stranger:?}");
+    // SHOP is on EAST.
     let taken = stand(&mut directory, EAST, &other);
     let why = "s3 stands somewhere already, and holds namespaces";
     assert_eq!(refusal(&taken), why);
@@ -1293,4 +1310,63 @@ fn a_steward_corrects_where_a_shard_stands_until_a_namespace_is_on_its_way() {
     let taken = stand(&mut directory, WEST, &other);
     assert!(refusal(&taken).ends_with("holds namespaces"));
     assert_eq!(stands(&directory, WEST), Some(first));
+}
+
+/// What `follower` makes of what `directory` lists for it, on the word of
+/// `members`, who decide in `domain`.
+fn follow(
+    follower: &mut Side,
+    directory: &Side,
+    (members, domain): (&[u64], oleaph_bft::Domain),
+) -> Settled {
+    let here = follower.ledger.shard().id();
+    let quorum: Vec<_> = members.iter().copied().take(3).collect();
+    let signing = voting(&committee(members), &quorum);
+    let listed = listing(&directory.ledger, here, signing, domain);
+    follower.take(&listed.order().unwrap())
+}
+
+#[test]
+fn the_shards_of_a_directory_believe_each_other_as_it_tells() {
+    let (mut directory, _, _) = three();
+    let newer = [12, 13, 14, 15];
+    // It believes no one but the directory, nor knows of the others.
+    let mut west = sharing(WEST, DIRECTORY);
+    let follows = west.ledger.terms().clone().with(Setting::Follow(DIRECTORY));
+    west.ledger = west.ledger.on(follows).listed(Arc::new(Listings::new()));
+    let domain = vouchers(DIRECTORY).domain();
+    let believes = |side: &Side, shard| side.ledger.terms().believes(shard).cloned();
+
+    let own = standing(DIRECTORY, 0, &MEMBERS);
+    done(&stand(&mut directory, DIRECTORY, &own));
+    let taken = follow(&mut west, &directory, (&MEMBERS, domain));
+    assert_eq!(taken, Settled::Listed(3, Vec::new()));
+    assert_eq!(believes(&west, EAST), Some(vouchers(EAST)));
+    let stale = follow(&mut west, &directory, (&MEMBERS, domain));
+    assert!(matches!(stale, Settled::Unlisted(_)), "nothing new");
+
+    // Another committee decides the directory from here, which has yet to say
+    // so of itself, and says where a shard went on to first.
+    let handed = closed(change(1, &newer), domain, &MEMBERS);
+    let mut bytes = Vec::new();
+    handed.encode(&mut bytes).unwrap();
+    let now = handed.follow(&vouchers(DIRECTORY)).unwrap();
+    done(&succeed(&mut directory, EAST, (1, &newer), &MEMBERS));
+    let on = (newer.as_slice(), now.domain());
+    let early = follow(&mut west, &directory, on);
+    assert!(
+        matches!(early, Settled::Unlisted(_)),
+        "not whom it believes"
+    );
+    let succeeded = west.take(&Order::Succeed(bytes));
+    assert_eq!(succeeded, Settled::Succeeded(Epoch::new(1)));
+    let later = follow(&mut west, &directory, on);
+    assert_eq!(later, Settled::Listed(4, Vec::new()));
+    let east = stands(&directory, EAST).unwrap();
+    assert_eq!(believes(&west, EAST).as_ref(), Some(east.vouchers()));
+    assert_eq!(
+        believes(&west, DIRECTORY),
+        Some(now),
+        "whom the directory was handed to, not whom it still tells of"
+    );
 }

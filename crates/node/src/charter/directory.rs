@@ -47,12 +47,10 @@ pub enum Asking {
     Show(ShardId),
     /// To show the shards it places namespaces on, or tells of.
     Shards(ShardId),
-    /// To place namespaces on the second from now on, and to tell whoever
-    /// asks where that stands, unless it does already.
-    Share(ShardId, ShardId),
     /// To tell whoever asks where the second stands.
     Stand(ShardId, ShardId),
-    /// To do this.
+    /// To do this, and to tell first where the shard stands that is to take
+    /// namespaces by it, unless it does already.
     Do(ShardId, Ask),
 }
 
@@ -68,12 +66,10 @@ impl Asking {
         let (directory, ask) = match (verb, words) {
             ("tenants", [id]) => return shard(id).map(Self::Show),
             ("tenant", [id, "shards"]) => return shard(id).map(Self::Shards),
-            ("tenant", [id, "share", taker]) => {
-                return Some(Self::Share(shard(id)?, shard(taker)?));
-            }
             ("tenant", [id, "stand", taker]) => {
                 return Some(Self::Stand(shard(id)?, shard(taker)?));
             }
+            ("tenant", [id, "share", taker]) => (id, Ask::Share(shard(taker)?)),
             ("tenant", [id, "open", name]) => (id, Ask::Open(name.parse().ok()?)),
             ("tenant", [id, "open", name, owner]) => {
                 (id, Ask::OpenFor(name.parse().ok()?, owner.parse().ok()?))
@@ -97,29 +93,30 @@ impl Asking {
         let told = match self {
             Self::Show(directory) => show(committees, *directory).await,
             Self::Shards(directory) => shards(committees, *directory).await,
-            Self::Share(directory, shard) => share(net, committees, (*directory, *shard)).await,
             Self::Stand(directory, shard) => stand(net, committees, (*directory, *shard)).await,
-            Self::Do(directory, ask) => ask_for(committees, *directory, ask).await,
+            Self::Do(directory, ask) => place(net, committees, (*directory, ask)).await,
         };
         told.unwrap_or_else(|error| format!("error: {error}"))
     }
 }
 
-/// Has `directory` place namespaces on `shard`, once it tells where that
-/// stands.
-async fn share(
+/// Has `directory` do `ask`, once it tells where the shard stands that is to
+/// take namespaces by it, if one is.
+async fn place(
     net: Net<'_>,
     committees: &Committees,
-    (directory, shard): (ShardId, ShardId),
+    (directory, ask): (ShardId, &Ask),
 ) -> Result<String, Unasked> {
-    let replica = committees
-        .get(&directory)
-        .ok_or(Unasked::NoReplica(directory))?;
-    let said = replica.read(move |state| standings::of(state.kv(), shard));
-    if said.await??.is_none() {
-        let _ok = stand(net, committees, (directory, shard)).await?;
+    if let Ask::Share(shard) | Ask::Reserve(_, shard) = *ask {
+        let replica = committees
+            .get(&directory)
+            .ok_or(Unasked::NoReplica(directory))?;
+        let said = replica.read(move |state| standings::of(state.kv(), shard));
+        if said.await??.is_none() {
+            let _ok = stand(net, committees, (directory, shard)).await?;
+        }
     }
-    ask_for(committees, directory, &Ask::Share(shard)).await
+    ask_for(committees, directory, ask).await
 }
 
 /// Has `directory` tell that `shard` stands where this node knows it to.
@@ -232,10 +229,7 @@ mod tests {
         let asks = |ask| Some(Asking::Do(directory, ask));
         for (line, asked) in [
             ("tenants 90", Some(Asking::Show(directory))),
-            (
-                "tenant 90 share 91",
-                Some(Asking::Share(directory, ShardId::new(91))),
-            ),
+            ("tenant 90 share 91", asks(Ask::Share(ShardId::new(91)))),
             (
                 "tenant 90 stand 91",
                 Some(Asking::Stand(directory, ShardId::new(91))),

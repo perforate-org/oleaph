@@ -1,19 +1,33 @@
 //! Following the registry: a shard whose terms follow one takes, now and
 //! then, what its committee lists for the shard.
 //!
+//! The registry's committee changes too, and then only the new one certifies
+//! what the registry lists. So each member first offers the word of the
+//! committee its shard believes that another decides after it, one epoch at
+//! a time.
+//!
 //! Each member of the shard asks for the proofs on its own: from its own
 //! replica of the registry, when the node keeps one, or else from the
 //! members of the committee its terms believe for the registry. It offers
 //! them only when they list a later version than the terms follow, so
 //! members offer nothing while the registry stands still.
+//!
+//! While a namespace moves, its directory and the shard it goes to [look
+//! sooner](follow_awaiting): each takes the word of another shard only once
+//! it knows that one's committee, by the directory, and nobody writes to the
+//! namespace until then.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use oleaph_bft::Listed;
+use oleaph_bft::{Awaited, Listed};
+use oleaph_consensus::Replicated as _;
+use oleaph_meta::tenants::Tenants;
 use oleaph_shard::ShardId;
 
+use super::record::went_on;
 use crate::charter::Committees;
-use crate::{Net, listed};
+use crate::{Net, client, listed};
 
 /// How often the node asks whether its shards' registries moved on.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -61,9 +75,42 @@ pub async fn follow(
         .terms()
         .following()
         .ok_or(Unfollowed::Unfollowing(shard))?;
+    if let Some(vouchers) = replica.terms().believes(registry) {
+        let at = (vouchers, &BTreeMap::new());
+        for succession in went_on(committees, &client(net), registry, at).await {
+            // Another member may have offered it.
+            let _offered = replica.succeed(&succession).await;
+        }
+    }
     let takes = |listed: &Listed| replica.listing(listed).is_ok();
     let listed = listed(net, committees, shard, takes)
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))
+}
+
+/// Has each of `shards` that waits for another shard [`follow`] its directory.
+///
+/// One that a namespace is on its way to waits, and so does a directory that
+/// is to learn what came of one. The directory may tell of the other shard
+/// only since the namespace was to move.
+pub async fn follow_awaiting(
+    net: Net<'_>,
+    committees: &Committees,
+    shards: impl Iterator<Item = &ShardId>,
+) {
+    for shard in shards {
+        let Some(replica) = committees.get(shard) else {
+            continue;
+        };
+        let read = replica.read(|state| {
+            let kv = state.kv();
+            Awaited::all(kv).is_ok_and(|awaited| !awaited.is_empty())
+                || Tenants::pending(kv, 1).is_ok_and(|pending| !pending.is_empty())
+        });
+        if read.await.unwrap_or(false) {
+            // What it did not follow now, it follows when it looks next.
+            drop(follow(net, committees, *shard).await);
+        }
+    }
 }
