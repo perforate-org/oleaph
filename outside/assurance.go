@@ -28,7 +28,7 @@ const (
 
 // committee is the shard that keeps a space of a Byzantine cluster.
 type committee struct {
-	name             string
+	name         string
 	space, shard int
 }
 
