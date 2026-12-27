@@ -5,6 +5,7 @@ mod edit;
 mod engine;
 mod graph;
 mod objects;
+pub(crate) mod printed;
 mod reach;
 mod serve;
 

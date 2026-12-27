@@ -208,6 +208,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check the console's web app, and make it for the node to carry
+        working-directory: .
+        run: crates/host/console/web/build.sh
       - name: Build the node, and the client's native half
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
@@ -229,6 +232,20 @@ jobs:
           uv run ruff format --check ../../../examples/python
           uv run ruff check ../../../examples/python
           uv run pyright --project ../../../examples/python
+      - name: Oleaph Search's client for JavaScript, with InstantSearch
+        working-directory: crates/access/doors/search/js
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Oleaph Search's client for Python
+        working-directory: crates/access/doors/search/python
+        run: |
+          uv sync --locked
+          uv run ruff format --check
+          uv run ruff check
+          uv run pyright
+          uv run pytest
       - name: The examples, in both languages
         working-directory: examples
         run: |
@@ -246,6 +263,9 @@ jobs:
         run: |
           npx playwright-core install --with-deps --only-shell chromium
           npm run test:browser
+      - name: The console in a browser, against the node
+        working-directory: crates/host/console/web
+        run: npm run test:browser
 
   deslop:
     name: deslop-please

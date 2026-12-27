@@ -5,6 +5,7 @@
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -277,6 +278,14 @@
 //! wake-up for a core kept busy meanwhile: for a node with cores of its
 //! own. Unless given, tasks sleep at once.
 //!
+//! `search` runs a search engine on this machine alone: a node that needs
+//! no other and founds what it needs in `<dir>`, and that puts, removes and
+//! finds documents over HTTP at `--listen`, `127.0.0.1:7700` unless given
+//! ([`oleaph_search`]). It asks nobody who they are, so it takes an address of
+//! the machine's own only. `--embedder` and `--reranker` are as above, and a
+//! reranker reads the best of what every search finds. It has no console, and
+//! runs until it is told to end.
+//!
 //! `--restore` founds a new cluster from a backup the console's `backup`
 //! wrote: the node holds every shard of it, as their only voter, and
 //! other nodes join it as learners.
@@ -347,26 +356,22 @@ use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
-mod certificate;
-mod http;
+mod doors;
 pub mod installation;
 mod inviting;
 pub mod keeping;
 pub mod moment;
 mod offer;
-mod passing;
 pub mod platform;
-mod postgres;
 pub mod seating;
+mod standalone;
 pub mod tending;
 
-pub use certificate::Certificate;
-pub(crate) use certificate::Held;
-pub use http::{Entrances, Http, Pages};
+pub(crate) use doors::Held;
+pub use doors::{Certificate, Entrances, Http, Pages, Passing, Postgres};
 pub use inviting::Inviting;
 use offer::Offer;
-pub use passing::Passing;
-pub use postgres::Postgres;
+pub use standalone::Answering;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -769,6 +774,7 @@ pub struct Settings {
     waiting: Waiting,
     archive: Option<Archival>,
     start: Start,
+    searches: Option<Answering>,
 }
 
 /// Where a node answers S3 requests, and the file of the access keys it
@@ -1063,6 +1069,13 @@ impl Settings {
     pub const fn start(&self) -> &Start {
         &self.start
     }
+
+    /// Where it serves indexes and their documents as a search engine of its
+    /// own, if it does: it then has no console.
+    #[must_use]
+    pub const fn searches(&self) -> Option<&Answering> {
+        self.searches.as_ref()
+    }
 }
 
 /// What is wrong with the command line.
@@ -1071,7 +1084,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1089,6 +1102,11 @@ pub enum UsageError {
     /// Two options of which only one goes.
     #[error("{0} and {1} do not go together")]
     Both(&'static str, &'static str),
+    /// A search engine that others than this machine would reach.
+    #[error(
+        "--listen {0}: without --admin-key it asks nobody who they are, so it listens on this machine alone, such as at 127.0.0.1:7700"
+    )]
+    Exposed(SocketAddr),
     /// A value that does not parse.
     #[error("{option}: cannot read {value:?}")]
     Value {
@@ -1158,6 +1176,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("rewind") => rewind(args).map(Invocation::Rewind),
         Some("console") => Inviting::parse(args).map(Invocation::Console),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
+        Some("search") => {
+            standalone::search(args).map(|settings| Invocation::Run(Box::new(settings)))
+        }
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("space") => lodger(args).map(Invocation::Space),
@@ -1190,8 +1211,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
     let mut redis = None;
-    let mut http = http::Asked::default();
-    let mut postgres = postgres::Asked::default();
+    let mut http = doors::http::Asked::default();
+    let mut postgres = doors::postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let (mut embedder, mut reranker) = (None, None);
@@ -1275,6 +1296,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         waiting,
         archive: archive.archival(rewound(&start))?,
         start,
+        searches: None,
     })
 }
 
@@ -1628,6 +1650,9 @@ impl Heat {
             reads: NonZeroU64::MIN,
         },
     };
+
+    /// More than any shard is asked.
+    pub(crate) const NEVER: Self = Self::new(NonZeroU64::MAX, NonZeroU64::MAX);
 
     /// A shard splits at `writes` or `reads` a second.
     #[must_use]

@@ -12,7 +12,7 @@ pub(crate) const CUTTING: u32 = 2;
 /// The passages of `text`, in order: its non-empty lines, packed together
 /// up to [`MAX_PASSAGE_CHARS`] characters, and a line longer than that cut
 /// at its last sentence end (or else its last space) in the second half of
-/// the limit, or else at the limit.
+/// the limit, or else at the limit. Without any there is one that is empty.
 pub(crate) fn passages(text: &str) -> Vec<String> {
     let mut passages = Vec::new();
     let mut open: Vec<char> = Vec::new();
@@ -28,7 +28,7 @@ pub(crate) fn passages(text: &str) -> Vec<String> {
             open.extend(piece);
         }
     }
-    if !open.is_empty() {
+    if !open.is_empty() || passages.is_empty() {
         passages.push(open.into_iter().collect());
     }
     passages
@@ -94,6 +94,11 @@ mod tests {
     }
 
     #[test]
+    fn a_text_of_nothing_is_an_empty_passage() {
+        assert_eq!(passages(" \n"), [""]);
+    }
+
+    #[test]
     fn lines_fill_a_passage_up_to_the_limit_exactly() {
         let first = "a".repeat(100);
         let second = "b".repeat(MAX_PASSAGE_CHARS - 101);
@@ -130,7 +135,8 @@ mod tests {
             let cut = passages(&text);
             for passage in &cut {
                 prop_assert!(passage.chars().count() <= MAX_PASSAGE_CHARS, "{passage:?}");
-                prop_assert!(!passage.trim().is_empty(), "an empty passage");
+                let is_only = cut.len() == 1 && text.trim().is_empty();
+                prop_assert!(is_only || !passage.trim().is_empty(), "an empty passage");
             }
             let words = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
             prop_assert_eq!(words(&cut.concat()), words(&text));
