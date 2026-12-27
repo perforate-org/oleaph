@@ -240,9 +240,7 @@ impl<'a, S: Shards> Locks<'a, S> {
     /// The connection is over, and holds nothing any more.
     pub(super) async fn leave(&mut self) {
         let held = std::mem::take(&mut self.held);
-        if let Some(holder) = self.stay.holder()
-            && !held.is_empty()
-        {
+        if let Some(holder) = self.stay.holder() {
             let kept = Kept::new(self.shards, self.namespace, holder);
             // If it cannot say so, others see in a while.
             tokio::select! {

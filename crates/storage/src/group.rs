@@ -528,6 +528,16 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_and_its_holder_have_keys_of_their_own() {
+        let (lock, holder) = (super::lock(b"one"), super::holder(b"one"));
+        assert_eq!(slot(&lock), Some(Slot::of(b"one")));
+        assert_eq!(slot(&holder), slot(&lock));
+        assert_ne!(lock, holder);
+        assert!(lock.ends_with(b"one") && holder.ends_with(b"one"));
+        assert!(!super::tells_of_graph(&lock) && !super::tells_of_graph(&holder));
+    }
+
+    #[test]
     fn a_span_meets_the_partitions_whose_slots_begin_in_it() {
         let at = |slot: u16| Slot::new(slot).unwrap().start();
         let span = Span::new(at(10), End::Before(at(20).into())).unwrap();

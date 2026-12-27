@@ -313,6 +313,7 @@ fn is_same(name: &str, value: &str, only: &str) -> bool {
 mod tests {
     use std::borrow::Cow;
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use leaph_sql::Access;
     use oleaph_query::{Value, ZONE};
@@ -432,5 +433,32 @@ mod tests {
         let back = Heard::Changed("default_transaction_read_only", "off".to_owned());
         assert_eq!(settings.set(name, None), Ok(back));
         assert_eq!(settings.get(name), Ok("off"));
+    }
+
+    #[test]
+    fn a_lock_is_waited_for_as_long_as_is_set() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.patience(), None);
+        for (said, micros) in [
+            ("7us", 7),
+            ("7", 7_000),
+            (" 7 ms ", 7_000),
+            ("7s", 7_000_000),
+            ("7min", 420_000_000),
+            ("2h", 7_200_000_000),
+            ("2d", 172_800_000_000),
+        ] {
+            assert!(set(&mut settings, "Lock_Timeout", said).is_some(), "{said}");
+            let patience = settings.patience();
+            assert_eq!(patience, Some(Duration::from_micros(micros)), "{said}");
+        }
+        for wrong in ["", "s", "-1", "1.5s", "7 weeks", "99999999999999999d"] {
+            assert!(
+                set(&mut settings, "lock_timeout", wrong).is_none(),
+                "{wrong}"
+            );
+        }
+        assert!(set(&mut settings, "lock_timeout", "0s").is_some());
+        assert_eq!(settings.patience(), None);
     }
 }

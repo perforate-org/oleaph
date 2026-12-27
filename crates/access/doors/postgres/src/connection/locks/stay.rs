@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 use super::kept::{Holder, Kept, TERM};
 
 /// How long before the end of its term a holder says again that it is there.
-const EARLY: Duration = Duration::from_secs(13);
+pub(super) const EARLY: Duration = Duration::from_secs(13);
 
 /// How long to wait after it could not.
 const AGAIN: Duration = Duration::from_millis(500);

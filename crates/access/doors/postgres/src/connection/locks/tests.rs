@@ -1,18 +1,23 @@
 //! Holders of locks on a simulated cluster, where one may fall silent.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
-use leaph_sql::Hold;
+use leaph_sql::{Hold, Term, Turn};
 use oleaph_client::Direct;
 use oleaph_query::Value;
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults};
+use oleaph_storage::Deadline;
 use openraft_rt_sim::SimRuntime;
 
 use super::kept::{Holder, Kept, Name, TERM, Tried, Wish};
-use super::stay::{Lost, Needs, Stay};
+use super::stay::{EARLY, Lost, Needs, Stay};
+use super::{Locks, Taking};
+use crate::cancel::Running;
+use crate::frame::Key;
 
 fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Cluster) -> F) {
     SimRuntime::with_seed(seed).block_on(async {
@@ -154,5 +159,53 @@ fn a_connection_that_holds_nothing_says_nothing() {
         let now = oleaph_client::Shards::now(cluster);
         assert_eq!(stay.check(now), Ok(()), "it lost nothing");
         assert_eq!(stay.known(now), Ok(None), "and is known anew");
+    });
+}
+
+#[test]
+fn a_holder_is_known_until_its_term_ends() {
+    let holder = Holder::new([1; 16]);
+    let begun = Deadline::from_millis(5);
+    let (early, end) = (begun.after(TERM).ago(EARLY), begun.after(TERM));
+    let stay = Stay::default();
+    stay.enter(holder, begun);
+    // One that holds nothing is not begun to be used so late.
+    assert_eq!(stay.known(early.before()), Ok(Some(holder)));
+    assert_eq!(stay.known(early), Ok(None));
+    assert_eq!(stay.check(end), Ok(()));
+
+    stay.need(Needs::Staying);
+    assert_eq!(stay.known(early), Ok(Some(holder)));
+    assert_eq!(stay.known(end.before()), Ok(Some(holder)));
+    assert_eq!(stay.known(end), Err(Lost));
+    assert_eq!(stay.check(end.before()), Ok(()));
+    assert_eq!(stay.check(end), Err(Lost));
+}
+
+#[test]
+fn a_connection_that_gave_all_back_need_not_stay() {
+    over(6, async |cluster| {
+        let entry = Arc::<Running>::default().enter(Key {
+            process: 1,
+            secret: 1,
+        });
+        let mut locks = Locks::new(cluster, NamespaceId::DEFAULT);
+        let taking = Taking::new((Term::Connection, Turn::Tries), (&entry, None));
+        let lock = wish(7, Hold::Exclusive);
+        assert_eq!(locks.take(lock, taking).await.ok(), Some(true));
+        assert_eq!(locks.give_back(lock).await.ok(), Some(true));
+        SimRuntime::sleep(TERM * 2).await;
+        assert!(locks.check().is_ok(), "it lost nothing");
+        // Nor need one that did not get what it wished.
+        let other = who(cluster, 9);
+        other.enter().await.unwrap();
+        assert_eq!(other.take(lock).await, Ok(Tried::Taken));
+        assert_eq!(locks.take(lock, taking).await.ok(), Some(false));
+        SimRuntime::sleep(TERM * 2).await;
+        assert!(locks.check().is_ok(), "it lost nothing");
+
+        assert_eq!(locks.take(lock, taking).await.ok(), Some(true));
+        SimRuntime::sleep(TERM * 2).await;
+        assert!(locks.check().is_err(), "nobody said that it is there");
     });
 }

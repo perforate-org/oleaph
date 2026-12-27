@@ -14,7 +14,6 @@ use oleaph_storage::{
     Unreadable, Unsettled, Version, Window, WriteBatch,
 };
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 use super::Chunk;
 use super::Search;
@@ -136,7 +135,7 @@ impl Replicated for Fake {
     }
 
     fn moment(&self) -> Deadline {
-        Deadline::of(SystemTime::now())
+        Deadline::ZERO
     }
 
     const READS: Reads = Reads::Linearizable;

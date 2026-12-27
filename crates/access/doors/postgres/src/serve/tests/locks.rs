@@ -252,3 +252,26 @@ fn what_began_with_a_lock_that_is_gone_is_not_done() {
         follow(&mut other, &done).await;
     });
 }
+
+#[test]
+fn who_waited_once_is_in_no_circle() {
+    over(38, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        // Which of the two is to give up in a circle is not known.
+        for round in 0..2 {
+            let held = format!("SELECT pg_advisory_lock({round}, 1) AS l");
+            let wished = format!("SELECT pg_advisory_lock({round}, 2) AS l");
+            follow(&mut one, &[(&held, TAKEN)]).await;
+            follow(&mut other, &[(&wished, TAKEN)]).await;
+            follow(&mut one, &[("SET lock_timeout = '3s'", "SET, idle")]).await;
+            follow(&mut one, &[(&wished, "error 55P03, idle")]).await;
+            follow(&mut one, &[("SET lock_timeout = 0", "SET, idle")]).await;
+            other.send(Asks::default().query(&held)).await;
+            SimRuntime::sleep(Duration::from_secs(3)).await;
+            let free = format!("SELECT pg_advisory_unlock({round}, 1) AS l");
+            follow(&mut one, &[(&free, YES)]).await;
+            assert_eq!(other.until(b'Z').await, TAKEN);
+            std::mem::swap(&mut one, &mut other);
+        }
+    });
+}

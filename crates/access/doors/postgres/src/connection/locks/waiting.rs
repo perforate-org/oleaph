@@ -24,8 +24,8 @@ pub(super) struct Waiting<'a, S> {
     kept: Kept<'a, S>,
     wish: Wish,
     since: Deadline,
-    /// When it last looked whether it waits in a circle.
-    looked: Deadline,
+    /// When it is to look whether it waits in a circle.
+    look: Deadline,
     others: Others,
 }
 
@@ -38,12 +38,12 @@ enum Others {
 
 impl<'a, S: Shards> Waiting<'a, S> {
     /// One that waits for the wish from `now` on.
-    pub(super) const fn new((kept, wish): (Kept<'a, S>, Wish), now: Deadline) -> Self {
+    pub(super) fn new((kept, wish): (Kept<'a, S>, Wish), now: Deadline) -> Self {
         Self {
             kept,
             wish,
             since: now,
-            looked: now,
+            look: now.after(SUSPECT),
             others: Others::DoNot,
         }
     }
@@ -86,10 +86,10 @@ impl<'a, S: Shards> Waiting<'a, S> {
     /// Looks, now and then, whether those who hold it `by` now wait for this
     /// one in turn.
     async fn suspect(&mut self, by: BTreeSet<Holder>, now: Deadline) -> Result<(), Refusal> {
-        if now.since(self.looked) < SUSPECT {
+        if !self.look.has_passed(now) {
             return Ok(());
         }
-        self.looked = now;
+        self.look = now.after(SUSPECT);
         if self.others == Others::DoNot {
             // Of all in a circle, the last to say so sees the others.
             self.others = Others::Know;
