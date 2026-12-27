@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Broken, Chain, Derived, Principal, Signature, SigningKey, Trust};
-use oleaph_shard::Shard;
 
 use crate::committee::{Change, ChangeCertificate, Endorsement, NextKey};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
+mod addressee;
 pub(crate) mod callers;
 mod conveyance;
 mod division;
@@ -21,6 +21,7 @@ mod docket;
 mod founding;
 mod reshaping;
 
+pub use addressee::{Addressee, LINGER};
 pub use conveyance::Conveyance;
 pub(crate) use conveyance::Passing;
 pub use division::Division;
@@ -170,10 +171,10 @@ impl Order {
     }
 
     /// Checks the rest: that the last key of its chain signed its ingresses,
-    /// if it carries any, for `shard`, for the chain's caller.
-    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
+    /// if it carries any, for `whom`, for the chain's caller.
+    fn is_signed(&self, whom: &Addressee) -> Result<(), Forgery> {
         self.signed()
-            .map_or(Ok(()), |signed| signed.is_signed(shard))
+            .map_or(Ok(()), |signed| signed.is_signed(whom))
     }
 
     /// Its bytes, as a block holds them.
@@ -330,10 +331,10 @@ impl<'order> Signed<'order> {
     }
 
     /// As [`Order::is_signed`].
-    fn is_signed(self, shard: &Shard) -> Result<(), Forgery> {
+    fn is_signed(self, whom: &Addressee) -> Result<(), Forgery> {
         match self {
-            Self::One(one) => one.is_signed(shard),
-            Self::Many(many) => many.is_signed(shard),
+            Self::One(one) => one.is_signed(whom),
+            Self::Many(many) => many.is_signed(whom),
         }
     }
 }
@@ -537,15 +538,16 @@ impl Ingress {
     }
 }
 
-/// What an ingress signature is over, before the shard and the id.
+/// What an ingress signature is over, before whom it is for and the id.
 const INGRESS_SIGNATURE: &[u8] = b"oleaph-bft ingress";
 
 /// An [`Ingress`], signed for one shard by a key that speaks for its
 /// sender: the sender's own, or the last of a [`Chain`] of delegations
 /// from it, as Internet Identity's session keys are.
 ///
-/// The signature is over the shard's space and id and the ingress's
-/// id, so that it counts in no other shard. The sender is the principal
+/// The signature is over its [`Addressee`], the shard and who keeps it, and
+/// the ingress's id, so that it counts in no other shard, nor in the shard
+/// of the same id in another cluster. The sender is the principal
 /// the chain's root authenticates ([`Chain::sender`]), and every
 /// delegation must last until the block that holds the ingress.
 ///
@@ -566,8 +568,8 @@ pub enum Forgery {
     /// The key does not authenticate the sender.
     #[error("the key is not the sender's")]
     Sender,
-    /// The signature is not the key's, for this shard.
-    #[error("the signature is not the key's, for this shard")]
+    /// The signature is not the key's, for this shard and who keeps it.
+    #[error("the signature is not the key's, for this shard and who keeps it")]
     Signature,
     /// The delegations let no key speak for the sender when the block was
     /// made.
@@ -580,19 +582,24 @@ pub enum Forgery {
 }
 
 impl SignedIngress {
-    /// `ingress`, for `shard`, signed by `key`, whose principal must be
+    /// `ingress`, for `whom`, signed by `key`, whose principal must be
     /// its sender.
     #[must_use]
-    pub fn sign(key: &SigningKey, shard: &Shard, ingress: Ingress) -> Self {
-        Self::delegated(Chain::direct(key.verifying_key()), key, shard, ingress)
+    pub fn sign(key: &SigningKey, whom: &Addressee, ingress: Ingress) -> Self {
+        Self::delegated(Chain::direct(key.verifying_key()), key, whom, ingress)
     }
 
-    /// `ingress`, for `shard`, signed by `session`, the key the last of
+    /// `ingress`, for `whom`, signed by `session`, the key the last of
     /// `chain`'s delegations lets speak for its root, whose principal must
     /// be its sender.
     #[must_use]
-    pub fn delegated(chain: Chain, session: &SigningKey, shard: &Shard, ingress: Ingress) -> Self {
-        let signature = session.sign(&signed(shard, &ingress));
+    pub fn delegated(
+        chain: Chain,
+        session: &SigningKey,
+        whom: &Addressee,
+        ingress: Ingress,
+    ) -> Self {
+        let signature = session.sign(&signed(whom, &ingress));
         Self {
             chain,
             signature,
@@ -600,16 +607,16 @@ impl SignedIngress {
         }
     }
 
-    /// The ingress, once it shows it speaks for its sender in `shard`, in
+    /// The ingress, once it shows it speaks for its sender to `whom`, in
     /// a block made at `time`, with `trust` to check a chain from a
     /// canister.
     ///
     /// # Errors
     ///
     /// The [`Forgery`] it is.
-    pub fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<&Ingress, Forgery> {
+    pub fn verify(&self, whom: &Addressee, time: Time, trust: &Trust) -> Result<&Ingress, Forgery> {
         self.stands(time, trust)?;
-        self.is_signed(shard)?;
+        self.is_signed(whom)?;
         Ok(&self.ingress)
     }
 
@@ -619,13 +626,13 @@ impl SignedIngress {
         stands(&self.chain, time, trust)
     }
 
-    /// Checks that the last key of its chain signed the ingress for `shard`,
+    /// Checks that the last key of its chain signed the ingress for `whom`,
     /// and that the ingress is the chain's caller's.
-    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
+    fn is_signed(&self, whom: &Addressee) -> Result<(), Forgery> {
         if self.ingress.sender() != self.chain.sender() {
             return Err(Forgery::Sender);
         }
-        let message = signed(shard, &self.ingress);
+        let message = signed(whom, &self.ingress);
         let good = self.chain.last().verify(&message, &self.signature);
         good.then_some(()).ok_or(Forgery::Signature)
     }
@@ -693,27 +700,23 @@ fn encoded(chain: &Chain) -> Vec<u8> {
     out
 }
 
-/// What the signature of `ingress` for `shard` is over.
-fn signed(shard: &Shard, ingress: &Ingress) -> Vec<u8> {
-    [
-        INGRESS_SIGNATURE,
-        &shard.space().get().to_le_bytes(),
-        &shard.id().get().to_le_bytes(),
-        ingress.id().as_bytes(),
-    ]
-    .concat()
+/// What the signature of `ingress` for `whom` is over.
+fn signed(whom: &Addressee, ingress: &Ingress) -> Vec<u8> {
+    let mut message = whom.heads(INGRESS_SIGNATURE);
+    message.extend_from_slice(ingress.id().as_bytes());
+    message
 }
 
-/// What a batch signature is over, before the shard and the ids.
+/// What a batch signature is over, before whom it is for and the ids.
 const BATCH_SIGNATURE: &[u8] = b"oleaph-bft ingress batch";
 
 /// [`Ingress`]es from one sender for one shard, signed together by a key
 /// that speaks for the sender, as a [`SignedIngress`]
 /// is signed alone.
 ///
-/// The signature is over the shard's space and id, the count of the
-/// ingresses and each one's id, in order: it counts in no other shard,
-/// and for no other set of ingresses. Each ingress is its own, with its
+/// The signature is over its [`Addressee`], the count of the ingresses and
+/// each one's id, in order: it counts in no other shard of any cluster, and
+/// for no other set of ingresses. Each ingress is its own, with its
 /// own expiry and nonce: the [`Ledger`](crate::Ledger) applies each once,
 /// keeps a receipt for each, and refuses one that expired or applied
 /// before without refusing the rest.
@@ -755,14 +758,14 @@ impl SignedBatch {
             .count()
     }
 
-    /// `ingresses`, for `shard`, signed by `key`, whose principal must be
+    /// `ingresses`, for `whom`, signed by `key`, whose principal must be
     /// each one's sender. `None` as of [`SignedBatch::delegated`].
     #[must_use]
-    pub fn sign(key: &SigningKey, shard: &Shard, ingresses: Vec<Ingress>) -> Option<Self> {
-        Self::delegated(Chain::direct(key.verifying_key()), key, shard, ingresses)
+    pub fn sign(key: &SigningKey, whom: &Addressee, ingresses: Vec<Ingress>) -> Option<Self> {
+        Self::delegated(Chain::direct(key.verifying_key()), key, whom, ingresses)
     }
 
-    /// `ingresses`, for `shard`, signed by `session`, the key the last of
+    /// `ingresses`, for `whom`, signed by `session`, the key the last of
     /// `chain`'s delegations lets speak for its root, whose principal must
     /// be each one's sender. `None` when there are none, more than
     /// [`SignedBatch::MAX`], or one of another sender.
@@ -770,7 +773,7 @@ impl SignedBatch {
     pub fn delegated(
         chain: Chain,
         session: &SigningKey,
-        shard: &Shard,
+        whom: &Addressee,
         ingresses: Vec<Ingress>,
     ) -> Option<Self> {
         if ingresses.is_empty() || ingresses.len() > Self::MAX {
@@ -780,7 +783,7 @@ impl SignedBatch {
         if ingresses.iter().any(|ingress| ingress.sender() != sender) {
             return None;
         }
-        let signature = session.sign(&batch_signed(shard, &ingresses));
+        let signature = session.sign(&batch_signed(whom, &ingresses));
         Some(Self {
             chain,
             signature,
@@ -788,8 +791,8 @@ impl SignedBatch {
         })
     }
 
-    /// The ingresses, once they show they speak for their sender in
-    /// `shard`, in a block made at `time`, with `trust` to check a chain
+    /// The ingresses, once they show they speak for their sender to
+    /// `whom`, in a block made at `time`, with `trust` to check a chain
     /// from a canister.
     ///
     /// # Errors
@@ -798,19 +801,24 @@ impl SignedBatch {
     /// signature covers them all.
     pub fn verified(
         self,
-        shard: &Shard,
+        whom: &Addressee,
         time: Time,
         trust: &Trust,
     ) -> Result<Vec<Ingress>, Forgery> {
-        self.verify(shard, time, trust)?;
+        self.verify(whom, time, trust)?;
         Ok(self.ingresses)
     }
 
     /// Checks that the ingresses speak for their sender, as
     /// [`SignedBatch::verified`] does.
-    pub(crate) fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<(), Forgery> {
+    pub(crate) fn verify(
+        &self,
+        whom: &Addressee,
+        time: Time,
+        trust: &Trust,
+    ) -> Result<(), Forgery> {
         self.stands(time, trust)?;
-        self.is_signed(shard)
+        self.is_signed(whom)
     }
 
     /// The ingresses, in order.
@@ -825,11 +833,11 @@ impl SignedBatch {
     }
 
     /// Checks that the last key of its chain signed the ingresses for
-    /// `shard`.
-    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
+    /// `whom`.
+    fn is_signed(&self, whom: &Addressee) -> Result<(), Forgery> {
         // Every ingress is the chain's sender's: the batch was made so,
         // or read so.
-        let message = batch_signed(shard, &self.ingresses);
+        let message = batch_signed(whom, &self.ingresses);
         let good = self.chain.last().verify(&message, &self.signature);
         good.then_some(()).ok_or(Forgery::Signature)
     }
@@ -883,16 +891,11 @@ impl SignedBatch {
     }
 }
 
-/// What the signature of `ingresses` for `shard` is over.
-fn batch_signed(shard: &Shard, ingresses: &[Ingress]) -> Vec<u8> {
+/// What the signature of `ingresses` for `whom` is over.
+fn batch_signed(whom: &Addressee, ingresses: &[Ingress]) -> Vec<u8> {
     let count = u32::try_from(ingresses.len()).unwrap_or(u32::MAX);
-    let mut message = [
-        BATCH_SIGNATURE,
-        &shard.space().get().to_le_bytes(),
-        &shard.id().get().to_le_bytes(),
-        &count.to_le_bytes(),
-    ]
-    .concat();
+    let mut message = whom.heads(BATCH_SIGNATURE);
+    message.extend_from_slice(&count.to_le_bytes());
     for ingress in ingresses {
         message.extend_from_slice(ingress.id().as_bytes());
     }
@@ -982,26 +985,26 @@ mod orders {
 
     #[test]
     fn an_ingress_speaks_for_its_sender_in_its_shard_alone() {
-        let shard = fixture::shard();
+        let whom = fixture::whom();
         let ingress = fixture::ingress(5, 1, b"put".to_vec());
-        let signed = SignedIngress::sign(&fixture::caller(), &shard, ingress.clone());
-        assert_eq!(signed.verify(&shard, NOW, &KEYS), Ok(&ingress), "signed");
+        let signed = SignedIngress::sign(&fixture::caller(), &whom, ingress.clone());
+        assert_eq!(signed.verify(&whom, NOW, &KEYS), Ok(&ingress), "signed");
         assert_eq!(signed.ingress(), &ingress, "its ingress");
-        let elsewhere = Shard::whole(SpaceId::new(1), shard.id());
+        let elsewhere = fixture::kept(&Shard::whole(SpaceId::new(1), whom.shard()));
         assert_eq!(
             signed.verify(&elsewhere, NOW, &KEYS),
             Err(Forgery::Signature),
             "another space"
         );
-        let other = Shard::whole(shard.space(), ShardId::new(7));
+        let other = fixture::kept(&Shard::whole(fixture::shard().space(), ShardId::new(7)));
         assert_eq!(
             signed.verify(&other, NOW, &KEYS),
             Err(Forgery::Signature),
             "another shard"
         );
-        let impostor = SignedIngress::sign(&key(1), &shard, ingress);
+        let impostor = SignedIngress::sign(&key(1), &whom, ingress);
         assert_eq!(
-            impostor.verify(&shard, NOW, &KEYS),
+            impostor.verify(&whom, NOW, &KEYS),
             Err(Forgery::Sender),
             "another's key"
         );
@@ -1013,7 +1016,7 @@ mod orders {
             panic!("still an order");
         };
         assert_eq!(
-            tampered.verify(&shard, NOW, &KEYS),
+            tampered.verify(&whom, NOW, &KEYS),
             Err(Forgery::Signature),
             "tampered"
         );
@@ -1022,7 +1025,7 @@ mod orders {
 
     #[test]
     fn a_session_key_speaks_for_its_sender_while_its_delegation_lasts() {
-        let shard = fixture::shard();
+        let whom = fixture::whom();
         let ingress = fixture::ingress(5, 1, b"put".to_vec());
         let session = SigningKey::from_seed(Algorithm::MlDsa65, [3; 32]);
         let delegation = Delegation::new(session.verifying_key(), 10);
@@ -1030,22 +1033,22 @@ mod orders {
             fixture::caller().verifying_key(),
             vec![SignedDelegation::sign(&fixture::caller(), delegation)],
         );
-        let signed = SignedIngress::delegated(chain.clone(), &session, &shard, ingress.clone());
+        let signed = SignedIngress::delegated(chain.clone(), &session, &whom, ingress.clone());
         assert_eq!(
-            signed.verify(&shard, Time::new(10), &KEYS),
+            signed.verify(&whom, Time::new(10), &KEYS),
             Ok(&ingress),
             "until it ends"
         );
         assert_eq!(
-            signed.verify(&shard, Time::new(11), &KEYS),
+            signed.verify(&whom, Time::new(11), &KEYS),
             Err(Forgery::Delegation(Broken::Expired(0))),
             "after"
         );
         let order = Order::Command(signed);
         assert_eq!(Order::decode(&order.encode()), Ok(order), "round trip");
-        let by_root = SignedIngress::delegated(chain, &fixture::caller(), &shard, ingress.clone());
+        let by_root = SignedIngress::delegated(chain, &fixture::caller(), &whom, ingress.clone());
         assert_eq!(
-            by_root.verify(&shard, Time::new(10), &KEYS),
+            by_root.verify(&whom, Time::new(10), &KEYS),
             Err(Forgery::Signature),
             "the root's own signature, past its delegation"
         );
@@ -1056,9 +1059,9 @@ mod orders {
                 Delegation::new(session.verifying_key(), 10),
             )],
         );
-        let stolen = SignedIngress::delegated(unchained, &session, &shard, ingress);
+        let stolen = SignedIngress::delegated(unchained, &session, &whom, ingress);
         assert_eq!(
-            stolen.verify(&shard, Time::new(10), &KEYS),
+            stolen.verify(&whom, Time::new(10), &KEYS),
             Err(Forgery::Delegation(Broken::Signature(0))),
             "a delegation from another key"
         );
@@ -1066,7 +1069,7 @@ mod orders {
 
     #[test]
     fn a_chain_from_a_canister_round_trips_and_needs_the_internet_computer() {
-        let shard = fixture::shard();
+        let whom = fixture::whom();
         let session = SigningKey::from_seed(Algorithm::EcdsaP256, [3; 32]);
         let canister = "rdmx6-jaaaa-aaaaa-aaadq-cai".parse().unwrap();
         let key = CanisterKey::new(canister, vec![9; 32]).unwrap();
@@ -1081,16 +1084,16 @@ mod orders {
         );
         let onward = SignedDelegation::sign(&session, Delegation::new(session.verifying_key(), 10));
         let chain = Chain::from_canister(root, vec![onward]);
-        let signed = SignedIngress::delegated(chain, &session, &shard, ingress);
+        let signed = SignedIngress::delegated(chain, &session, &whom, ingress);
         let order = Order::Command(signed.clone());
         assert_eq!(Order::decode(&order.encode()), Ok(order), "round trip");
         assert_eq!(
-            signed.verify(&shard, NOW, &KEYS),
+            signed.verify(&whom, NOW, &KEYS),
             Err(Forgery::Delegation(Broken::Untrusted)),
             "no Internet Computer trusted"
         );
         assert_eq!(
-            signed.verify(&shard, NOW, &Trust::internet_computer(RootKey::mainnet())),
+            signed.verify(&whom, NOW, &Trust::internet_computer(RootKey::mainnet())),
             Err(Forgery::Delegation(Broken::Canister(Rejection::Malformed))),
             "checked against it"
         );
@@ -1107,7 +1110,7 @@ mod orders {
 
     #[test]
     fn a_chain_of_more_than_twenty_does_not_decode() {
-        let shard = fixture::shard();
+        let whom = fixture::whom();
         let ingress = fixture::ingress(5, 1, b"put".to_vec());
         let caller = fixture::caller();
         let link = SignedDelegation::sign(&caller, Delegation::new(caller.verifying_key(), 10));
@@ -1116,7 +1119,7 @@ mod orders {
             Order::Command(SignedIngress::delegated(
                 chain,
                 &caller,
-                &shard,
+                &whom,
                 ingress.clone(),
             ))
         };
@@ -1201,7 +1204,7 @@ mod orders {
             bytes in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
             let ingress = fixture::ingress(expiry, nonce, bytes.clone());
-            let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
+            let signed = SignedIngress::sign(&fixture::caller(), &fixture::whom(), ingress);
             let import = Order::Import(signed.clone(), bytes);
             prop_assert_eq!(Order::decode(&import.encode()), Ok(import));
             let order = Order::Command(signed);
@@ -1215,7 +1218,7 @@ mod orders {
             grounds in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
             let ingress = fixture::ingress(1, nonce, bytes);
-            let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
+            let signed = SignedIngress::sign(&fixture::caller(), &fixture::whom(), ingress);
             let order = Order::Grounded(signed, grounds);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
@@ -1249,7 +1252,7 @@ mod batches {
     use oleaph_crypto::{Chain, Principal, Trust};
     use oleaph_shard::{Shard, ShardId};
 
-    use super::SignedBatch;
+    use super::{Addressee, SignedBatch};
     use crate::fixture::{self, key};
     use crate::order::{Forgery, Ingress, Nonce, Order};
     use crate::vertex::{Batch, Command};
@@ -1257,13 +1260,13 @@ mod batches {
 
     const KEYS: Trust = Trust::keys_only();
 
-    /// A batch of `ingresses` the tests' client signs for `shard`.
-    fn batch(shard: &Shard, ingresses: Vec<Ingress>) -> Option<SignedBatch> {
+    /// A batch of `ingresses` the tests' client signs for `whom`.
+    fn batch(whom: &Addressee, ingresses: Vec<Ingress>) -> Option<SignedBatch> {
         let caller = fixture::caller();
         SignedBatch::delegated(
             Chain::new(caller.verifying_key(), Vec::new()),
             &caller,
-            shard,
+            whom,
             ingresses,
         )
     }
@@ -1278,15 +1281,15 @@ mod batches {
 
     #[test]
     fn a_batch_speaks_for_its_sender_in_its_shard_alone() {
-        let shard = fixture::shard();
-        let signed = batch(&shard, ingresses(3)).unwrap();
+        let whom = fixture::whom();
+        let signed = batch(&whom, ingresses(3)).unwrap();
         assert_eq!(signed.ingresses(), ingresses(3), "its ingresses");
         assert_eq!(
-            signed.clone().verified(&shard, Time::ZERO, &KEYS),
+            signed.clone().verified(&whom, Time::ZERO, &KEYS),
             Ok(ingresses(3)),
             "signed"
         );
-        let other = Shard::whole(shard.space(), ShardId::new(7));
+        let other = fixture::kept(&Shard::whole(fixture::shard().space(), ShardId::new(7)));
         assert_eq!(
             signed.clone().verified(&other, Time::ZERO, &KEYS),
             Err(Forgery::Signature),
@@ -1300,7 +1303,7 @@ mod batches {
             Principal::of(&key(1).verifying_key()),
             b"x".to_vec(),
         ));
-        assert_eq!(batch(&shard, mixed), None, "another sender's");
+        assert_eq!(batch(&whom, mixed), None, "another sender's");
         // The signature covers which ingresses, in which order.
         let mut swapped = ingresses(3);
         swapped.swap(0, 1);
@@ -1309,7 +1312,7 @@ mod batches {
             ..signed.clone()
         };
         assert_eq!(
-            forged.verified(&shard, Time::ZERO, &KEYS),
+            forged.verified(&whom, Time::ZERO, &KEYS),
             Err(Forgery::Signature),
             "reordered"
         );
@@ -1318,7 +1321,7 @@ mod batches {
             ..signed
         };
         assert_eq!(
-            fewer.verified(&shard, Time::ZERO, &KEYS),
+            fewer.verified(&whom, Time::ZERO, &KEYS),
             Err(Forgery::Signature),
             "one dropped"
         );
@@ -1326,12 +1329,12 @@ mod batches {
 
     #[test]
     fn a_batch_holds_one_to_its_most() {
-        let shard = fixture::shard();
-        assert_eq!(batch(&shard, Vec::new()), None, "none");
+        let whom = fixture::whom();
+        assert_eq!(batch(&whom, Vec::new()), None, "none");
         let most = SignedBatch::MAX;
-        assert!(batch(&shard, ingresses(most)).is_some(), "the most");
+        assert!(batch(&whom, ingresses(most)).is_some(), "the most");
         assert_eq!(
-            batch(&shard, ingresses(most + 1)),
+            batch(&whom, ingresses(most + 1)),
             None,
             "more than the most"
         );
@@ -1352,14 +1355,14 @@ mod batches {
 
     #[test]
     fn a_block_has_room_for_two_full_batches() {
-        let shard = fixture::shard();
+        let whom = fixture::whom();
         // Of commands of any length, as many as go together.
         for length in [0, 460, 4_400, SignedBatch::ROOM - SignedBatch::FRAME] {
             let count = SignedBatch::share([length; SignedBatch::MAX]);
             let sender = Principal::of(&key(1).verifying_key());
             let ingress = |_| Ingress::new(Time::new(9), Nonce::fresh(), sender, vec![7; length]);
             let ingresses: Vec<_> = (0..count).map(ingress).collect();
-            let full = SignedBatch::sign(&key(1), &shard, ingresses).unwrap();
+            let full = SignedBatch::sign(&key(1), &whom, ingresses).unwrap();
             let command = Command::new(Order::Batch(full).encode()).unwrap();
             let mut waiting = VecDeque::from([command.clone(), command]);
             assert_eq!(Batch::fill(&mut waiting).commands().count(), 2, "{length}");
@@ -1368,10 +1371,10 @@ mod batches {
 
     #[test]
     fn a_batch_round_trips_as_an_order() {
-        let shard = fixture::shard();
+        let whom = fixture::whom();
         let most = SignedBatch::MAX;
         for count in [1, 2, most] {
-            let order = Order::Batch(batch(&shard, ingresses(count)).unwrap());
+            let order = Order::Batch(batch(&whom, ingresses(count)).unwrap());
             assert_eq!(Order::decode(&order.encode()), Ok(order.clone()), "{count}");
             let mut longer = order.encode();
             longer.push(0);
@@ -1383,11 +1386,11 @@ mod batches {
         }
         // An ingress takes its length, expiry, nonce and command: its
         // sender is the chain's.
-        let one = Order::Batch(batch(&shard, ingresses(1)).unwrap()).encode();
-        let two = Order::Batch(batch(&shard, ingresses(2)).unwrap()).encode();
+        let one = Order::Batch(batch(&whom, ingresses(1)).unwrap()).encode();
+        let two = Order::Batch(batch(&whom, ingresses(2)).unwrap()).encode();
         assert_eq!(two.len() - one.len(), 4 + 8 + 16 + 1, "no sender");
         // A count of none, or past the most, does not decode.
-        let signed = batch(&shard, ingresses(1)).unwrap();
+        let signed = batch(&whom, ingresses(1)).unwrap();
         let mut head = vec![one[0]];
         signed.chain.encode(&mut head).unwrap();
         crate::wire::put_signature(&mut head, &signed.signature).unwrap();

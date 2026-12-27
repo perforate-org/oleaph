@@ -458,6 +458,7 @@ impl Ledger {
         for id in dropped {
             self.touched.import(id);
         }
+        self.callers.sit(vouchers, self.receipts.now());
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
@@ -1379,7 +1380,7 @@ impl Ledger {
         gist: &'r Gist,
         time: Time,
     ) -> Result<impl Iterator<Item = (&'r Ingress, &'r Asked)> + use<'r>, Box<Settled>> {
-        let spoken = gist.spoken(self.state.shard(), time, &self.trust);
+        let spoken = gist.spoken((self.state.shard(), &self.callers), time, &self.trust);
         let spoken = spoken.map_err(|forgery| Box::new(Settled::Forged(forgery)))?;
         if let Some((sender, chain)) = gist.speaker() {
             self.heard(sender, &chain);
@@ -1786,7 +1787,7 @@ impl Ledger {
         });
         let gists: Vec<_> = gists.collect();
         let spoken = gists.iter().filter_map(|gist| {
-            let spoken = gist.spoken(self.state.shard(), time, &self.trust);
+            let spoken = gist.spoken((self.state.shard(), &self.callers), time, &self.trust);
             spoken.ok()
         });
         let asks: Vec<_> = spoken

@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
-use oleaph_bft::{Grounds, ImportId, ImportStep, Joining, Landing, Opening, Unimported};
+use oleaph_bft::{
+    Addressee, Grounds, ImportId, ImportStep, Joining, Landing, Opening, Unimported, Vouchers,
+};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
@@ -33,12 +35,17 @@ const FREEZE_LIFETIME: Duration = Duration::from_secs(1200);
 pub(super) struct Target {
     shard: Shard,
     committee: BTreeSet<NodeId>,
+    whom: Addressee,
 }
 
 impl Target {
-    /// `shard`, which `committee` keeps.
-    pub(super) const fn new(shard: Shard, committee: BTreeSet<NodeId>) -> Self {
-        Self { shard, committee }
+    /// `shard`, whose state `vouchers` vouch for.
+    pub(super) fn new(shard: Shard, vouchers: &Vouchers) -> Self {
+        Self {
+            whom: Addressee::new(&shard, vouchers),
+            committee: vouchers.committee().members().collect(),
+            shard,
+        }
     }
 
     /// Whether it is the shard `other` is.
@@ -299,21 +306,32 @@ impl<'a, L: Lands> Importer<'a, L> {
         steps: impl IntoIterator<Item = ImportStep>,
         grounds: &Grounds,
     ) -> Result<Option<Took>, Uncarried> {
-        let shard = &self.target.shard;
         for step in steps {
-            let calls = self
-                .signer
-                .sign_import(shard, &step, self.client.now(), grounds)
-                .ok_or(Uncarried::Full)?;
-            let reply = self
-                .client
-                .settle(&self.target.committee, shard.id(), calls)
-                .await;
-            if let Some(took) = took(&step, reply)? {
+            if let Some(took) = self.step(&step, grounds).await? {
                 return Ok(Some(took));
             }
         }
         Ok(None)
+    }
+
+    /// Has the shard take `step`, on `grounds`: what it came to, if it ends
+    /// something.
+    pub(super) async fn step(
+        &self,
+        step: &ImportStep,
+        grounds: &Grounds,
+    ) -> Result<Option<Took>, Uncarried> {
+        let Target {
+            shard,
+            committee,
+            whom,
+        } = self.target;
+        let calls = self
+            .signer
+            .sign_import(whom, step, self.client.now(), grounds)
+            .ok_or(Uncarried::Full)?;
+        let reply = self.client.settle(committee, shard.id(), calls).await;
+        took(step, reply)
     }
 
     /// Drops `import`, as well as the client may: the deadline drops it

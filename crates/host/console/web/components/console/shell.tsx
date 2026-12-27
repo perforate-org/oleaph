@@ -6,7 +6,7 @@ import { IconButton } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { about, clock } from "@/features/spaces";
-import { choose, leave, session, sidebarOpen, space, spaces } from "@/features/state";
+import { choose, leave, type Page, page, session, sidebarOpen, space, spaces, turnTo } from "@/features/state";
 import { Icon, type IconSource } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import * as glyphs from "./icons";
@@ -36,7 +36,7 @@ function SpaceSwitch() {
   const name = () => space()?.name ?? "Oleaph";
   const what = () => {
     const shown = space();
-    return shown === null ? "No space yet" : about(shown);
+    return shown === null ? "No spaces" : about(shown);
   };
   return (
     <Menu>
@@ -85,25 +85,47 @@ function Operator() {
         />
       </MenuTrigger>
       <MenuContent>
-        <MenuItem description="This browser forgets its key" onSelect={leave}>
-          Sign out
-        </MenuItem>
+        <MenuItem onSelect={leave}>Sign out</MenuItem>
       </MenuContent>
     </Menu>
   );
 }
 
-function PlaceLink(props: { title: string; icon: IconSource }) {
+const PLACES: { readonly [page in Page]: { readonly title: string; readonly icon: IconSource } } = {
+  overview: { title: "Overview", icon: glyphs.grid },
+  committee: { title: "Committee", icon: glyphs.people },
+  nodes: { title: "Nodes", icon: glyphs.server },
+  shards: { title: "Shards", icon: glyphs.columns },
+};
+
+function PlaceLink(props: { to: Page }) {
+  const shown = () => page() === props.to;
+  const place = PLACES[props.to];
   return (
     <View
       role="link"
-      accessibilityLabel={props.title}
-      accessibilityState={{ selected: true }}
-      onPress={() => sidebarOpen.set(false)}
-      class={`h-8 bg-sidebar-accent px-2 max-md:h-11 ${ROW}`}
+      accessibilityLabel={place.title}
+      accessibilityState={{ selected: shown() }}
+      onPress={() => turnTo(props.to)}
+      class={`h-8 px-2 max-md:h-11 ${ROW} ${shown() ? "bg-sidebar-accent" : ""}`}
     >
-      <Icon icon={props.icon} size={16} tint={colors.foreground} />
-      <Text class="text-[14px] leading-[20px] font-medium text-foreground">{props.title}</Text>
+      <Icon icon={place.icon} size={16} tint={colors.foreground} />
+      <Text class={`text-[14px] leading-[20px] text-foreground ${shown() ? "font-medium" : ""}`}>{place.title}</Text>
+    </View>
+  );
+}
+
+function Places(props: { title: string; of: readonly Page[] }) {
+  return (
+    <View class="p-2">
+      <View class="h-8 justify-center px-2">
+        <Text class="text-[12px] leading-[16px] font-medium text-muted-foreground">{props.title}</Text>
+      </View>
+      <View web={{ element: "nav" }} accessibilityLabel={props.title} class="gap-1">
+        <Each of={props.of} key={(to) => to}>
+          {(to) => <PlaceLink to={to()} />}
+        </Each>
+      </View>
     </View>
   );
 }
@@ -115,14 +137,8 @@ function SidebarBody() {
         <SpaceSwitch />
       </View>
       <Scroll class="min-h-0 flex-1">
-        <View class="p-2">
-          <View class="h-8 justify-center px-2">
-            <Text class="text-[12px] leading-[16px] font-medium text-muted-foreground">Space</Text>
-          </View>
-          <View web={{ element: "nav" }} accessibilityLabel="Space" class="gap-1">
-            <PlaceLink title="Overview" icon={glyphs.grid} />
-          </View>
-        </View>
+        <Places title="Space" of={space()?.assurance === "bft" ? ["overview", "committee"] : ["overview"]} />
+        <Places title="Cluster" of={["nodes", "shards"]} />
       </Scroll>
       <View class="p-2">
         <Operator />
@@ -141,7 +157,7 @@ function Teller() {
     const { asOf, node } = now.overview;
     return now.away === null
       ? `Node ${node.id} · ${clock(asOf)}`
-      : `Node ${node.id} does not answer · as of ${clock(asOf)}`;
+      : `Node ${node.id} · No response · ${clock(asOf)}`;
   };
   const away = () => {
     const now = session();
@@ -155,19 +171,19 @@ function Teller() {
   );
 }
 
-function TopBar(props: { title: string }) {
+function TopBar() {
   return (
     <View class="h-12 flex-row items-center gap-2 border-b border-border px-6 max-md:h-14 max-md:pr-4 max-md:pl-2">
       <View class="md:hidden">
         <IconButton accessibilityLabel="Open the menu" icon={glyphs.panel} onPress={() => sidebarOpen.set(true)} />
       </View>
-      <Text class="text-[14px] leading-[20px] font-medium text-foreground">{props.title}</Text>
+      <Text class="text-[14px] leading-[20px] font-medium text-foreground">{PLACES[page()].title}</Text>
       <Teller />
     </View>
   );
 }
 
-export function Shell(props: { title: string; children: JSX.Element }) {
+export function Shell(props: { children: JSX.Element }) {
   return (
     <View class="flex-1 bg-sidebar">
       <View class="min-h-0 flex-1 flex-row">
@@ -175,7 +191,7 @@ export function Shell(props: { title: string; children: JSX.Element }) {
           <SidebarBody />
         </View>
         <View class="m-2 ml-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-background shadow-sm max-md:m-0 max-md:rounded-none max-md:border-0">
-          <TopBar title={props.title} />
+          <TopBar />
           <Scroll class="min-h-0 flex-1">
             <View web={{ element: "main" }} class="w-full max-w-[1280px] self-center p-6 max-md:p-4">
               {props.children}

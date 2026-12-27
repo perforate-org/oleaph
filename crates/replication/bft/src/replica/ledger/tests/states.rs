@@ -190,7 +190,7 @@ mod handed {
     };
 
     use crate::committee::{Domain, Vouchers};
-    use crate::fixture::{Tick, caller, certificate, committee, ingress, vouchers};
+    use crate::fixture::{Tick, caller, certificate, committee, ingress, kept, vouchers};
     use crate::order::Conveyance;
     use crate::order::{Order, SignedIngress};
     use crate::replica::feeds::Feeds;
@@ -287,7 +287,8 @@ mod handed {
             let payload = command.clone().encode().unwrap().payload().to_vec();
             let expiry = self.now.get().checked_add(100).unwrap();
             let own = self.ledger.shard().clone();
-            let signed = SignedIngress::sign(&caller(), &own, ingress(expiry, self.nonce, payload));
+            let signed =
+                SignedIngress::sign(&caller(), &kept(&own), ingress(expiry, self.nonce, payload));
             let order = match grounds {
                 None => Order::Command(signed),
                 Some(proof) => {

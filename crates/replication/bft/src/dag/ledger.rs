@@ -509,6 +509,13 @@ impl Ledger {
         self.height
     }
 
+    /// The votes `member` gave in its epoch so far, by which the next one
+    /// picks its leaders ([`Scores`]).
+    #[must_use]
+    pub fn votes(&self, member: NodeId) -> u64 {
+        self.scores.of(member)
+    }
+
     /// When its epoch began, by the time its heights tell: at the last
     /// height of the epoch before, or, for the first epoch, at the first
     /// height there is, and not before that.

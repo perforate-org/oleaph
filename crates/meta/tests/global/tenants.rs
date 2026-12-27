@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress, Ledger, Nonce,
-    Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared, SignedIngress,
-    Tenant, Terms, Till, Time, Vouchers,
+    Addressee, Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress,
+    Ledger, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared,
+    SignedIngress, Tenant, Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
@@ -101,7 +101,9 @@ impl Side {
             sender,
             command,
         );
-        let signed = SignedIngress::sign(client, self.ledger.shard(), ingress);
+        let here = self.ledger.shard();
+        let whom = Addressee::new(here, &vouchers(here.id()));
+        let signed = SignedIngress::sign(client, &whom, ingress);
         let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
         let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
         let order = match grounds {
