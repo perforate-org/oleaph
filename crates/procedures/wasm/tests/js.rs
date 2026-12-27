@@ -192,7 +192,7 @@ fn an_app_answers_head_as_get_without_the_body() {
 }
 
 #[test]
-fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
+fn a_post_writes_the_apps_area_and_a_get_only_reads_it() {
     let mut state = installed();
     let post =
         |shard: &mut KvState, version| visit(shard, (version, 1_000), (Method::Post, "/count", ""));
@@ -205,7 +205,7 @@ fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
             .unwrap()
             .as_deref(),
         Some(b"2".as_slice()),
-        "in the app's space, as oleaph-data lays the map out"
+        "in the app's area, as oleaph-data lays the map out"
     );
     assert_eq!(
         get(&mut state, 5, "/add"),
@@ -667,7 +667,7 @@ fn a_native_addon_fails_to_load_and_its_package_falls_back() {
 }
 
 #[test]
-fn an_express_app_writes_the_apps_space_and_a_get_only_reads_it() {
+fn an_express_app_writes_the_apps_area_and_a_get_only_reads_it() {
     let mut state = installed_as(js_node());
     let post =
         |shard: &mut KvState, version| visit(shard, (version, 1_000), (Method::Post, "/count", ""));
@@ -702,7 +702,7 @@ fn an_express_app_serves_the_files_it_was_built_with() {
 }
 
 #[test]
-fn an_express_app_writes_files_in_its_space_and_a_get_only_reads_them() {
+fn an_express_app_writes_files_in_its_area_and_a_get_only_reads_them() {
     let mut state = installed_as(js_node());
     let json = || vec![("content-type".into(), b"application/json".to_vec())];
     let note = |name: &str, text: &str| {

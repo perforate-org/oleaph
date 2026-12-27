@@ -1,5 +1,5 @@
 // node/fs.cjs, run on Node itself with files put in place of the ones
-// `oleaph-js build --files` bundles, and a space kept in memory in place
+// `oleaph-js build --files` bundles, and an area kept in memory in place
 // of the app's.
 
 import assert from "node:assert/strict";
@@ -21,7 +21,7 @@ replacing("../node/files.cjs", [
   ["/public/hello.txt", MODIFIED - 1000, held("hello\n")],
 ]);
 
-/** The app's space: records by path, and whether the call may write. */
+/** The app's area: records by path, and whether the call may write. */
 const records = new Map<string, Uint8Array>();
 let readOnly = false;
 class Refused extends Error {
@@ -31,7 +31,7 @@ class Refused extends Error {
 const refusing = () => {
   if (readOnly) throw new Refused();
 };
-replacing("../node/space.mjs", {
+replacing("../node/area.mjs", {
   read: (at: string) => records.get(at),
   write: (at: string, record: Uint8Array) => {
     refusing();
@@ -47,7 +47,7 @@ replacing("../node/space.mjs", {
 });
 const fs = require("../node/fs.cjs");
 
-/** Runs `check` on a fresh space. */
+/** Runs `check` on a fresh area. */
 function fresh(check: () => void | Promise<void>): () => void | Promise<void> {
   return () => {
     records.clear();
