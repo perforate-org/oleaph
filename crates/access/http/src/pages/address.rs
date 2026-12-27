@@ -1,5 +1,7 @@
 //! Which page a request asks for.
 
+use std::hash::{Hash, Hasher};
+
 use hyper::Method;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use oleaph_client::Error;
@@ -7,12 +9,64 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::Call;
 use oleaph_web::Unasked;
 
-use crate::asked::{Domain, FORWARDED, Visit};
+use crate::asked::{Domain, FORWARDED, Kind, Visit};
 use crate::{Apps, Standing};
+
+/// The key derivation context of a [`Name`].
+const NAMING: &str = "oleaph 2026-12 page name";
 
 /// The header by which the proxy in front of a server says how it was
 /// asked, `http` or `https`.
 const SCHEME: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// What tells a page from every other: the hash of its app, and that of its
+/// address. It is the same on every run of a server, though not of every
+/// build: pages kept under other names are drawn again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Name {
+    app: u128,
+    page: u128,
+}
+
+impl Name {
+    pub(super) const fn new(app: u128, page: u128) -> Self {
+        Self { app, page }
+    }
+
+    pub(super) const fn app(&self) -> u128 {
+        self.app
+    }
+
+    pub(super) const fn page(&self) -> u128 {
+        self.page
+    }
+}
+
+/// A BLAKE3 hash of what is written. Whoever asks for pages chooses their
+/// addresses, and is not to find two of one name.
+struct Naming(blake3::Hasher);
+
+impl Naming {
+    /// The name of what `tell` tells.
+    fn of(tell: impl FnOnce(&mut Self)) -> u128 {
+        let mut naming = Self(blake3::Hasher::new_derive_key(NAMING));
+        tell(&mut naming);
+        let hash = naming.0.finalize();
+        let first = hash.as_bytes().first_chunk().copied();
+        u128::from_le_bytes(first.unwrap_or_default())
+    }
+}
+
+impl Hasher for Naming {
+    fn write(&mut self, bytes: &[u8]) {
+        let _self = self.0.update(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        let hash = self.0.finalize();
+        u64::from_le_bytes(hash.as_bytes().first_chunk().copied().unwrap_or_default())
+    }
+}
 
 /// The address of a page: all that the request it is drawn from says.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -57,6 +111,22 @@ impl Address {
         self
     }
 
+    /// What the page is kept under.
+    pub(super) fn name(&self) -> Name {
+        Name {
+            app: Naming::of(|naming| {
+                self.namespace.hash(naming);
+                self.visit.hash_app(naming);
+            }),
+            page: Naming::of(|naming| self.hash(naming)),
+        }
+    }
+
+    /// What kind of page it is, and of which namespace.
+    pub(super) fn kind(&self) -> (NamespaceId, Kind<'_>) {
+        (self.namespace, self.visit.kind())
+    }
+
     /// The namespace the page's app is on.
     pub(super) const fn namespace(&self) -> NamespaceId {
         self.namespace
@@ -84,10 +154,17 @@ impl Address {
         let headers = self.origin.iter().cloned().collect();
         self.visit.clone().call(&Method::GET, &headers, Vec::new())
     }
+}
 
-    /// About how many bytes it takes.
-    pub(super) fn size(&self) -> usize {
-        let origin = self.origin.iter().map(|(_, value)| value.len());
-        origin.fold(self.visit.target().len(), usize::saturating_add)
+#[cfg(test)]
+mod tests {
+    use super::{Hasher as _, Naming};
+
+    #[test]
+    fn what_a_hasher_comes_to_is_the_first_of_the_name() {
+        let mut naming = Naming(blake3::Hasher::new_derive_key(super::NAMING));
+        naming.write_u8(7);
+        let name = Naming::of(|told| told.write_u8(7)).to_le_bytes();
+        assert_eq!(naming.finish().to_le_bytes(), name[..8]);
     }
 }

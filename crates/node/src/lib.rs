@@ -63,6 +63,8 @@ use oleaph_join::secret;
 const REPLICAS: &str = "bft";
 /// Where in its directory a node saves its search indexes.
 const INDEXES: &str = "index";
+/// Where in its directory a node keeps the pages its apps drew.
+const PAGES: &str = "pages";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -946,11 +948,14 @@ async fn http(
     Ok(Some(client::Web::start(
         listener,
         client,
-        client::Serving::new(
-            http.trust().clone(),
-            (http.apps().cloned(), http.domains()),
-            http.open().clone(),
-        )?,
+        (
+            client::Serving::new(
+                http.trust().clone(),
+                (http.apps().cloned(), http.domains()),
+                http.open().clone(),
+            )?,
+            http.pages().keeping(settings.dir().join(PAGES)),
+        ),
         broadcasting,
     )?))
 }

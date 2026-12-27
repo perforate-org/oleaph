@@ -15,7 +15,7 @@ use oleaph_consensus::Replicated;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
-    Medium, Outcome, Readiness, Shown, Stamp, Unreadable, Version,
+    Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart};
@@ -125,8 +125,14 @@ impl Query {
 
     /// The answer of `replica`: what the call comes to on its state as of
     /// the version, as a call it applied would have, unless the client's
-    /// moment is far from `clock`, the replica's.
-    pub(crate) async fn answer(self, replica: &impl Replicated, clock: Deadline) -> Reply {
+    /// moment is far from `clock`, the replica's. It may search `index`, which
+    /// the node keeps of the shard.
+    pub(crate) async fn answer(
+        self,
+        replica: &impl Replicated,
+        index: Searched,
+        clock: Deadline,
+    ) -> Reply {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
@@ -143,7 +149,7 @@ impl Query {
             },
             move |state| {
                 let opened = state.kv().opened(&query.call, state.shard().keys());
-                query.run(state, &opened)
+                query.run(state, index, &opened)
             },
         )
         .await
@@ -154,6 +160,7 @@ impl Query {
     fn run<M: Medium>(
         &self,
         state: Reading<'_, M>,
+        index: Searched,
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
         let (kv, mut look) = (state.kv(), state.look(self.at));
@@ -162,7 +169,7 @@ impl Query {
             Err(unreadable) => return Ok(Err(unreadable)),
         };
         let kept = match kv.resolve(call) {
-            Ok(kept) => answering(state, kept, call),
+            Ok(kept) => answering(state, index, kept, call),
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());

@@ -34,6 +34,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
                 ahead(&left.steps, row).or_else(|| ahead(&right.steps, row))
             }
             Step::Each { steps: inner, .. } => ahead(inner, row),
+            Step::Beside(beside) => ahead(&beside.steps, row),
             Step::Fixpoint(fixpoint) => ahead(&fixpoint.first, row),
             Step::Aside(aside) => ahead(&aside.steps, row),
             Step::Project(columns, _) => {

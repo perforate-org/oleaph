@@ -1,9 +1,12 @@
 //! An app's HTTP handler, `tests/web-guest/src/main.rs`, written with
 //! axum.
 
+use std::sync::{Arc, Mutex};
+
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Incoming,
-    Install, Interpreted, KvState, Language, Method, Outcome, Response, Version,
+    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Hit, Incoming,
+    Install, Interpreted, Kept, KvState, Language, Method, Outcome, Response, Searched, Seek,
+    Seeking, Version,
 };
 
 use super::interpreting;
@@ -354,4 +357,70 @@ fn a_handler_may_not_send_http_itself() {
         502,
         "denied at once, on every replica alike"
     );
+}
+
+/// An index that finds the first note of the keys it is asked for, and says
+/// what it was asked.
+#[derive(Debug, Default)]
+struct Index(Mutex<Vec<Seek>>);
+
+impl Seeking for Index {
+    fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
+        self.0.lock().unwrap().push(seek.clone());
+        let mut key = seek.span().start().to_vec();
+        *key.last_mut()? = 4;
+        Some(vec![Hit::new(key, 2, "green tea".to_owned(), 9)])
+    }
+}
+
+/// What `method` on `/find/7/tea` answers where the node keeps `index` of
+/// the shard.
+fn sought(method: Method, index: Searched) -> (u16, String) {
+    let state = installed();
+    let incoming = Incoming::new(method, "/find/7/tea", Vec::new(), Vec::new());
+    let call = Call::web(web(), &incoming).unwrap();
+    let digest = Digest::component(WEB_GUEST);
+    let kept = Kept::installed(Some(WEB_GUEST.into()), Allowance::DEFAULT, digest);
+    let ran = call.run(
+        Deadline::from_millis(1_000),
+        &mut &state,
+        &kept.searching(index),
+    );
+    let (reply, ..) = ran.unwrap().unwrap().into_parts();
+    answered(&reply)
+}
+
+#[test]
+fn a_handler_that_only_reads_searches_the_keys_it_asks_for() {
+    let index = Arc::new(Index::default());
+    let found = sought(Method::Get, Searched::from(Arc::clone(&index)));
+    assert_eq!(found, (200, "4 #2 9 green tea\n".to_owned()));
+    let asked = std::mem::take(&mut *index.0.lock().unwrap());
+    let [seek] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!((seek.query(), seek.most()), ("tea", 10));
+    let span = seek.span();
+    let at = |note: u64| [7_u64.to_be_bytes(), note.to_be_bytes()].concat();
+    let head = span.start().strip_suffix(at(0).as_slice()).unwrap();
+    let keyed = |whose: u64, note: u64| [head, &whose.to_be_bytes(), &note.to_be_bytes()].concat();
+    assert!(span.contains(&keyed(7, u64::MAX)), "{span:?}");
+    assert!(!span.contains(&keyed(8, 0)), "another's");
+}
+
+#[test]
+fn a_handler_searches_nothing_without_an_index_nor_in_a_call_that_may_write() {
+    assert_eq!(
+        sought(Method::Get, Searched::NONE),
+        (409, "refused: there is no index to search".to_owned())
+    );
+    let index = Arc::new(Index::default());
+    assert_eq!(
+        sought(Method::Post, Searched::from(Arc::clone(&index))),
+        (
+            409,
+            "refused: only a call that only reads may search".to_owned()
+        )
+    );
+    assert!(index.0.lock().unwrap().is_empty(), "nothing was asked");
 }

@@ -26,9 +26,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Interpreted,
-    KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp, Version, Window,
-    WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
+    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -43,9 +43,8 @@ use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Faced, Hit, Indexed, Indexing, Judging, MOST_JUDGED,
-    MOST_LATEST, Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing,
-    is_told,
+    ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
+    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
