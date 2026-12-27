@@ -97,8 +97,8 @@ fn of_github() -> Value {
 /// The claims of GitLab's own example, with those added since.
 fn of_gitlab() -> Value {
     json!({
-        "space_id": "72",
-        "space_path": "my-group",
+        "namespace_id": "72",
+        "namespace_path": "my-group",
         "project_id": "20",
         "project_path": "my-group/my-project",
         "job_project_id": "20",
@@ -419,7 +419,7 @@ fn gitlab_tells_all_of_a_job() {
         json!({"project_id": "21", "pipeline_source": "merge_request_event"}),
         json!({"job_project_id": "21"}),
         json!({"job_project_id": null}),
-        json!({"space_id": "x"}),
+        json!({"namespace_id": "x"}),
         json!({"pipeline_id": "x"}),
         json!({"user_id": "x"}),
         json!({"ref_path": "main"}),
