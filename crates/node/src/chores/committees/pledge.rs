@@ -104,8 +104,7 @@ async fn to(
         let command = mutation
             .encode()
             .map_err(|error| oleaph_consensus::Error::Failed(error.to_string().into()))?;
-        let members = vouchers.committee().members().collect();
-        client.enter(registry, &members, command).await
+        client.enter(registry, &vouchers, command).await
     };
     if taken {
         Ok(())

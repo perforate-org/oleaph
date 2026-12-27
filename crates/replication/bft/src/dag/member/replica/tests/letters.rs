@@ -11,7 +11,7 @@ use oleaph_shard::{ShardId, ShardState, SpaceId};
 use oleaph_storage::{Call, Command, KvState, OutcallId, Version, WriteBatch};
 
 use super::{Cluster, EXPIRY};
-use crate::fixture::{caller, ingress, vouchers};
+use crate::fixture::{caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedBatch, SignedIngress};
 use crate::replica::fixture::{
     apply, controlling, install, proving, seated, shop, side, signed_for, vouched,
@@ -45,7 +45,11 @@ fn sending(args: &[&str]) -> Cluster {
     let tells = args.iter().map(|arg| tell(&["count", "said"], arg));
     for (nonce, command) in (1..).zip(std::iter::once(install()).chain(tells)) {
         let bytes = command.encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(EXPIRY, nonce, bytes));
+        let signed = SignedIngress::sign(
+            &caller(),
+            &kept(&side(HALF, 1)),
+            ingress(EXPIRY, nonce, bytes),
+        );
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
         assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
         cluster.carry();
@@ -88,7 +92,11 @@ fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
             .encode()
             .unwrap();
         let bytes = bytes.payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(EXPIRY, nonce, bytes));
+        let signed = SignedIngress::sign(
+            &caller(),
+            &kept(&side(HALF, 1)),
+            ingress(EXPIRY, nonce, bytes),
+        );
         let _ran = cluster.finish(cluster.replica(others[0]).offer(signed));
     }
     let now = others.iter().filter(|node| goes_first(&cluster, **node));
