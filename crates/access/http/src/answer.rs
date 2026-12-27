@@ -59,6 +59,15 @@ const HOP_BY_HOP: [&str; 8] = [
 /// ranges and of the copy a browser has goes for the object.
 pub const POINTER: &str = "x-accel-redirect";
 
+/// The header by which a handler says, beside [`POINTER`], in which other
+/// forms the object may lie, by the names of encodings with commas between.
+///
+/// `br` is the object in Brotli, at `<key>.br`; and `dcz` (RFC 9842) what
+/// changed in it since a file whose SHA-256 is `<hash>` in hexadecimal, at
+/// `<key>.<hash>.dcz`. The server answers whoever reads one that is there
+/// with that, and tells caches so.
+pub const PACKED: &str = "oleaph-packed";
+
 impl Answer {
     /// The answer to a call that came to `called`.
     pub(crate) fn of(called: Result<Interpreted, Error>) -> Self {
@@ -350,7 +359,7 @@ impl Answer {
 /// asked: not those of the handler's connection, nor those that speak to the
 /// node.
 fn goes_on(name: &str) -> bool {
-    let ours = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY, POINTER];
+    let ours = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY, POINTER, PACKED];
     let mut kept_back = HOP_BY_HOP.iter().chain(&ours);
     !kept_back.any(|kept| name.eq_ignore_ascii_case(kept))
 }

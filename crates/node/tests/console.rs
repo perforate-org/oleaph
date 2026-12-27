@@ -18,8 +18,10 @@ mod archive;
 mod browser;
 #[path = "console/daemon.rs"]
 mod daemon;
-#[path = "console/edge.rs"]
+#[path = "console/doors/edge.rs"]
 mod edge;
+#[path = "console/doors/engine.rs"]
+mod engine;
 #[path = "console/gql.rs"]
 mod gql;
 #[path = "console/kept.rs"]

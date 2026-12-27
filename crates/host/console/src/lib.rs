@@ -6,6 +6,10 @@
 //! while a shard has no leader, which is when an operator needs it most:
 //! nothing here waits for a majority of anything.
 //!
+//! The web app is in the crate itself: `web/build.sh` makes it, and
+//! `build.rs` builds in what that left. Without it, the crate builds as
+//! well, and a page says so.
+//!
 //! There are no passwords. Whoever has a shell on the node's machine makes
 //! an [`Invitation`], a secret that is good once and for ten minutes, and
 //! opens it as a link. The browser makes a key of its own, signs its request
@@ -24,6 +28,7 @@
 //! | 403 | whoever signed it is no operator, or the invitation is not good |
 //! | 404 | there is no such page |
 //! | 405 | another method |
+//! | 406 | the file is there only packed, as every browser takes it |
 //! | 413 | the body is longer than a secret |
 //! | 500 | the node's directory could not be read or written |
 //!
@@ -36,6 +41,7 @@ mod answer;
 mod folder;
 mod invitation;
 mod origin;
+mod site;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -53,6 +59,8 @@ use tokio::net::TcpListener;
 pub use folder::{Folder, Unenrolled};
 pub use invitation::{BadInvitation, Invitation, LASTS};
 pub use origin::{BadOrigin, Origin};
+
+use crate::site::Site;
 
 /// The most bytes the body of a request may hold: a secret, and some.
 const MOST_BODY: usize = 256;
@@ -72,13 +80,18 @@ pub trait Watched: Send + Sync + 'static {
 struct Console<W> {
     folder: Folder,
     watched: W,
+    site: Site,
 }
 
 /// Serves the console of the node `watched` to the operators `folder`
 /// keeps, over each connection to `listener`, until the task that runs it is
 /// dropped.
 pub async fn serve<W: Watched>(listener: TcpListener, folder: Folder, watched: W) {
-    let console = Arc::new(Console { folder, watched });
+    let console = Arc::new(Console {
+        folder,
+        watched,
+        site: Site::BUILT,
+    });
     loop {
         let stream = oleaph_doors::next(&listener).await;
         let console = Arc::clone(&console);

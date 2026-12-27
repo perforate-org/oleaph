@@ -77,7 +77,10 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         // Nor runs queries: the node beside it does, as a client.
         Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),
-        Call::Lacking(parts) => query::lacking(replica, &parts).await,
+        // The meta shard has the bodies of a shard that tolerates only crashes.
+        Call::Parting(_) => {
+            Reply::Failed("a committee's member tells of the parts of apps".to_owned())
+        }
         Call::Scan { at, window } => scan(replica, at, &window).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,
         Call::Digests(span) => digested(replica, &span).await,
