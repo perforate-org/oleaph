@@ -628,8 +628,11 @@ impl<'run, G: Graph> Run<'run, G> {
 
 /// The row of `columns` alone, for `row`.
 fn projected(sight: &Sight<'_>, columns: &[(Slot, Expr)], row: &Row) -> Result<Row, Fault> {
-    let places = columns.iter().map(|(slot, _)| slot.next().get()).max();
-    let mut projected = Row::with_places(places.unwrap_or_default());
+    let mut projected = Row::default();
+    // The last place first, for the row to ask for its memory once.
+    if let Some(last) = columns.iter().map(|(slot, _)| *slot).max() {
+        projected.put(last, Value::Null);
+    }
     for (slot, value) in columns {
         projected.put(*slot, sight.eval(value, row)?);
     }

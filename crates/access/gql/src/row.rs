@@ -78,11 +78,6 @@ impl Row {
         Self::default().with(values)
     }
 
-    /// A row that holds nothing yet, with room for so many places.
-    pub(crate) fn with_places(places: usize) -> Self {
-        Self(Vec::with_capacity(places))
-    }
-
     /// What `slot` holds, as a value.
     pub(crate) fn get(&self, slot: Slot) -> Cow<'_, Value> {
         self.held(slot).value()
