@@ -28,7 +28,7 @@ use crate::order::{Asked, Ingress};
 use grounds::Grounds;
 
 pub(crate) mod apps;
-mod calls;
+pub(crate) mod calls;
 mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;

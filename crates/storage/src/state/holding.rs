@@ -10,7 +10,7 @@ use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
 use super::standing::{Fate, Lock, Sought};
-use super::{Keys, KvStateOn, Medium, Noted, View};
+use super::{Keys, KvStateOn, Medium, Noted, Tried, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
@@ -400,11 +400,12 @@ impl<M: Medium> KvStateOn<M> {
     /// (among the keys for a script, beside them for a Wasm component),
     /// unless a prepared transaction holds a key it may touch, it touched
     /// a key of no name it declares, or it failed, when it writes only its
-    /// body. A held key comes first, as for a [`Script`].
+    /// body. A held key comes first, as for a [`Script`]. One that was
+    /// `tried` does not run again if that still tells what it comes to.
     pub(super) fn call(
         &mut self,
         version: Version,
-        call: &Call,
+        (call, tried): (&Call, Option<Tried>),
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
@@ -421,7 +422,15 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
-        let ran = match call.run_beside(self.clock.now(), (&mut holding, &mut *graph), &kept)? {
+        let now = self.clock.now();
+        let known = match tried {
+            Some(tried) => tried.come_to((call, now), &kept, &mut holding)?,
+            None => None,
+        };
+        let ran = match known.map_or_else(
+            || call.run_beside(now, (&mut holding, &mut *graph), &kept),
+            |ran| Ok(Ok(ran)),
+        )? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
@@ -511,7 +520,7 @@ impl<M: Medium> KvStateOn<M> {
         };
         let call = Call::answering(outcalled, sent);
         let outcome = if graph.keys().is_none_or(|held| call.fits(held)) {
-            self.call(version, &call, graph, noted)?
+            self.call(version, (&call, None), graph, noted)?
         } else {
             let met = self.unmet(Cause::Answer(id)).err();
             Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))

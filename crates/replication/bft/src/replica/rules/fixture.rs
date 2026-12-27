@@ -33,11 +33,21 @@ use crate::view::Time;
 /// its last argument. `hear` burns its first argument and replies `heard`,
 /// and `post` publishes as many messages as its argument says, each its
 /// number, on the channel `room`. Told `far`, `hear` sets a timer instead,
-/// whose handler may touch what starts with `said`.
+/// whose handler may touch what starts with `said`. `adds` burns its first
+/// argument and makes the value of each key its others name one longer.
 struct Shop;
 
 /// The bodies the interpreter was to make ready.
 static PREPARED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// The first key each run of `adds` was to add to.
+static RUNS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// How often the interpreter ran `adds` for `key` first.
+pub(crate) fn runs(key: &str) -> usize {
+    let runs = RUNS.lock().unwrap();
+    runs.iter().filter(|each| *each == key.as_bytes()).count()
+}
 
 /// Whether the interpreter was to make `body` ready.
 pub(crate) fn prepared(body: &[u8]) -> bool {
@@ -47,6 +57,27 @@ pub(crate) fn prepared(body: &[u8]) -> bool {
 /// Has this process run the app from now on.
 pub(crate) fn interpreting() {
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+}
+
+/// Runs the procedure `adds`, which replies how long each value then is.
+fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    let Some((burns, keys)) = call.args().split_first() else {
+        return Interpreted::Failed(b"nothing to add".to_vec());
+    };
+    RUNS.lock().unwrap().extend(keys.first().cloned());
+    session.burn(String::from_utf8_lossy(burns).parse().unwrap_or(0));
+    let mut reply = String::new();
+    for key in keys {
+        let key = [b"app/shop/", key.as_slice()].concat();
+        let Ok(value) = session.value(&key) else {
+            return Interpreted::Failed(b"not told".to_vec());
+        };
+        let longer = value.map_or(1, |value| value.len().saturating_add(1));
+        reply.push_str(&longer.to_string());
+        reply.push(' ');
+        session.write(WriteBatch::new().put(key, vec![b'.'; longer]));
+    }
+    Interpreted::Replied(reply.into_bytes())
 }
 
 impl Interpret for Shop {
@@ -85,6 +116,7 @@ impl Interpret for Shop {
                 session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
+            Some(b"adds") => return adds(call, session),
             // Replies as many KiB as it is told.
             Some(b"recite") => {
                 let kibibytes: usize = text.parse().unwrap_or(0);
