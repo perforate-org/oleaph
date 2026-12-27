@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod ask;
 mod claims;
 mod issuer;
 mod job;
@@ -39,6 +40,7 @@ mod key;
 mod publisher;
 mod token;
 
+pub use ask::{Ask, Contents, PublisherId};
 pub use issuer::{InvalidIssuer, Issuer, Service};
 pub use job::{Job, Protection, Repository, Trigger, Untold};
 pub use key::{InvalidKeys, ServiceKey};

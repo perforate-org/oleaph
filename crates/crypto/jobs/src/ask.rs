@@ -1,0 +1,173 @@
+//! What a job asks for, in full, and how its token says so.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use oleaph_crypto::Derived;
+
+use crate::Right;
+
+const CONTEXT: &str = "oleaph 2026-12 what a job asks for";
+/// What an audience starts with, for whoever reads a token.
+const PREFIX: &str = "oleaph:";
+
+/// The number of a publisher, which a controller draws at random when they
+/// register it.
+///
+/// The app and where it runs follow from it: no app has the same one, not
+/// even the app of the same name on another cluster, which may have a
+/// publisher for the same jobs. So a token given to one cluster is of no use
+/// on the other. A job is told it beside its other settings, not by the node
+/// it asks, which could name another cluster's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PublisherId([u8; 16]);
+
+impl PublisherId {
+    /// The one with these bytes.
+    #[must_use]
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// What a version of an app is made of, by its hashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Contents {
+    body: [u8; 32],
+    files: [u8; 32],
+}
+
+impl Contents {
+    /// The app with the hash `body`, with the files whose list has the hash
+    /// `files`.
+    #[must_use]
+    pub const fn new(body: [u8; 32], files: [u8; 32]) -> Self {
+        Self { body, files }
+    }
+
+    /// The hash of the app.
+    #[must_use]
+    pub const fn body(&self) -> &[u8; 32] {
+        &self.body
+    }
+
+    /// The hash of the list of its files.
+    #[must_use]
+    pub const fn files(&self) -> &[u8; 32] {
+        &self.files
+    }
+}
+
+/// All that a job asks for. Its token's audience is the hash of this, so
+/// whoever takes the token can ask for the very same and no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ask {
+    publisher: PublisherId,
+    right: Right,
+    contents: Contents,
+    turn: u64,
+}
+
+impl Ask {
+    /// To do what `right` says with a version of the publisher's app, after
+    /// `turn` changes of the live version and no more.
+    #[must_use]
+    pub const fn new(publisher: PublisherId, right: Right, contents: Contents, turn: u64) -> Self {
+        Self {
+            publisher,
+            right,
+            contents,
+            turn,
+        }
+    }
+
+    /// The publisher it asks as.
+    #[must_use]
+    pub const fn publisher(&self) -> PublisherId {
+        self.publisher
+    }
+
+    /// What it asks to do.
+    #[must_use]
+    pub const fn right(&self) -> Right {
+        self.right
+    }
+
+    /// The version it asks it for.
+    #[must_use]
+    pub const fn contents(&self) -> &Contents {
+        &self.contents
+    }
+
+    /// After how many changes of the live version it is to come.
+    #[must_use]
+    pub const fn turn(&self) -> u64 {
+        self.turn
+    }
+
+    /// The audience that a job has its service put in the token for this.
+    #[must_use]
+    pub fn audience(&self) -> String {
+        let (tag, number) = match self.right {
+            Right::PullRequest(number) => (0_u8, number),
+            Right::Candidate => (1, 0),
+            Right::Live => (2, 0),
+        };
+        // Each part has a length of its own, so no two asks read alike.
+        let hash = Derived::from_context(CONTEXT).hash([
+            &self.publisher.0,
+            &[tag],
+            &number.to_le_bytes(),
+            &self.contents.body,
+            &self.contents.files,
+            &self.turn.to_le_bytes(),
+        ]);
+        format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(hash))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_audience_is_of_all_that_is_asked() {
+        let (here, there) = (PublisherId::new([1; 16]), PublisherId::new([2; 16]));
+        let contents = Contents::new([3; 32], [4; 32]);
+        let ask = Ask::new(here, Right::Live, contents, 7);
+        assert_eq!((ask.publisher(), ask.right()), (here, Right::Live));
+        assert_eq!((ask.contents(), ask.turn()), (&contents, 7));
+        assert_eq!((contents.body(), contents.files()), (&[3; 32], &[4; 32]));
+        assert_eq!(here.as_bytes(), &[1; 16]);
+
+        let asks = [
+            ask,
+            Ask::new(there, Right::Live, contents, 7),
+            Ask::new(here, Right::Candidate, contents, 7),
+            Ask::new(here, Right::PullRequest(0), contents, 7),
+            Ask::new(here, Right::PullRequest(1), contents, 7),
+            Ask::new(here, Right::Live, Contents::new([5; 32], [4; 32]), 7),
+            Ask::new(here, Right::Live, Contents::new([3; 32], [5; 32]), 7),
+            Ask::new(here, Right::Live, contents, 8),
+        ];
+        let audiences: std::collections::BTreeSet<String> =
+            asks.iter().map(Ask::audience).collect();
+        assert_eq!(audiences.len(), asks.len());
+    }
+
+    /// Tools of other languages make the same one.
+    #[test]
+    fn an_audience_stays_what_it_is() {
+        let contents = Contents::new([3; 32], [4; 32]);
+        let ask = Ask::new(PublisherId::new([1; 16]), Right::Live, contents, 7);
+        assert_eq!(
+            ask.audience(),
+            "oleaph:UMRaJztUx8sUR1XeRbNST63xnN_xRm4uo5q8BLMh8R4"
+        );
+    }
+}
