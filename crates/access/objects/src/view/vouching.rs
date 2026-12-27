@@ -19,11 +19,11 @@ use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName};
 use oleaph_crypto::Principal;
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, BucketName};
 
 use crate::catalog::{Catalog, Filling, Refused, voucher_key};
 use crate::entry::{Entry, Moment, Upload};
-use crate::name::{BucketName, ObjectKey};
+use crate::name::ObjectKey;
 use crate::store::{Failed, Found, Put, Store, When};
 use crate::voucher::{Access, Claimant, Voucher, VoucherId};
 

@@ -350,6 +350,15 @@ pub(super) fn controlled_from(
     dir: &std::path::Path,
     afar: &std::path::Path,
 ) -> (Console, String, String) {
+    controlled_with(&[], dir, afar)
+}
+
+/// The same, with `options` besides.
+pub(super) fn controlled_with(
+    options: &[&str],
+    dir: &std::path::Path,
+    afar: &std::path::Path,
+) -> (Console, String, String) {
     let (node_key, client_key) = (key_of(dir), key_of(afar));
     let args = [
         "--id",
@@ -359,7 +368,12 @@ pub(super) fn controlled_from(
         "--http",
         "127.0.0.1:0",
     ];
-    let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
+    let args = [
+        args.as_slice(),
+        &["--client", &client_key, "--found"],
+        options,
+    ]
+    .concat();
     let mut console = Console::start(&args, dir);
     let calling = console.read(1);
     let web = calling
@@ -454,7 +468,10 @@ fn a_job_puts_nothing_without_a_token(web: &str, number: &str) {
     let told = http(web, "GET", &path, "");
     assert!(told.starts_with("HTTP/1.1 200 "), "{told}");
     // The shop was installed once.
-    assert!(told.ends_with(r#"{"app":"shop","turn":1}"#), "{told}");
+    assert!(
+        told.ends_with(r#"{"app":"shop","bucket":null,"turn":1}"#),
+        "{told}"
+    );
     let zeros = "0".repeat(64);
     let wish = format!("{path}?right=live&turn=1&body={zeros}&files={zeros}");
     let refused = http(web, "POST", &wish, "");

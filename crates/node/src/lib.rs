@@ -98,6 +98,15 @@ pub enum NodeError {
     /// erased.
     #[error(transparent)]
     Unopened(#[from] oleaph_client::Unopened),
+    /// A CI job did not put its version of an app in place.
+    #[error(transparent)]
+    Unsent(#[from] oleaph_publish::Unsent),
+    /// A CI job has nothing to show whose it is.
+    #[error(
+        "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
+         services give one in OLEAPH_TOKEN"
+    )]
+    Passless,
     /// The meta shard was not reached, or failed.
     #[error(transparent)]
     Meta(#[from] MetaError),
@@ -1035,7 +1044,7 @@ fn nearby(
 async fn http(
     settings: &Settings,
     (me, anchors): (Peer, &Anchors),
-    (server, records): (&Server, client::publishing::Records),
+    (server, store, quic): (&Server, &Store, &Quic),
     broadcasting: Arc<client::Broadcasting>,
 ) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
     let views = Arc::<Views>::default();
@@ -1043,16 +1052,30 @@ async fn http(
         return Ok((None, views));
     };
     let doors = client::Doors::at(http.entrances(), &settings.dir().join(CERTIFICATES)).await?;
-    let client = inside(settings, me, server, anchors)?;
+    let client = Arc::new(inside(settings, me, server, anchors)?);
     let serving = client::Serving::new(
         http.trust().clone(),
         (http.apps().cloned(), http.domains()),
         http.open().clone(),
-        (records, Arc::clone(&views)),
+        (
+            client::publishing::Records::new(store.inbox(), quic.clone(), Arc::clone(&client)),
+            services(http.services())?,
+        ),
+        Arc::clone(&views),
     )?;
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
     Ok((Some(web), views))
+}
+
+/// What asks CI services for their keys: those that the certificates in the
+/// file `vouching` vouch for too, if it is given.
+fn services(vouching: Option<&Path>) -> io::Result<oleaph_publish::Web> {
+    let Some(file) = vouching else {
+        return oleaph_publish::Web::new();
+    };
+    let trusting = fs::read(file).and_then(|pem| oleaph_publish::Web::trusting(&pem));
+    trusting.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", file.display())))
 }
 
 /// Starts answering the clients of `PostgreSQL` from inside the node, if
@@ -1313,9 +1336,8 @@ async fn open(
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
-    let records = client::publishing::Records::new(store.inbox(), quic.clone());
-    let entering = (&server, records);
-    let (http, views) = http(settings, (me.clone(), &anchors), entering, broadcasting).await?;
+    let held = (&server, &store, &quic);
+    let (http, views) = http(settings, (me.clone(), &anchors), held, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;

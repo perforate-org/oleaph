@@ -5,12 +5,12 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
-use oleaph_storage::{Charge, ENTRIES, OBJECTS};
+use oleaph_storage::{BucketName, Charge, ENTRIES, OBJECTS};
 
 use crate::entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
 };
-use crate::name::{BucketName, ObjectKey};
+use crate::name::ObjectKey;
 use crate::store::{Failed, Found, Put, Store, When};
 use crate::upload::{Parts, UploadId};
 use crate::voucher::VoucherId;
@@ -324,7 +324,8 @@ impl<S: Store> Catalog<S> {
             .into_iter()
             .map(|(key, value)| {
                 let name = key.strip_prefix(start.as_slice()).ok_or(Refused::Corrupt)?;
-                let name = BucketName::of_bytes(name).map_err(|_| Refused::Corrupt)?;
+                let name = std::str::from_utf8(name).map_err(|_| Refused::Corrupt)?;
+                let name = name.parse::<BucketName>().map_err(|_| Refused::Corrupt)?;
                 Ok((name, Bucket::decode(&value).map_err(|_| Refused::Corrupt)?))
             })
             .collect()

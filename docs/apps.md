@@ -77,6 +77,7 @@ versions of an app. The jobs need no key: the service signs a token that says wh
 ```text
 publishers default                    # who may, a line each: the number, the app and the publisher
 publishers default add shop github https://token.actions.githubusercontent.com 1296269 583231 .github/workflows/deploy.yml live branch:main
+publishers default add shop bucket:site github …    # one whose versions have files, for the bucket `site`
 publishers default remove 8d5e…       # by the number
 ```
 
@@ -95,19 +96,65 @@ not change when a repository is renamed, and nobody gets them by taking a name t
 
 Uninstalling an app removes its publishers.
 
-Any node of the cluster that runs with `--http` then takes versions of the app from those jobs. It
-needs no key: GitHub or GitLab signs a short-lived token for each job, and the node checks it. The
-address the jobs use has to be reachable from where they run, and the node has to reach the service
-to read its public keys.
+Any node of the cluster that runs with `--http` then takes versions of the app from those jobs. The
+address has to be reachable from where the jobs run, over HTTPS, and the node has to reach the
+service to read its public keys. The job deploys the [folder](#deploy-a-site) that its build left,
+with the number that `publishers` told:
 
-| Request | What it does |
-| --- | --- |
-| `GET /_publish/<space>/<publisher>` | names the app, and how often its live version has changed |
-| `POST /_publish/<space>/<publisher>?right=…&turn=…&body=…&files=…` | puts a version, with the job's token |
+```sh
+oleaph deploy shop --to https://db.example --publisher 8d5e…
+```
 
-A token is good for one version. A job is refused when the live version changed after the job
-looked, so a slow job does not undo a newer one or a rollback. `crates/host/publish` describes the
-requests and the answers in full.
+`--space` and `--preview` work as they do with a key. In GitHub Actions the job needs the permission
+`id-token: write`, and nothing secret:
+
+```yaml
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - run: npm ci && npx astro build
+      - run: oleaph deploy shop --to https://db.example --publisher 8d5e…
+```
+
+GitLab signs the token before a job starts, so the job before it tells what the token is to be for:
+
+```yaml
+build:
+  script:
+    - npm ci && npx astro build
+    - audience=$(oleaph deploy shop --to https://db.example --publisher 8d5e… --audience)
+    - echo "OLEAPH_AUDIENCE=$audience" > audience.env
+  artifacts:
+    paths: [dist/oleaph]
+    reports:
+      dotenv: audience.env
+deploy:
+  needs: [build]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  id_tokens:
+    OLEAPH_TOKEN:
+      aud: $OLEAPH_AUDIENCE
+  script:
+    - oleaph deploy shop --to https://db.example --publisher 8d5e…
+```
+
+A GitLab of your own works like gitlab.com. If its certificate is from an authority of your own too,
+start the nodes with `--http-publish-ca <pem>`, a file with that authority's certificate.
+
+A token is short-lived, and good for one version and its files. A job is refused when the live
+version changed after the job looked, so a slow job does not undo a newer one or a rollback.
+The node keeps a file only if it is what its name says, so a job that may not change the live version
+cannot change its files either. `crates/host/publish` describes the requests and the answers.
 
 This works for the apps of `cft` spaces. In a `bft` space the controllers sign each version
 themselves.

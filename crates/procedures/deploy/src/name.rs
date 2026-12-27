@@ -50,6 +50,13 @@ impl FileName {
         form.at(&self.0).parse().ok()
     }
 
+    /// The file whose content has the hash `digits`, with the extension of
+    /// this one.
+    pub(crate) fn of(&self, digits: &str) -> Option<Self> {
+        let extension = self.0.get(DIGITS..)?;
+        format!("{digits}{extension}").parse().ok()
+    }
+
     /// The hash its name starts with.
     fn digits(&self) -> &str {
         self.0.get(..DIGITS).unwrap_or_default()

@@ -10,7 +10,7 @@ mod taking;
 use bytes::Bytes;
 
 pub use form::Form;
-pub use packed::Packed;
+pub use packed::{Packed, is_packed};
 pub use since::Since;
 pub use taking::Taking;
 
