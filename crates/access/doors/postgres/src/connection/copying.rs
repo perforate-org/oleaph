@@ -36,8 +36,8 @@ const END: &[u8] = b"\\.";
 
 /// How many rows are added by one statement, and how many bytes of them make
 /// it fewer. All are added together or none, whatever their number.
-const MOST_ROWS: usize = if cfg!(test) { 4 } else { 1 << 15 };
-const MOST_BYTES: usize = if cfg!(test) { 1 << 10 } else { 16 << 20 };
+const MOST_ROWS: usize = if cfg!(test) { 4 } else { 32_768 };
+const MOST_BYTES: usize = if cfg!(test) { 1024 } else { 16_777_216 };
 
 /// A `COPY`, once it is known which columns its rows have.
 #[derive(Debug, Clone, PartialEq)]

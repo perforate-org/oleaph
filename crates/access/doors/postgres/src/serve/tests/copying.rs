@@ -27,6 +27,10 @@ fn rows_go_out_as_lines() {
                  TO STDOUT (FORMAT csv, HEADER)",
                 r#"out 0 [0, 0], "v,k\n", "\"say \"\"hi\"\", you\",\n", "\"\",5\n", all, COPY 2, idle"#,
             ),
+            (
+                "COPY (SELECT k, v FROM t WHERE k = 1) TO STDOUT (FORMAT csv, FORCE_QUOTE (v))",
+                r#"out 0 [0, 0], "1,\"one\"\n", all, COPY 1, idle"#,
+            ),
             ("COPY t (v) TO STDOUT WHERE k = 1", "error 42601, idle"),
             (
                 "SELECT 1 AS a; COPY (SELECT 2 AS b) TO STDOUT; SELECT 3 AS c",
@@ -102,6 +106,30 @@ fn rows_come_in_as_lines_all_or_none() {
         let all = "1=one 2=two 3=three 4=a\tb 5=five 6=six 8=y 9=z 10=ten";
         let all = format!("gives [s:25], ({all}), SELECT 1, idle");
         assert_eq!(client.sql(seen).await, all);
+    });
+}
+
+#[test]
+fn rows_keep_the_numbers_that_they_come_with() {
+    over(48, async |server| {
+        let mut client = Client::of(server).await;
+        let made = "CREATE TABLE n (k INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v TEXT)";
+        assert_eq!(client.sql(made).await, "CREATE TABLE, idle");
+        let asks = [
+            (
+                Asks::default().copy("COPY n FROM STDIN", "70\ta\n80\tb\n"),
+                "in 0 [0, 0], COPY 2, idle",
+            ),
+            (
+                Asks::default().copy("COPY n (v) FROM STDIN", "c\n"),
+                "in 0 [0], COPY 1, idle",
+            ),
+        ];
+        tell(&mut client, asks).await;
+        let refused = client.sql("INSERT INTO n VALUES (90, 'd')").await;
+        assert_eq!(refused, "error 428C9, idle");
+        let seen = client.sql("SELECT string_agg(k || v, ' ' ORDER BY v) AS s FROM n");
+        assert_eq!(seen.await, "gives [s:25], (70a 80b 1c), SELECT 1, idle");
     });
 }
 

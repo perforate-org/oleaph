@@ -52,7 +52,8 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
 
 - `SERIAL` and `GENERATED … AS IDENTITY` number the rows that come without a value. No number
   repeats, but writers take them in batches, so there are gaps, and the order need not be that of
-  the writes. A `GENERATED ALWAYS` column cannot be written.
+  the writes. A `GENERATED ALWAYS` column takes a value only from `COPY` and from
+  `INSERT … OVERRIDING SYSTEM VALUE`, as in PostgreSQL, so that a dump can be read back.
 - `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.

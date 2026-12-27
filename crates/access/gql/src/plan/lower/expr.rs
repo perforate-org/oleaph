@@ -615,6 +615,13 @@ pub(super) enum Filler {
     Mint(Mint, Giving),
 }
 
+impl Filler {
+    /// Whether it is the number of a column that is an identity, as SQL has it.
+    pub(super) const fn is_identity(&self) -> bool {
+        matches!(self, Self::Mint(_, Giving::Identity | Giving::Refused))
+    }
+}
+
 /// What `preset`, the default of a column, is for any row, by the names in
 /// `catalog`. It may ask what of `parameters` is not the query's.
 pub(crate) fn preset(
