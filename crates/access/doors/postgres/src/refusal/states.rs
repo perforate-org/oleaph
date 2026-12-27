@@ -43,7 +43,7 @@ impl From<&Failure> for State {
         match why {
             Failure::Contended | Failure::Outdated => Self::Contended,
             Failure::Uncertain => Self::Unknown,
-            Failure::Overread => Self::TooLarge,
+            Failure::Overread | Failure::TooLarge => Self::TooLarge,
             Failure::Unmapped(_) => Self::NoDatabase,
             Failure::Unanswered
             | Failure::Unjudged
@@ -319,6 +319,7 @@ mod tests {
             (Failure::Outdated, State::Contended),
             (Failure::Uncertain, State::Unknown),
             (Failure::Overread, State::TooLarge),
+            (Failure::TooLarge, State::TooLarge),
             (Failure::Unanswered, State::Unavailable),
         ]);
     }

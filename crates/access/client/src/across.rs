@@ -102,7 +102,8 @@ pub enum Transacted {
     /// A write after its read version touched what it read, or a lock
     /// was in the way: it wrote nothing.
     Aborted,
-    /// It never reached the log: no leader took it, or a read failed.
+    /// It never reached the log: a part of it is too large for that. It
+    /// wrote nothing.
     Rejected,
     /// A shard's rules let its sender write none of it, for this reason:
     /// it wrote nothing.
@@ -257,6 +258,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             Some(Reply::Applied(Outcome::Committed(at))) => {
                 return Ending::Out(Transacted::Committed(at));
             }
+            Some(Reply::TooLarge) => return Ending::Out(Transacted::Rejected),
             Some(Reply::Applied(Outcome::Aborted(abort))) => {
                 clear(self.shards, shard, &abort).await;
                 if !matches!(abort, Abort::Held { .. }) {
@@ -338,6 +340,9 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             .map(|(shard, _)| *shard)
             .collect();
         let proposed = proposed(answers.iter().map(|(_, prepared)| prepared));
+        let is_unfit = answers
+            .iter()
+            .any(|(_, prepared)| *prepared == Prepared::TooLarge);
         let refusal = answers
             .into_iter()
             .find_map(|(shard, prepared)| Some((shard, prepared.reason()?)));
@@ -365,6 +370,8 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             // too. Nobody commits it: it was never prepared on every shard.
             (Some(Transacted::Aborted), Some((_, abort)))
             | (None, Some((_, abort @ Abort::Barred(_)))) => Ending::Refused(abort),
+            // To try again does not help, as it does after other aborts.
+            (Some(Transacted::Aborted), None) if is_unfit => Ending::Out(Transacted::Rejected),
             (Some(ended), _) => Ending::Out(ended),
             (None, _) => Ending::Out(Transacted::Unknown),
         }
@@ -489,6 +496,8 @@ enum Prepared {
     Locked(Deadline),
     /// It refused; the part locked nothing.
     Refused,
+    /// The part is too large for its log, and locked nothing.
+    TooLarge,
     /// It refused for this reason: a read changed, another transaction
     /// holds a lock in the way, or the transaction was decided already.
     /// The part locked nothing.
@@ -503,7 +512,7 @@ impl Prepared {
     const fn may_hold(&self) -> bool {
         match self {
             Self::Locked(_) | Self::Unknown => true,
-            Self::Refused | Self::Aborted(_) => false,
+            Self::Refused | Self::TooLarge | Self::Aborted(_) => false,
         }
     }
 
@@ -511,7 +520,7 @@ impl Prepared {
     fn reason(self) -> Option<Abort> {
         match self {
             Self::Aborted(abort) => Some(abort),
-            Self::Locked(_) | Self::Refused | Self::Unknown => None,
+            Self::Locked(_) | Self::Refused | Self::TooLarge | Self::Unknown => None,
         }
     }
 }
@@ -1021,9 +1030,8 @@ impl<S: Shards> Across<'_, S> {
                 Ok(Err(Error::Refused(abort)))
             }
             Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
-            Ending::Out(Transacted::Aborted | Transacted::Rejected) | Ending::Refused(_) => {
-                Ok(Err(Error::Contended))
-            }
+            Ending::Out(Transacted::Rejected) => Err(Error::TooLarge),
+            Ending::Out(Transacted::Aborted) | Ending::Refused(_) => Ok(Err(Error::Contended)),
         }
     }
 
@@ -1205,7 +1213,9 @@ fn proposed<'answers>(answers: impl IntoIterator<Item = &'answers Prepared>) -> 
         .into_iter()
         .try_fold(Deadline::ZERO, |past, prepared| match prepared {
             Prepared::Locked(at) => Some(past.max(at.next())),
-            Prepared::Refused | Prepared::Aborted(_) | Prepared::Unknown => None,
+            Prepared::Refused | Prepared::TooLarge | Prepared::Aborted(_) | Prepared::Unknown => {
+                None
+            }
         })
         .map_or(Decision::Abort, Decision::Commit)
 }
@@ -1218,6 +1228,7 @@ fn prepared(reply: Option<Reply>) -> Prepared {
         }
         Some(Reply::Applied(Outcome::Aborted(abort))) => Prepared::Aborted(abort),
         Some(Reply::Misrouted(_)) => Prepared::Refused,
+        Some(Reply::TooLarge) => Prepared::TooLarge,
         _ => Prepared::Unknown,
     }
 }

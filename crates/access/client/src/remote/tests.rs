@@ -773,6 +773,14 @@ fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
 }
 
 #[test]
+fn a_command_that_no_log_takes_is_told_apart() {
+    let large = oleaph_consensus::Error::Storage(oleaph_storage::Error::BatchTooLarge);
+    assert_eq!(super::failed(large), Reply::TooLarge);
+    let empty = oleaph_consensus::Error::Storage(oleaph_storage::Error::EmptyBatch);
+    assert!(matches!(super::failed(empty), Reply::Failed(_)));
+}
+
+#[test]
 fn a_follower_names_the_leader() {
     let replica = Fake::new(Route::Leader(NodeId::new(2)));
     for call in [Call::Begin, put("a", "1")] {

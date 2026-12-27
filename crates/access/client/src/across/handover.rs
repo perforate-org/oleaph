@@ -337,6 +337,7 @@ impl<S: Shards> Carrier<'_, S> {
             Prepared::Locked(at) => Ok(Step::Done(at)),
             Prepared::Aborted(abort) => self.in_the_way(shard, abort).await.map(Step::Again),
             Prepared::Refused => Err(Error::Contended),
+            Prepared::TooLarge => Err(Error::TooLarge),
             Prepared::Unknown => Err(Error::Unanswered),
         }
     }

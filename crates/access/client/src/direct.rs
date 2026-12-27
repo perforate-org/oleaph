@@ -1463,7 +1463,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((reply, Ending::Out(Transacted::Committed(_))))) => return Ok(reply),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
                 Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
-                    return Err(Error::Failed("the transaction is too large".to_owned()));
+                    return Err(Error::TooLarge);
                 }
                 Ok(Ok((_, Ending::Out(Transacted::Barred(why))))) => {
                     return Err(Error::Refused(why.into()));
@@ -1788,7 +1788,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             stage(&mut txn, namespace, batch).await?;
             match txn.try_commit().await? {
                 Transacted::Committed(version) => return Ok(version),
-                Transacted::Rejected => return Err(Error::Unanswered),
+                Transacted::Rejected => return Err(Error::TooLarge),
                 Transacted::Barred(why) => return Err(Error::Refused(why.into())),
                 Transacted::Aborted => {}
                 Transacted::Unknown => return Err(Error::Uncertain),

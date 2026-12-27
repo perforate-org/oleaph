@@ -155,12 +155,13 @@ impl From<Error> for oleaph_consensus::Error {
             Error::Lost { leader } => Self::Lost { leader },
             Error::Storage(error) => Self::Storage(error),
             Error::Misrouted { shard } => Self::Misrouted { shard },
+            // It is as if it had not been encoded: it wraps a command.
+            Error::ProposalTooLarge { .. } => Self::Storage(oleaph_storage::Error::BatchTooLarge),
             other @ (Error::Io(_)
             | Error::Medium(_)
             | Error::Wal(_)
             | Error::Record { .. }
             | Error::Snapshot { .. }
-            | Error::ProposalTooLarge { .. }
             | Error::NotCaughtUp { .. }
             | Error::Locked
             | Error::NoReplica { .. }
