@@ -18,7 +18,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
-use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
+use oleaph_shard::{Applied, Ceiling, Reading, Shard, SpaceId, Split};
 use oleaph_storage::{
     Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
     OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version, Window,
@@ -88,10 +88,10 @@ pub trait Host: Send + Sync {
     /// keep the replica alive.
     fn parting(&self) -> Parting;
 
-    /// Takes `posted`, what an app of `namespace` published, to hand to
+    /// Takes `posted`, what an app of `space` published, to hand to
     /// those who listen: every member's node is given the same, in the
     /// same order.
-    fn post(&self, namespace: NamespaceId, posted: &Posted);
+    fn post(&self, space: SpaceId, posted: &Posted);
 
     /// Calls [`Replica::expire`] with `round` once `after` has passed. A
     /// later call replaces the timer.
@@ -1345,7 +1345,7 @@ impl<H: Host> Replica<H> {
             inner.timed = done.timer();
             self.meet(inner);
         }
-        self.post(inner.member.shard().namespace(), &done);
+        self.post(inner.member.shard().space(), &done);
         if done.leapt().is_some() || done.succeeded().is_some() {
             self.listeners.skip(&self.holding);
         }
@@ -1360,14 +1360,14 @@ impl<H: Host> Replica<H> {
         self.listeners.close();
     }
 
-    /// Gives the host what the apps of `namespace` published at the heights
+    /// Gives the host what the apps of `space` published at the heights
     /// `done` tells of: but for those long past, as a member that catches
     /// up applies them, which are news to no one.
-    fn post(&self, namespace: NamespaceId, done: &Done) {
+    fn post(&self, space: SpaceId, done: &Done) {
         for settling in done.settled() {
             let is_news = is_news(settling.time(), self.host.now());
             for each in settling.posted().iter().filter(|_| is_news) {
-                self.host.post(namespace, each);
+                self.host.post(space, each);
             }
         }
     }

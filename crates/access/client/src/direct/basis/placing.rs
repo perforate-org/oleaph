@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use oleaph_graph::{GlobalVertexId, Place, Vgp};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 
 use crate::across::partition_start;
@@ -15,22 +15,18 @@ pub(in crate::direct) fn draw(shards: &impl Shards) -> Slot {
     Slot::of(&shards.next_txn().get().to_le_bytes())
 }
 
-/// The shard of `namespace` that holds the most of `neighbors`, the first
+/// The shard of `space` that holds the most of `neighbors`, the first
 /// of those that hold as many, and where there a vertex may go: to their
 /// partitions, or to one close by when none is worth it, so that a community
 /// that outgrows a partition stays on its shard. `drawn`, a slot drawn at
 /// random, says which, and where a vertex without neighbors goes.
 pub(in crate::direct) fn place(
     shards: &impl Shards,
-    namespace: NamespaceId,
+    space: SpaceId,
     neighbors: &[GlobalVertexId],
     drawn: Slot,
 ) -> Result<(ShardId, Place), Error> {
-    let locate = |start: [u8; 3]| {
-        shards
-            .locate(namespace, &start)
-            .ok_or(Error::Unmapped(namespace))
-    };
+    let locate = |start: [u8; 3]| shards.locate(space, &start).ok_or(Error::Unmapped(space));
     let mut held = BTreeMap::<ShardId, BTreeMap<Vgp, usize>>::new();
     for vgp in neighbors.iter().map(|vertex| vertex.vgp()) {
         let shard = locate(partition_start(vgp)?)?;

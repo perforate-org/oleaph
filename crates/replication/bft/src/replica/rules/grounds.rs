@@ -31,14 +31,14 @@
 //! every replica decides alike. It asks for grounds only when the terms
 //! say so: a shard takes the coordinator's word until its committee
 //! amends them to prove, and for a transaction whose primary is in a
-//! namespace it is let mix with, which proves nothing.
+//! space it is let mix with, which proves nothing.
 
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Ahead, Decide, Decision, MAX_PARTS, NamespaceId, PartDigest, Prepare, Primary, Stage, Standing,
+    Ahead, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, SpaceId, Stage, Standing,
     TxnId,
 };
 
@@ -59,21 +59,21 @@ pub(crate) fn check(
     let Some(prepared) = prepared else {
         return Ok(());
     };
-    match terms.taking(prepared.primary().namespace()) {
+    match terms.taking(prepared.primary().space()) {
         Taking::OnWord => Ok(()),
         Taking::Proven(peers) => prove(here, prepared, decide, grounds, peers),
     }
 }
 
 /// Whether a shard on `terms` can come to know how a transaction ends that
-/// another shard decides, one of `namespace`: it takes that namespace's
+/// another shard decides, one of `space`: it takes that space's
 /// word, or a peer that holds keys of it could prove it. A part prepared
 /// for any other would hold its locks for good, as no proof of its end is
 /// ever believed.
-pub(crate) fn hears(terms: &Terms, namespace: NamespaceId) -> bool {
-    match terms.taking(namespace) {
+pub(crate) fn hears(terms: &Terms, space: SpaceId) -> bool {
+    match terms.taking(space) {
         Taking::OnWord => true,
-        Taking::Proven(peers) => peers.keep(namespace),
+        Taking::Proven(peers) => peers.keep(space),
     }
 }
 
@@ -221,11 +221,11 @@ pub(crate) fn heard(
     if !ahead.call().is_by_shard() {
         return Ok(ahead);
     }
-    let first = Primary::new(here.namespace(), ahead.call().home());
+    let first = Primary::new(here.space(), ahead.call().home());
     if holds(here, &first) {
         return Ok(ahead);
     }
-    let Taking::Proven(peers) = terms.taking(here.namespace()) else {
+    let Taking::Proven(peers) = terms.taking(here.space()) else {
         return Err(Ungrounded::Unheard);
     };
     let shown = grounds.shown(ahead.id(), peers);
@@ -289,7 +289,7 @@ fn prove(
 
 /// Whether `shard` holds the primary key of `primary`.
 fn holds(shard: &Shard, primary: &Primary) -> bool {
-    primary.elsewhere(shard.namespace(), shard.keys()).is_none()
+    primary.elsewhere(shard.space(), shard.keys()).is_none()
 }
 
 #[cfg(test)]
@@ -298,7 +298,7 @@ mod tests {
     use oleaph_shard::{Applied, Shard, ShardId, ShardState};
     use oleaph_storage::{
         Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
-        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, TxnId, Version, WriteBatch,
+        Outcome, Outline, Part, Prepare, Primary, Scout, SpaceId, TxnId, Version, WriteBatch,
     };
 
     use super::{Grounds, Ungrounded, hears};
@@ -327,14 +327,14 @@ mod tests {
     }
 
     fn primary() -> Primary {
-        Primary::new(NamespaceId::DEFAULT, "a")
+        Primary::new(SpaceId::DEFAULT, "a")
     }
 
     /// The part that writes `key`.
     fn part(key: &str) -> Part {
         let mut draft = Draft::new(Version::new(0));
         draft.put(key, key);
-        draft.into_part(NamespaceId::DEFAULT)
+        draft.into_part(SpaceId::DEFAULT)
     }
 
     /// The outline of the parts that write `a` and `x`.
@@ -396,18 +396,18 @@ mod tests {
 
     #[test]
     fn a_shard_hears_of_transactions_decided_where_it_believes_a_proof() {
-        let namespace = NamespaceId::new;
-        let on_word = Terms::first().with(Setting::Mix(namespace(3)));
-        assert!(hears(&on_word, namespace(9)), "on the word of any");
+        let space = SpaceId::new;
+        let on_word = Terms::first().with(Setting::Mix(space(3)));
+        assert!(hears(&on_word, space(9)), "on the word of any");
         let alone = on_word.with(Setting::Prove);
-        assert!(hears(&alone, namespace(3)), "mixed");
-        assert!(!hears(&alone, namespace(9)), "of a stranger");
+        assert!(hears(&alone, space(3)), "mixed");
+        assert!(!hears(&alone, space(9)), "of a stranger");
         let peers = Peers::none().with(ShardId::new(41), vouchers());
-        assert!(!peers.keep(namespace(5)), "of no known namespace");
-        let peer = Setting::Peer(ShardId::new(41), namespace(5), vouchers());
+        assert!(!peers.keep(space(5)), "of no known space");
+        let peer = Setting::Peer(ShardId::new(41), space(5), vouchers());
         let acquainted = alone.with(peer);
-        assert!(hears(&acquainted, namespace(5)), "of a peer");
-        assert!(!hears(&acquainted, namespace(9)), "of no peer");
+        assert!(hears(&acquainted, space(5)), "of a peer");
+        assert!(!hears(&acquainted, space(9)), "of no peer");
     }
 
     #[test]
@@ -415,7 +415,7 @@ mod tests {
         let state = ShardState::new(shard(2), KvState::default());
         let mut stranger = Ledger::new(state).on(Terms::first().with(Setting::Prove));
         let prepare = Prepare::new(ID, primary(), DEADLINE, outline(), part("x"));
-        let unheard = Outcome::Aborted(Abort::Unheard(NamespaceId::DEFAULT));
+        let unheard = Outcome::Aborted(Abort::Unheard(SpaceId::DEFAULT));
         assert_eq!(
             apply(
                 &mut stranger,
@@ -571,7 +571,7 @@ mod tests {
     fn a_decision_names_the_primary_of_its_part() {
         let mut there = ledger(2);
         prepare(&mut there, 2, "x", outline());
-        let other = Primary::new(NamespaceId::DEFAULT, "b");
+        let other = Primary::new(SpaceId::DEFAULT, "b");
         let decide = Command::Decide(Decide::new(ID, other, DEADLINE, Decision::Abort));
         assert_eq!(
             apply(&mut there, ordered(2, &decide, 3, None)),
@@ -588,9 +588,9 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_let_mix_is_taken_on_word() {
+    fn a_space_let_mix_is_taken_on_word() {
         let state = ShardState::new(shard(2), KvState::default());
-        let mixed = proving().with(Setting::Mix(NamespaceId::DEFAULT));
+        let mixed = proving().with(Setting::Mix(SpaceId::DEFAULT));
         let mut there = Ledger::new(state).on(mixed);
         prepare(&mut there, 2, "x", outline());
         let settled = apply(&mut there, ordered(2, &decide(COMMITTED), 3, None));
@@ -665,7 +665,7 @@ mod tests {
         read.read(COUNT.to_vec(), count.map(Into::into));
         let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
         let spans = [1, 2].map(|each| (shard(each).keys().clone(), Version::new(1)));
-        let made = (NamespaceId::DEFAULT, call);
+        let made = (SpaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();
         let place = usize::try_from(id).unwrap().checked_sub(1).unwrap();
         let ahead = Ahead::new((ID, counted(), DEADLINE), claim, place);
@@ -675,7 +675,7 @@ mod tests {
     const COUNT: &[u8] = b"app/shop/count";
 
     fn counted() -> Primary {
-        Primary::new(NamespaceId::DEFAULT, COUNT)
+        Primary::new(SpaceId::DEFAULT, COUNT)
     }
 
     /// Whether shard `id` prepares what [`ahead`] asks of it.

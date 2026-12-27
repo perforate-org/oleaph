@@ -1,7 +1,7 @@
 //! Whom a client's signature on its ingresses is for: a shard, by the
 //! committee the client believes there.
 //!
-//! The ids of shards and namespaces are small numbers, the same in any two
+//! The ids of shards and spaces are small numbers, the same in any two
 //! clusters, and a client may well sign in both with one key. So a signature
 //! names the committee too, by [`Vouchers::name`]: a hash of its members'
 //! keys and of its domain, which goes back to the shard's first committee.
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::Digest;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 
 use crate::committee::Vouchers;
 use crate::view::Time;
@@ -38,7 +38,7 @@ const FORMER: usize = 7;
 /// ingresses for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Addressee {
-    namespace: NamespaceId,
+    space: SpaceId,
     shard: ShardId,
     committee: Digest,
 }
@@ -53,7 +53,7 @@ impl Addressee {
     /// `shard`, kept by the committee called `committee`.
     const fn named(shard: &Shard, committee: Digest) -> Self {
         Self {
-            namespace: shard.namespace(),
+            space: shard.space(),
             shard: shard.id(),
             committee,
         }
@@ -66,11 +66,11 @@ impl Addressee {
     }
 
     /// What a signature for it, of a kind that `context` tells, starts with:
-    /// `context | namespace u32 | shard u64 | committee`.
+    /// `context | space u32 | shard u64 | committee`.
     pub(super) fn heads(&self, context: &[u8]) -> Vec<u8> {
         [
             context,
-            &self.namespace.get().to_le_bytes(),
+            &self.space.get().to_le_bytes(),
             &self.shard.get().to_le_bytes(),
             self.committee.as_bytes(),
         ]

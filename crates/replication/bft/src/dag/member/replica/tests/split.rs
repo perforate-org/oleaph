@@ -163,7 +163,7 @@ fn holding(id: ShardId, key: &str) -> ShardState {
     let mut kv = KvState::default();
     let write = Write::Kv(WriteBatch::new().put(key, "2"));
     let _applied = kv.apply(Version::new(1), write).unwrap();
-    ShardState::new(Shard::whole(NamespaceId::DEFAULT, id), kv)
+    ShardState::new(Shard::whole(SpaceId::DEFAULT, id), kv)
 }
 
 /// Shard 7, which believes the committee of the fixture's shard and
@@ -172,7 +172,7 @@ const FOLLOWING: Shape = (
     |_| {
         let at = shard().id();
         let terms = Terms::first()
-            .with(Setting::Peer(at, NamespaceId::DEFAULT, vouchers()))
+            .with(Setting::Peer(at, SpaceId::DEFAULT, vouchers()))
             .with(Setting::Follow(at));
         let ledger = Ledger::new(holding(ShardId::new(7), "z"));
         ledger.on(terms).listed(Arc::new(Splitting))

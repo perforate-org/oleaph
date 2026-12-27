@@ -23,7 +23,7 @@ const (
 // Door is where a cluster answers Redis clients.
 type Door struct {
 	addr string
-	// database is the number of its namespace there.
+	// database is the number of its space there.
 	database int
 	sight    Sight
 	// node keeps the door, or none does.
@@ -72,7 +72,7 @@ func (c *Cluster) guard(number int) (Door, error) {
 	}
 	door := Door{addr: host + ":6379", sight: Own}
 	cmd := exec.Command(c.Binary, "redis", "--dir", c.clientDir(c.Clients+number),
-		"--charter", c.charter(ledger), "--namespace", ledger, "--listen", door.addr)
+		"--charter", c.charter(ledger), "--space", ledger, "--listen", door.addr)
 	cmd.Stdout, cmd.Stderr = log, log
 	c.gateways = append(c.gateways, &Gateway{cmd, log})
 	return door, cmd.Start()

@@ -1,9 +1,9 @@
 //! Imports: the values of a span of keys that a crash fault tolerant
-//! namespace's operator carries into the shard, staged a parcel at a time
+//! space's operator carries into the shard, staged a parcel at a time
 //! and sealed in one step, as the Internet Computer installs chunked
 //! code.
 //!
-//! The committee cannot check what the other namespace held: an import
+//! The committee cannot check what the other space held: an import
 //! weighs as much as its sender's word, as any write does. What the
 //! ledger does make sure of is that the import lands whole or not at all,
 //! at one version, and holds exactly the parcels its opening listed.
@@ -238,7 +238,7 @@ impl Joining {
 
     /// Whether `shard` holds the primary key, and so decides it.
     fn decides_in(&self, shard: &Shard) -> bool {
-        shard.namespace() == self.primary.namespace() && shard.keys().contains(self.primary.key())
+        shard.space() == self.primary.space() && shard.keys().contains(self.primary.key())
     }
 
     /// The transaction.
@@ -699,7 +699,7 @@ fn part(shard: &Shard, span: &Span, at: Version, batch: &WriteBatch) -> Result<P
             _ => return Err(Unimported::Unfit),
         }
     }
-    Ok(draft.into_part(shard.namespace()))
+    Ok(draft.into_part(shard.space()))
 }
 
 /// Where `owner` asks a shard that holds the keys `held`, `kv`, on `terms` split, by

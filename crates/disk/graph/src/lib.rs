@@ -1,7 +1,7 @@
 //! Oleaph DB's native graph: the vertices and edges a shard holds, beside
 //! its keys.
 //!
-//! A namespace's graph is cut into virtual graph partitions ([`Vgp`]),
+//! A space's graph is cut into virtual graph partitions ([`Vgp`]),
 //! each one [`lara_graph::Graph`], which a shard holds whole. A vertex is
 //! named by its partition and its node there ([`GlobalVertexId`]), so the
 //! name is the node's own number and never changes. An edge between two

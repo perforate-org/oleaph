@@ -687,7 +687,7 @@ mod tests {
     use oleaph_bft::{Addressee, Committee, Domain, Epoch, Grounds, Order, Time, Vouchers};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{
         Abort, Barred, Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch,
     };
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_signed_write_speaks_for_its_key_in_its_shard_alone() {
-        let shard = Shard::whole(NamespaceId::new(2), ShardId::new(5));
+        let shard = Shard::whole(SpaceId::new(2), ShardId::new(5));
         let whom = kept(&shard, 1);
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let writer = Signer::key(key(1));
@@ -804,7 +804,7 @@ mod tests {
             },
             "asks after this ingress"
         );
-        let another = Shard::whole(NamespaceId::new(2), ShardId::new(6));
+        let another = Shard::whole(SpaceId::new(2), ShardId::new(6));
         for elsewhere in [kept(&another, 1), kept(&shard, 2)] {
             let there = signed.verify(&elsewhere, now, &Trust::keys_only());
             assert!(there.is_err(), "no other shard, nor another cluster's");

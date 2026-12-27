@@ -19,7 +19,7 @@ use oleaph_consensus::{NodeId, Peer};
 
 use oleaph_crypto::{Algorithm, DualKey, DualSecret, DualSignature, Principal, SigningKey};
 use oleaph_meta::global::{Listings, Mutation, Pledge, PledgeCertificate};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 
 /// The key of `node`, seeded by its id: the one it is enrolled under, and
 /// the first it votes with.
@@ -192,7 +192,7 @@ pub(crate) fn settle(
     let nonce = Nonce::new(view.to_le_bytes().repeat(2).try_into().unwrap());
     let sender = Principal::of(&client.verifying_key());
     let ingress = Ingress::new(Time::new(5), nonce, sender, command);
-    let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
+    let shard = Shard::whole(SpaceId::DEFAULT, ShardId::META);
     let whom = Addressee::new(&shard, vouchers);
     let order = Order::Command(SignedIngress::sign(&client, &whom, ingress)).encode();
     let mut settled = ledger

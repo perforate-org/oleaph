@@ -478,7 +478,7 @@ pub(super) fn took(step: &ImportStep, reply: Option<Reply>) -> Result<Option<Too
 #[cfg(test)]
 mod tests {
     use oleaph_bft::{ImportId, ImportStep, Joining, Landing, Unimported};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{
         Abort, Deadline, Decision, Outcome, Outline, PartDigest, Primary, Stamp, TxnId, Version,
     };
@@ -500,11 +500,11 @@ mod tests {
     struct Proving;
 
     impl Shards for Proving {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             Some(Assurance::Bft)
         }
 
@@ -555,11 +555,11 @@ mod tests {
     struct Answering(Option<Reply>);
 
     impl Shards for Answering {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             None
         }
 
@@ -583,8 +583,8 @@ mod tests {
     #[test]
     fn a_span_is_frozen_and_decided_as_its_shard_answers() {
         let span = Span::new("a", End::Unbounded).unwrap();
-        let into = NamespaceId::new(1);
-        let from = NamespaceId::DEFAULT;
+        let into = SpaceId::new(1);
+        let from = SpaceId::DEFAULT;
         let shard = Shard::new(from, ShardId::new(9), span.clone(), Epoch::ZERO);
         let carriage = Carriage::new(from, into, span, Landing::Fresh);
         let frozen = |reply: Option<Reply>| {
@@ -625,7 +625,7 @@ mod tests {
     fn joining() -> Joining {
         Joining::new(
             TxnId::new(3),
-            Primary::new(NamespaceId::DEFAULT, "a"),
+            Primary::new(SpaceId::DEFAULT, "a"),
             Deadline::from_millis(9),
             Outline::of([PartDigest::new([1; 32])]).unwrap(),
         )

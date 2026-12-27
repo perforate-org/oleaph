@@ -4,15 +4,15 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Noted, Published};
 
 /// Who passes on what the apps of a node's shards publish.
 pub trait Herald: Send + Sync + fmt::Debug {
-    /// Passes on `published`, by `app` of `namespace`. A replica calls it
+    /// Passes on `published`, by `app` of `space`. A replica calls it
     /// between the commands it applies, in the order they apply: it does
     /// not wait.
-    fn herald(&self, namespace: NamespaceId, app: &AppName, published: &Published);
+    fn herald(&self, space: SpaceId, app: &AppName, published: &Published);
 }
 
 /// The herald of a store's replicas, once it has one: what is published
@@ -58,12 +58,12 @@ impl Announcing {
         }
     }
 
-    /// Passes on what the command published, as apps of `namespace`.
-    pub(super) fn announce(&mut self, namespace: NamespaceId) {
+    /// Passes on what the command published, as apps of `space`.
+    pub(super) fn announce(&mut self, space: SpaceId) {
         let herald = self.heralds.0.get();
         for (app, published) in self.published.drain(..) {
             if let Some(herald) = herald {
-                herald.herald(namespace, &app, &published);
+                herald.herald(space, &app, &published);
             }
         }
     }
@@ -74,7 +74,7 @@ impl Announcing {
 pub(crate) mod testing {
     use std::sync::Arc;
 
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
     use oleaph_storage::{
         AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Library,
         Published, Said, interpret_with,
@@ -134,10 +134,10 @@ pub(crate) mod testing {
     }
 
     impl Herald for Heard {
-        fn herald(&self, namespace: NamespaceId, app: &AppName, published: &Published) {
+        fn herald(&self, space: SpaceId, app: &AppName, published: &Published) {
             assert_eq!(
-                (namespace, app, published.channel()),
-                (NamespaceId::DEFAULT, &chat(), "room")
+                (space, app, published.channel()),
+                (SpaceId::DEFAULT, &chat(), "room")
             );
             if let Said::Text(text) = published.said() {
                 self.0.lock().push(text.to_string());

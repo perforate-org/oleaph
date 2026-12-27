@@ -2,7 +2,7 @@
 
 use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, ShardId, ShardMap, Split};
+use oleaph_shard::{ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{End, KeyValue, Limit, Order, Span, Version, Window};
 
 use super::super::Direct;
@@ -17,7 +17,7 @@ fn members() -> Span {
 
 fn range(shards: &Scripted) -> Result<Vec<KeyValue>, Error> {
     Direct::new(shards)
-        .range(NamespaceId::DEFAULT, &members())
+        .range(SpaceId::DEFAULT, &members())
         .now_or_never()
         .expect("ready")
 }
@@ -115,7 +115,7 @@ fn windowed(order: Order, limit: Limit, replies: Vec<Reply>) -> Went {
     };
     let window = Window::new(between("c", "t"), order, limit);
     let read = Direct::new(&shards)
-        .window(NamespaceId::DEFAULT, &window)
+        .window(SpaceId::DEFAULT, &window)
         .now_or_never()
         .expect("ready");
     let asked = shards

@@ -59,7 +59,7 @@ fn a_node_serves_redis_clients_itself() {
     let addr = addr.as_str();
     // The meta shard records where it serves them, once it has a leader.
     announced(&mut console, addr);
-    // It answers once the cluster has a leader and names the namespace.
+    // It answers once the cluster has a leader and names the space.
     talk(
         addr,
         concat!(
@@ -75,7 +75,7 @@ fn a_node_serves_redis_clients_itself() {
 }
 
 #[test]
-fn a_redis_client_selects_a_namespace_by_its_number() {
+fn a_redis_client_selects_a_space_by_its_number() {
     let dir = tempfile::tempdir().unwrap();
     let mut console = Console::start(
         &[
@@ -93,10 +93,10 @@ fn a_redis_client_selects_a_namespace_by_its_number() {
     );
     let addr = serving(&console);
     // The node serves Redis clients once the cluster names every
-    // namespace they may select.
+    // space they may select.
     drop(ask_for(
         &mut console,
-        "namespace games cft",
+        "space games cft",
         1,
         "ok: games starts as",
     ));

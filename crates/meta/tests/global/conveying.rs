@@ -15,7 +15,7 @@ use oleaph_meta::global::{
     Between, ConveyanceCertificate, Finding, Found, Listings, Mutation, Refusal, Registry, Side,
     Step,
 };
-use oleaph_shard::{Applied, Manifest, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Manifest, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Outcome,
@@ -27,7 +27,7 @@ use super::{Meta, domain_of, ledger_to_split, listed, refused, splitting};
 
 const GIVER: ShardId = ShardId::new(7);
 const TAKER: ShardId = ShardId::new(10);
-const SPACE: NamespaceId = NamespaceId::new(3);
+const SPACE: SpaceId = SpaceId::new(3);
 const MEMBERS: [u64; 4] = [11, 12, 13, 14];
 const QUORUM: [u64; 3] = [11, 12, 13];
 /// The last moment a part of the handover is prepared at.
@@ -56,7 +56,7 @@ fn splits(epoch: oleaph_shard::Epoch, at: Vec<u8>) -> oleaph_bft::Division {
     oleaph_bft::Division::new(GIVER, epoch, at, heirs(&committee(&MEMBERS)))
 }
 
-/// The registry, with namespace 3 in s7, before slot 8, and s10, from it
+/// The registry, with space 3 in s7, before slot 8, and s10, from it
 /// on.
 fn two_shards() -> Meta {
     let (mut meta, domain) = ledger_to_split();
@@ -112,7 +112,7 @@ impl Party {
     fn new(meta: &Meta, shard: ShardId) -> Self {
         let terms = [
             Setting::Prove,
-            Setting::Peer(ShardId::META, NamespaceId::DEFAULT, super::meta()),
+            Setting::Peer(ShardId::META, SpaceId::DEFAULT, super::meta()),
             Setting::Follow(ShardId::META),
         ];
         let terms = terms.into_iter().fold(Terms::first(), Terms::with);
@@ -252,7 +252,7 @@ fn settles(meta: &Meta, proof: &Certified) -> Result<bool, Refusal> {
     Registry::settles(meta.ledger.kv(), proof, &standing)
 }
 
-/// Where a client finds the shards of the namespace.
+/// Where a client finds the shards of the space.
 fn found(meta: &Meta) -> Vec<Shard> {
     let mut finding = Finding::new("ledger".parse().unwrap());
     loop {

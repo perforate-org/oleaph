@@ -1,4 +1,4 @@
-//! Where a catalog lies: a namespace's keys, and the chunks held beside its
+//! Where a catalog lies: a space's keys, and the chunks held beside its
 //! shards.
 
 use std::future::Future;
@@ -50,7 +50,7 @@ pub enum Put {
 /// Keys a [`Store`] found, in order, with their values.
 pub type Found = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// The keys of a namespace a catalog lies in.
+/// The keys of a space a catalog lies in.
 pub trait Store: Send + Sync {
     /// What `key` holds.
     fn get(&self, key: &[u8]) -> impl Future<Output = Result<Option<Vec<u8>>, Failed>> + Send;
@@ -89,7 +89,7 @@ pub trait Store: Send + Sync {
 
     /// The app whose call reaches the keys by it, if an app's call does:
     /// a bucket an app makes is its own, and closed to every other
-    /// store. None reaches them from outside the namespace's apps, as an
+    /// store. None reaches them from outside the space's apps, as an
     /// S3 client does.
     fn app(&self) -> Option<&AppName> {
         None

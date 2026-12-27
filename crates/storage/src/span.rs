@@ -1,4 +1,4 @@
-//! Where a key is: the namespace it is a key of, and the spans, the
+//! Where a key is: the space it is a key of, and the spans, the
 //! half-open ranges of keys, that shards hold, sets of keys made of them,
 //! and windows on their first few entries.
 
@@ -18,15 +18,15 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
-/// Names a namespace: a key space of its own, split into shards of its
+/// Names a space: a key space of its own, split into shards of its
 /// own, whose consensus is chosen when it is made. The same key in two
-/// namespaces is two keys.
+/// spaces is two keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NamespaceId(u32);
+pub struct SpaceId(u32);
 
-impl NamespaceId {
-    /// The namespace a cluster is founded with: every key a client names
-    /// without a namespace.
+impl SpaceId {
+    /// The space a cluster is founded with: every key a client names
+    /// without a space.
     pub const DEFAULT: Self = Self(0);
 
     /// Wraps a raw id.
@@ -42,9 +42,9 @@ impl NamespaceId {
     }
 }
 
-impl fmt::Display for NamespaceId {
+impl fmt::Display for SpaceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ns{}", self.0)
+        write!(f, "sp{}", self.0)
     }
 }
 
@@ -1047,7 +1047,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{End, NamespaceId, Span};
+    use super::{End, SpaceId, Span};
     use crate::command::txn::KeyRange;
     use oleaph_codec::{DecodeError, Reader};
 
@@ -1094,10 +1094,10 @@ mod tests {
     }
 
     #[test]
-    fn namespace_ids_show_and_wrap() {
-        assert_eq!(NamespaceId::new(4).to_string(), "ns4", "display");
-        assert_eq!(NamespaceId::DEFAULT.get(), 0, "the default namespace");
-        assert_eq!(NamespaceId::new(5).get(), 5, "raw");
+    fn space_ids_show_and_wrap() {
+        assert_eq!(SpaceId::new(4).to_string(), "sp4", "display");
+        assert_eq!(SpaceId::DEFAULT.get(), 0, "the default space");
+        assert_eq!(SpaceId::new(5).get(), 5, "raw");
     }
 
     #[test]

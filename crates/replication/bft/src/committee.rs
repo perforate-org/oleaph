@@ -1470,7 +1470,7 @@ mod tests {
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{Algorithm, SigningKey};
 
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::{Deadline, End, Span};
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -1751,7 +1751,7 @@ mod tests {
             "m",
             committee(4),
         );
-        let whole = oleaph_shard::Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let whole = oleaph_shard::Shard::whole(SpaceId::DEFAULT, ShardId::new(7));
         let halves = whole.split(&division.split(ShardId::new(8))).unwrap();
         let until = |millis| {
             let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();

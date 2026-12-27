@@ -59,7 +59,7 @@ class Map[K, V]:
 
         scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 
-    It holds no data itself: it says where a namespace keeps its keys, and how
+    It holds no data itself: it says where a space keeps its keys, and how
     they and their values lie as bytes. Every program that defines it alike
     reads and writes the same data.
     """

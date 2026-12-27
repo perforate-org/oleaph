@@ -1,6 +1,6 @@
 //! The order in which the commands a member was given go with its blocks.
 //!
-//! On a shard that many namespaces share, one that sends more than the
+//! On a shard that many spaces share, one that sends more than the
 //! shard takes would have the others wait behind all it sent, were the
 //! commands to go in the order they came. So those of each wait in a
 //! [`Lane`] of their own, and the lane whose commands took the fewest
@@ -28,11 +28,11 @@ use super::parcel::{Given, Parcel};
 #[non_exhaustive]
 pub enum Lane {
     /// Those the member's own node asks for, and all there are on a shard
-    /// that no namespaces share.
+    /// that no spaces share.
     Node,
     /// Those by which the committee changes itself or its shard.
     Committee,
-    /// Those that a writer of the namespace of this number signed.
+    /// Those that a writer of the space of this number signed.
     Tenant(u64),
     /// Those of anyone else, whatever they claim: together, so that neither
     /// more keys nor another's name gets anyone a larger share.

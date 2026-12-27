@@ -1,4 +1,4 @@
-//! Whose commands wait together on a shard that namespaces share.
+//! Whose commands wait together on a shard that spaces share.
 
 use oleaph_crypto::Principal;
 use oleaph_shard::Applied;
@@ -57,7 +57,7 @@ fn lane(replica: &Replica<Bus>, order: &Order, now: u64) -> Lane {
 }
 
 #[test]
-fn a_command_waits_with_its_namespaces_if_one_who_may_write_there_signed_it() {
+fn a_command_waits_with_its_spaces_if_one_who_may_write_there_signed_it() {
     let cluster = Cluster::shaped(SHARED);
     let replica = cluster.replica(1);
     let (ann, bob) = (caller(), client(3));
@@ -75,7 +75,7 @@ fn a_command_waits_with_its_namespaces_if_one_who_may_write_there_signed_it() {
         Lane::Tenant(GAME.get())
     );
     assert_eq!(signed(&bob, write(&bob, SHOP, 1, 1)), Lane::Strangers);
-    // Neither another's name nor a namespace that is not there helps.
+    // Neither another's name nor a space that is not there helps.
     assert_eq!(signed(&bob, write(&ann, SHOP, 2, 1)), Lane::Strangers);
     let nowhere = write(&ann, Tenant::new(9), 1, 1);
     assert_eq!(signed(&ann, nowhere), Lane::Strangers);
@@ -92,7 +92,7 @@ fn a_command_waits_with_its_namespaces_if_one_who_may_write_there_signed_it() {
 }
 
 #[test]
-fn what_is_of_no_namespace_waits_apart() {
+fn what_is_of_no_space_waits_apart() {
     let cluster = Cluster::shaped(SHARED);
     let of = |order: Order| lane(cluster.replica(1), &order, 1);
     let ann = caller();
@@ -160,7 +160,7 @@ fn no_more_writers_are_remembered_than_there_is_room_for() {
 }
 
 #[test]
-fn a_busy_namespace_does_not_have_the_others_wait_behind_it() {
+fn a_busy_space_does_not_have_the_others_wait_behind_it() {
     let cluster = Cluster::shaped(SHARED);
     let (ann, bob) = (caller(), client(3));
     let mut hers: Vec<Waited<'_>> = (0..24)

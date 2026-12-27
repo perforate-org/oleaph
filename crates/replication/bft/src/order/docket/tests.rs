@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use oleaph_crypto::{Broken, Chain, Delegation, Principal, SignedDelegation, SigningKey, Trust};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Command, Deadline, Face, Forged, NamespaceId, RequestHead, WriteBatch};
+use oleaph_storage::{Command, Deadline, Face, Forged, RequestHead, SpaceId, WriteBatch};
 use oleaph_web::Unproven;
 
 use super::{Asked, Docket, Gist, Illegible, Signed};
@@ -108,8 +108,8 @@ fn whether_an_order_speaks_is_asked_of_the_time_and_the_shard_each_time() {
         caller().verifying_key(),
         vec![SignedDelegation::sign(&caller(), link)],
     );
-    let elsewhere = Shard::whole(NamespaceId::new(9), shard().id());
-    let another = Shard::whole(shard().namespace(), ShardId::new(9));
+    let elsewhere = Shard::whole(SpaceId::new(9), shard().id());
+    let another = Shard::whole(shard().space(), ShardId::new(9));
     let many = vec![
         ingress(1, 1, b"put".to_vec()),
         ingress(1, 2, b"put".to_vec()),
@@ -190,7 +190,7 @@ fn dockets_are_told_apart_by_their_bytes() {
 #[test]
 fn whom_an_order_is_signed_for_is_found_once_as_long_as_it_may_be_for_the_same() {
     let order = signed(ingress(1, 1, b"put".to_vec()));
-    let elsewhere = kept(&Shard::whole(NamespaceId::new(9), shard().id()));
+    let elsewhere = kept(&Shard::whole(SpaceId::new(9), shard().id()));
     let found = Signed::of(&order, &[elsewhere, whom()]);
     assert_eq!(found, Signed::For(Some(whom())));
     assert!(found.answers(&[whom()]), "still for it");

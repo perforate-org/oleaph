@@ -1,5 +1,5 @@
-//! How a client carries a span of a crash fault tolerant namespace's keys
-//! into a Byzantine fault tolerant shard, as the namespace's operator.
+//! How a client carries a span of a crash fault tolerant space's keys
+//! into a Byzantine fault tolerant shard, as the space's operator.
 //!
 //! It reads the span's values at one version, a parcel at a time, from
 //! the shard that holds them, and then imports them into the shard that
@@ -54,7 +54,7 @@ mod land;
 use oleaph_bft::{
     Asking, Grounds, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported, Vouchers,
 };
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Decision, End, Outline, Parcel, Primary, Span, Version};
 
 pub(crate) use self::land::Lands;
@@ -70,13 +70,13 @@ use crate::signed::Signer;
 /// as [`STAGED_BYTES`] holds of parcels the size a cut aims at.
 const MOST_PARCELS: usize = 256;
 
-/// What a client carries: a span of keys, from one namespace into
+/// What a client carries: a span of keys, from one space into
 /// another, how it lands there, and how many bytes of keys and values it
 /// carries at most in one piece.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carriage {
-    from: NamespaceId,
-    into: NamespaceId,
+    from: SpaceId,
+    into: SpaceId,
     span: Span,
     landing: Landing,
     piece: u64,
@@ -94,11 +94,11 @@ enum Leaving {
 }
 
 impl Carriage {
-    /// The values of `span` in the crash fault tolerant namespace `from`,
+    /// The values of `span` in the crash fault tolerant space `from`,
     /// carried into the same keys of the Byzantine fault tolerant
-    /// namespace `into`, landing as `landing`.
+    /// space `into`, landing as `landing`.
     #[must_use]
-    pub const fn new(from: NamespaceId, into: NamespaceId, span: Span, landing: Landing) -> Self {
+    pub const fn new(from: SpaceId, into: SpaceId, span: Span, landing: Landing) -> Self {
         Self {
             from,
             into,
@@ -197,17 +197,17 @@ pub enum Uncarried {
     /// The client does not sign its writes.
     #[error("the client signs no writes")]
     Unsigned,
-    /// The client knows no namespace of this id.
-    #[error("no namespace {0} is known")]
-    Unknown(NamespaceId),
-    /// The namespace carried into is not one whose committee the client
+    /// The client knows no space of this id.
+    #[error("no space {0} is known")]
+    Unknown(SpaceId),
+    /// The space carried into is not one whose committee the client
     /// knows.
-    #[error("{0} is not a bft namespace the client knows the committee of")]
-    Unvouched(NamespaceId),
-    /// The namespace carried from is Byzantine fault tolerant: its keys
+    #[error("{0} is not a bft space the client knows the committee of")]
+    Unvouched(SpaceId),
+    /// The space carried from is Byzantine fault tolerant: its keys
     /// are not one operator's to move.
     #[error("{0} is byzantine fault tolerant: its keys are its committee's")]
-    Unmovable(NamespaceId),
+    Unmovable(SpaceId),
     /// The shard carried from did not lock the span, for the reason given:
     /// a key of it changed since the client read it, or another
     /// transaction holds one.
@@ -236,8 +236,8 @@ pub(crate) trait Carries: Lands {
     /// The signer it signs each step of an import as, if it signs.
     fn signer(&self) -> Option<&Signer>;
 
-    /// The shards of `namespace`, as it knows them.
-    fn map(&self, namespace: NamespaceId) -> Option<ShardMap>;
+    /// The shards of `space`, as it knows them.
+    fn map(&self, space: SpaceId) -> Option<ShardMap>;
 
     /// Who vouches for the state of the Byzantine fault tolerant shard
     /// `shard`, if it knows the shard as one.
@@ -354,16 +354,16 @@ pub(super) async fn divide(
         .map(|_taken| ())
 }
 
-/// The shard of `namespace` that holds the start of `span`, as `client`
+/// The shard of `space` that holds the start of `span`, as `client`
 /// knows it: the shard refuses a span it does not hold all of.
-fn holder(client: &impl Carries, namespace: NamespaceId, span: &Span) -> Result<Shard, Uncarried> {
+fn holder(client: &impl Carries, space: SpaceId, span: &Span) -> Result<Shard, Uncarried> {
     client
-        .map(namespace)
+        .map(space)
         .map(|map| map.locate(span.start()).clone())
-        .ok_or(Uncarried::Unknown(namespace))
+        .ok_or(Uncarried::Unknown(space))
 }
 
-/// The shards of the namespace `carriage` goes into that hold some of
+/// The shards of the space `carriage` goes into that hold some of
 /// its span, as `client` knows them, each with the part it holds.
 fn targets(client: &impl Carries, carriage: &Carriage) -> Result<Vec<(Target, Span)>, Uncarried> {
     let into = carriage.into;
@@ -702,7 +702,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_meta::Assurance;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, End, Lifetime, Parcel, Span, Stored, TxnId, Version};
 
     use super::{
@@ -727,11 +727,11 @@ mod tests {
     struct Holding;
 
     impl Shards for Holding {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             None
         }
 
@@ -768,8 +768,8 @@ mod tests {
         let span = |start: &str, end: &str| {
             Span::new(start, End::Before(end.as_bytes().to_vec())).unwrap()
         };
-        let into = NamespaceId::new(1);
-        let carriage = Carriage::new(NamespaceId::DEFAULT, into, span("a", "z"), Landing::Fresh);
+        let into = SpaceId::new(1);
+        let carriage = Carriage::new(SpaceId::DEFAULT, into, span("a", "z"), Landing::Fresh);
         // Shard 1 holds the span on both sides of what shard 2 holds.
         let targets = [(1, "a", "g"), (2, "g", "m"), (1, "m", "z")].map(|(id, start, end)| {
             let part = span(start, end);
@@ -787,8 +787,8 @@ mod tests {
     #[test]
     fn a_piece_holds_a_parcel_at_least_and_ends_before_the_first_that_does_not_fit() {
         let span = |start: &str| Span::new(start, End::Before(b"z".to_vec())).unwrap();
-        let into = NamespaceId::new(1);
-        let whole = Carriage::new(NamespaceId::DEFAULT, into, span("a"), Landing::Fresh);
+        let into = SpaceId::new(1);
+        let whole = Carriage::new(SpaceId::DEFAULT, into, span("a"), Landing::Fresh);
         let carriage = whole.in_pieces_of(1);
         let from = (ShardId::new(9), Version::new(1));
         let piece = |of: Span| {

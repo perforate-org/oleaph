@@ -907,7 +907,7 @@ mod orders {
         Algorithm, Broken, CanisterRoot, Chain, Delegation, Principal, SignedDelegation,
         SigningKey, Trust,
     };
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
     use crate::committee::{Endorsement, NextKey, Tenure};
@@ -981,13 +981,13 @@ mod orders {
         let signed = SignedIngress::sign(&fixture::caller(), &whom, ingress.clone());
         assert_eq!(signed.verify(&whom, NOW, &KEYS), Ok(&ingress), "signed");
         assert_eq!(signed.ingress(), &ingress, "its ingress");
-        let elsewhere = fixture::kept(&Shard::whole(NamespaceId::new(1), whom.shard()));
+        let elsewhere = fixture::kept(&Shard::whole(SpaceId::new(1), whom.shard()));
         assert_eq!(
             signed.verify(&elsewhere, NOW, &KEYS),
             Err(Forgery::Signature),
-            "another namespace"
+            "another space"
         );
-        let other = fixture::kept(&Shard::whole(fixture::shard().namespace(), ShardId::new(7)));
+        let other = fixture::kept(&Shard::whole(fixture::shard().space(), ShardId::new(7)));
         assert_eq!(
             signed.verify(&other, NOW, &KEYS),
             Err(Forgery::Signature),
@@ -1280,7 +1280,7 @@ mod batches {
             Ok(ingresses(3)),
             "signed"
         );
-        let other = fixture::kept(&Shard::whole(fixture::shard().namespace(), ShardId::new(7)));
+        let other = fixture::kept(&Shard::whole(fixture::shard().space(), ShardId::new(7)));
         assert_eq!(
             signed.clone().verified(&other, Time::ZERO, &KEYS),
             Err(Forgery::Signature),

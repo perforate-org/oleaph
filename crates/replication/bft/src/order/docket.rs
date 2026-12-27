@@ -322,7 +322,7 @@ pub(crate) struct Asked {
     /// Its command: none when it is not one.
     command: Option<Command>,
     /// Whether the request its call carries asks for that call of the
-    /// namespace of this name, whose app meets the web so.
+    /// space of this name, whose app meets the web so.
     by_user: OnceLock<(Box<str>, Face, Result<(), Unproven>)>,
 }
 
@@ -402,7 +402,7 @@ impl Asked {
     }
 
     /// Checks that `call`, which is its own, is the one its user signed the
-    /// request for, at `now` with `trust`, of the namespace called `name`,
+    /// request for, at `now` with `trust`, of the space called `name`,
     /// whose app meets the web as `face`.
     ///
     /// # Errors

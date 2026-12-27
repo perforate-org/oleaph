@@ -62,7 +62,7 @@ fn what_is_signed_for_one_cluster_applies_in_no_other() {
     let given = orders(&vouchers(), START);
     let mut here = Ledger::new(ShardState::default());
     assert_eq!(applied(&mut here, &given, &vouchers(), START), 3);
-    // The same shard of the same namespace, by its number, in clusters that
+    // The same shard of the same space, by its number, in clusters that
     // differ in their members' keys, or in how they were founded.
     let keys = Vouchers::new(Epoch::new(1), heirs(), DOMAIN);
     let founding = Vouchers::new(Epoch::FIRST, committee(), Domain::new([2; 32]));

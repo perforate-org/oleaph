@@ -17,13 +17,13 @@
 //! A transaction that touched one shard only commits there in one call, and
 //! locks nothing ([`Whole`]).
 //!
-//! A transaction may span namespaces. Namespaces alike in assurance mix
+//! A transaction may span spaces. Spaces alike in assurance mix
 //! freely; a crash fault tolerant one and a Byzantine fault tolerant one
 //! mix only with the leave the registry gives that pair, a [`Mixed`]. The
 //! transaction is then decided on the crash fault tolerant side, and is
 //! only as safe as that side, whose operator it trusts: the Byzantine
 //! fault tolerant shards take the coordinator's word for it, as their
-//! committees agreed to when the namespaces were let mix.
+//! committees agreed to when the spaces were let mix.
 //!
 //! A Byzantine fault tolerant shard may ask for proofs before it decides
 //! a part it holds prepared: the coordinator then gathers them from the
@@ -51,7 +51,7 @@ use oleaph_graph::{
     EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Refusal, Removal, Roster, Vgp,
 };
 use oleaph_meta::{Assurance, Mix};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue,
@@ -121,7 +121,7 @@ pub(crate) enum Ending {
     Refused(Abort),
 }
 
-/// Leave for one transaction to span two namespaces of different
+/// Leave for one transaction to span two spaces of different
 /// assurances, as the registry gives it: see [`Across::admit`]. A client
 /// hands one out as [`Client::mixed`](crate::Client::mixed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,12 +156,12 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     }
 
     /// Starts a transaction across every shard it will touch, whose keys
-    /// are keys of `namespace` unless named in another.
+    /// are keys of `space` unless named in another.
     #[must_use]
-    pub const fn begin(self, namespace: NamespaceId) -> Across<'shards, S> {
+    pub const fn begin(self, space: SpaceId) -> Across<'shards, S> {
         Across {
             coordinator: self,
-            home: namespace,
+            home: space,
             mixes: BTreeSet::new(),
             parts: BTreeMap::new(),
             by: None,
@@ -171,25 +171,21 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
 
     /// As [`Coordinator::begin`], for a transaction that is `call` alone, once
     /// the shards are told of what this client changed that `call` may touch.
-    async fn begin_for(
-        self,
-        namespace: NamespaceId,
-        call: &oleaph_storage::Call,
-    ) -> Across<'shards, S> {
+    async fn begin_for(self, space: SpaceId, call: &oleaph_storage::Call) -> Across<'shards, S> {
         caught_up(self.shards, |_, changed| changed.meets_call(call)).await;
         Across {
             waits: Waits::ForNone,
-            ..self.begin(namespace)
+            ..self.begin(space)
         }
     }
 
-    /// Hands `span` of `namespace` over from the shard that holds it to
+    /// Hands `span` of `space` over from the shard that holds it to
     /// the shard `to`: the version of the shard it came from at which it
     /// did.
     ///
     /// # Errors
     ///
-    /// [`Error::Unmapped`] when the client knows no shards of `namespace`,
+    /// [`Error::Unmapped`] when the client knows no shards of `space`,
     /// [`Error::Failed`] when it is Byzantine fault tolerant, or the shard
     /// does not hold all of the span and more, or `to` is not one to take
     /// it; [`Error::Refused`] or [`Error::Contended`] when other work kept
@@ -197,15 +193,15 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     /// [`Error::Uncertain`] when the shard did not say whether it did.
     pub async fn hand_over(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         span: &Span,
         to: ShardId,
     ) -> Result<Version, Error> {
-        handover::hand_over(self.shards, namespace, span, to).await
+        handover::hand_over(self.shards, space, span, to).await
     }
 
     /// Carries the keys of `conveyance`, which both its shards of
-    /// `namespace` know their registry holds open, from the one to the
+    /// `space` know their registry holds open, from the one to the
     /// other: the version of the giver at which it gave them.
     ///
     /// It is made in one try. One that fails may leave it for whoever
@@ -218,10 +214,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     #[cfg(feature = "bft")]
     pub async fn convey(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         conveyance: &oleaph_bft::Conveyance,
     ) -> Result<Version, Error> {
-        handover::convey(self.shards, namespace, conveyance).await
+        handover::convey(self.shards, space, conveyance).await
     }
 
     /// Proposes `prepare`, a [`Command::Prepare`] or a [`Command::Ahead`],
@@ -330,7 +326,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         answers: Vec<(ShardId, Prepared)>,
         changed: Changed,
     ) -> Ending {
-        let assurance = self.shards.assurance(plan.primary.namespace());
+        let assurance = self.shards.assurance(plan.primary.space());
         let (id, primary_key, deadline) = plan.txn();
         let others: Vec<ShardId> = answers
             .iter()
@@ -407,12 +403,12 @@ impl Plan {
 }
 
 /// A transaction across shards being built: what it read and writes on
-/// each shard it touched so far, and the namespaces it may mix. Dropping
+/// each shard it touched so far, and the spaces it may mix. Dropping
 /// it writes nothing.
 #[derive(Debug)]
 pub struct Across<'shards, S> {
     coordinator: Coordinator<'shards, S>,
-    home: NamespaceId,
+    home: SpaceId,
     mixes: BTreeSet<Mix>,
     parts: BTreeMap<ShardId, Part>,
     /// Whose call ran ahead in it, if one did. Boxed, as the transaction
@@ -452,7 +448,7 @@ impl Author {
 }
 
 /// One shard's part: the shard as its leader held it when the transaction
-/// first touched it, its namespace's assurance, and what the transaction
+/// first touched it, its space's assurance, and what the transaction
 /// read and writes there.
 #[derive(Debug)]
 struct Part {
@@ -517,7 +513,7 @@ impl Prepared {
 }
 
 impl<S: Shards> Across<'_, S> {
-    /// Lets the transaction span the two namespaces `mixed` names, of
+    /// Lets the transaction span the two spaces `mixed` names, of
     /// different assurances.
     pub fn admit(&mut self, mixed: Mixed) {
         let _new: bool = self.mixes.insert(mixed.0);
@@ -550,24 +546,20 @@ impl<S: Shards> Across<'_, S> {
         self.delete_in(self.home, key).await
     }
 
-    /// The value of `key` of `namespace`, with the transaction's own
+    /// The value of `key` of `space`, with the transaction's own
     /// writes applied.
     ///
     /// # Errors
     ///
     /// [`Error::Unmapped`] when the client knows no shards of
-    /// `namespace`, [`Error::Unmixed`] when the transaction touched a
-    /// namespace of another assurance without leave to mix the two,
+    /// `space`, [`Error::Unmixed`] when the transaction touched a
+    /// space of another assurance without leave to mix the two,
     /// [`Error::Unanswered`] when the key's shard has no leader up,
     /// [`Error::Misrouted`] when it does not hold the key, and
     /// [`Error::Refused`] when it cannot read the version.
-    pub async fn get_in(
-        &mut self,
-        namespace: NamespaceId,
-        key: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    pub async fn get_in(&mut self, space: SpaceId, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let shards = self.coordinator.shards;
-        let part = self.part(namespace, key).await?;
+        let part = self.part(space, key).await?;
         if let Some(written) = part.draft.written(key) {
             return Ok(written.map(<[u8]>::to_vec));
         }
@@ -577,22 +569,21 @@ impl<S: Shards> Across<'_, S> {
         Ok(value)
     }
 
-    /// Sets `key` of `namespace` to `value` when the transaction commits.
+    /// Sets `key` of `space` to `value` when the transaction commits.
     ///
     /// # Errors
     ///
     /// As [`Across::get_in`].
     pub async fn put_in(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: &[u8],
         value: impl Into<Vec<u8>>,
     ) -> Result<(), Error> {
-        self.put_in_for(namespace, key, value, Lifetime::Lasting)
-            .await
+        self.put_in_for(space, key, value, Lifetime::Lasting).await
     }
 
-    /// Sets `key` of `namespace` to `value`, living for `lifetime`, when
+    /// Sets `key` of `space` to `value`, living for `lifetime`, when
     /// the transaction commits.
     ///
     /// # Errors
@@ -600,29 +591,29 @@ impl<S: Shards> Across<'_, S> {
     /// As [`Across::get_in`].
     pub async fn put_in_for(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: &[u8],
         value: impl Into<Vec<u8>>,
         lifetime: Lifetime,
     ) -> Result<(), Error> {
-        self.part(namespace, key)
+        self.part(space, key)
             .await?
             .draft
             .put_for(key, value, lifetime);
         Ok(())
     }
 
-    /// Removes `key` of `namespace` when the transaction commits.
+    /// Removes `key` of `space` when the transaction commits.
     ///
     /// # Errors
     ///
     /// As [`Across::get_in`].
-    pub async fn delete_in(&mut self, namespace: NamespaceId, key: &[u8]) -> Result<(), Error> {
-        self.part(namespace, key).await?.draft.delete(key);
+    pub async fn delete_in(&mut self, space: SpaceId, key: &[u8]) -> Result<(), Error> {
+        self.part(space, key).await?.draft.delete(key);
         Ok(())
     }
 
-    /// The keys of `span` of `namespace` and their values, in key order,
+    /// The keys of `span` of `space` and their values, in key order,
     /// with the transaction's own writes applied: from each shard the span
     /// crosses. Any write to the span before the transaction commits, even
     /// of a key no one held, aborts it.
@@ -630,31 +621,27 @@ impl<S: Shards> Across<'_, S> {
     /// # Errors
     ///
     /// As [`Across::get_in`].
-    pub async fn scan_in(
-        &mut self,
-        namespace: NamespaceId,
-        span: &Span,
-    ) -> Result<Vec<KeyValue>, Error> {
-        let pieces = self.scan_each(namespace, vec![span.clone().into()]).await?;
+    pub async fn scan_in(&mut self, space: SpaceId, span: &Span) -> Result<Vec<KeyValue>, Error> {
+        let pieces = self.scan_each(space, vec![span.clone().into()]).await?;
         Ok(pieces
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .collect())
     }
 
-    /// What each of `windows` of `namespace` finds, with what the transaction
+    /// What each of `windows` of `space` finds, with what the transaction
     /// wrote over it, by the pieces of them that lie on a shard each, all
     /// asked for at once: of one with a limit only the piece that comes first
     /// in its order, and of that no more than was read.
     async fn scan_each(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         windows: Vec<Window>,
     ) -> Result<Vec<Entries>, Error> {
         let shards = self.coordinator.shards;
         let mut asked = Vec::new();
         for window in windows {
-            for (from, piece) in self.pieces(namespace, &window).await? {
+            for (from, piece) in self.pieces(space, &window).await? {
                 let own = Window::new(piece, window.order(), window.limit());
                 asked.push(entries_at(shards, from, own));
             }
@@ -663,7 +650,7 @@ impl<S: Shards> Across<'_, S> {
         let mut found: Vec<_> = found.into_iter().flatten().collect();
         for (piece, entries) in &mut found {
             let (from, to) = bounds(piece);
-            let part = self.part(namespace, piece.start()).await?;
+            let part = self.part(space, piece.start()).await?;
             *entries = part.draft.scan(from, to, std::mem::take(entries));
         }
         Ok(found)
@@ -673,7 +660,7 @@ impl<S: Shards> Across<'_, S> {
     /// where to read each: of one with a limit, the first in its order.
     async fn pieces(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         window: &Window,
     ) -> Result<Vec<((ShardId, Version), Span)>, Error> {
         let (all, order) = (window.limit() == Limit::NONE, window.order());
@@ -681,12 +668,12 @@ impl<S: Shards> Across<'_, S> {
         if !all && order == Order::Descending {
             // The last piece, as far as the client knows the shards.
             let shards = self.coordinator.shards;
-            let known = shards.parts(namespace, window.span()).pop();
+            let known = shards.parts(space, window.span()).pop();
             left = known.map(|(piece, _)| piece).or(left);
         }
         let mut pieces = Vec::new();
         while let Some(span) = left {
-            let part = self.part(namespace, span.start()).await?;
+            let part = self.part(space, span.start()).await?;
             let Some((piece, rest)) = part.shard.keys().head(&span) else {
                 return Err(Error::Misrouted(Box::new(part.shard.clone())));
             };
@@ -699,7 +686,7 @@ impl<S: Shards> Across<'_, S> {
         Ok(pieces)
     }
 
-    /// Runs `call` of `namespace` ahead, on the keys the transaction reads,
+    /// Runs `call` of `space` ahead, on the keys the transaction reads,
     /// with `kept`'s body and fuel: what it replied, its writes made the
     /// transaction's own, or why it could not run. Where it reads a key, a
     /// span or a vertex the transaction did not read yet, the transaction
@@ -716,18 +703,18 @@ impl<S: Shards> Across<'_, S> {
     /// and as [`Across::get_in`].
     pub async fn run_in(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         call: &oleaph_storage::Call,
         kept: &oleaph_storage::Kept,
     ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
-        self.run_on(Scout::default(), (namespace, call), kept).await
+        self.run_on(Scout::default(), (space, call), kept).await
     }
 
     /// Runs `call` as [`Across::run_in`] does, on what `scout` holds.
     async fn run_on(
         &mut self,
         mut scout: Scout,
-        (namespace, call): (NamespaceId, &oleaph_storage::Call),
+        (space, call): (SpaceId, &oleaph_storage::Call),
         kept: &oleaph_storage::Kept,
     ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
         let now = self.coordinator.shards.now();
@@ -737,7 +724,7 @@ impl<S: Shards> Across<'_, S> {
                 Ok(Ok(ran)) => ran,
                 Ok(Err(abort)) => return Ok(Err(abort)),
                 Err(missing) => {
-                    self.supply(namespace, (&mut scout, missing)).await?;
+                    self.supply(space, (&mut scout, missing)).await?;
                     continue;
                 }
             };
@@ -745,11 +732,11 @@ impl<S: Shards> Across<'_, S> {
             if let Some(abort) = stopped {
                 return Ok(Err(abort));
             }
-            self.write_in(namespace, &writes).await?;
-            self.draw_in(namespace, &drawn).await?;
+            self.write_in(space, &writes).await?;
+            self.draw_in(space, &drawn).await?;
             let left = Leaving::of(call, &reply, asked);
             for home in left.homes() {
-                let _part = self.part(namespace, &home).await?;
+                let _part = self.part(space, &home).await?;
             }
             if let (Some(app), Some(digest)) = (call.app_name().cloned(), kept.digest()) {
                 self.by = Some(Box::new(Author { app, digest, left }));
@@ -759,33 +746,33 @@ impl<S: Shards> Across<'_, S> {
         Err(too_many())
     }
 
-    /// Reads `missing` of `namespace` for a call that runs on `read`.
+    /// Reads `missing` of `space` for a call that runs on `read`.
     async fn supply(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         (read, missing): (&mut Scout, Missing),
     ) -> Result<(), Error> {
         match missing {
             Missing::Keys(keys) => {
-                for (key, value) in self.get_each(namespace, keys).await? {
+                for (key, value) in self.get_each(space, keys).await? {
                     read.read(key, value);
                 }
             }
             Missing::Windows(windows) => {
-                for (piece, entries) in self.scan_each(namespace, windows).await? {
+                for (piece, entries) in self.scan_each(space, windows).await? {
                     read.scanned(&piece, entries);
                 }
             }
             Missing::Graph(reads) => {
-                for (asked, finding) in self.look_each(namespace, reads).await? {
+                for (asked, finding) in self.look_each(space, reads).await? {
                     read.looked(asked, finding);
                 }
             }
             Missing::Listed(roster) => {
-                let runs = self.coordinator.shards.partitions(namespace);
+                let runs = self.coordinator.shards.partitions(space);
                 let pages = runs.iter().filter_map(|(run, _)| roster.within(run));
                 let unread = pages.filter(|page| !read.has_listed(page)).collect();
-                for (page, listed) in self.list_each(namespace, unread).await? {
+                for (page, listed) in self.list_each(space, unread).await? {
                     read.listed(page, listed);
                 }
             }
@@ -794,19 +781,16 @@ impl<S: Shards> Across<'_, S> {
     }
 
     /// The vertices each of `pages`, all of one shard's partitions, finds of
-    /// the graph of `namespace` now, all asked for at once.
+    /// the graph of `space` now, all asked for at once.
     async fn list_each(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         pages: Vec<Roster>,
     ) -> Result<Vec<(Roster, Vec<GlobalVertexId>)>, Error> {
         let shards = self.coordinator.shards;
         let mut held = Vec::with_capacity(pages.len());
         for page in pages {
-            held.push((
-                self.holder(namespace, *page.partitions().start()).await?,
-                page,
-            ));
+            held.push((self.holder(space, *page.partitions().start()).await?, page));
         }
         let asked = held
             .into_iter()
@@ -814,17 +798,13 @@ impl<S: Shards> Across<'_, S> {
         try_join_all(asked).await
     }
 
-    /// What each of `keys` of `namespace` holds, as [`Across::get_in`] finds
+    /// What each of `keys` of `space` holds, as [`Across::get_in`] finds
     /// it, all asked for at once.
-    async fn get_each(
-        &mut self,
-        namespace: NamespaceId,
-        keys: Vec<Vec<u8>>,
-    ) -> Result<Vec<Valued>, Error> {
+    async fn get_each(&mut self, space: SpaceId, keys: Vec<Vec<u8>>) -> Result<Vec<Valued>, Error> {
         let shards = self.coordinator.shards;
         let (mut found, mut asked) = (Vec::with_capacity(keys.len()), Vec::new());
         for key in keys {
-            let part = self.part(namespace, &key).await?;
+            let part = self.part(space, &key).await?;
             if let Some(written) = part.draft.written(&key) {
                 let value = written.map(<[u8]>::to_vec);
                 found.push((key, value));
@@ -838,16 +818,16 @@ impl<S: Shards> Across<'_, S> {
         Ok(found)
     }
 
-    /// What each of `reads` finds of the graph of `namespace` now, all asked
+    /// What each of `reads` finds of the graph of `space` now, all asked
     /// for at once.
     async fn look_each(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         reads: Vec<GraphRead>,
     ) -> Result<Vec<(GraphRead, Finding)>, Error> {
         let mut held = Vec::with_capacity(reads.len());
         for read in reads {
-            held.push((self.holder(namespace, read.vgp()).await?, read));
+            held.push((self.holder(space, read.vgp()).await?, read));
         }
         let shards = self.coordinator.shards;
         let asked = held.into_iter().map(|(shard, read)| async move {
@@ -869,8 +849,8 @@ impl<S: Shards> Across<'_, S> {
         touched
     }
 
-    /// Makes `writes` to `namespace` the transaction's own.
-    async fn write_in(&mut self, namespace: NamespaceId, writes: &WriteBatch) -> Result<(), Error> {
+    /// Makes `writes` to `space` the transaction's own.
+    async fn write_in(&mut self, space: SpaceId, writes: &WriteBatch) -> Result<(), Error> {
         for op in writes.ops() {
             if let KvOp::Put {
                 key,
@@ -878,16 +858,16 @@ impl<S: Shards> Across<'_, S> {
                 lifetime,
             } = op
             {
-                self.put_in_for(namespace, key, value.clone(), *lifetime)
+                self.put_in_for(space, key, value.clone(), *lifetime)
                     .await?;
             } else {
-                self.delete_in(namespace, op.key()).await?;
+                self.delete_in(space, op.key()).await?;
             }
         }
         Ok(())
     }
 
-    /// Changes an edge of the graph of `namespace` as `edge` says, a
+    /// Changes an edge of the graph of `space` as `edge` says, a
     /// change of both its ends, with the transaction: on the shard that
     /// holds both, or each end on its own. The transaction commits only if
     /// the edge can be changed so: its vertices are there, and an edge to
@@ -898,14 +878,10 @@ impl<S: Shards> Across<'_, S> {
     ///
     /// [`Error::Failed`] when a partition names no slot, and as
     /// [`Across::get`].
-    pub async fn change_edge_in(
-        &mut self,
-        namespace: NamespaceId,
-        edge: EdgeIntent,
-    ) -> Result<(), Error> {
+    pub async fn change_edge_in(&mut self, space: SpaceId, edge: EdgeIntent) -> Result<(), Error> {
         let [leaving, entering] = edge.halves();
-        let from = self.holder(namespace, edge.ends().from().vgp()).await?;
-        let to = self.holder(namespace, edge.ends().to().vgp()).await?;
+        let from = self.holder(space, edge.ends().from().vgp()).await?;
+        let to = self.holder(space, edge.ends().to().vgp()).await?;
         let changes = if from == to {
             vec![(from, edge)]
         } else {
@@ -919,7 +895,7 @@ impl<S: Shards> Across<'_, S> {
         Ok(())
     }
 
-    /// Removes a vertex of the graph of `namespace` as `removal` says, with
+    /// Removes a vertex of the graph of `space` as `removal` says, with
     /// every edge at it, with the transaction: on each shard, from the
     /// partitions of it held there. The transaction commits only if the
     /// vertex is there and its edges lead to no other partition. One that
@@ -930,25 +906,25 @@ impl<S: Shards> Across<'_, S> {
     /// As [`Across::change_edge_in`].
     pub async fn remove_vertex_in(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         removal: &Removal,
     ) -> Result<(), Error> {
-        self.draw_in(namespace, &EdgeIntents::from(removal.clone()))
+        self.draw_in(space, &EdgeIntents::from(removal.clone()))
             .await
     }
 
-    /// Makes `drawn`, changes to the graph of `namespace` and what was read
+    /// Makes `drawn`, changes to the graph of `space` and what was read
     /// there for them, the transaction's own: on each shard, those of the
     /// partitions it holds.
     pub(crate) async fn draw_in(
         &mut self,
-        namespace: NamespaceId,
+        space: SpaceId,
         drawn: &EdgeIntents,
     ) -> Result<(), Error> {
         let reached: BTreeSet<Vgp> = drawn.reached().map(|vgps| *vgps.start()).collect();
         let mut held: BTreeMap<ShardId, BTreeSet<Vgp>> = BTreeMap::new();
         for vgp in reached {
-            let shard = self.holder(namespace, vgp).await?;
+            let shard = self.holder(space, vgp).await?;
             let _new: bool = held.entry(shard).or_default().insert(vgp);
         }
         for (shard, vgps) in held {
@@ -961,9 +937,9 @@ impl<S: Shards> Across<'_, S> {
 
     /// The shard that holds partition `vgp`, with a part in the
     /// transaction.
-    async fn holder(&mut self, namespace: NamespaceId, vgp: Vgp) -> Result<ShardId, Error> {
+    async fn holder(&mut self, space: SpaceId, vgp: Vgp) -> Result<ShardId, Error> {
         let start = partition_start(vgp)?;
-        Ok(self.part(namespace, &start).await?.shard.id())
+        Ok(self.part(space, &start).await?.shard.id())
     }
 
     /// Commits the transaction in two phases, with this client as its
@@ -1036,7 +1012,7 @@ impl<S: Shards> Across<'_, S> {
     /// nothing then.
     pub(crate) async fn settle_as(mut self, lock: Lock) -> Result<Ending, Error> {
         let primary = lock.primary().clone();
-        let deciding = self.part(primary.namespace(), primary.key()).await?;
+        let deciding = self.part(primary.space(), primary.key()).await?;
         let shard = deciding.shard.id();
         let plan = Plan {
             id: lock.id(),
@@ -1078,35 +1054,27 @@ impl<S: Shards> Across<'_, S> {
     /// Starts the part of `shard`, which was read at `read_at`, unless the
     /// transaction touched it before.
     pub(crate) fn start(&mut self, shard: Shard, read_at: Version) -> Result<(), Error> {
-        let namespace = shard.namespace();
-        let assurance = self.coordinator.shards.assurance(namespace);
-        let assurance = assurance.ok_or(Error::Unmapped(namespace))?;
-        self.admits(namespace, assurance)?;
+        let space = shard.space();
+        let assurance = self.coordinator.shards.assurance(space);
+        let assurance = assurance.ok_or(Error::Unmapped(space))?;
+        self.admits(space, assurance)?;
         let part = self.parts.entry(shard.id());
         let _started = part.or_insert_with(|| Part::new(shard, assurance, read_at));
         Ok(())
     }
 
-    /// Notes that `key` of `namespace` was read, as of when the part of its
+    /// Notes that `key` of `space` was read, as of when the part of its
     /// shard started: a write to it since fails the commit.
-    pub(crate) async fn note_read(
-        &mut self,
-        namespace: NamespaceId,
-        key: &[u8],
-    ) -> Result<(), Error> {
-        self.part(namespace, key).await?.draft.note_read(key);
+    pub(crate) async fn note_read(&mut self, space: SpaceId, key: &[u8]) -> Result<(), Error> {
+        self.part(space, key).await?.draft.note_read(key);
         Ok(())
     }
 
-    /// Notes that the keys of `span` in `namespace`, which one shard held,
+    /// Notes that the keys of `span` in `space`, which one shard held,
     /// were read, as [`Across::note_read`] does one: a write of any of them
     /// since, a new one too, fails the commit.
-    pub(crate) async fn note_span(
-        &mut self,
-        namespace: NamespaceId,
-        span: &Span,
-    ) -> Result<(), Error> {
-        let part = self.part(namespace, span.start()).await?;
+    pub(crate) async fn note_span(&mut self, space: SpaceId, span: &Span) -> Result<(), Error> {
+        let part = self.part(space, span.start()).await?;
         let (start, end) = bounds(span);
         if !part.shard.keys().holds(start, end) {
             return Err(Error::Misrouted(Box::new(part.shard.clone())));
@@ -1115,14 +1083,14 @@ impl<S: Shards> Across<'_, S> {
         Ok(())
     }
 
-    /// The part of the shard that holds `key` of `namespace`, started
+    /// The part of the shard that holds `key` of `space`, started
     /// when the transaction first touches the shard.
-    async fn part(&mut self, namespace: NamespaceId, key: &[u8]) -> Result<&mut Part, Error> {
+    async fn part(&mut self, space: SpaceId, key: &[u8]) -> Result<&mut Part, Error> {
         let shards = self.coordinator.shards;
-        let unmapped = || Error::Unmapped(namespace);
-        let assurance = shards.assurance(namespace).ok_or_else(unmapped)?;
-        let shard = shards.locate(namespace, key).ok_or_else(unmapped)?;
-        self.admits(namespace, assurance)?;
+        let unmapped = || Error::Unmapped(space);
+        let assurance = shards.assurance(space).ok_or_else(unmapped)?;
+        let shard = shards.locate(space, key).ok_or_else(unmapped)?;
+        self.admits(space, assurance)?;
         let part = match self.parts.entry(shard) {
             Entry::Occupied(part) => part.into_mut(),
             Entry::Vacant(vacant) => {
@@ -1137,18 +1105,18 @@ impl<S: Shards> Across<'_, S> {
                 vacant.insert(Part::new(held, assurance, read_at))
             }
         };
-        if part.shard.namespace() != namespace || !part.shard.keys().contains(key) {
+        if part.shard.space() != space || !part.shard.keys().contains(key) {
             return Err(Error::Misrouted(Box::new(part.shard.clone())));
         }
         Ok(part)
     }
 
-    /// Whether the transaction may touch `namespace`, kept as `assurance`
-    /// says: each namespace it touched of another assurance must have
+    /// Whether the transaction may touch `space`, kept as `assurance`
+    /// says: each space it touched of another assurance must have
     /// leave to mix with it.
-    fn admits(&self, namespace: NamespaceId, assurance: Assurance) -> Result<(), Error> {
+    fn admits(&self, space: SpaceId, assurance: Assurance) -> Result<(), Error> {
         let unmixed = self.parts.values().find_map(|part| {
-            let mix = Mix::new(part.shard.namespace(), namespace)?;
+            let mix = Mix::new(part.shard.space(), space)?;
             let mixes = part.assurance != assurance;
             (mixes && !self.mixes.contains(&mix)).then_some(mix)
         });
@@ -1181,7 +1149,7 @@ fn outline(parts: BTreeMap<ShardId, Part>, by: Option<&Author>) -> Option<(Outli
                 .drawn
                 .into_iter()
                 .try_fold(part.edges.into_iter().collect(), EdgeIntents::and)?;
-            let piece = part.draft.into_part(part.shard.namespace());
+            let piece = part.draft.into_part(part.shard.space());
             let piece = piece.changing(edges);
             let piece = match by {
                 Some(author) => author.sign(piece, &part.shard),
@@ -1224,12 +1192,12 @@ fn prepared(reply: Option<Reply>) -> Prepared {
 
 /// The primary of a transaction with `parts`: the shard and the first key
 /// it writes, or, when it writes nothing, the start of the first shard it
-/// read. When it mixes namespaces of both assurances, it is decided on
+/// read. When it mixes spaces of both assurances, it is decided on
 /// the crash fault tolerant side, so only those parts are looked at: a
 /// crash fault tolerant shard proves nothing, so a Byzantine fault
 /// tolerant primary could never be shown its parts prepared, while a
 /// Byzantine fault tolerant shard takes the coordinator's word for a
-/// primary in a namespace it is let mix with. `None` when it touched no
+/// primary in a space it is let mix with. `None` when it touched no
 /// shard.
 fn primary(parts: &BTreeMap<ShardId, Part>) -> Option<(ShardId, Primary)> {
     let is_trusted = |part: &Part| part.assurance == Assurance::Cft;
@@ -1245,8 +1213,7 @@ fn primary(parts: &BTreeMap<ShardId, Part>) -> Option<(ShardId, Primary)> {
 fn first<'parts>(
     parts: impl Iterator<Item = (&'parts ShardId, &'parts Part)> + Clone,
 ) -> Option<(ShardId, Primary)> {
-    let at =
-        |id: &ShardId, part: &Part, key: &[u8]| (*id, Primary::new(part.shard.namespace(), key));
+    let at = |id: &ShardId, part: &Part, key: &[u8]| (*id, Primary::new(part.shard.space(), key));
     let mut written = parts.clone().filter_map(|(id, part)| {
         let key = part.draft.first_write()?;
         Some(at(id, part, key))

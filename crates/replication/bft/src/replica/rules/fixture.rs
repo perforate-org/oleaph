@@ -8,8 +8,8 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
-    KvState, Language, Library, Message, NamespaceId, Outcall, Published, Readiness, Recipient,
-    Request, Said, Span, WriteBatch,
+    KvState, Language, Library, Message, Outcall, Published, Readiness, Recipient, Request, Said,
+    SpaceId, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -214,7 +214,7 @@ pub(crate) fn side(half: &[u8], id: u64) -> Shard {
         Span::new(half, End::Unbounded)
     };
     Shard::new(
-        NamespaceId::DEFAULT,
+        SpaceId::DEFAULT,
         ShardId::new(id),
         span.unwrap(),
         Epoch::ZERO,
@@ -248,11 +248,7 @@ pub(crate) fn proving() -> Terms {
     [1, 2]
         .into_iter()
         .fold(Terms::first().with(Setting::Prove), |terms, id| {
-            terms.with(Setting::Peer(
-                ShardId::new(id),
-                NamespaceId::DEFAULT,
-                peer(id),
-            ))
+            terms.with(Setting::Peer(ShardId::new(id), SpaceId::DEFAULT, peer(id)))
         })
 }
 

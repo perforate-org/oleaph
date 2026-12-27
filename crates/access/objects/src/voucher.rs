@@ -1,11 +1,11 @@
-//! Vouchers: what lets someone outside the namespace reach objects of an
+//! Vouchers: what lets someone outside the space reach objects of an
 //! app's bucket, which is closed to everyone but the app.
 //!
 //! Whoever is to hold a voucher makes its secret ([`Secret`]) and hands
 //! the app only its hash ([`VoucherId`]), which the app records in its
 //! bucket with what the voucher lets ([`Voucher`]): the keys it reaches,
 //! by a prefix, to read or to write, until when, and for whom. The secret
-//! never passes through the namespace's history, so no replica, and no one
+//! never passes through the space's history, so no replica, and no one
 //! who reads the history, can redeem it.
 //!
 //! A voucher issued to a principal ([`Holder::Principal`]) is redeemed
@@ -16,7 +16,7 @@
 //! # How a page uses one
 //!
 //! A node's HTTP entry (`oleaph-http`) answers
-//! `/<namespace>/_objects/<bucket>/<key>` by a voucher, at the origin of
+//! `/<space>/_objects/<bucket>/<key>` by a voucher, at the origin of
 //! the apps' pages. A page that shows an app's attachments:
 //!
 //! 1. makes a secret, `crypto.getRandomValues(new Uint8Array(32))`, and

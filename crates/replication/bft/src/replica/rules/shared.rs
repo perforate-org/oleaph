@@ -1,4 +1,4 @@
-//! The rules of a shard that many namespaces share: each writes its own
+//! The rules of a shard that many spaces share: each writes its own
 //! keys alone, and only those it names may write them.
 //!
 //! What the shard knows of a tenant is its [`Tenancy`], which it keeps with
@@ -47,7 +47,7 @@ pub const fn second_of(now: Deadline) -> u64 {
     Duration::from_nanos(now.nanos()).as_secs()
 }
 
-/// What a shard keeps of one of the namespaces that share it.
+/// What a shard keeps of one of the spaces that share it.
 ///
 /// It encodes as the count of its writers, `u32`, then each, in order, then
 /// its [`Usage`], then its [`Account`], then its [`Standing`].
@@ -60,7 +60,7 @@ pub struct Tenancy {
 }
 
 impl Tenancy {
-    /// The tenancy of a namespace that `writers` alone may write to.
+    /// The tenancy of a space that `writers` alone may write to.
     #[must_use]
     pub fn new(writers: impl IntoIterator<Item = Principal>) -> Self {
         Self {
@@ -215,13 +215,13 @@ impl Tenancy {
     }
 }
 
-/// The rules of a shard that many namespaces share.
+/// The rules of a shard that many spaces share.
 ///
 /// A command is a [`Command`] as it encodes, and reads and writes the keys
 /// of one [`Tenant`] alone, under the keys the shard holds them by: so its
 /// signature covers which tenant it is for, and it does nothing to another.
 ///
-/// What the namespaces use counts against a [`Quota`], so that a busy one
+/// What the spaces use counts against a [`Quota`], so that a busy one
 /// leaves the others their shares, and one that holds much leaves them
 /// room: a command past it changes nothing. If the shard has a [`Till`],
 /// they pay for it too, and its cashier signs what they paid: a [`Deposit`].
@@ -230,9 +230,9 @@ impl Tenancy {
 /// remove values that expired, too, of any number of them: [`Reaps`].
 ///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
-/// as the directory of namespaces holds it, runs a step of that errand.
+/// as the directory of spaces holds it, runs a step of that errand.
 /// Anyone may bring one. A command that is the [number](Tenant::landing) of
-/// a namespace on its way to the shard, with a proof of the next
+/// a space on its way to the shard, with a proof of the next
 /// [chunk](Awaited::chunk) of it, brings that: anyone's to send, too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
@@ -259,7 +259,7 @@ impl Shared {
         Self { quota, ..self }
     }
 
-    /// The same, where the namespaces pay at `till`.
+    /// The same, where the spaces pay at `till`.
     #[must_use]
     pub const fn paid_at(self, till: Till) -> Self {
         Self {
@@ -268,7 +268,7 @@ impl Shared {
         }
     }
 
-    /// Where the namespaces pay for the shard, if they do.
+    /// Where the spaces pay for the shard, if they do.
     #[must_use]
     pub const fn till(self) -> Option<Till> {
         self.till
@@ -280,7 +280,7 @@ impl Shared {
         self.directory
     }
 
-    /// Which namespaces of the shard whose state is `kv` a [`Overdue`] changes at
+    /// Which spaces of the shard whose state is `kv` a [`Overdue`] changes at
     /// `now`: of `most` of them at most, others each `turn`, so that one turn
     /// costs no more on a shard that has many.
     ///
@@ -309,7 +309,7 @@ impl Shared {
     ) -> Result<Command, Undone<Disallowed>> {
         let tenant = deposit.tenant();
         let Some(till) = self.till.filter(|till| till.cashier() == sender) else {
-            let why = format_args!("{sender} is not whom the shard's namespaces pay");
+            let why = format_args!("{sender} is not whom the shard's spaces pay");
             return Err(Disallowed::new(why).into());
         };
         let Some(Residence::Here { since, tenancy }) = Residence::of(kv, tenant)? else {
@@ -354,7 +354,7 @@ impl Rules for Shared {
         if let Some(due) = Overdue::from_bytes(command) {
             let till = self
                 .till
-                .ok_or_else(|| Disallowed::new("the shard's namespaces do not pay for it"))?;
+                .ok_or_else(|| Disallowed::new("the shard's spaces do not pay for it"))?;
             return due.read(kv, till, now);
         }
         let command = Command::decode(command)
@@ -367,7 +367,7 @@ impl Rules for Shared {
             return Ok(command);
         }
         let tenant = Tenant::of(&command)
-            .ok_or_else(|| Disallowed::new("it is not of the keys of one namespace"))?;
+            .ok_or_else(|| Disallowed::new("it is not of the keys of one space"))?;
         let tenancy = here(kv, tenant)?;
         if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
@@ -398,11 +398,11 @@ impl Rules for Shared {
         errand.step(kv)
     }
 
-    /// What a namespace holds, its writers read, wherever it is on its way
+    /// What a space holds, its writers read, wherever it is on its way
     /// to: what came of it so far, and what the shard keeps of it once it gave
     /// it away, too. Whom they pay
     /// reads the record alone, which says what was paid. How many errands the
-    /// shard ran tells of no namespace: whoever opens one looks there.
+    /// shard ran tells of no space: whoever opens one looks there.
     fn shows(
         &self,
         kv: &FieldedState,
@@ -412,8 +412,8 @@ impl Rules for Shared {
         let ran = Span::only(tenant::ERRANDS_RAN);
         let spans = spans.iter().filter(|span| **span != ran);
         spans.into_iter().try_for_each(|span| {
-            let tenant = Tenant::spanning(span)
-                .ok_or_else(|| Disallowed::new("it is not of one namespace"))?;
+            let tenant =
+                Tenant::spanning(span).ok_or_else(|| Disallowed::new("it is not of one space"))?;
             let guest = guest.ok_or_else(|| Disallowed::new("the guest did not say who it is"))?;
             let pays = |till: Till| till.cashier() == guest;
             if self.till.is_some_and(pays) && *span == Span::only(&tenant.record()) {
@@ -433,7 +433,7 @@ impl Rules for Shared {
         Some(self.till.map_or(self.quota, priced))
     }
 
-    /// Who may write to a namespace, as its record says, which no write of a
+    /// Who may write to a space, as its record says, which no write of a
     /// [`Tenant`]'s reaches. A [`Deposit`] and a [`Overdue`] are read by what was
     /// paid before them.
     fn sight(&self, command: &[u8]) -> Sight {
@@ -486,7 +486,7 @@ mod tests {
         out
     }
 
-    /// The record of a namespace opened with `tenancy`.
+    /// The record of a space opened with `tenancy`.
     fn record(tenancy: Tenancy) -> Vec<u8> {
         let batch = Residence::opened(tenancy).put(SHOP, WriteBatch::new());
         match batch.unwrap().ops() {
@@ -549,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_reads_the_namespaces_it_writes_to_alone() {
+    fn a_guest_reads_the_spaces_it_writes_to_alone() {
         let kv = shard();
         let shows = |name, spans: &[Span]| shown(RULES, &kv, name, spans);
         let [shop, game] = [SHOP, GAME].map(|tenant| Span::only(&tenant.key(b"a")));
@@ -633,7 +633,7 @@ mod tests {
         let kv = shard();
         for key in [SHOP.record(), SHOP.fence(), b"plain".to_vec()] {
             let refused = refusal(&kv, "ann", key);
-            assert!(refused.contains("keys of one namespace"), "{refused}");
+            assert!(refused.contains("keys of one space"), "{refused}");
         }
         let tick = Command::Tick.encode().unwrap().payload().to_vec();
         assert!(
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn no_one_writes_to_a_namespace_that_is_not_there() {
+    fn no_one_writes_to_a_space_that_is_not_there() {
         let refused = refusal(&shard(), "ann", Tenant::new(9).key(b"a"));
         assert!(refused.contains("t9 is not on the shard"), "{refused}");
     }
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(now.account().paid(), Credits::new(12));
         assert!(now.admits(caller), "it is whose it was");
 
-        // Another shard's cashier, and one whose namespaces do not pay.
+        // Another shard's cashier, and one whose spaces do not pay.
         for rules in [at(principal("ann")), RULES] {
             let mut other = Ledger::new(state.clone()).ruled(Arc::new(rules));
             let refused = other.apply(&block(&orders[..1]), &vouchers());
@@ -866,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_opened_anew_owes_nothing_for_the_one_before() {
+    fn a_space_opened_anew_owes_nothing_for_the_one_before() {
         let key = caller();
         let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
         let errands = [open.clone(), Errand::Erase(SHOP), open].map(|errand| bytes(&errand));
@@ -920,7 +920,7 @@ mod tests {
         ledger
     }
 
-    /// Shard 1, which holds no namespace yet and believes shard 2.
+    /// Shard 1, which holds no space yet and believes shard 2.
     fn empty() -> Ledger {
         let state = ShardState::new(side(b"m", 1), KvState::default());
         Ledger::new(state).on(proving()).ruled(Arc::new(RULES))

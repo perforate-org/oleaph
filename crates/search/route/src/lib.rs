@@ -1,6 +1,6 @@
 //! Routes a question asked in words to the procedure that answers it.
 //!
-//! Each app of a namespace says what its procedures do on
+//! Each app of a space says what its procedures do on
 //! [`Card`](oleaph_storage::Card)s. A question goes to the procedure whose card answers it,
 //! with the arguments taken from the question by the card's parameters.
 //! Only procedures that only read are offered: an answer to a question

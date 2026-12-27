@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
-use oleaph_shard::{Applied, Epoch, Manifest, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Epoch, Manifest, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Draft, End, Hand, KvState, Outcome, Outline, Prepare, Primary, Span,
     Sure as _, TxnId, Version, WriteBatch,
@@ -17,7 +17,7 @@ use crate::across::Coordinator;
 use crate::remote::{Call, Moved, Moving, Reply};
 use crate::shards::{Error, Shards};
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const SPACE: SpaceId = SpaceId::DEFAULT;
 /// It holds the keys before `m`, and the other shard the rest.
 const GIVER: ShardId = ShardId::new(1);
 const TAKER: ShardId = ShardId::new(2);
@@ -157,13 +157,13 @@ impl Two {
 }
 
 impl Shards for Two {
-    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         [GIVER, TAKER]
             .into_iter()
             .find(|id| self.with(*id, |state| state.shard().keys().contains(key)))
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         self.assurance
     }
 

@@ -35,7 +35,7 @@ impl<E> From<Unsettled> for Unread<E> {
 /// What each of some `A` finds, or why the graph read nothing.
 type Answers<A> = Vec<Result<<A as Ask>::Found, Refusal>>;
 
-/// A shard's part of a namespace, as of a moment.
+/// A shard's part of a space, as of a moment.
 #[derive(Debug)]
 pub(super) struct Part<'s, M> {
     state: Reading<'s, M>,
@@ -139,15 +139,15 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_gql::{Apart, Graph as _, Page, Stretch};
     use oleaph_graph::Vgp;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId, Split};
     use oleaph_storage::group::Slot;
     use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
 
     use super::Part;
 
     #[test]
-    fn a_shard_lists_no_vertices_for_the_whole_namespace() {
-        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+    fn a_shard_lists_no_vertices_for_the_whole_space() {
+        let whole = Shard::whole(SpaceId::DEFAULT, ShardId::new(5));
         let state = ShardState::new(whole, KvState::default());
         let part = Part::new((&state).into(), Deadline::ZERO);
         let listed = part.vertices(None).now_or_never().unwrap();
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn the_entries_of_a_page_are_the_first_from_the_end_that_it_is_read_from() {
-        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let whole = Shard::whole(SpaceId::DEFAULT, ShardId::new(5));
         let mut state = ShardState::new(whole, KvState::default());
         let batch = ["a", "b", "c", "d"].into_iter();
         let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
@@ -191,7 +191,7 @@ mod tests {
     }
     #[test]
     fn a_part_has_the_partitions_that_its_shard_holds() {
-        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let whole = Shard::whole(SpaceId::DEFAULT, ShardId::new(5));
         let at = Slot::new(7).unwrap().start();
         let split = Split::new(at, ShardId::new(6), Epoch::ZERO);
         let halves = whole.split(&split).unwrap();

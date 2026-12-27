@@ -11,7 +11,7 @@
 //! it returns borrows nothing, so that a binding can run it on Tokio's
 //! threads and hand its answer over as its language likes.
 //!
-//! - [`Cluster`], its [`Namespace`]s, a [`Snapshot`] of a graph and a
+//! - [`Cluster`], its [`Space`]s, a [`Snapshot`] of a graph and a
 //!   [`Look`] at a key are what a binding wraps.
 //! - `frame` reads the writes a call hands over and lays out what it is
 //!   answered; `oleaph_query::frame` lays out the answers of queries.
@@ -22,9 +22,9 @@ mod cluster;
 mod failure;
 mod frame;
 mod link;
-mod namespace;
+mod space;
 
 pub use cluster::{Cluster, client_key};
 pub use failure::Failure;
 pub use frame::{Answer, put_answer};
-pub use namespace::{Look, Namespace, Snapshot};
+pub use space::{Look, Snapshot, Space};
