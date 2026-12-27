@@ -42,6 +42,7 @@ use wasmtime_wasi_http::{
     RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
 };
 
+use crate::host::printed::Printed;
 use crate::host::{Host, Hosting, Procedures};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused};
@@ -237,8 +238,8 @@ impl WasiHttpHooks for Sealed {
 impl Visitor {
     /// A handler's store data for a call with `args`, its host's `host`:
     /// WASI that reads the call's moment and draws randomness seeded from
-    /// the call.
-    pub(crate) fn new(host: Host, args: &[Vec<u8>]) -> Self {
+    /// the call, and that writes what it prints as an error to `printed`.
+    pub(crate) fn new(host: Host, args: &[Vec<u8>], printed: Printed) -> Self {
         let nanos = host.moment().nanos();
         let seed = seed(args, nanos);
         let mut wasi = WasiCtx::builder();
@@ -250,7 +251,8 @@ impl Visitor {
             .insecure_random_seed(u128::from_le_bytes(
                 seed.first_chunk().copied().unwrap_or_default(),
             ))
-            .max_random_size(MOST_RANDOM);
+            .max_random_size(MOST_RANDOM)
+            .stderr(printed);
         Self {
             host,
             wasi: wasi.build(),

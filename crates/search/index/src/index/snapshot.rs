@@ -1,9 +1,13 @@
 //! The index as of one version: what a search reads, whatever is written
 //! meanwhile.
 
+mod counted;
+mod kept;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_rank::Bm25Params;
@@ -14,16 +18,23 @@ use sextant_index::{F32Row, U4Query};
 
 use super::asked::Asked;
 use super::dense::{Encoder, Probe, toward};
+use super::docids::Docids;
+use super::error::IndexError;
 use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Among, Held, Merged};
-use super::part::{Cut, Part, Record, STEMS, TITLE};
+use super::part::{Cut, Part, Record, STEMS, TITLE, Walk};
 use super::scan::scored;
 use super::stored::Section;
 use super::tiers::{Fill, pick};
-use super::{Hit, IndexError};
+use crate::facts::{Field, TermSpan, Way};
 use crate::filter::Filter;
+use crate::found::{Facet, Found, Hit};
+use crate::query::{Order, Query, Telling};
 use crate::reader::Reader;
+use crate::words::Words;
+use counted::Counted;
+use kept::{Kept, Place};
 
 /// The documents and the passages a search looks at in each ranking before
 /// fusing them, at least.
@@ -54,9 +65,27 @@ const PICKED: usize = 4;
 /// MIRACL's articles in either language.
 const LIKE: usize = 5;
 
+/// The passages that [`Snapshot::find`] ranks at first: as many for every
+/// page of so many documents, so that each page goes on from the one before.
+const RANKED: usize = 100;
+
+/// Of the words that some document has, the share in fourths that another
+/// must have to count as one that is asked for.
+const FOURTHS: u16 = 3;
+
 /// The documents of each part a search looks among: `None` for all that are
 /// live.
 type Within = Vec<Option<Among>>;
+
+/// What a search looks for, and where.
+#[derive(Debug)]
+struct Sought<'a> {
+    query: &'a str,
+    within: &'a Within,
+    /// The words of the documents within, by part.
+    documents: Vec<View<'a, Section>>,
+    asked: Asked,
+}
 
 /// The documents a search is of.
 #[derive(Debug, Clone, Copy)]
@@ -247,6 +276,15 @@ impl Snapshot {
         }
     }
 
+    /// The documents of this and of `others` together, for a search.
+    pub(super) fn joined(&self, others: &[Arc<Self>]) -> Self {
+        let others = others.iter().flat_map(|other| &other.parts);
+        Self {
+            parts: self.parts.iter().chain(others).cloned().collect(),
+            watermark: self.watermark,
+        }
+    }
+
     /// See [`super::Index::search`].
     pub(super) fn search(
         &self,
@@ -254,7 +292,10 @@ impl Snapshot {
         (query, scope): (&str, Scope<'_>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
-        self.hits(&self.ranked(encoder, (query, scope), k)?)
+        let within = self.within(scope)?;
+        let mut ranked = self.ranked(encoder, &self.sought(query, &within)?, k)?;
+        ranked.truncate(k);
+        self.hits(&ranked)
     }
 
     /// See [`super::Index::search_reranked`].
@@ -265,7 +306,220 @@ impl Snapshot {
         k: usize,
         reader: &Reader,
     ) -> Result<Vec<Hit>, IndexError> {
-        let mut read = self.ranked(encoder, (query, Scope::Everything), k.max(READ))?;
+        let within = self.within(Scope::Everything)?;
+        let ranked = self.ranked(encoder, &self.sought(query, &within)?, k.max(READ))?;
+        let mut ranked = self.read(query, ranked, reader)?;
+        ranked.truncate(k);
+        self.hits(&ranked)
+    }
+
+    /// See [`super::Index::find`].
+    pub(super) fn find(
+        &self,
+        encoder: &Encoder,
+        query: &Query,
+        reader: Option<&Reader>,
+    ) -> Result<Found, IndexError> {
+        let within = self.within(query.filter().map_or(Scope::Everything, Scope::Matching))?;
+        let sought = self.sought(query.text(), &within)?;
+        let (skip, most) = query.page();
+        let wanted = if most == 0 {
+            0
+        } else {
+            skip.saturating_add(most)
+        };
+        let is_ranked = !query.is_wordless() && query.orders().is_empty();
+        let mut kept = if query.is_wordless() {
+            let firsts = self.each(&within).map(|(held, among)| held.firsts(among));
+            Kept::new(firsts.collect())
+        } else {
+            self.matching(&sought)?
+        };
+        // Where no document has a word, all that is ranked is what there is.
+        let is_near = !query.is_wordless() && kept.len() == 0;
+        let ranked = if is_near || (is_ranked && wanted != 0) {
+            self.documents_ranked(encoder, &sought, wanted, reader)?
+        } else {
+            Vec::new()
+        };
+        let counted = if is_near { ranked.len() } else { wanted };
+        for (spot, _) in ranked.iter().take(counted) {
+            kept.insert(self.place_of(spot)?);
+        }
+        let documents = if is_ranked {
+            ranked
+        } else {
+            let places = self.in_order(kept.clone(), query.orders(), wanted)?;
+            self.shown(&places, &sought)?
+        };
+        let page: Vec<Scored<Spot>> = documents.into_iter().skip(skip).take(most).collect();
+        let (fields, values) = query.facets();
+        let facets = fields
+            .iter()
+            .map(|field| self.facet(&kept, field, values))
+            .collect::<Result<_, _>>()?;
+        let words = match query.telling() {
+            Telling::Words => sought.asked.told(&sought.documents)?,
+            Telling::Nothing => Words::default(),
+        };
+        Ok(Found::new(self.hits(&page)?, (kept.len(), facets), words))
+    }
+
+    /// The documents of `scope`.
+    fn within(&self, scope: Scope<'_>) -> Result<Within, IndexError> {
+        self.parts.iter().map(|held| scope.within(held)).collect()
+    }
+
+    /// What `query` looks for in the documents `within`.
+    fn sought<'a>(&'a self, query: &'a str, within: &'a Within) -> Result<Sought<'a>, IndexError> {
+        let documents: Vec<View<'_, Section>> = self
+            .each(within)
+            .map(|(held, among)| held.documents_among(among))
+            .collect();
+        let asked = Asked::of(query, &documents)?;
+        Ok(Sought {
+            query,
+            within,
+            documents,
+            asked,
+        })
+    }
+
+    /// The documents that have [as many](FOURTHS) of the words `sought` as
+    /// any has.
+    fn matching(&self, sought: &Sought<'_>) -> Result<Kept, IndexError> {
+        let counts = sought
+            .documents
+            .iter()
+            .map(|documents| words_in(documents, &sought.asked))
+            .collect::<Result<Vec<_>, _>>()?;
+        let best = counts.iter().flatten().max().copied().unwrap_or(0);
+        let enough = best.saturating_mul(FOURTHS).div_ceil(4).max(1);
+        let parts = self.parts.iter().zip(&counts).map(|(held, counts)| {
+            let having = (0..).zip(counts).filter(|&(_, &has)| has >= enough);
+            held.firsts_of(having.map(|(docid, _)| docid))
+        });
+        Ok(Kept::new(parts.collect()))
+    }
+
+    /// The best documents by how well they match, each once and by its best
+    /// passage: `wanted` at least, if there are so many. `reader` reads the
+    /// best passages, if there is one.
+    fn documents_ranked(
+        &self,
+        encoder: &Encoder,
+        sought: &Sought<'_>,
+        wanted: usize,
+        reader: Option<&Reader>,
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
+        let mut ranked = Vec::new();
+        for most in std::iter::successors(Some(RANKED), |most| most.checked_mul(2)) {
+            ranked = self.ranked(encoder, sought, most)?;
+            let documents: BTreeSet<&[u8]> = ranked.iter().map(|(spot, _)| &*spot.key).collect();
+            // Not as many as there might be are all there are.
+            if documents.len() >= wanted || ranked.len() != most {
+                break;
+            }
+        }
+        let mut documents = match reader {
+            Some(reader) => self.read(sought.query, ranked, reader)?,
+            None => ranked,
+        };
+        let mut seen = BTreeSet::new();
+        documents.retain(|(spot, _)| seen.insert(spot.key.clone()));
+        Ok(documents)
+    }
+
+    /// The first `wanted` documents of `left` in the order of `orders`, and
+    /// then of their keys.
+    fn in_order(
+        &self,
+        mut left: Kept,
+        orders: &[Order],
+        wanted: usize,
+    ) -> Result<Vec<Place>, IndexError> {
+        let Some((order, then)) = orders.split_first() else {
+            let mut first = Vec::new();
+            for (part, docid) in left.first(wanted) {
+                let held = self.parts.get(part).ok_or(DecodeError::Invalid)?;
+                first.push((held.key_of(docid)?, (part, docid)));
+            }
+            first.sort_unstable();
+            first.truncate(wanted);
+            return Ok(first.into_iter().map(|(_, place)| place).collect());
+        };
+        let mut places = Vec::new();
+        if let Some(field) = Field::new(order.field()) {
+            let (among, span) = (left.clone(), field.compared());
+            let mut terms = self.walk(&among, &span, order.way());
+            while left.len() != 0
+                && let Some(more) = wanted.checked_sub(places.len()).filter(|&more| more != 0)
+                && let Some(shared) = terms.advance()?
+            {
+                // One of several values came by its first.
+                let mut same = shared.places().to_vec();
+                same.retain(|&place| left.take(place));
+                places.extend(match same.as_slice() {
+                    [] | [_] => same,
+                    several => self.in_order(left.only(several), then, more)?,
+                });
+            }
+        }
+        if left.len() != 0 {
+            let more = wanted.saturating_sub(places.len());
+            places.extend(self.in_order(left, then, more)?);
+        }
+        Ok(places)
+    }
+
+    /// The terms in `span` of the facts of `kept`, the way `way` goes.
+    fn walk<'a>(&'a self, kept: &'a Kept, span: &'a TermSpan, way: Way) -> Walk<'a> {
+        Held::walk(self.parts.iter().zip(kept.parts()), span, way)
+    }
+
+    /// The documents at `places` by the passage of each that has most of what
+    /// is `sought`.
+    fn shown(
+        &self,
+        places: &[Place],
+        sought: &Sought<'_>,
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
+        let mut documents = Vec::with_capacity(places.len());
+        for &(part, docid) in places {
+            let held = self.parts.get(part).ok_or(DecodeError::Invalid)?;
+            let (docid, key) = held.document_of(docid)?;
+            documents.push((Spot { key, part, docid }, 0.0));
+        }
+        Ok(self.passages(&documents, (&sought.asked, sought.within), &[])?)
+    }
+
+    /// How many documents of `kept` have each value of `field`, the `most`
+    /// commonest.
+    fn facet(&self, kept: &Kept, field: &str, most: usize) -> Result<Facet, IndexError> {
+        let name = field.to_owned();
+        let Some(field) = Field::new(field) else {
+            return Ok(Facet::new(name, (Vec::new(), 0), None));
+        };
+        let span = field.compared();
+        let counted = Counted::of(self.walk(kept, &span, Way::Up), (&field, most))?;
+        let (numbers, distinct) = (counted.numbers(&field), counted.distinct());
+        let values = (counted.into_values(&field), distinct);
+        Ok(Facet::new(name, values, numbers))
+    }
+
+    /// Where the document of the passage at `spot` is.
+    fn place_of(&self, spot: &Spot) -> Result<Place, IndexError> {
+        let first = self.part_of(spot)?.beside(spot.docid).start;
+        Ok((spot.part, first))
+    }
+
+    /// `ranked` as `reader` ranks the best of them, having read them.
+    fn read(
+        &self,
+        query: &str,
+        mut read: Vec<Scored<Spot>>,
+        reader: &Reader,
+    ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let unread = read.split_off(read.len().min(READ));
         // Passages of one document with the same around them are read once.
         let mut texts = BTreeMap::new();
@@ -282,48 +536,35 @@ impl Snapshot {
             .iter()
             .map(|place| scores.get(place).copied())
             .collect();
-        let mut ranked = fuse::read(read, &scores, unread);
-        ranked.truncate(k);
-        self.hits(&ranked)
+        Ok(fuse::read(read, &scores, unread))
     }
 
-    /// The `k` best passages by all but reading them.
+    /// The best passages by all but reading them: `k`, or some more that are
+    /// ranked anyway.
     fn ranked(
         &self,
         encoder: &Encoder,
-        (query, scope): (&str, Scope<'_>),
+        sought: &Sought<'_>,
         k: usize,
     ) -> Result<Vec<Scored<Spot>>, IndexError> {
-        let within = self
-            .parts
-            .iter()
-            .map(|held| scope.within(held))
-            .collect::<Result<Within, _>>()?;
         let wanted = CANDIDATES.max(k);
-        let documents: Vec<View<'_, Section>> = self
-            .each(&within)
-            .map(|(held, among)| held.documents_among(among))
-            .collect();
-        let asked = Asked::of(query, &documents)?;
-        let lexical = lexical(&documents, &asked, wanted)?;
-        let mut ranked = if let Some(probe) = encoder.query(query)? {
-            let picked = self.picked(probe.embedding(), &within, wanted)?;
+        let asked = &sought.asked;
+        let lexical = lexical(&sought.documents, asked, wanted)?;
+        if let Some(probe) = encoder.query(sought.query)? {
+            let picked = self.picked(probe.embedding(), sought.within, wanted)?;
             let fused = |at: &[f32], most| {
                 let nearest = self.nearest(&picked, at, wanted)?;
-                let lexical = self.passages(&lexical, (&asked, &within), &nearest)?;
+                let lexical = self.passages(&lexical, (asked, sought.within), &nearest)?;
                 let near = self.beside(nearest, &lexical, at)?;
                 Ok::<_, IndexError>(fuse::hybrid(&lexical, &near, most))
             };
             let like = self.rows(&fused(probe.embedding(), LIKE)?)?;
             let moved = toward(probe.embedding(), &like);
-            self.reranked(fused(&moved, wanted)?, encoder, &probe)?
+            self.reranked(fused(&moved, wanted)?, encoder, &probe)
         } else {
-            let mut best = fuse::alone(&lexical);
-            best.truncate(k);
-            self.passages(&best, (&asked, &within), &[])?
-        };
-        ranked.truncate(k);
-        Ok(ranked)
+            let best = fuse::alone(&lexical);
+            Ok(self.passages(&best, (asked, sought.within), &[])?)
+        }
     }
 
     /// The passage at `spot` with what stands around it in its document, as
@@ -528,15 +769,52 @@ impl Snapshot {
     }
 
     fn hit(&self, spot: &Spot, score: f64) -> Result<Hit, IndexError> {
-        let first = self.part_of(spot)?.beside(spot.docid).start;
-        let number = spot.docid.saturating_sub(first);
-        Ok(Hit {
-            key: spot.key.clone(),
-            passage: u16::try_from(number).unwrap_or(u16::MAX),
-            text: self.record(spot)?.text().to_owned(),
-            score: fuse::fixed(score),
-        })
+        let (_, first) = self.place_of(spot)?;
+        let number = u16::try_from(spot.docid.saturating_sub(first)).unwrap_or(u16::MAX);
+        let text = self.record(spot)?.text().to_owned();
+        Ok(Hit::new(
+            spot.key.clone(),
+            (number, text),
+            fuse::fixed(score),
+        ))
     }
+}
+
+/// The docids of those of `documents` that have any of `stems`.
+fn having_any<'s>(
+    documents: &View<'_, Section>,
+    stems: impl Iterator<Item = &'s [u8]>,
+) -> Result<Docids, CorruptSegment> {
+    let segment = documents.segment();
+    let mut having = Docids::none(segment.doc_count());
+    for stem in stems {
+        let postings = segment.term(STEMS, stem)?;
+        let postings = postings.map(|postings| postings.postings()).transpose()?;
+        for posting in postings.into_iter().flatten() {
+            if !documents.is_deleted(posting.docid()) {
+                having.insert(posting.docid());
+            }
+        }
+    }
+    Ok(having)
+}
+
+/// How many of the words `asked` each of `documents` has, by docid.
+fn words_in(documents: &View<'_, Section>, asked: &Asked) -> Result<Vec<u16>, CorruptSegment> {
+    let segment = documents.segment();
+    let mut counts = vec![0_u16; usize::try_from(segment.doc_count()).unwrap_or(0)];
+    for stems in asked.words() {
+        let having = having_any(documents, stems)?;
+        for docid in having.iter() {
+            let count = usize::try_from(docid)
+                .ok()
+                .and_then(|at| counts.get_mut(at));
+            if let Some(count) = count {
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    Ok(counts)
 }
 
 /// The `wanted` of `documents` that BM25 ranks highest for what was `asked`
@@ -785,13 +1063,10 @@ mod tests {
         let documents: [(&str, &[&str]); 2] = [("long", &long), ("short", &["hh", "ii"])];
         let snapshot = after(&Snapshot::default(), 1, &documents);
         let read = |word: &str| {
-            let ranked = snapshot
-                .ranked(
-                    &Encoder::Lexical,
-                    (&format!("{word} "), Scope::Everything),
-                    1,
-                )
-                .unwrap();
+            let query = format!("{word} ");
+            let within = snapshot.within(Scope::Everything).unwrap();
+            let sought = snapshot.sought(&query, &within).unwrap();
+            let ranked = snapshot.ranked(&Encoder::Lexical, &sought, 1).unwrap();
             let [(spot, _)] = &ranked[..] else {
                 panic!("one is found: {ranked:?}");
             };

@@ -1,7 +1,8 @@
 config_version = "0"
 
-# The code of `vendor` is others', and kept as they wrote it.
-exclude_patterns = ["**/target/**", "**/mutants.out*/**", "vendor/libcrux-ml-dsa/**"]
+# The code of `vendor`, and the web app's `ui`, is others', and kept as they
+# wrote it.
+exclude_patterns = ["**/target/**", "**/mutants.out*/**", "vendor/libcrux-ml-dsa/**", "crates/host/console/web/{components,lib}/ui/**"]
 test_patterns = ["**/tests/**", "**/benches/**"]
 
 [[source]]

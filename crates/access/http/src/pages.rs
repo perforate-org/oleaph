@@ -29,6 +29,7 @@ mod page;
 mod room;
 mod shelf;
 mod slot;
+mod views;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +45,7 @@ use self::habits::Habits;
 use self::page::{Drawn, Fit, Page, Reader};
 use self::shelf::Shelf;
 use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
+pub use self::views::{Viewed, Views};
 use crate::Apps;
 use crate::answer::Answer;
 
@@ -125,12 +127,17 @@ impl Pages {
         let reader = Reader::of(headers);
         let name = address.name();
         let address = Arc::new(address);
-        let viewed = |slot| Viewed {
+        let viewed = |slot| View {
             pages: Arc::clone(self),
             apps: Arc::clone(apps),
             address: Arc::clone(&address),
             name,
             slot,
+        };
+        let noted = |served| {
+            if let Some(views) = apps.views() {
+                views.note((address.space(), address.app()), served);
+            }
         };
         let expected = self.habits.expected(&address.kind());
         let slot = match (self.found(&name).await, expected) {
@@ -140,14 +147,19 @@ impl Pages {
         if let Some(slot) = slot
             && let Some((page, served)) = viewed(slot).kept(expected).await
         {
+            noted(Some(served));
             return page.answer(&reader, served.status());
         }
         match Drawn::of(own.await) {
             Drawn::Page(page) => {
+                noted(Some(Served::Own));
                 viewed(self.shelf.place(&name)).refresh();
                 page.answer(&reader, Served::Own.status())
             }
-            Drawn::Passing(answer) | Drawn::Failed(answer) => answer,
+            Drawn::Passing(answer) | Drawn::Failed(answer) => {
+                noted(None);
+                answer
+            }
         }
     }
 
@@ -185,7 +197,7 @@ impl Pages {
 }
 
 /// The slot of one page, and what checks and draws it.
-struct Viewed<A> {
+struct View<A> {
     pages: Arc<Pages>,
     apps: Arc<A>,
     address: Arc<Address>,
@@ -193,7 +205,7 @@ struct Viewed<A> {
     slot: Arc<Slot>,
 }
 
-impl<A> Clone for Viewed<A> {
+impl<A> Clone for View<A> {
     fn clone(&self) -> Self {
         Self {
             pages: Arc::clone(&self.pages),
@@ -205,7 +217,7 @@ impl<A> Clone for Viewed<A> {
     }
 }
 
-impl<A: Apps> Viewed<A> {
+impl<A: Apps> View<A> {
     /// The page the slot keeps for a request that comes now, once it checks
     /// out or is drawn again, or for the first time if it is `expected` to be
     /// kept; or `None` when it keeps none, or none that does within
