@@ -2,6 +2,7 @@
 
 mod aggregates;
 mod asides;
+mod beside;
 mod documents;
 mod functions;
 mod groupings;

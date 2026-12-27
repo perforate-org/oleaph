@@ -19,6 +19,7 @@ pub(crate) mod wanted;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -40,13 +41,20 @@ use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
 use crate::plan::change::Merge;
-use crate::plan::expr::{Expr, Order};
+use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::ranked::first_of;
-use crate::plan::{Aside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unnested};
+use crate::plan::{
+    Around, Aside, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Sets, Slot, Step, Unmatched,
+    Unnested,
+};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::graph::Graph;
+use crate::run::group::joined::Joined;
 use crate::run::group::{Alike, Groups, Seen};
+
+/// The most rows for which a query within another is asked at once.
+const MOST_AROUND: usize = 4096;
 
 /// The most rows a query may have at once.
 const MOST_ROWS: usize = 1 << 20;
@@ -318,6 +326,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
                 self.each(within, steps, rows.into_owned(), beside).await
             }
+            Step::Beside(beside) => self.beside(within, beside, rows.into_owned()).await,
             Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows.into_owned()).await,
             Step::Fold {
                 by,
@@ -325,12 +334,14 @@ impl<'run, G: Graph> Run<'run, G> {
                 folds,
                 times,
             } => {
-                if !is_within_bounds(group::held((folds, sets), *times, &rows)?) {
-                    return Err(Broken::TooMany);
-                }
-                self.known
-                    .settle(|sight| group::fold(sight, (by, sets), folds, *times, &rows))
-                    .await
+                let folded = self.fold((by, sets), folds, *times, &rows).await?;
+                Ok(match began.first() {
+                    // What is made of no rows is still of the one that these are for.
+                    Some(row) if rows.is_empty() => {
+                        branch::beside(row.clone(), &folded, &step.places(), Unmatched::Dropped)
+                    }
+                    _ => folded,
+                })
             }
             Step::Window(window) => group::window::window(&mut self.known, window, &rows).await,
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
@@ -393,6 +404,81 @@ impl<'run, G: Graph> Run<'run, G> {
         let marked = branch::mark(branch.mark, rows);
         let found = within.steps(self, nth, &branch.steps, marked).await?;
         Ok(Marked::new(branch.mark, found))
+    }
+
+    /// What `folds` make of each group of `rows`, as [`group::fold`] does.
+    async fn fold(
+        &mut self,
+        (by, sets): (&[Expr], &Option<Sets>),
+        folds: &[(Slot, Fold)],
+        times: Slot,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        if !is_within_bounds(group::held((folds, sets), times, rows)?) {
+            return Err(Broken::TooMany);
+        }
+        self.known
+            .settle(|sight| group::fold(sight, (by, sets), folds, times, rows))
+            .await
+    }
+
+    /// Each of `rows` with what `beside` finds that is joined to it. Nothing is looked
+    /// for if there are none.
+    async fn beside(
+        &mut self,
+        within: &impl Within<G>,
+        beside: &Beside,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let Around::Marked(slot) = beside.around else {
+            let began = vec![Row::default()];
+            return self.beside_all(within, beside, (rows, began)).await;
+        };
+        let mut out = Vec::new();
+        let mut left = rows.as_slice();
+        let mut most = MOST_AROUND;
+        while !left.is_empty() {
+            let (now, later) = left.split_at(most.min(left.len()));
+            let marked = branch::mark(slot, now);
+            let made = self.beside_all(within, beside, (marked.clone(), marked));
+            match made.await {
+                Err(Broken::TooMany) => {
+                    // Fewer find less together.
+                    let fewer = NonZeroUsize::new(now.len().div_euclid(2));
+                    most = fewer.ok_or(Broken::TooMany)?.get();
+                }
+                made => {
+                    out.extend(made?);
+                    out = within_bounds(out)?;
+                    left = later;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each of `rows` with what `beside` finds of the rows `began` that is joined to it.
+    /// Nothing is looked for if there are none.
+    async fn beside_all(
+        &mut self,
+        within: &impl Within<G>,
+        beside: &Beside,
+        (rows, began): (Vec<Row>, Vec<Row>),
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let found = within.steps(self, 0, &beside.steps, began).await?;
+        let joined = Joined::of(beside, rows, &found)?;
+        if beside.then.is_empty() {
+            return joined.all(beside);
+        }
+        let mut others = joined.others();
+        for alike in others.values_mut() {
+            let these = std::mem::take(alike);
+            *alike = within.steps(self, 1, &beside.then, these).await?;
+        }
+        joined.to(&others).all(beside)
     }
 
     /// What `beside` makes of each of `rows` and what `steps` finds for it

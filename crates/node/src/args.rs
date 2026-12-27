@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> --https-cert <pem> --https-key <pem> [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-gql <namespace>]... [--http-search <namespace>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <namespace>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -12,7 +12,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
@@ -181,6 +181,11 @@
 //! users who sign in with Internet Identity call apps. The members of a
 //! BFT namespace check callers by its charter instead, which has the same
 //! two lines ([`oleaph_charter`]).
+//! `--https` answers them over TLS, in HTTP/2 or HTTP/1.1, with no proxy in
+//! front: `--https-cert` names the file of a certificate and those that vouch
+//! for it, and `--https-key` that of its key, both in PEM, looked at every ten
+//! seconds, so a renewed one needs no restart. `--http` beside it answers
+//! nothing itself then, but sends whoever comes to the same over TLS.
 //! `--http-apps <origin>` serves each app's handler at an origin of its
 //! own, `<app>.<namespace>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
@@ -190,7 +195,11 @@
 //! `<addr>`, such as the machine's own `127.0.0.53:53`, tells the apps of:
 //! the domain names its app and the app its domain ([`oleaph_http::LISTED`]).
 //! Whoever answers in that server's place could have a domain show another
-//! app, so it is best one on the same machine. `--http-gql <namespace>`, once
+//! app, so it is best one on the same machine. `--http-pages <MiB>,<MiB>`
+//! says how much a node keeps, in memory and in files below `<dir>/pages`, of
+//! the pages its apps draw and let it serve again: 64 and 1024 unless given,
+//! and none on disk if that is 0. Those files can be removed at any time while
+//! it is stopped. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
 //! query can read what `GRANT` let its signer see, or all of it where nobody
@@ -301,7 +310,6 @@ use std::time::Duration;
 
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
-use oleaph_http::Door;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
@@ -323,6 +331,7 @@ use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
+mod certificate;
 mod http;
 pub mod installation;
 pub mod keeping;
@@ -334,11 +343,12 @@ mod postgres;
 pub mod seating;
 pub mod tending;
 
-pub use http::Http;
+pub use certificate::Certificate;
+pub(crate) use certificate::Held;
+pub use http::{Entrances, Http, Pages};
 use offer::Offer;
 pub use passing::Passing;
-pub(crate) use postgres::Held;
-pub use postgres::{Certificate, Postgres};
+pub use postgres::Postgres;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,6 +626,8 @@ pub enum Lodges {
     OpenFor(Principal),
     /// It is moved to this shard, which others share too.
     Move(ShardId),
+    /// It is moved to this shard, which holds it alone from then on.
+    Reserve(ShardId),
     /// Its shard is told that so much was paid for it in all.
     Pay(Credits),
     /// What is left of that is shown.
@@ -997,7 +1009,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1148,13 +1160,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 let text = value("--redis-db")?;
                 read("--redis-db", &text, |text| numbered.take(text))?;
             }
-            "--http" => http.at(&value("--http")?)?,
-            "--http-callers" => http.callers(&value("--http-callers")?)?,
-            "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
-            "--http-apps" => http.apps(&value("--http-apps")?)?,
-            "--http-domains" => http.domains(&value("--http-domains")?)?,
-            "--http-gql" => http.open(Door::Queries, &value("--http-gql")?)?,
-            "--http-search" => http.open(Door::Searches, &value("--http-search")?)?,
+            option if option.starts_with("--http") => http.note(option, value)?,
             option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
@@ -1372,6 +1378,13 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
                 Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
             }
+            "reserve" => {
+                joins.name("reserve", args.next())?;
+                let to = args.next().ok_or(UsageError::Missing("reserve <name>"))?;
+                Lodges::Reserve(read("reserve", &to, |to| {
+                    to.parse().ok().map(ShardId::new)
+                })?)
+            }
             "pay" => {
                 joins.name("pay", args.next())?;
                 let paid = args.next().ok_or(UsageError::Missing("pay <name>"))?;
@@ -1390,7 +1403,7 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
     }
     Ok(Lodger {
         lodges: told.ok_or(UsageError::Missing(
-            "namespace (open | open-for | move | pay | balance | erase)",
+            "namespace (open | open-for | move | reserve | pay | balance | erase)",
         ))?,
         joining: joins.joining()?,
     })

@@ -55,7 +55,8 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched, dag::Weight,
+    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched, Vouchers,
+    dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -667,6 +668,19 @@ impl<R: Reach, T: Time> Client<R, T> {
         Lodging::new(self).rehouse(name, to).await
     }
 
+    /// Has the shard `to` hold the namespace named `name` alone from now on,
+    /// as this client's signer, a steward of the directory: a shard that
+    /// holds no other. It holds the namespace, with all it held elsewhere,
+    /// once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn reserve(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
+        Lodging::new(self).reserve(name, to).await
+    }
+
     /// Brings `tenant`, which `directory` is moving, to where it goes, with
     /// all it holds, whoever asked for the move. The shard there holds it once
     /// this returns; one that moves nowhere stays.
@@ -1064,25 +1078,32 @@ impl<R: Reach, T: Time> Client<R, T> {
         )
     }
 
-    /// How `shard`, which `standing` says where it stands, went on past
-    /// that epoch: the successions one of its members there tells, each
-    /// checked against the committee before it. It asks one member after
-    /// another until one tells a chain that checks, and returns none when
-    /// none does, or the shard went on no further.
+    /// How `shard` went on past the epoch `vouchers` decide: the successions
+    /// one of their members tells, each checked against the committee before
+    /// it. It asks one member after another, where `peers` says it listens
+    /// or else where this client knows it to, until one tells a chain that
+    /// checks, and returns none when none does, or the shard went on no
+    /// further.
     #[cfg(feature = "bft")]
-    pub async fn successions(&self, shard: ShardId, standing: &Standing) -> Vec<Succession> {
-        let request = Request::Shard(shard, Call::Successions(standing.epoch().get()));
-        for (id, peer) in standing.peers() {
-            let Some(Reply::Successions(bytes)) =
-                self.ask_member(*id, peer.clone(), &request).await
-            else {
+    pub async fn successions(
+        &self,
+        shard: ShardId,
+        vouchers: &Vouchers,
+        peers: &BTreeMap<NodeId, Peer>,
+    ) -> Vec<Succession> {
+        let request = Request::Shard(shard, Call::Successions(vouchers.epoch().get()));
+        for id in vouchers.committee().members() {
+            let known = || self.reached(id).map(|(_, peer)| peer);
+            let Some(peer) = peers.get(&id).cloned().or_else(known) else {
+                continue;
+            };
+            let Some(Reply::Successions(bytes)) = self.ask_member(id, peer, &request).await else {
                 continue;
             };
             let Ok(successions) = Onward::decode(&bytes).map(Onward::into_successions) else {
                 continue;
             };
-            let chained =
-                Succession::chain(standing.vouchers(), standing.epoch(), &successions).is_ok();
+            let chained = Succession::chain(vouchers, &successions).is_ok();
             if chained && !successions.is_empty() {
                 return successions;
             }

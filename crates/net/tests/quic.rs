@@ -631,6 +631,10 @@ impl oleaph_net::Searching for Searched {
             u64::from(search.most()),
         )])
     }
+
+    fn index(&self, _shard: ShardId) -> oleaph_storage::Searched {
+        oleaph_storage::Searched::NONE
+    }
 }
 
 /// Places the passages it is asked to last first, or fails on a question

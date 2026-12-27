@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 use std::ops::{Deref, RangeBounds};
 
-use oleaph_data::{Counter, Value};
+use oleaph_data::{Counter, Key, Map, Value};
 
 use crate::__bindings::oleaph::db::{channels, clock, outcalls};
 use crate::caller::Caller;
@@ -14,6 +14,7 @@ use crate::graph::{Graph, GraphMut};
 use crate::outcall::{Message, Request, Timer};
 use crate::place::{Answered, Placed};
 use crate::said::Said;
+use crate::search::{Hit, find};
 
 /// The entries a range of a map reads: its keys and values, in the order
 /// they were read in.
@@ -177,6 +178,33 @@ impl Query<'_> {
             map.__place()
                 .entries_back(range.start(), range.end(), limit),
         )
+    }
+
+    /// The best passages for `query` of the values of `map` in `bounds`, at
+    /// most `limit` and 100, best first and one of each value. What other
+    /// keys hold, of the map or beside it, tells in nothing it answers.
+    ///
+    /// The index follows the map a moment behind: where what is no longer so
+    /// must not show, get the keys it finds.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Unindexed`] when there is no index where the call runs: the
+    /// namespace is not searchable, or was not a moment ago, or has Byzantine
+    /// fault tolerant shards, or the call reaches for more than one shard.
+    /// [`Refusal::Writing`] when the call may write. As [`Self::range`]
+    /// besides.
+    pub fn search<K: Key, V: Value>(
+        &self,
+        map: &Map<K, V>,
+        query: &str,
+        bounds: &impl RangeBounds<K>,
+        limit: u32,
+    ) -> Result<Vec<Hit<K>>, Error> {
+        let Some(range) = map.range(bounds) else {
+            return Ok(Vec::new());
+        };
+        find(map, query, (range.start(), range.end()), limit)
     }
 
     /// The namespace's graph, to read: with what the call changed before.

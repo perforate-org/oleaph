@@ -7,6 +7,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::Incoming;
 
 use super::{Echo, MOUNTED, exchange, request, request_with, signer_of, soon};
+use crate::Hosting;
 
 /// The apps of [`Echo`], each served at `<app>.<namespace>.apps.example`.
 pub(super) fn hosted() -> Arc<Echo> {
@@ -25,6 +26,18 @@ pub(super) fn at(host: &str, method: &str, target: &str, body: &str) -> Vec<u8> 
         body.len()
     )
     .into_bytes()
+}
+
+#[test]
+fn origins_say_how_browsers_reach_them() {
+    for (origins, is_secure, port) in [
+        ("https://apps.example", true, None),
+        ("https://apps.example:8443", true, Some(8443)),
+        ("http://apps.example:8080", false, Some(8080)),
+    ] {
+        let hosting: Hosting = origins.parse().unwrap();
+        assert_eq!((hosting.is_secure(), hosting.port()), (is_secure, port));
+    }
 }
 
 #[tokio::test]

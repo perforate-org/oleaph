@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The checks of publish.qnt, the versions of an app that a CI service's jobs
+# put. Run through specs/check.sh, which runs every spec's checks.
+set -euo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=../common.sh
+. ../common.sh
+spec=publish.qnt
+# The scenarios name each step and leave nothing to chance: each run of one
+# is the same.
+scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
+
+if runs mutants; then
+  step "typecheck"
+  quint typecheck "$spec"
+
+  step "scenarios"
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main n4live "$spec"
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main n4candidate "$spec"
+
+  mutants=(
+    "a repository known by its name|s/p.repo == t.repo,/p.name == t.name,/"
+    "any event|s/p.event == t.event,\n//"
+    "a token that says nothing of what is asked|s/t.audience == ask,\n//"
+    "a token for another app|s/t.audience == ask,\n    ask.at == Here,/t.audience == ask,/"
+    "any right|s/covers\(publishers.get\(p\).right\).contains\(ask.right\),\n//"
+    "a token taken twice|s/not\(used.contains\(t.id\)\),\n//"
+    "a token of any age|s/now < t.until,\n//"
+    "a pass of any age|s/now < p.until,\n//"
+    "a pass outlives its publisher|s/publishers.keys\(\).contains\(p.of\),\n    passes'/passes'/"
+    "a push over one it did not see|s/p.ask.turn == live.turn,\n//"
+    "a signature over a change it did not see|s/s.turn == live.turn,\n//"
+    "a signature of any age|s/now < s.until,\n//"
+    "a signature of anyone|s/s.by == \"controller\",\n//"
+    "a signature for one that is gone|s/candidates.select\(c => c == s.body\).length\(\) > 0 or live.past.contains\(s.body\),\n//"
+    "a key of any|s/    known\(t.key\),\n//"
+    "a key that F and one more saw|s/Quorum: int = 2 \* F \+ 1/Quorum: int = F + 1/"
+    "a key seen at any time|s/now - seen.get\(\(n, key\)\) < Fresh,\n//"
+    "a pull request that goes live|s/p.right == \"pr\" or p.event == \"push\",\n//"
+    "a fork's jobs|s/p.event != \"fork\",\n//"
+    "as many candidates as come|s/\(if \(others.length\(\) == MostCandidates\) others.tail\(\) else others\)/others/"
+  )
+  check_mutants "$spec" n4live n4candidate
+fi
+
+if runs simulate; then
+  simulate "$spec" n4live n4candidate
+  # The runs above say little unless they reach these.
+  for reached in n4live:nonePushed n4candidate:noneApproved n4live:noneForged; do
+    main="${reached%%:*}" witness="${reached#*:}"
+    step "simulation of $main reaches: not $witness"
+    if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
+      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      echo "no run reaches it"
+      exit 1
+    fi
+    echo "reached"
+  done
+fi
+
+if runs verify; then
+  for main in n4live n4candidate; do
+    step "model checking of $main: safety in every run of $depth steps"
+    quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  done
+fi

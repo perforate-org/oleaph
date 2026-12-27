@@ -1,22 +1,27 @@
 //! What a request asks: the call of an app's procedure on a namespace,
 //! a search of its passages, a question, or a query.
 
+mod body;
 mod domains;
 mod hosted;
 
+use std::hash::{Hash as _, Hasher};
+
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
+use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+pub(crate) use self::body::whole;
 pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 use crate::answer::Answer;
 use crate::fetched::sent;
-use crate::signed::{Signing, Witness, target_of};
+use crate::signed::{Signing, Witness};
 use crate::{Apps, Standing};
 
 /// What a request asks of the namespace it names.
@@ -136,6 +141,15 @@ pub(crate) struct Visit {
     mounted: Mounted,
 }
 
+/// What visits of one app have in common that it likely answers alike: how
+/// deep their paths lie, and what those begin with, as `/item/<id>` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Kind<'visit> {
+    app: &'visit AppName,
+    begins: &'visit str,
+    depth: usize,
+}
+
 /// A channel of one app, as a namespace installed it: no other app's
 /// connections hear it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -252,6 +266,24 @@ impl Visit {
     /// What it asks the app's handler for: a path and a query.
     pub(crate) fn target(&self) -> &str {
         self.mounted.target()
+    }
+
+    /// Tells `hasher` which app of its namespace it visits.
+    pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
+        self.app.hash(hasher);
+    }
+
+    /// What kind of thing of the app it asks for.
+    pub(crate) fn kind(&self) -> Kind<'_> {
+        let target = self.target();
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let mut parts = path.split('/').filter(|part| !part.is_empty());
+        let begins = parts.next().unwrap_or_default();
+        Kind {
+            app: &self.app,
+            begins,
+            depth: parts.count(),
+        }
     }
 
     /// The channel `name` of the app it visits on `namespace`, which its

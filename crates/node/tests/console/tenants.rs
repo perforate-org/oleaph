@@ -5,7 +5,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
 use super::{
-    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis, talk,
+    Console, SLOW_ROUNDS, alone, apart, awaited, client, key_of, once, principal_of, redis,
+    renewal, talk,
 };
 
 /// The arguments `args` of a client with the keys in `who`, which is given
@@ -54,7 +55,7 @@ fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer:
 /// keys `clients` in, or takes everyone as a guest when there are none. It
 /// keeps a directory of namespaces, shard 90, of which its own caller and
 /// `agent`, if any, are stewards, and shards 91 and 92, which they share, each
-/// believing the others' committees: each may use 100 units of one in a
+/// believing the directory's committee: each may use 100 units of one in a
 /// second, and none is spare. The charters of the three come with it.
 fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [String; 3]) {
     letting(dir, clients, (agent, "100 0"))
@@ -100,15 +101,11 @@ fn chartering(
     // Held until now, so that no test beside this one takes the port.
     drop(socket);
     let mut console = Console::start(&args, dir);
-    // Each shard's lines: its peer line, and its one voter's.
+    // The directory's lines come first: its peer line, and its one voter's.
     let vouchers = console.ask("vouchers", 6);
-    let lines: Vec<_> = vouchers.lines().collect();
-    let shards: Vec<_> = (90..).zip(lines.chunks(2)).collect();
-    for (shard, _) in &shards {
-        let peers = shards.iter().filter(|(peer, _)| peer != shard);
-        for (serial, (_, peer)) in (0..).zip(peers) {
-            believe(&mut console, dir, (*shard, serial), &peer.join("\n"));
-        }
+    let peer: Vec<_> = vouchers.lines().take(2).collect();
+    for shard in [91, 92] {
+        believe(&mut console, dir, (shard, 0), &peer.join("\n"));
     }
     (console, [directory, east, west])
 }
@@ -372,8 +369,7 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
     let steward = format!("steward {}", principal_of(one.path()));
     let [mut directory, mut shard] =
         apart((one.path(), 90, &steward), (two.path(), 91, "shared 90"));
-    let (ours, theirs) = (directory.ask("vouchers", 2), shard.ask("vouchers", 2));
-    believe(&mut directory, one.path(), (90, 0), &theirs);
+    let ours = directory.ask("vouchers", 2);
     believe(&mut shard, two.path(), (91, 0), &ours);
     assert_eq!(directory.ask("tenant 90 share 91", 1), "ok", "shared");
     assert_eq!(directory.ask("tenant 90 open shop", 1), "ok", "opens");
@@ -398,9 +394,12 @@ fn a_steward_moves_a_namespace_and_its_owner_finds_it() {
     assert!(put.starts_with("committed at"), "{put}");
 
     let owner = principal_of(ann.path());
+    // The next errands are ten seconds away, and so is when the shards next
+    // follow the directory: 92 was not told of 91 yet.
+    for chore in ["errand", "follow"] {
+        drop(console.ask(&format!("after {chore}"), 1));
+    }
     assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
-    // The next errands are ten seconds away.
-    drop(console.ask("after errand", 1));
     assert_eq!(console.ask("tenant 90 move 1 92", 1), "ok", "asked");
     let mut shown = String::new();
     let is_moved = console.rounds_within("reap", BRINGS, |asked| {
@@ -439,6 +438,41 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert_eq!(moved(&agent), (true, format!("ok: shop is on s{to}")));
     let shown = console.ask("tenants 90", 1);
     assert!(shown.contains(&format!("shop s{to} open")), "{shown}");
+    let changed = ask(&["put", "b", "pear"]);
+    assert!(changed.starts_with("committed at"), "{changed}");
+    let both = ask(&["get", "a", "get", "b"]);
+    assert!(both.starts_with("a = apple\nb = pear\n"), "{both}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_steward_gives_a_namespace_a_shard_to_itself() {
+    let [node, ann, agent] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &agent].map(|dir| key_of(dir.path()));
+    let steward = principal_of(agent.path());
+    let (mut console, charters) = landlord(node.path(), &keys, Some(&steward));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let opens = |name| assert!(lodge(ann.path(), &charters, &["open", name]).0, "{name}");
+    opens("shop");
+    let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
+    let put = ask(&["put", "a", "apple"]);
+    assert!(put.starts_with("committed at"), "{put}");
+    // Nobody shared 92, and nobody is to.
+    let reserve = ["reserve", "shop", "92"];
+    let untold = (false, "oleaph: the directory refused".to_owned());
+    assert_eq!(lodge(agent.path(), &charters, &reserve), untold);
+    assert_eq!(console.ask("tenant 90 stand 92", 1), "ok", "told of");
+    let reserved = lodge(agent.path(), &charters, &reserve);
+    assert_eq!(reserved, (true, "ok: shop has s92 to itself".to_owned()));
+    for name in ["game", "blog"] {
+        opens(name);
+    }
+    let owner = principal_of(ann.path());
+    let homes = [("t1 shop", 92), ("t2 game", 91), ("t3 blog", 91)];
+    let homes = homes.map(|(name, shard)| format!("{name} s{shard} open {owner}"));
+    assert_eq!(console.ask("tenants 90", 3), homes.join("\n"));
+    let refused = console.ask("tenant 90 reserve 2 92", 1);
+    assert!(refused.contains("s92 holds other namespaces"), "{refused}");
     let changed = ask(&["put", "b", "pear"]);
     assert!(changed.starts_with("committed at"), "{changed}");
     let both = ask(&["get", "a", "get", "b"]);
@@ -580,4 +614,67 @@ fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     let recorded = console.ask("after record", 1);
     assert_eq!(recorded, "ok: nothing to record", "it has no charter");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn the_directory_s_charter_leads_to_shards_whose_committees_changed() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &bob].map(|dir| key_of(dir.path()));
+    let (mut console, charters) = landlord(node.path(), &keys, None);
+    assert_eq!(console.ask("tenant 90 shards", 1), "no shard");
+    let unknown = console.ask("tenant 90 stand 93", 1);
+    assert_eq!(unknown, "error: no charter here tells where s93 stands");
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(console.ask("tenant 90 stand 92", 1), "ok", "told of");
+    let told = "s91 epoch 0 shared\ns92 epoch 0";
+    assert_eq!(console.ask("tenant 90 shards", 2), told);
+
+    let directory = &charters[..1];
+    let opens = |who: &tempfile::TempDir, name: &str| {
+        let opened = (true, format!("ok: {name} is open"));
+        assert_eq!(lodge(who.path(), directory, &["open", name]), opened);
+        let (_, wrote) = ask(who.path(), directory, (name, &["put", "a", name]));
+        assert!(wrote.starts_with("committed at"), "{wrote}");
+    };
+    opens(&ann, "shop");
+    let taken = console.ask("tenant 90 stand 91", 1);
+    let why = "error: s91 stands somewhere already, and holds namespaces";
+    assert_eq!(taken, why);
+
+    renew(&mut console, node.path(), 91);
+    let shards = ("tenant 90 shards", 2);
+    comes_to(&mut console, shards, "s91 epoch 1 shared\ns92 epoch 0");
+    opens(&bob, "game");
+
+    // Another committee of the directory tells the shards of each other's.
+    renew(&mut console, node.path(), 90);
+    renew(&mut console, node.path(), 92);
+    comes_to(&mut console, shards, "s91 epoch 1 shared\ns92 epoch 1");
+    assert_eq!(console.ask("tenant 90 reserve 2 92", 1), "ok", "moves");
+    let moved = format!("t2 game s92 open {}", principal_of(bob.path()));
+    comes_to(&mut console, ("tenants 90", 2), &moved);
+    let (_, held) = ask(bob.path(), directory, ("game", &["get", "a"]));
+    assert!(held.starts_with("a = game"), "{held}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Runs the node's errands until what it answers to `asked`, so many lines,
+/// ends with `last`.
+fn comes_to(console: &mut Console, asked: (&str, usize), last: &str) {
+    let shown = awaited(console, "errand", asked, |shown| shown.ends_with(last));
+    assert!(shown.ends_with(last), "{shown}");
+}
+
+/// Has the one member of s`shard`, whose files are in `dir`, go on under
+/// another key in epoch 1.
+fn renew(console: &mut Console, dir: &Path, shard: u64) {
+    let file = dir.join("proposal");
+    let file = file.to_str().unwrap();
+    let change = renewal(console, shard);
+    std::fs::write(file, &change).unwrap();
+    let endorsement = console.ask(&format!("endorse {file}"), 1);
+    std::fs::write(file, format!("{change}{endorsement}\n")).unwrap();
+    let changed = console.ask(&format!("change {file}"), 1);
+    let on = format!("ok: s{shard} goes on in epoch 1");
+    assert_eq!(changed, on, "changed");
 }

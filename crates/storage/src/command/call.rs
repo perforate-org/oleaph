@@ -36,6 +36,7 @@ use super::script::library::Library;
 use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
+use crate::command::script::seek::Searched;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
@@ -715,9 +716,9 @@ impl Call {
         let script = match (self.body(), beside) {
             // Lent and not copied: an app's body is megabytes.
             (Some(carried), _) => Cow::Borrowed(carried),
-            (None, true) => match kept.body() {
-                Some(kept) => Cow::Borrowed(kept),
-                None => return Ok(Err(Abort::Unscripted)),
+            (None, true) => match kept.script() {
+                Ok(kept) => Cow::Borrowed(kept),
+                Err(abort) => return Ok(Err(abort)),
             },
             (None, false) => match holding.held(&self.body_key())? {
                 Some((held, _lasting)) => Cow::Owned(held),
@@ -726,25 +727,20 @@ impl Call {
         };
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
-        let mut session =
-            Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
+        let mut session = kept.open(Session::new(now, keys), graph, self.access);
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
-        let interpreted = match self.callee {
-            Callee::Web => match self
-                .args
-                .first()
-                .map(|bytes| Incoming::try_from(bytes.as_slice()))
-            {
-                Some(Ok(incoming)) => {
-                    let visited = language.visit(running, self, incoming, &mut session);
-                    replied(visited.map(|response| given_by(response, digest)))
-                }
-                Some(Err(_)) | None => {
-                    Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec())
-                }
-            },
+        let (interpreted, effect) = match self.callee {
+            Callee::Web => {
+                let sent = self.args.first();
+                let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
+                let visited = incoming
+                    .ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())
+                    .and_then(|incoming| language.visit(running, self, incoming, &mut session));
+                replied(visited.map(|response| given_by(response, digest)))
+            }
             Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
-                language.interpret(running, self, &mut session)
+                let interpreted = language.interpret(running, self, &mut session);
+                (interpreted, Effect::Applied)
             }
         };
         let burned = session.burned();
@@ -759,9 +755,9 @@ impl Call {
             .map(KvOp::key)
             .find(|key| !self.declares(key))
             .map(<[u8]>::to_vec);
-        let mut writes = match interpreted {
-            Interpreted::Replied(_) => by_graph.written_with(batch),
-            Interpreted::Failed(_) => {
+        let mut writes = match (&interpreted, effect) {
+            (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
+            (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
                 asked = Asked::default();
                 WriteBatch::new()
             }
@@ -781,15 +777,6 @@ impl Call {
             burned,
             beside: by_graph.into_read(),
         }))
-    }
-
-    /// What the call does in a graph where it may do `granted`: one that
-    /// must not write only reads.
-    const fn within(&self, granted: Access) -> Access {
-        match self.access {
-            Access::Write => granted,
-            Access::Read => Access::Read,
-        }
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs
@@ -1149,6 +1136,8 @@ pub trait Interpret: Send + Sync {
     /// `incoming` on `session`, as [`Interpret::interpret`] runs a
     /// procedure: the response it gives, or why it gave none, which the
     /// call replies as it failed. A language with no handlers gives none.
+    /// Nothing that it wrote or asked for applies unless it gave a
+    /// response, and one that is no server error.
     ///
     /// # Errors
     ///
@@ -1208,15 +1197,40 @@ pub enum Face {
     Handler,
 }
 
+/// What becomes of what a call wrote and asked for once it replied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// All of it applies.
+    Applied,
+    /// None of it does.
+    Dropped,
+}
+
+impl Effect {
+    /// Of a call of an HTTP handler that answered `status`: a server error
+    /// says that it could not do what it was asked, and frameworks answer
+    /// one for an error that nothing caught, halfway through its writes.
+    const fn of(status: u16) -> Self {
+        match status {
+            500..=599 => Self::Dropped,
+            _ => Self::Applied,
+        }
+    }
+}
+
 /// What a call of an HTTP handler replies, as the handler `visited`:
 /// the response it gave, as `Response::try_from` reads it, or why it
-/// gave none.
-fn replied(visited: Result<Response, Vec<u8>>) -> Interpreted {
-    match visited.map(|response| Vec::try_from(&response)) {
-        Ok(Ok(reply)) => Interpreted::Replied(reply),
-        Ok(Err(_)) => Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
-        Err(reason) => Interpreted::Failed(reason),
-    }
+/// gave none; and what becomes of what it did.
+fn replied(visited: Result<Response, Vec<u8>>) -> (Interpreted, Effect) {
+    let (status, headers, body) = match visited {
+        Ok(response) => response.into_parts(),
+        Err(reason) => return (Interpreted::Failed(reason), Effect::Dropped),
+    };
+    let reply = Vec::try_from(&Response::new(status, headers, body)).map_or_else(
+        |_| Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        Interpreted::Replied,
+    );
+    (reply, Effect::of(status))
 }
 
 /// The session a script runs on.
@@ -1556,6 +1570,8 @@ pub struct Kept {
     /// What it may do in the graph, if anything.
     graph: Option<Access>,
     awaited: Awaited,
+    /// The index of the shard to search.
+    index: Searched,
 }
 
 impl Kept {
@@ -1573,7 +1589,7 @@ impl Kept {
             (Some(_), None) | (None, Some(_)) => false,
         };
         let rest = |kept: &Self| (kept.allowance, kept.digest, kept.graph, kept.awaited);
-        same_body && rest(self) == rest(other)
+        same_body && rest(self) == rest(other) && self.index == other.index
     }
 
     /// `body`, run within `allowance`.
@@ -1585,6 +1601,7 @@ impl Kept {
             digest: None,
             graph: None,
             awaited: Awaited::ByShard,
+            index: Searched::NONE,
         }
     }
 
@@ -1613,6 +1630,7 @@ impl Kept {
             digest: Some(digest),
             graph: None,
             awaited: Awaited::ByShard,
+            index: Searched::NONE,
         }
     }
 
@@ -1635,6 +1653,35 @@ impl Kept {
             Access::Write => self.allowance,
         };
         Self { allowance, ..self }.aside()
+    }
+
+    /// The same, for a call that its caller alone waits for: one that only
+    /// reads may search `index`, which this node keeps of the shard.
+    #[must_use]
+    pub fn searching(self, index: Searched) -> Self {
+        Self { index, ..self }
+    }
+
+    /// `session`, with all that a call of `access` may reach beside its keys.
+    /// One that only reads changes nothing in `graph`, whatever the app may
+    /// do there. One that may write searches no index: it runs again as the
+    /// shard applies it, where there is none.
+    fn open<'held, H: Holding + ?Sized>(
+        &'held self,
+        session: Session<'held, H>,
+        graph: &'held mut (dyn Graphing + Send + 'held),
+        access: Access,
+    ) -> Session<'held, H> {
+        let (granted, index) = match access {
+            Access::Read => (self.graph.map(|_granted| Access::Read), &self.index),
+            Access::Write => (self.graph, &Searched::NONE),
+        };
+        session.beside(graph, granted, index)
+    }
+
+    /// The body that a call which carries none runs.
+    fn script(&self) -> Result<&[u8], Abort> {
+        self.body().ok_or(Abort::Unscripted)
     }
 
     /// What a call of an app runs, if it is one's and its body is kept.

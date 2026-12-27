@@ -17,9 +17,11 @@ use crate::command::install::{AppName, Sizes};
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, Recipient};
 use crate::command::script::asked::{Asked, Published, Said};
+use crate::command::script::graphing::Graphless;
 use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::scout::Scout;
-use crate::command::script::{Holding as _, Lives, Op, When};
+use crate::command::script::seek::tests::{echo, tea};
+use crate::command::script::{Holding as _, Lives, Op, Session, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
@@ -194,9 +196,11 @@ impl Interpret for Lines {
         match body.bytes() {
             b"fail" => return Err(b"failed".to_vec()),
             b"lines" => {
+                // The path is the status to answer, if it is one.
+                let status = target.trim_start_matches('/').parse().unwrap_or(200);
                 let lines = Body::new(body.digest(), &sent, body.allowance);
                 return match self.interpret(lines, call, session) {
-                    Interpreted::Replied(reply) => Ok(Response::new(200, Vec::new(), reply)),
+                    Interpreted::Replied(reply) => Ok(Response::new(status, Vec::new(), reply)),
                     Interpreted::Failed(failure) => Err(failure),
                 };
             }
@@ -844,6 +848,19 @@ fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
     assert_ne!(none, reads);
     assert_ne!(reads, writes);
     assert_eq!(writes.reaching(None), none);
+}
+
+#[test]
+fn a_call_that_only_reads_searches_the_index_it_runs_with() {
+    let kept = Kept::new(None, Allowance::DEFAULT).searching(echo());
+    let found = |access| {
+        let (state, mut graph) = (KvState::default(), Graphless);
+        let mut holding = &state;
+        let session = Session::new(Deadline::from_millis(1), &mut holding);
+        kept.open(session, &mut graph, access).seek(&tea(1))
+    };
+    assert!(found(Access::Read).is_some());
+    assert_eq!(found(Access::Write), None);
 }
 
 /// A transaction that holds what it read beside the graph holds it back.

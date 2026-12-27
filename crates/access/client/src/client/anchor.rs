@@ -130,12 +130,11 @@ impl Anchor {
     /// The same, after `successions`, if each follows from the committee
     /// before it.
     fn after(&self, successions: &[Succession]) -> Option<Self> {
-        let (epoch, vouchers) =
-            Succession::chain(self.vouchers(), self.standing.epoch(), successions).ok()?;
+        let vouchers = Succession::chain(self.vouchers(), successions).ok()?;
         let Some(last) = successions.last() else {
             return Some(self.clone());
         };
-        let standing = Standing::new(epoch, vouchers, last.peers().collect());
+        let standing = Standing::new(vouchers, last.peers().collect());
         Some(Self::new(self.shard, standing))
     }
 
@@ -468,13 +467,9 @@ mod tests {
         fn newest(&self) -> Domain {
             let first = charter();
             let told = self.successions.values();
-            let led = told
-                .filter_map(|chain| Succession::chain(first.vouchers(), Epoch::FIRST, chain).ok());
-            let newest = led.max_by_key(|(epoch, _)| *epoch);
-            newest.map_or_else(
-                || first.vouchers().domain(),
-                |(_, vouchers)| vouchers.domain(),
-            )
+            let led = told.filter_map(|chain| Succession::chain(first.vouchers(), chain).ok());
+            let newest = led.max_by_key(Vouchers::epoch);
+            newest.map_or_else(|| first.vouchers().domain(), |vouchers| vouchers.domain())
         }
     }
 
@@ -523,7 +518,7 @@ mod tests {
     fn charter() -> Standing {
         let first = change(0, &[1, 2, 3, 4]);
         let peers = first.peers().clone();
-        Standing::new(Epoch::FIRST, Vouchers::first(GLOBAL, &first), peers)
+        Standing::new(Vouchers::first(GLOBAL, &first), peers)
     }
 
     fn client(members: Members) -> Client<Members, Now> {
@@ -566,7 +561,7 @@ mod tests {
         let global = client.anchor(GLOBAL).unwrap();
         assert_eq!(
             (global.standing().epoch(), global.vouchers().clone()),
-            (Epoch::new(1), next.follow(&first, Epoch::FIRST).unwrap()),
+            (Epoch::new(1), next.follow(&first).unwrap()),
             "the committee a forger, one down and an honest member led to"
         );
         assert!(
@@ -580,11 +575,7 @@ mod tests {
     fn a_client_learns_how_a_shard_went_on_from_a_member_whose_word_checks() {
         let committee = [1, 2, 3, 4];
         let first = Vouchers::first(GLOBAL, &change(0, &committee));
-        let standing = Standing::new(
-            Epoch::FIRST,
-            first.clone(),
-            change(0, &committee).peers().clone(),
-        );
+        let standing = Standing::new(first.clone(), change(0, &committee).peers().clone());
         let next = succession(first.domain(), change(1, &[1, 2, 3, 5]), &[1, 2, 3]);
         let forged = succession(first.domain(), change(1, &[6, 7, 8, 9]), &[6, 7, 8]);
         let told = |successions: BTreeMap<NodeId, Vec<Succession>>| {
@@ -594,7 +585,7 @@ mod tests {
                 ..Members::default()
             };
             client(members)
-                .successions(GLOBAL, &standing)
+                .successions(GLOBAL, standing.vouchers(), standing.peers())
                 .now_or_never()
                 .unwrap()
         };
@@ -617,11 +608,7 @@ mod tests {
     fn a_client_learns_of_a_split_from_a_member_whose_word_checks() {
         let committee = [1, 2, 3, 4];
         let first = Vouchers::first(GLOBAL, &change(0, &committee));
-        let standing = Standing::new(
-            Epoch::FIRST,
-            first.clone(),
-            change(0, &committee).peers().clone(),
-        );
+        let standing = Standing::new(first.clone(), change(0, &committee).peers().clone());
         let division = Division::new(
             GLOBAL,
             oleaph_shard::Epoch::ZERO,
@@ -731,7 +718,7 @@ mod tests {
         assert_eq!(standing.epoch(), Epoch::new(1), "followed on");
         assert_eq!(
             standing.vouchers(),
-            &next.follow(charter().vouchers(), Epoch::FIRST).unwrap(),
+            &next.follow(charter().vouchers()).unwrap(),
             "to the new committee"
         );
 
@@ -848,7 +835,7 @@ mod tests {
     fn what_was_said_of_an_epoch_does_not_count_for_the_next() {
         let domain = charter().vouchers().domain();
         let next = succession(domain, change(1, &[1, 2, 3, 4]), &[1, 2, 3]);
-        let later = next.follow(charter().vouchers(), Epoch::FIRST).unwrap();
+        let later = next.follow(charter().vouchers()).unwrap();
         let mut following = asking();
         for id in [1, 2] {
             let _led = following.take(NodeId::new(id), Some(sits(id, domain, NOW)));
@@ -923,7 +910,6 @@ mod tests {
     fn a_client_routes_a_bft_namespace_it_found_to_its_shard() {
         let shard = ShardId::new(90);
         let standing = Standing::new(
-            Epoch::FIRST,
             Vouchers::first(shard, &change(0, &[11, 12, 13, 14])),
             change(0, &[11, 12, 13, 14]).peers().clone(),
         );
@@ -972,7 +958,6 @@ mod tests {
         let (shard, right) = (SPLIT, RIGHT);
         let standing = |id: ShardId| {
             Standing::new(
-                Epoch::FIRST,
                 Vouchers::first(id, &change(0, &[11, 12, 13, 14])),
                 change(0, &[11, 12, 13, 14]).peers().clone(),
             )
@@ -1134,7 +1119,7 @@ mod tests {
         let mut chain = Vec::new();
         for epoch in 1..=65 {
             let next = succession(deciding.domain(), change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
-            deciding = next.follow(&deciding, Epoch::new(epoch - 1)).unwrap();
+            deciding = next.follow(&deciding).unwrap();
             chain.push(next);
         }
         let members = Members {

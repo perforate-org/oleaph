@@ -35,6 +35,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -349,6 +364,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "brotli"
+version = "9.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -537,12 +573,12 @@ dependencies = [
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
 dependencies = [
  "concorde-index",
 ]
@@ -550,7 +586,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=51dd62e6c4da78fdde34d4bb2eb03706d97705df#51dd62e6c4da78fdde34d4bb2eb03706d97705df"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -3026,6 +3062,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-coding"
+version = "0.0.1"
+dependencies = [
+ "brotli",
+ "bytes",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-consensus"
 version = "0.0.1"
 dependencies = [
@@ -3116,6 +3161,21 @@ dependencies = [
  "oleaph-storage",
  "parking_lot",
  "proptest",
+]
+
+[[package]]
+name = "oleaph-edge"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "oleaph-doors",
+ "oleaph-tls",
+ "rcgen",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -3239,14 +3299,16 @@ name = "oleaph-http"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-coding",
  "oleaph-crypto",
- "oleaph-doors",
+ "oleaph-edge",
  "oleaph-fetch",
  "oleaph-objects",
  "oleaph-query",
@@ -3258,6 +3320,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2 0.11.2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -3303,6 +3366,18 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "oleaph-jobs"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "proptest",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -3499,6 +3574,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-edge",
  "oleaph-filecoin",
  "oleaph-http",
  "oleaph-index",
@@ -3521,6 +3597,7 @@ dependencies = [
  "oleaph-seal",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-tls",
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
@@ -3611,6 +3688,7 @@ dependencies = [
  "oleaph-sim",
  "oleaph-storage",
  "oleaph-system",
+ "oleaph-tls",
  "openraft-rt-sim",
  "parking_lot",
  "proptest",
@@ -3845,6 +3923,17 @@ dependencies = [
  "leaph-sql",
  "oleaph-data",
  "oleaph-gql",
+]
+
+[[package]]
+name = "oleaph-tls"
+version = "0.0.1"
+dependencies = [
+ "parking_lot",
+ "rcgen",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

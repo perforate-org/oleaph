@@ -1,13 +1,16 @@
 //! What an operator asks, on the console, of a directory of the namespaces
 //! that share shards, which this node keeps a replica of.
 
+use std::collections::BTreeMap;
+
 use oleaph_bft::{Settled, Tenant};
 use oleaph_consensus::Replicated as _;
-use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, Unlistable};
+use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, Unlistable, standings};
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::Outcome;
 
 use super::Committees;
+use crate::{Net, client};
 
 /// The most namespaces shown at once.
 const SHOWN: usize = 1000;
@@ -19,6 +22,9 @@ enum Unasked {
     /// The node keeps no replica of the shard.
     #[error("no replica of {0} here")]
     NoReplica(ShardId),
+    /// The node was given no charter of the shard.
+    #[error("no charter here tells where {0} stands")]
+    Unchartered(ShardId),
     /// The directory refused it.
     #[error("{0}")]
     Refused(String),
@@ -39,20 +45,30 @@ enum Unasked {
 pub enum Asking {
     /// To show the namespaces it lists.
     Show(ShardId),
-    /// To do this.
+    /// To show the shards it places namespaces on, or tells of.
+    Shards(ShardId),
+    /// To tell whoever asks where the second stands.
+    Stand(ShardId, ShardId),
+    /// To do this, and to tell first where the shard stands that is to take
+    /// namespaces by it, unless it does already.
     Do(ShardId, Ask),
 }
 
 impl Asking {
     /// What `verb` and the console's `words` after it ask: `tenants <id>`,
-    /// or `tenant <id>` and `share <shard id>`, `open <name> [<owner>]`, `erase
-    /// <number>` or `move <number> <shard id>`.
+    /// or `tenant <id>` and `shards`, `share <shard id>`, `stand <shard id>`, `open <name>
+    /// [<owner>]`, `erase <number>`, `move <number> <shard id>` or `reserve
+    /// <number> <shard id>`.
     #[must_use]
     pub fn read(verb: &str, words: &[&str]) -> Option<Self> {
         let shard = |id: &str| Some(ShardId::new(id.parse().ok()?));
         let tenant = |number: &str| Some(Tenant::new(number.parse().ok()?));
         let (directory, ask) = match (verb, words) {
             ("tenants", [id]) => return shard(id).map(Self::Show),
+            ("tenant", [id, "shards"]) => return shard(id).map(Self::Shards),
+            ("tenant", [id, "stand", taker]) => {
+                return Some(Self::Stand(shard(id)?, shard(taker)?));
+            }
             ("tenant", [id, "share", taker]) => (id, Ask::Share(shard(taker)?)),
             ("tenant", [id, "open", name]) => (id, Ask::Open(name.parse().ok()?)),
             ("tenant", [id, "open", name, owner]) => {
@@ -62,20 +78,61 @@ impl Asking {
             ("tenant", [id, "move", number, taker]) => {
                 (id, Ask::Move(tenant(number)?, shard(taker)?))
             }
+            ("tenant", [id, "reserve", number, taker]) => {
+                (id, Ask::Reserve(tenant(number)?, shard(taker)?))
+            }
             _ => return None,
         };
         Some(Self::Do(shard(directory)?, ask))
     }
 
     /// Asks it of this node's replica of the directory, among `committees`,
-    /// as this node's caller: what to show for it.
-    pub async fn run(&self, committees: &Committees) -> String {
+    /// as this node's caller: what to show for it. Where a shard stands is
+    /// as the clients that `net` starts begin with.
+    pub(crate) async fn run(&self, net: Net<'_>, committees: &Committees) -> String {
         let told = match self {
             Self::Show(directory) => show(committees, *directory).await,
-            Self::Do(directory, ask) => ask_for(committees, *directory, ask).await,
+            Self::Shards(directory) => shards(committees, *directory).await,
+            Self::Stand(directory, shard) => stand(net, committees, (*directory, *shard)).await,
+            Self::Do(directory, ask) => place(net, committees, (*directory, ask)).await,
         };
         told.unwrap_or_else(|error| format!("error: {error}"))
     }
+}
+
+/// Has `directory` do `ask`, once it tells where the shard stands that is to
+/// take namespaces by it, if one is.
+async fn place(
+    net: Net<'_>,
+    committees: &Committees,
+    (directory, ask): (ShardId, &Ask),
+) -> Result<String, Unasked> {
+    if let Ask::Share(shard) | Ask::Reserve(_, shard) = *ask {
+        let replica = committees
+            .get(&directory)
+            .ok_or(Unasked::NoReplica(directory))?;
+        let said = replica.read(move |state| standings::of(state.kv(), shard));
+        if said.await??.is_none() {
+            let _ok = stand(net, committees, (directory, shard)).await?;
+        }
+    }
+    ask_for(committees, directory, ask).await
+}
+
+/// Has `directory` tell that `shard` stands where this node knows it to.
+async fn stand(
+    net: Net<'_>,
+    committees: &Committees,
+    (directory, shard): (ShardId, ShardId),
+) -> Result<String, Unasked> {
+    let standing = client(net).standings().remove(&shard);
+    let standing = standing.ok_or(Unasked::Unchartered(shard))?;
+    ask_for(
+        committees,
+        directory,
+        &Ask::Stand(shard, Box::new(standing)),
+    )
+    .await
 }
 
 /// Has the directory in the shard `directory` do `ask`.
@@ -118,6 +175,35 @@ async fn show(committees: &Committees, directory: ShardId) -> Result<String, Una
     Ok(lines.join("\n"))
 }
 
+/// A line for each shard that `directory` places namespaces on, or tells of:
+/// the epoch it stands in, and whom it is reserved for.
+async fn shards(committees: &Committees, directory: ShardId) -> Result<String, Unasked> {
+    let replica = committees
+        .get(&directory)
+        .ok_or(Unasked::NoReplica(directory))?;
+    let read =
+        replica.read(|state| Ok((Tenants::sharers(state.kv())?, standings::all(state.kv())?)));
+    let (sharers, standings): (Vec<_>, Vec<_>) = read.await?.map_err(Unasked::Unlistable)?;
+    let mut lines: BTreeMap<_, _> = standings
+        .iter()
+        .map(|(shard, standing)| (*shard, format!("epoch {}", standing.epoch().get())))
+        .collect();
+    for (shard, only) in sharers {
+        let line = lines
+            .entry(shard)
+            .or_insert_with(|| "nowhere told".to_owned());
+        line.push_str(&only.map_or_else(|| " shared".to_owned(), |only| format!(" only {only}")));
+    }
+    if lines.is_empty() {
+        return Ok("no shard".to_owned());
+    }
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|(shard, line)| format!("{shard} {line}"))
+        .collect();
+    Ok(lines.join("\n"))
+}
+
 /// The line of one namespace.
 fn line((tenant, listed): &(Tenant, Listed)) -> String {
     let stage = match listed.phase() {
@@ -145,6 +231,12 @@ mod tests {
             ("tenants 90", Some(Asking::Show(directory))),
             ("tenant 90 share 91", asks(Ask::Share(ShardId::new(91)))),
             (
+                "tenant 90 stand 91",
+                Some(Asking::Stand(directory, ShardId::new(91))),
+            ),
+            ("tenant 90 stand", None),
+            ("tenant 90 shards", Some(Asking::Shards(directory))),
+            (
                 "tenant 90 open shop",
                 asks(Ask::Open("shop".parse().unwrap())),
             ),
@@ -161,6 +253,11 @@ mod tests {
                 "tenant 90 move 1 92",
                 asks(Ask::Move(Tenant::new(1), ShardId::new(92))),
             ),
+            (
+                "tenant 90 reserve 1 92",
+                asks(Ask::Reserve(Tenant::new(1), ShardId::new(92))),
+            ),
+            ("tenant 90 reserve 1", None),
             ("tenant 90 move 1", None),
             ("tenant 90 move shop 92", None),
             ("tenants", None),

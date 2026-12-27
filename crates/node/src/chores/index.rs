@@ -38,7 +38,7 @@ use oleaph_index::{Embedded, Encoder, Index, IndexError, Reader};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{AnyMedium, Keys, Searchable, Version, group};
+use oleaph_storage::{AnyMedium, Keys, Searchable, Searched, Version, group};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 /// How often this node brings its indexes up to its replicas.
@@ -199,7 +199,7 @@ impl Indexes {
             .collect();
         let mut hits = Vec::new();
         for index in shards {
-            hits.extend(index.search(query, k)?.iter().map(found));
+            hits.extend(index.search(query, k)?.iter().map(Hit::from));
         }
         hits.sort_by(|a, b| b.score().cmp(&a.score()).then_with(|| a.key().cmp(b.key())));
         hits.truncate(k);
@@ -484,18 +484,12 @@ impl oleaph_net::Searching for Indexes {
                 Unsearched::Unindexed
             }
         })?;
-        Ok(hits.iter().map(found).collect())
+        Ok(hits.iter().map(Hit::from).collect())
     }
-}
 
-/// `hit` as a client hears of it.
-fn found(hit: &oleaph_index::Hit) -> Hit {
-    Hit::new(
-        hit.key().to_vec(),
-        hit.passage(),
-        hit.text().to_owned(),
-        u64::from(hit.score()),
-    )
+    fn index(&self, shard: ShardId) -> Searched {
+        self.of(shard).map(Searched::from).unwrap_or_default()
+    }
 }
 
 /// `hit` on one line, as the console and a client show it: the
@@ -520,7 +514,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use oleaph_client::{Depth, Search};
+    use oleaph_client::{Depth, Hit, Search};
     use oleaph_index::{Embedded, Encoder, Index, Reader};
     use oleaph_infer::{Digest, Embedder, ModelFile, Reranker};
     use oleaph_net::{Searching as _, Unsearched};
@@ -718,7 +712,7 @@ mod tests {
         );
         let reading = indexes.clone().read_by(reader());
         let expected = index.search_reranked("sea", 2, &reader()).unwrap();
-        let expected: Vec<_> = expected.iter().map(super::found).collect();
+        let expected: Vec<_> = expected.iter().map(Hit::from).collect();
         assert_eq!(found(&reading, &deep), Ok(expected.clone()));
         assert_ne!(found(&reading, &search), Ok(expected), "not unless asked");
         assert_eq!(found(&reading, &search), found(&indexes, &search));

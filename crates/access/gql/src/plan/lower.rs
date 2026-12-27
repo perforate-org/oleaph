@@ -31,6 +31,7 @@ use self::names::Scope;
 use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;
 use crate::catalog::{Catalog, Named};
+use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::narrow;
@@ -131,7 +132,7 @@ pub(crate) fn lower(
         purpose,
     };
     let mut scope = Scope::default();
-    let mut steps = seek(lower.steps(plan.ops(), &mut scope)?, catalog);
+    let mut steps = beside(seek(lower.steps(plan.ops(), &mut scope)?, catalog));
     lower.terms.learned()?;
     if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));

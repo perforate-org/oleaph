@@ -17,18 +17,19 @@ use std::collections::BTreeMap;
 use oleaph_bft::{Conveyance, Entries};
 use oleaph_codec::DecodeError;
 
-use crate::whole;
+use crate::{alone, whole};
 use oleaph_crypto::Principal;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{Deadline, End, Span};
+use oleaph_storage::{Deadline, Span};
 
 use super::conveying::Turn;
 use super::namespace::Holder;
 use super::region::Region;
 use super::registry::{
-    Refusal, Standing, name_key, namespace_key, read_id, region_key, shard_key, span_key, split_key,
+    Refusal, name_key, namespace_key, read_id, region_key, shard_key, span_key, split_key,
 };
 use crate::NamespaceName;
+use crate::nodes::standing::Standing;
 
 /// Where a namespace lives, as the registry says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,11 +73,7 @@ impl Between {
     pub fn spans(giver: ShardId, taker: ShardId) -> Vec<Span> {
         [giver, taker]
             .into_iter()
-            .filter_map(|shard| {
-                let key = span_key(shard);
-                let end = End::Before([key.as_slice(), &[0]].concat());
-                Span::new(key, end)
-            })
+            .filter_map(|shard| alone(span_key(shard)))
             .collect()
     }
 
@@ -284,7 +281,8 @@ mod tests {
     use super::{Finding, Found, Stage, Step};
     use crate::global::conveying::Turn;
     use crate::global::region::Region;
-    use crate::global::registry::{Standing, shard_key, split_key};
+    use crate::global::registry::{shard_key, split_key};
+    use crate::nodes::standing::Standing;
 
     /// Where shard `id` stands, its one member node `id`.
     fn standing(id: u64) -> Standing {
@@ -293,8 +291,7 @@ mod tests {
         let committee = Committee::new(BTreeMap::from([(NodeId::new(id), key.clone())])).unwrap();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         Standing::new(
-            Epoch::FIRST,
-            Vouchers::new(committee, Domain::new([seed; 32])),
+            Vouchers::new(Epoch::FIRST, committee, Domain::new([seed; 32])),
             BTreeMap::from([(NodeId::new(id), peer)]),
         )
     }
