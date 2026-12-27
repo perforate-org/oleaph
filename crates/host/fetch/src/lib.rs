@@ -12,6 +12,7 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::timeout;
@@ -45,9 +46,23 @@ const PAUSES: [Duration; 4] = [
 ///
 /// When TLS refuses the configuration.
 pub fn tls() -> Result<ClientConfig, rustls::Error> {
-    let roots = RootCertStore {
+    tls_trusting([])
+}
+
+/// As [`tls`], where the certificates `others` vouch for others as well.
+///
+/// # Errors
+///
+/// When TLS refuses the configuration, or one of `others`.
+pub fn tls_trusting(
+    others: impl IntoIterator<Item = CertificateDer<'static>>,
+) -> Result<ClientConfig, rustls::Error> {
+    let mut roots = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
+    for other in others {
+        roots.add(other)?;
+    }
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     Ok(ClientConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()?
