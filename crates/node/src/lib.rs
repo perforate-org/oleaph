@@ -1057,7 +1057,7 @@ fn nearby(
 async fn http(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
-    server: &Server,
+    (server, records): (&Server, client::publishing::Records),
     broadcasting: Arc<client::Broadcasting>,
 ) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
     let views = Arc::<Views>::default();
@@ -1070,7 +1070,7 @@ async fn http(
         http.trust().clone(),
         (http.apps().cloned(), http.domains()),
         http.open().clone(),
-        Arc::clone(&views),
+        (records, Arc::clone(&views)),
     )?;
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
@@ -1333,7 +1333,9 @@ async fn open(
     let redis = redis(settings, (me.clone(), starts), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, starts)?);
-    let (http, views) = http(settings, (me.clone(), starts), &server, broadcasting).await?;
+    let records = client::publishing::Records::new(store.inbox(), quic.clone());
+    let entering = (&server, records);
+    let (http, views) = http(settings, (me.clone(), starts), entering, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), starts), &server).await?;
     let s3 = s3(settings, (me.clone(), starts), &server).await?;
     begin(settings, &store, me.clone())?;
