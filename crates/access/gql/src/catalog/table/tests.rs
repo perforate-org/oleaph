@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
@@ -10,6 +10,7 @@ use leaph_sql::schema::Steps;
 use super::enumeration::Enumerations;
 use super::kind::Kind;
 use super::sequence::{Sequence, Sequences};
+use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
@@ -688,4 +689,19 @@ fn a_column_is_kept_with_the_label_that_is_to_go() {
         kind.encode(&mut bytes).unwrap();
         assert_eq!(Kind::decode(&mut Reader::new(&bytes), &types), Ok(kind));
     }
+}
+
+#[test]
+fn a_view_keeps_the_version_that_its_name_came_with() {
+    let view = |query: &str| Virtual::new(query, vec![name("one")], BTreeMap::new());
+    let first = Virtuals::default();
+    let shown = |views: &Virtuals, called: &str, version| {
+        let one = view("SELECT 1 AS one");
+        let views = views.with((&name(called), &one), Instead::Goes, version);
+        views.unwrap()
+    };
+    let views = shown(&shown(&first, "a", 7), "b", 8);
+    let again = shown(&views, "A", 9);
+    let since = |views: &Virtuals| -> Vec<_> { views.iter().map(|(_, v)| v.since()).collect() };
+    assert_eq!([since(&views), since(&again)], [[7, 8], [7, 8]]);
 }
