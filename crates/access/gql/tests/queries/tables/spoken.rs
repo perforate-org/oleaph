@@ -82,8 +82,9 @@ const ANSWERS: &[(&str, &str)] = &[
         "5 | 7 | 5 | 3 | 3 | 0 | 0 | 3 | 0",
     ),
     (
-        "select asinh(1), acosh(2), atanh(0.5), asinh(0), acosh(1)",
-        "0.881373587019543 | 1.3169578969248166 | 0.5493061443340548 | 0 | 0",
+        // The last digit is that of the machine.
+        "select round(asinh(1)::numeric, 11), round(acosh(2)::numeric, 11), round(atanh(0.5)::numeric, 11), asinh(0), acosh(1)",
+        "0.88137358702 | 1.31695789692 | 0.54930614433 | 0 | 0",
     ),
     ("select atanh(1)", "Infinity"),
     (
