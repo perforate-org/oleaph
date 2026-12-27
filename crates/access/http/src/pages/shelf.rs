@@ -82,6 +82,14 @@ impl Shelf {
     }
 }
 
+#[cfg(test)]
+impl Shelf {
+    /// How many bytes what it holds takes.
+    pub(super) fn size(&self) -> usize {
+        self.state.lock().size
+    }
+}
+
 impl State {
     fn touch(&mut self, address: &Arc<Address>) -> Option<Arc<Slot>> {
         let place = self.slots.get_mut(address)?;

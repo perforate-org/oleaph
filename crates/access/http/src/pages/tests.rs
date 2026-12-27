@@ -9,6 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 use oleaph_client::{Answered, Error, Hit, Quality, Search};
+use oleaph_coding::Packed;
 use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
@@ -45,6 +46,8 @@ struct State {
     /// What it says of how its page may be kept.
     says: Vec<(&'static str, String)>,
     status: u16,
+    /// What its page ends with.
+    more: String,
     /// The headers it was asked with, each time.
     asked: Vec<BTreeMap<String, String>>,
     checked: usize,
@@ -68,6 +71,7 @@ impl Shop {
                 version: 1,
                 says: vec![while_price("5")],
                 status: 200,
+                more: String::new(),
                 asked: Vec::new(),
                 checked: 0,
             }),
@@ -127,7 +131,7 @@ impl State {
         let asked = self.asked.last();
         let who = asked.and_then(|asked| asked.get("cookie")).cloned();
         let who = who.unwrap_or_else(|| "all".to_owned());
-        format!("{price} by {} for {who}", self.version)
+        format!("{price} by {} for {who}{}", self.version, self.more)
     }
 }
 
@@ -607,6 +611,93 @@ async fn a_browser_asks_whether_what_it_has_is_the_newest() {
     let (_, theirs, _) = parts(answer(&pages, &shop, &[]).await);
     assert_eq!(theirs["etag"], "\"mine\"");
     assert_eq!(theirs["cache-control"], "max-age=5");
+}
+
+/// The page of a shop that shows `more` and `says` this of it, once kept, as
+/// each of `asked` gets it by their `Accept-Encoding`: its headers and body.
+async fn read(
+    more: &str,
+    says: &[(&'static str, &str)],
+    asked: &[&str],
+) -> Vec<(BTreeMap<String, String>, Vec<u8>)> {
+    let (pages, shop) = (Arc::<Pages>::default(), Shop::new());
+    shop.state.lock().more = more.to_owned();
+    let long = [(CDN_CACHE_CONTROL, "max-age=60")];
+    shop.say(&[&long, says].concat());
+    let _own = get(&pages, &shop, &[]).await;
+    let mut read = Vec::new();
+    for accepted in asked {
+        let sent = [("accept-encoding", *accepted)];
+        let answer = answer(&pages, &shop, &sent).await;
+        let (status, headers, body) = answer.into_visited().unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let text = |value: Vec<u8>| String::from_utf8(value).unwrap();
+        let headers = headers.into_iter();
+        let headers = headers.map(|(name, value)| (name.into(), text(value)));
+        read.push((headers.collect(), body.to_vec()));
+    }
+    read
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_is_sent_packed_to_who_takes_that() {
+    let more = "<li>lamp</li>".repeat(100);
+    let whole = format!("5 by 1 for all{more}").into_bytes();
+    let vary = [("vary", "Accept-Encoding")];
+    let read = read(&more, &vary, &["gzip, br", "gzip"]).await;
+    let [(packed, coded), (plain, body)] = read.as_slice() else {
+        panic!("two asked");
+    };
+    assert_eq!(packed["content-encoding"], "br");
+    assert_eq!(*coded, *Packed::of(&whole).unwrap().coded());
+    assert_eq!(plain.get("content-encoding"), None);
+    assert_eq!(*body, whole);
+    for headers in [packed, plain] {
+        assert_eq!(headers["vary"], "accept-encoding");
+        assert!(headers["etag"].starts_with("W/\""), "{headers:?}");
+        assert_eq!(headers["etag"], packed["etag"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_is_packed_is_named_by_the_tag_it_was_given() {
+    let more = "<li>lamp</li>".repeat(100);
+    for (given, tag) in [("\"mine\"", "W/\"mine\""), ("W/\"mine\"", "W/\"mine\"")] {
+        let read = read(&more, &[("etag", given)], &["br"]).await;
+        assert_eq!(read[0].0["etag"], tag);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_is_left_as_it_is_if_it_is_short_or_the_app_says_so() {
+    let begins = "5 by 1 for all".len();
+    for (length, says, packed) in [
+        (1024, vec![], true),
+        (1023, vec![], false),
+        (1024, vec![("cache-control", "no-cache")], true),
+        (
+            1024,
+            vec![("cache-control", "max-age=5, No-Transform")],
+            false,
+        ),
+        (1024, vec![("content-encoding", "gzip")], false),
+    ] {
+        let more = "a".repeat(length - begins);
+        let read = read(&more, &says, &["br"]).await;
+        let (headers, body) = &read[0];
+        assert_eq!(headers.contains_key("vary"), packed, "{length} {says:?}");
+        assert_eq!(body.len() < length, packed, "{length} {says:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_takes_the_room_of_what_is_kept_of_it() {
+    let (pages, shop) = (Arc::<Pages>::default(), Shop::new());
+    shop.state.lock().more = "a".repeat(100_000);
+    for _ in 0..2 {
+        let _served = get(&pages, &shop, &[]).await;
+    }
+    assert!(pages.shelf.size() < 2000, "{}", pages.shelf.size());
 }
 
 #[tokio::test(start_paused = true)]

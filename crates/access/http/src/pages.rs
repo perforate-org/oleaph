@@ -26,12 +26,13 @@ mod slot;
 
 use std::sync::Arc;
 
-use hyper::header::{HeaderMap, IF_NONE_MATCH};
+use hyper::StatusCode;
+use hyper::header::HeaderMap;
 use tokio::sync::oneshot::Receiver;
 
 pub(crate) use self::address::Address;
 use self::habits::Habits;
-use self::page::{Drawn, Fit, Page};
+use self::page::{Drawn, Fit, Page, Reader};
 use self::shelf::Shelf;
 use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
 use crate::Apps;
@@ -59,8 +60,7 @@ impl Pages {
         (address, headers): (Address, &HeaderMap),
         own: impl Future<Output = Answer> + Send,
     ) -> Answer {
-        let unless = headers.get(IF_NONE_MATCH);
-        let unless = unless.and_then(|unless| unless.to_str().ok());
+        let reader = Reader::of(headers);
         let address = Arc::new(address);
         let viewed = |slot| Viewed {
             pages: Arc::clone(self),
@@ -76,12 +76,12 @@ impl Pages {
         if let Some(slot) = slot
             && let Some((page, served)) = viewed(slot).kept(expected).await
         {
-            return page.answer(unless, served.status());
+            return page.answer(&reader, served.status());
         }
         match Drawn::of(own.await) {
             Drawn::Page(page) => {
                 viewed(self.shelf.place(&address)).refresh();
-                page.answer(unless, Served::Own.status())
+                page.answer(&reader, Served::Own.status())
             }
             Drawn::Passing(answer) | Drawn::Failed(answer) => answer,
         }
@@ -197,10 +197,25 @@ impl<A: Apps> Viewed<A> {
             }
             Err(unasked) => Answer::unasked(unasked),
         };
-        let drawn = Drawn::of(answer);
+        let drawn = packed(Drawn::of(answer)).await;
         self.pages.habits.learn(&self.address.kind(), &drawn);
         let size = self.slot.drew(drawn);
         self.pages.shelf.weigh(&self.address, &self.slot, size);
+    }
+}
+
+/// What was `drawn`, a page in fewer bytes, off the threads that answer: it
+/// takes a millisecond or so.
+async fn packed(drawn: Drawn) -> Drawn {
+    if !drawn.is_long() {
+        return drawn;
+    }
+    match tokio::task::spawn_blocking(|| drawn.packed()).await {
+        Ok(drawn) => drawn,
+        Err(failed) => {
+            let why = failed.to_string();
+            Drawn::Failed(Answer::why(StatusCode::INTERNAL_SERVER_ERROR, why))
+        }
     }
 }
 

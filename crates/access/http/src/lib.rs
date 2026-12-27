@@ -152,7 +152,9 @@
 //! too if the app let pages like it be kept before; a response that sets a cookie, varies by
 //! anything but `accept-encoding`, or says `no-store`, `no-cache` or
 //! `private` is not kept. `Cache-Status` (RFC 9211) tells how a page came,
-//! and `If-None-Match` is answered `304`. If a page cannot be drawn again,
+//! and `If-None-Match` is answered `304`. A page of 1 KiB or more is kept in
+//! Brotli, and sent so to who takes it, unless the app gave it a
+//! `content-encoding` or says `cache-control: no-transform`. If a page cannot be drawn again,
 //! the one before is served.
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:

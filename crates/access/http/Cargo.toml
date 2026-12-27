@@ -18,6 +18,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 oleaph-client = { workspace = true, features = ["json"] }
 oleaph-codec.workspace = true
+oleaph-coding.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-fetch.workspace = true
