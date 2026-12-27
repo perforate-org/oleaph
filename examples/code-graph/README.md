@@ -51,7 +51,8 @@ traits, constants and macros, all of them an `Item` by a `path` that is unique.
 Edges lead from what may feel a change to what changes: `CALLS`, `USES`, and
 `MAY_RUN` from a trait's method to each implementation, or from a type to its
 implementations of traits from elsewhere (`From`, `Drop`, `Iterator`), which run
-without being named, or from a test to the `main` of a program that it starts. The code of each is a value under its path.
+without being named, or from a test to the `main` of a program that it starts.
+The code of each is a value under its path.
 
 `sync` changes only what differs. `changed` needs no new reading of the code for
 each edit: the lines that `git diff` takes away are lines of the commit that the
