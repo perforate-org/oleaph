@@ -53,7 +53,7 @@ impl Sql {
             tokio::select! {
                 () = oleaph_postgres::serve(listener, spaces, guard) => {}
                 Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
-                () = super::look(&looks.client, |_| {}) => {}
+                () = crate::client::look(&looks.client, |_| {}) => {}
             }
         });
         Ok(Self { _task: task, addr })
@@ -85,6 +85,6 @@ impl Databases for Spaces {
     }
 
     async fn space(&self, name: &str) -> Option<SpaceId> {
-        super::named(&self.client, name).await
+        crate::client::named(&self.client, name).await
     }
 }

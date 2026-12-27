@@ -31,6 +31,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-jobs.workspace = true
 oleaph-join.workspace = true
+oleaph-acme.workspace = true
 oleaph-deploy.workspace = true
 oleaph-doors.workspace = true
 oleaph-edge.workspace = true
@@ -58,6 +59,7 @@ oleaph-search.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-tls.workspace = true
+rustls.workspace = true
 oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -85,13 +87,18 @@ lua = ["dep:oleaph-lua"]
 wasm = ["dep:oleaph-wasm"]
 
 [dev-dependencies]
+base64.workspace = true
 hmac.workspace = true
+http-body-util.workspace = true
+hyper-util.workspace = true
+hyper.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
-rcgen.workspace = true
-rustls.workspace = true
+rcgen = { workspace = true, features = ["x509-parser"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+x509-parser.workspace = true
 
 [lints]
 workspace = true
