@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use proptest::prelude::*;
 
 use super::{Living, run_at};
-use crate::command::script::list::{GAP, MIDDLE};
+use crate::command::script::members::list::{GAP, MIDDLE};
 use crate::command::script::{Edit, Members, Op, Script, Side, When};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
@@ -526,7 +526,7 @@ fn an_insert_between_neighbours_with_no_room_spaces_the_list() {
 
 #[test]
 fn indexes_count_from_either_end() {
-    use crate::command::script::list::within;
+    use crate::command::script::members::list::within;
     assert_eq!(within(0, 5), Some(0));
     assert_eq!(within(4, 5), Some(4));
     assert_eq!(within(5, 5), None);
@@ -555,7 +555,7 @@ fn a_move_fits_only_a_span_holding_both_lists() {
 
 #[test]
 fn trims_count_as_redis_counts() {
-    use crate::command::script::list::trimmed;
+    use crate::command::script::members::list::trimmed;
     assert_eq!(trimmed(0, -1, 5), (0, 0));
     assert_eq!(trimmed(1, 2, 5), (1, 2));
     assert_eq!(trimmed(2, 2, 5), (2, 2));

@@ -33,10 +33,10 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
-use super::script::seek::Searched;
 use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
+use crate::command::script::seek::Searched;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
@@ -716,9 +716,9 @@ impl Call {
         let script = match (self.body(), beside) {
             // Lent and not copied: an app's body is megabytes.
             (Some(carried), _) => Cow::Borrowed(carried),
-            (None, true) => match kept.body() {
-                Some(kept) => Cow::Borrowed(kept),
-                None => return Ok(Err(Abort::Unscripted)),
+            (None, true) => match kept.script() {
+                Ok(kept) => Cow::Borrowed(kept),
+                Err(abort) => return Ok(Err(abort)),
             },
             (None, false) => match holding.held(&self.body_key())? {
                 Some((held, _lasting)) => Cow::Owned(held),
@@ -727,9 +727,7 @@ impl Call {
         };
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
-        let mut session = Session::new(now, keys)
-            .beside(graph, kept.graph.map(|granted| self.within(granted)))
-            .indexed(kept.index_for(self.access));
+        let mut session = kept.open(Session::new(now, keys), graph, self.access);
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
         let (interpreted, effect) = match self.callee {
             Callee::Web => {
@@ -779,15 +777,6 @@ impl Call {
             burned,
             beside: by_graph.into_read(),
         }))
-    }
-
-    /// What the call does in a graph where it may do `granted`: one that
-    /// must not write only reads.
-    const fn within(&self, granted: Access) -> Access {
-        match self.access {
-            Access::Write => granted,
-            Access::Read => Access::Read,
-        }
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs
@@ -1600,7 +1589,7 @@ impl Kept {
             (Some(_), None) | (None, Some(_)) => false,
         };
         let rest = |kept: &Self| (kept.allowance, kept.digest, kept.graph, kept.awaited);
-        same_body && rest(self) == rest(other)
+        same_body && rest(self) == rest(other) && self.index == other.index
     }
 
     /// `body`, run within `allowance`.
@@ -1673,13 +1662,26 @@ impl Kept {
         Self { index, ..self }
     }
 
-    /// The index a call of `access` may search: one that may write runs
-    /// again as the shard applies it, where there is none.
-    const fn index_for(&self, access: Access) -> &Searched {
-        match access {
-            Access::Read => &self.index,
-            Access::Write => &Searched::NONE,
-        }
+    /// `session`, with all that a call of `access` may reach beside its keys.
+    /// One that only reads changes nothing in `graph`, whatever the app may
+    /// do there. One that may write searches no index: it runs again as the
+    /// shard applies it, where there is none.
+    fn open<'held, H: Holding + ?Sized>(
+        &'held self,
+        session: Session<'held, H>,
+        graph: &'held mut (dyn Graphing + Send + 'held),
+        access: Access,
+    ) -> Session<'held, H> {
+        let (granted, index) = match access {
+            Access::Read => (self.graph.map(|_granted| Access::Read), &self.index),
+            Access::Write => (self.graph, &Searched::NONE),
+        };
+        session.beside(graph, granted, index)
+    }
+
+    /// The body that a call which carries none runs.
+    fn script(&self) -> Result<&[u8], Abort> {
+        self.body().ok_or(Abort::Unscripted)
     }
 
     /// What a call of an app runs, if it is one's and its body is kept.
