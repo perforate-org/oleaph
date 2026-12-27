@@ -33,6 +33,7 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
+use super::script::seek::Searched;
 use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
@@ -726,8 +727,9 @@ impl Call {
         };
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
-        let mut session =
-            Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
+        let mut session = Session::new(now, keys)
+            .beside(graph, kept.graph.map(|granted| self.within(granted)))
+            .indexed(kept.index_for(self.access));
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
         let (interpreted, effect) = match self.callee {
             Callee::Web => {
@@ -1565,7 +1567,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
 }
 /// What a shard keeps that a call runs with: the body of the version
 /// it runs, if the shard has it, and what it may use.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Kept {
     body: Option<Arc<[u8]>>,
     allowance: Allowance,
@@ -1574,6 +1576,8 @@ pub struct Kept {
     /// What it may do in the graph, if anything.
     graph: Option<Access>,
     awaited: Awaited,
+    /// The index of the shard to search.
+    index: Searched,
 }
 
 impl Kept {
@@ -1586,6 +1590,7 @@ impl Kept {
             digest: None,
             graph: None,
             awaited: Awaited::ByShard,
+            index: Searched::NONE,
         }
     }
 
@@ -1614,6 +1619,7 @@ impl Kept {
             digest: Some(digest),
             graph: None,
             awaited: Awaited::ByShard,
+            index: Searched::NONE,
         }
     }
 
@@ -1636,6 +1642,22 @@ impl Kept {
             Access::Write => self.allowance,
         };
         Self { allowance, ..self }.aside()
+    }
+
+    /// The same, for a call that its caller alone waits for: one that only
+    /// reads may search `index`, which this node keeps of the shard.
+    #[must_use]
+    pub fn searching(self, index: Searched) -> Self {
+        Self { index, ..self }
+    }
+
+    /// The index a call of `access` may search: one that may write runs
+    /// again as the shard applies it, where there is none.
+    const fn index_for(&self, access: Access) -> &Searched {
+        match access {
+            Access::Read => &self.index,
+            Access::Write => &Searched::NONE,
+        }
     }
 
     /// What a call of an app runs, if it is one's and its body is kept.

@@ -30,6 +30,7 @@ mod pick;
 pub(crate) mod prefix;
 mod scores;
 pub(crate) mod scout;
+pub(crate) mod seek;
 mod session;
 
 use std::collections::BTreeSet;

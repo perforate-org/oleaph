@@ -840,9 +840,9 @@ fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
     let none = Kept::new(None, Allowance::DEFAULT);
     let reads = none.clone().reaching(Some(Access::Read));
     let writes = none.clone().reaching(Some(Access::Write));
-    assert_ne!(none, reads);
-    assert_ne!(reads, writes);
-    assert_eq!(writes.reaching(None), none);
+    assert_ne!(none.graph, reads.graph);
+    assert_ne!(reads.graph, writes.graph);
+    assert_eq!(writes.reaching(None).graph, none.graph);
 }
 
 /// A transaction that holds what it read beside the graph holds it back.

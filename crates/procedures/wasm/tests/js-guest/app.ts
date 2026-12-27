@@ -65,6 +65,14 @@ app.post("/list", (c) => {
   const names = db.range(counts, { ...options, limit: 2 }).map(([name]) => name);
   return c.text(names.join(" "));
 });
+app.get("/find/:query", (c) => {
+  try {
+    const hits = db.search(counts, c.req.param("query"), { prefix: [], limit: 2 });
+    return c.json(hits.map((hit) => ({ ...hit, score: String(hit.score) })));
+  } catch (error) {
+    return c.text(String(error), 409);
+  }
+});
 app.get("/add", (c) => {
   try {
     return c.text(String(db.add(counts, "count", 1n)));
