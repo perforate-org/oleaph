@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Break the servers</title>
+<style>
+  :root { color-scheme: dark; --page: #16181c; --card: #191919; --line: #2c2c2a; --ink: #fff; --soft: #c3c2b7; --faint: #898781; --series: #3987e5; --good: #0ca30c; --warning: #fab219; --critical: #d03b3b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(480px, 560px); gap: 24px; max-width: 1480px; margin: 0 auto; padding: 20px 24px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; }
+  h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  p { margin: 0; color: var(--soft); }
+  #picture { display: flex; flex-direction: column; gap: 14px; height: calc(100vh - 40px); position: sticky; top: 20px; }
+  iframe { flex: 1; min-height: 0; border: 0; background: var(--page); }
+  #side { display: flex; flex-direction: column; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  #numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  #numbers .card { padding: 10px 12px; }
+  dt, .label { color: var(--soft); font-size: 12px; }
+  dl { margin: 0; }
+  dd { margin: 0; font-size: 26px; font-weight: 650; white-space: nowrap; }
+  dd small { font-size: 13px; font-weight: 400; color: var(--soft); }
+  .note { color: var(--faint); font-size: 12px; }
+  .check dd::before { content: "✓ "; color: var(--good); font-size: 18px; }
+  .check.bad dd::before { content: "✕ "; color: var(--critical); }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #chart { position: relative; }
+  svg { display: block; width: 100%; height: 132px; margin-top: 6px; overflow: visible; }
+  svg text { fill: var(--faint); font-size: 11px; }
+  svg .event { fill: var(--soft); }
+  #tip { position: absolute; top: 34px; padding: 4px 8px; border-radius: 6px; background: #383835; pointer-events: none; white-space: nowrap; font-size: 12px; transform: translateX(-50%); }
+  #nodes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .node { display: grid; grid-template-columns: 112px 1fr; gap: 4px 12px; padding: 12px; }
+  .node canvas { grid-row: span 3; width: 112px; height: 112px; image-rendering: pixelated; border-radius: 5px; background: #2c2c2a; }
+  .node[data-conduct="stopped"] canvas { opacity: 0.25; filter: grayscale(1); }
+  .node[data-conduct="lying"] { border-color: var(--warning); }
+  .state::before { margin-right: 5px; }
+  [data-conduct="honest"] .state::before { content: "●"; color: var(--good); }
+  [data-conduct="lying"] .state::before { content: "▲"; color: var(--warning); }
+  [data-conduct="stopped"] .state::before { content: "■"; color: var(--critical); }
+  .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; align-self: end; }
+  .state + .note { min-height: 1.45em; }
+  button { padding: 5px 10px; border: 1px solid #45453f; border-radius: 6px; background: #2c2c2a; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #383835; }
+  button:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  button[aria-pressed="true"] { background: var(--ink); color: var(--page); }
+  .node button { padding: 5px 9px; }
+  #said { min-height: 1.45em; }
+  [hidden] { display: none !important; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } #picture { height: auto; position: static; } iframe { flex: none; height: 110vw; } }
+  @media (max-width: 520px) { main { padding: 14px; } #nodes { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <section id="picture">
+    <h1>One picture, four nodes</h1>
+    <iframe title="The picture, as your own node shows it"></iframe>
+  </section>
+  <section id="side">
+    <dl id="numbers">
+      <div class="card"><dt>Strokes / s</dt><dd id="rate">0</dd></div>
+      <div class="card"><dt>Confirm, median</dt><dd id="median">0</dd></div>
+      <div class="card"><dt>Confirm, 99th percentile</dt><dd id="slowest">0</dd></div>
+      <div class="card"><dt>Confirmed</dt><dd id="confirmed">0</dd></div>
+      <div class="card check"><dt>Lost</dt><dd id="lost">0</dd></div>
+      <div class="card check"><dt>Lies in the picture</dt><dd id="shown">0</dd></div>
+    </dl>
+    <div class="card" id="chart">
+      <div class="head"><h2>Strokes / s</h2><div class="buttons" id="crowd"><span class="label">Painters</span></div></div>
+      <svg viewBox="0 0 530 118" role="img" aria-label="Strokes confirmed a second, over the last minute"></svg>
+      <div id="tip" hidden></div>
+    </div>
+    <div id="nodes"></div>
+    <p id="said" role="status"></p>
+  </section>
+</main>
+<script type="module" src="room.js"></script>

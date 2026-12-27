@@ -169,6 +169,19 @@ jobs:
           npm ci --no-audit --no-fund --prefix typescript
           npm run --prefix typescript check
           ./check.sh
+      - name: The canvas, with its nodes broken while a crowd paints
+        working-directory: examples/canvas
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          (
+            cd app
+            rustup target add wasm32-wasip2
+            cargo fmt --check
+            cargo clippy --release --target wasm32-wasip2 --target-dir target --locked -- -D warnings
+            cargo build --release --target wasm32-wasip2 --target-dir target --locked
+          )
+          node check.ts --oleaph ../../target/debug/oleaph --app app/target/wasm32-wasip2/release/oleaph-canvas.wasm
       - name: The signer's types, and what it signs against the Rust signer's
         working-directory: crates/access/http/js
         run: |
