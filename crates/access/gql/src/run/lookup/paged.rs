@@ -136,7 +136,7 @@ fn turn(
     (lookup, paging): (&Lookup, &Paging),
     mut values: Vec<Value>,
 ) -> Option<Turn> {
-    let vertex = row.node(from)?;
+    let vertex = row.held(from).vertex()?;
     if values.contains(&Value::Null) {
         // Nothing compares with one.
         return None;

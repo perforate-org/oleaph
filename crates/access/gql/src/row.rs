@@ -27,7 +27,7 @@ impl Held {
     const NOTHING: Self = Self::Value(Value::Null);
 
     /// The value it is.
-    pub(crate) fn value(&self) -> Cow<'_, Value> {
+    fn value(&self) -> Cow<'_, Value> {
         match self {
             Self::Element(element) => Cow::Owned(element.clone().into_value()),
             Self::Value(value) => Cow::Borrowed(value),
@@ -43,6 +43,14 @@ impl Held {
         self.element()
             .into_iter()
             .chain(entries.iter().filter_map(Element::of))
+    }
+
+    /// The vertex it is, if it is one.
+    pub(crate) const fn vertex(&self) -> Option<GlobalVertexId> {
+        match self {
+            Self::Element(element) => element.vertex(),
+            Self::Value(_) => None,
+        }
     }
 
     /// The part of the graph it is, if it is one.
@@ -88,17 +96,11 @@ impl Row {
         self.0.get(slot.get()).unwrap_or(&Held::NOTHING)
     }
 
-    /// The vertex in `slot`, if there is one.
-    pub(crate) fn node(&self, slot: Slot) -> Option<GlobalVertexId> {
-        self.held(slot).element().and_then(Element::vertex)
-    }
-
-    /// The places that hold something, in order.
-    pub(crate) fn filled(&self) -> impl Iterator<Item = Slot> {
+    /// The places that hold something, in order, and what each does.
+    pub(crate) fn filled(&self) -> impl Iterator<Item = (Slot, &Held)> {
         let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
         let held = places.zip(&self.0);
         held.filter(|(_, held)| **held != Held::NOTHING)
-            .map(|(place, _)| place)
     }
 
     /// Puts `value` in `slot`.
@@ -125,14 +127,6 @@ impl Row {
             row.put(slot, value);
         }
         row
-    }
-
-    /// The vertices it holds, those in lists among them.
-    pub(crate) fn nodes(&self) -> impl Iterator<Item = GlobalVertexId> {
-        self.0
-            .iter()
-            .flat_map(Held::elements)
-            .filter_map(Element::vertex)
     }
 
     /// Appends it: how many places it has, and what each holds.
@@ -175,12 +169,14 @@ mod tests {
     use crate::row::element::tests::values;
 
     #[test]
-    fn a_row_holds_the_vertices_in_its_lists_too() {
+    fn what_a_row_holds_has_the_vertices_in_lists_too() {
         let vertices = [1, 2].map(|bits| GlobalVertexId::from_bits(bits).unwrap());
         let [one, two] = vertices.map(|vertex| Element::Node(vertex).into_value());
-        let held = [Value::Null, one, Value::List(vec![Value::Null, two])];
-        let row = Row(held.map(Held::from).into());
-        assert_eq!(row.nodes().collect::<Vec<_>>(), vertices);
+        let values = [Value::Null, one, Value::List(vec![Value::Null, two])];
+        let row = Row(values.map(Held::from).into());
+        let elements = row.filled().flat_map(|(_, held)| held.elements());
+        let found: Vec<_> = elements.filter_map(Element::vertex).collect();
+        assert_eq!(found, vertices);
     }
 
     #[test]
@@ -190,15 +186,16 @@ mod tests {
         let value = Element::Node(vertex).into_value();
         assert_eq!(Row::of([(Slot::FIRST, value.clone())]), row);
         assert_eq!(*row.get(Slot::FIRST), value);
-        assert_eq!(row.node(Slot::FIRST), Some(vertex));
-        assert_eq!(row.node(Slot::FIRST.next()), None);
+        assert_eq!(row.held(Slot::FIRST).vertex(), Some(vertex));
+        assert_eq!(row.held(Slot::FIRST.next()).vertex(), None);
     }
 
     #[test]
     fn a_row_tells_which_places_hold_something() {
         let [one, two] = [Slot::FIRST.next(), Slot::FIRST.next().next()];
         let row = Row::of([(one, Value::Int64(1)), (two, Value::Null)]);
-        assert_eq!(row.filled().collect::<Vec<_>>(), [one]);
+        let held = Held::from(Value::Int64(1));
+        assert_eq!(row.filled().collect::<Vec<_>>(), [(one, &held)]);
     }
 
     proptest! {

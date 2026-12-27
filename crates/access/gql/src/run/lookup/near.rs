@@ -46,7 +46,7 @@ pub(in crate::run) async fn near<G: Graph>(
     let mut pages = Vec::new();
     for (row, values) in rows.iter().zip(wanted) {
         // A row whose vertex is NULL leads nowhere.
-        let Some(vertex) = row.node(hop.from) else {
+        let Some(vertex) = row.held(hop.from).vertex() else {
             continue;
         };
         let place = Where::of(index.shelf(Some(vertex)), lookup, values);

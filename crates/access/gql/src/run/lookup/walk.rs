@@ -33,7 +33,7 @@ pub(in crate::run) async fn hop<G: Graph>(
     // A row whose vertex is NULL leads nowhere.
     let starts = rows
         .iter()
-        .filter_map(|row| Some((row, row.node(hop.from)?)));
+        .filter_map(|row| Some((row, row.held(hop.from).vertex()?)));
     let starts: Vec<_> = starts.collect();
     let near: BTreeSet<_> = starts.iter().map(|(_, start)| start.vgp()).collect();
     let landed = match &hop.reach {
@@ -140,7 +140,7 @@ async fn across<G: Graph>(
     starts: Vec<(&Row, GlobalVertexId)>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let aims = starts.into_iter().filter_map(|(row, start)| {
-        let to = row.node(to)?;
+        let to = row.held(to).vertex()?;
         Some((row, Ends::new(start, label, to)))
     });
     let aims: Vec<_> = aims.collect();

@@ -297,9 +297,9 @@ async fn add_nodes<G: Graph>(
         })
         .await?;
     for (row, record) in rows.iter_mut().zip(records) {
-        let vertex = known
-            .facts_mut()
-            .add_vertex(carried.clone(), record, row.nodes());
+        let elements = row.filled().flat_map(|(_, held)| held.elements());
+        let near = elements.filter_map(Element::vertex);
+        let vertex = known.facts_mut().add_vertex(carried.clone(), record, near);
         let vertex = vertex.ok_or(Broken::TooMany)?;
         row.put(slot, Element::Node(vertex));
     }
@@ -328,7 +328,7 @@ async fn add_edges<G: Graph>(
     let facts = known.facts_mut();
     for (row, record) in rows.iter_mut().zip(records) {
         let end = |place| {
-            let vertex = row.node(place).ok_or(Fault::NoEnd)?;
+            let vertex = row.held(place).vertex().ok_or(Fault::NoEnd)?;
             facts.is_there(vertex).map(|()| vertex)
         };
         let ends = Ends::new(end(from)?, label, end(to)?);

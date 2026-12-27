@@ -183,7 +183,7 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
 /// is told without a look at the graph.
 fn sets_out(step: &Step, row: &Row) -> Option<Vgp> {
     if let Step::Hop(hop) = step {
-        let vertex = row.node(hop.from);
+        let vertex = row.held(hop.from).vertex();
         // Nothing is read of one that is not there yet.
         vertex
             .filter(|vertex| !is_new(*vertex))
@@ -236,7 +236,10 @@ impl Owing {
     fn placed(&self, step: u32, row: Row) -> Option<Placed> {
         let owes = match self {
             Self::Nothing => None,
-            Self::To(slot, doubted) => row.node(*slot).filter(|vertex| doubted.contains(vertex)),
+            Self::To(slot, doubted) => row
+                .held(*slot)
+                .vertex()
+                .filter(|vertex| doubted.contains(vertex)),
             Self::Unsaid => return None,
         };
         Some(Placed { step, owes, row })
