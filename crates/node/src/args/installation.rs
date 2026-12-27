@@ -9,6 +9,8 @@ use oleaph_storage::{
     ReadFuel, Searchable, Sizes, Writers,
 };
 
+use super::publishing::Publishing;
+
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -162,15 +164,19 @@ pub enum Inquiry {
     Change(Installation),
     /// Which versions of an app it keeps.
     Versions(AppName),
+    /// Who may put versions of its apps from a CI service, or a change to
+    /// that.
+    Publishers(Publishing),
 }
 
 impl Inquiry {
-    /// The inquiry `verb` makes of `words`: `versions`, or a change that
-    /// [`Installation::parse`] names.
+    /// The inquiry `verb` makes of `words`: `versions`, `publishers`, or a
+    /// change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
             ("versions", [app]) => app.parse().ok().map(Self::Versions),
+            ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
     }
@@ -235,7 +241,7 @@ fn granted(words: &[&str]) -> Option<Grants> {
 mod tests {
     use oleaph_storage::{Debut, Digest, Edition, Editions, Install};
 
-    use super::{Inquiry, Installation, listed, naming};
+    use super::{Inquiry, Installation, Publishing, listed, naming};
 
     /// What `line` asks for.
     fn asked(line: &str) -> Option<Inquiry> {
@@ -276,6 +282,10 @@ mod tests {
     fn a_line_tries_switches_and_goes_back() {
         let shop = || "shop".parse().unwrap();
         assert_eq!(asked("versions shop"), Some(Inquiry::Versions(shop())));
+        assert_eq!(
+            asked("publishers"),
+            Some(Inquiry::Publishers(Publishing::List))
+        );
         let tries = Inquiry::Change(Installation::Trial(shop(), "a.wasm".into()));
         assert_eq!(asked("try shop a.wasm"), Some(tries));
         assert_eq!(asked("switch shop abc"), None, "no version");

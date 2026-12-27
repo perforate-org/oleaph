@@ -7,8 +7,9 @@ use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent};
 
-use super::told;
+use super::{enlisted, told};
 use crate::args::installation::{Installation, naming};
+use crate::args::publishing::Publishing;
 
 /// Has the shards of the space `name` install `installation`.
 pub(crate) async fn install(
@@ -33,6 +34,24 @@ pub(crate) async fn install(
             Ok(installed) => format!("{installed}{named}"),
             Err(uninstalled) => format!("error: {uninstalled}"),
         },
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Asks or changes who the publishers of the space `name` are.
+pub(crate) async fn publishers(
+    meta: &Meta<'_, Replica, Quic>,
+    name: SpaceName,
+    publishing: Publishing,
+) -> String {
+    let enrolling = match publishing.numbered() {
+        Ok(enrolling) => enrolling,
+        Err(error) => return format!("error: {error}"),
+    };
+    match Box::pin(meta.enrol(name.clone(), enrolling)).await {
+        Ok(enrolled) => {
+            enlisted(&name, enrolled).unwrap_or_else(|unrecorded| format!("error: {unrecorded}"))
+        }
         Err(error) => format!("error: {error}"),
     }
 }

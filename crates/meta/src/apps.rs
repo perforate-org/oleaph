@@ -21,7 +21,7 @@
 //!
 //! and the bodies of the versions as [`bodies`] does, what apps spent as
 //! [`spending`] keeps it, and who else may install
-//! apps as [`controllers`] does.
+//! apps as [`controllers`] and [`publishers`] do.
 //!
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -56,6 +56,7 @@ use crate::space::{Space, SpaceName};
 
 pub(crate) mod bodies;
 pub(crate) mod controllers;
+pub(crate) mod publishers;
 pub(crate) mod spending;
 
 pub(crate) use spending::spend;
@@ -627,6 +628,7 @@ pub(crate) fn record(
             txn.delete(grants_key(space, app));
             txn.delete(limits_key(space, app));
             txn.delete(window_key(space, app));
+            publishers::forget(txn, space, app)?;
         }
         Install::Limits { app, limits } => {
             if *limits == Limits::NONE {

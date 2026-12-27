@@ -44,7 +44,9 @@
 //! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
 //! tells which versions of an app the space keeps, a line each: `live`,
-//! `before` or `tried`, and the 12 digits that `switch` takes. A BFT
+//! `before` or `tried`, and the 12 digits that `switch` takes. `publishers`
+//! tells which jobs of CI services may put versions of a CFT space's apps,
+//! `publishers add` and `publishers remove` change that. A BFT
 //! space's controllers are those its [charter](oleaph_charter) names:
 //! one signs with its caller key. A CFT space's are the clients its
 //! operator names with the console's `controllers`, by the keys they join
@@ -354,6 +356,7 @@ mod offer;
 mod passing;
 pub mod platform;
 mod postgres;
+pub mod publishing;
 pub mod seating;
 pub mod tending;
 

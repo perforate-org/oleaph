@@ -64,7 +64,7 @@ use crate::NodeError;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
-use crate::chores::install::told;
+use crate::chores::install::{enlisted, told};
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -121,6 +121,14 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         Inquiry::Versions(app) => {
             let kept = editions(&client, space, &app).await?;
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
+        }
+        Inquiry::Publishers(publishing) => {
+            let (nodes, ask) = (client.peers(), endpoint.transport());
+            let name = joining.space();
+            let enrolled = Outside::new(&nodes, &ask)
+                .enrol(name.clone(), publishing.numbered()?)
+                .await?;
+            return Ok(enlisted(name, enrolled)?);
         }
     };
     let kept = match installation.turns() {
