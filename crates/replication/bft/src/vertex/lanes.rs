@@ -133,7 +133,11 @@ impl Lanes {
     /// Seals the commands that go next, as many sections as they fill, if
     /// the next block that carries commands has room for them. None are
     /// sealed while a parcel is to go first.
-    pub(crate) fn seal(&mut self) {
+    ///
+    /// Gives the sections sealed since the last such call, in order, those
+    /// of the block laden in between included: to send to the others before
+    /// the blocks that carry them.
+    pub(crate) fn seal(&mut self) -> Vec<Section> {
         for _ in 0..Batch::SECTIONS {
             let ready = self.loose >= Section::FULL
                 && self.sealed.room() >= Section::LIMIT
@@ -142,11 +146,6 @@ impl Lanes {
                 break;
             }
         }
-    }
-
-    /// The sections sealed since it was last asked, in order: to send to the
-    /// others before the block that carries them.
-    pub(crate) fn fresh(&mut self) -> Vec<Section> {
         std::mem::take(&mut self.fresh)
     }
 
@@ -601,12 +600,12 @@ mod tests {
     /// The tags of the commands sealed since the last such call, a section
     /// each.
     fn sealed(lanes: &mut Lanes) -> Vec<Vec<u8>> {
-        lanes.seal();
+        let sealed = lanes.seal();
         let tags = |section: &Section| {
             let commands = section.commands().iter();
             commands.map(|command| command.as_bytes()[0]).collect()
         };
-        lanes.fresh().iter().map(tags).collect()
+        sealed.iter().map(tags).collect()
     }
 
     #[test]

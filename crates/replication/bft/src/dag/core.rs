@@ -1165,8 +1165,7 @@ impl Core {
         self.decide(&mut step);
         self.advance(&mut step);
         // What goes with a later block goes ahead of it.
-        self.pending.seal();
-        step.sealed = self.pending.fresh();
+        step.sealed = self.pending.seal();
         if !self.unladen() {
             self.busy = self.now;
         }
