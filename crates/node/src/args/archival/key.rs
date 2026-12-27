@@ -56,7 +56,7 @@ pub fn add(path: &Path) -> io::Result<String> {
 
 /// Writes the secret `text` to the new file `path`, which only its owner
 /// can read.
-pub(super) fn create(path: &Path, text: &str) -> io::Result<()> {
+pub(in crate::args) fn create(path: &Path, text: &str) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     let mut options = fs::OpenOptions::new();
     let _new = options.write(true).create_new(true);

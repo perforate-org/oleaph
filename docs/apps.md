@@ -32,6 +32,8 @@ height. The old version answers until then.
 An app is sent and kept in parts, cut where its large sections start and end and at every 1 MiB.
 Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are
 kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
+Where the version before has another part in the same place, the new one is packed over it, so that
+a version that changes little is little to send and to keep.
 
 ## Let a CI service publish an app
 
@@ -126,6 +128,36 @@ node checks that the data and the app are still the same, so a change shows on t
 Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
 gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
 memory only.
+
+### Files from Oleaph Storage
+
+An app that answers with the header `x-accel-redirect: /_objects/<bucket>/<key>` has the node send
+that object of [Oleaph Storage](storage.md) in its place, so images and scripts need not be part of
+the app. With `oleaph-packed: br, dcz` beside it, the node looks for smaller forms of the object
+first, and sends the best one that the browser reads:
+
+- `<key>.<sha256>.dcz` holds what changed since the file with that hash, which the browser still has
+  from an earlier version ([RFC 9842](https://www.rfc-editor.org/rfc/rfc9842)).
+- `<key>.br` holds the object in Brotli.
+
+A form that is not there is passed over. The Astro adapter puts these files when you deploy.
+
+## Watch an app
+
+Ask the console of a node why an app's HTTP handler failed there, and how its pages are answered:
+
+```text
+errors default shop    # what each failure printed and why it happened, how often, and the path
+pages default shop     # how many requests a kept page answered, and how long the drawing takes
+```
+
+- Whoever visits sees a `500`; the reason is the operator's alone. It holds what the handler printed
+  last, so log an error before you answer with your own page for it.
+- An app names the kind of page it draws with the response header `oleaph-route: /items/[id]`, and
+  `pages` times each kind apart. The Astro adapter names the site's routes.
+- `--metrics` has the same as `oleaph_app_failures_total`, `oleaph_app_page_seconds` and
+  `oleaph_app_views_total`.
+- Each node tells what it answered itself, since it started.
 
 ## Who calls
 

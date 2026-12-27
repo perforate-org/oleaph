@@ -1,10 +1,10 @@
 //! Which parts make the body of an app.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{BadPart, Packed, digests, parts};
+use super::{Backed, BadPart, Packed, Unpacked, digests, parts};
 use crate::command::body::Digest;
 use crate::command::install::sizes::{Exceeds, Measure, Sizes};
 use crate::error::{Error, Result};
@@ -22,6 +22,98 @@ pub enum Unmade {
     /// They make another body than the one of this digest.
     #[error("the parts make another body than {}", .0.hex())]
     Other(Digest),
+}
+
+/// A part that whoever keeps the parts of bodies lacks, as it tells who is
+/// to send it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lacked {
+    part: Digest,
+    base: Option<Digest>,
+}
+
+impl Lacked {
+    /// The part of the digest `part`, to be packed over that of `base`, if
+    /// one is held that it is likely to repeat.
+    #[must_use]
+    pub const fn new(part: Digest, base: Option<Digest>) -> Self {
+        Self { part, base }
+    }
+
+    /// The digest of the part.
+    #[must_use]
+    pub const fn part(self) -> Digest {
+        self.part
+    }
+
+    /// The digest of the part held to pack it over.
+    #[must_use]
+    pub const fn base(self) -> Option<Digest> {
+        self.base
+    }
+
+    /// Those of `wanted`, a body's parts in their order, that are not
+    /// `held`, each once. The version before is of the parts `before`, and
+    /// the part that lies there where one lacking lies is its base, as
+    /// `whole` says: itself, or the one it is over.
+    #[must_use]
+    pub fn of(
+        wanted: &[Digest],
+        before: &[Digest],
+        held: impl Fn(Digest) -> bool,
+        whole: impl Fn(Digest) -> Option<Digest>,
+    ) -> Vec<Self> {
+        let mut places = BTreeMap::new();
+        for (place, part) in before.iter().enumerate() {
+            let _first = places.entry(*part).or_insert(place);
+        }
+        let stay: BTreeSet<Digest> = wanted.iter().copied().collect();
+        let mut seen = BTreeSet::new();
+        let mut lacked = Vec::new();
+        // Where in the version before the next part lies, unless parts were
+        // put in or taken out: the next one that both have tells.
+        let mut next = 0_usize;
+        for part in wanted {
+            if let Some(place) = places.get(part) {
+                next = place.saturating_add(1);
+            }
+            if held(*part) {
+                continue;
+            }
+            let replaced = before.get(next).filter(|old| !stay.contains(*old));
+            if replaced.is_some() {
+                next = next.saturating_add(1);
+            }
+            if seen.insert(*part) {
+                lacked.push(Self::new(*part, replaced.and_then(|old| whole(*old))));
+            }
+        }
+        lacked
+    }
+
+    /// Appends `digest | 0`, or `digest | 1 | digest` with a base.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        self.part.encode(out);
+        out.push(u8::from(self.base.is_some()));
+        if let Some(base) = self.base {
+            base.encode(out);
+        }
+    }
+
+    /// Reads what [`Lacked::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end too soon, or the tag is neither.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let part = Digest::decode(reader)?;
+        let base = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Digest::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { part, base })
+    }
 }
 
 /// What the body of an app is made of: the digest of the whole, and that of
@@ -60,19 +152,46 @@ impl Manifest {
     }
 
     /// Those of `parts`, the body's own in their order, that `wanted` names,
-    /// each once, with its digest.
+    /// each once: to be packed over the one it names, if `bases` has that.
     #[must_use]
     pub fn pick<'body>(
         &self,
         parts: &[&'body [u8]],
-        wanted: &BTreeSet<Digest>,
-    ) -> Vec<(Digest, &'body [u8])> {
+        wanted: &[Lacked],
+        bases: &BTreeMap<Digest, Packed>,
+    ) -> Vec<Unpacked<'body>> {
+        let named: BTreeMap<&Digest, &'body [u8]> =
+            self.parts.iter().zip(parts.iter().copied()).collect();
         let mut seen = BTreeSet::new();
-        let named = self.parts.iter().zip(parts);
-        named
-            .filter(|(digest, _)| wanted.contains(digest) && seen.insert(**digest))
-            .map(|(digest, part)| (*digest, *part))
+        wanted
+            .iter()
+            .filter(|lacked| seen.insert(lacked.part))
+            .filter_map(|lacked| {
+                Some(Unpacked {
+                    part: named.get(&lacked.part)?,
+                    lacked: *lacked,
+                    base: lacked
+                        .base
+                        .and_then(|base| Some((base, bases.get(&base)?.clone()))),
+                })
+            })
             .collect()
+    }
+
+    /// Checks that `sizes` lets a body hold as much as `parts` say they do,
+    /// unpacking none.
+    ///
+    /// # Errors
+    ///
+    /// When it does not, or one says it holds what no part may.
+    pub fn measure(parts: &[Backed], sizes: &Sizes) -> Result<(), Unmade> {
+        let mut length = 0_u64;
+        for part in parts {
+            let more = u64::try_from(part.length()?).unwrap_or(u64::MAX);
+            length = length.saturating_add(more);
+            sizes.admit(Measure::Body(length))?;
+        }
+        Ok(())
     }
 
     /// The body, which `parts` make in this order if `sizes` lets one hold
@@ -82,14 +201,9 @@ impl Manifest {
     /// # Errors
     ///
     /// Why they make none, or another.
-    pub fn make(&self, parts: Vec<Packed>, sizes: &Sizes) -> Result<Vec<u8>, Unmade> {
-        let mut length = 0_u64;
-        for part in &parts {
-            let more = u64::try_from(part.length()?).unwrap_or(u64::MAX);
-            length = length.saturating_add(more);
-            sizes.admit(Measure::Body(length))?;
-        }
-        let body = Packed::whole(parts)?;
+    pub fn make(&self, parts: Vec<Backed>, sizes: &Sizes) -> Result<Vec<u8>, Unmade> {
+        Self::measure(&parts, sizes)?;
+        let body = Backed::whole(parts)?;
         if self.body.names_component(&body) {
             Ok(body)
         } else {

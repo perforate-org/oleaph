@@ -2,6 +2,7 @@
 // what they require (events, stream, buffer) is Node's here.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
@@ -108,4 +109,21 @@ test("the process has no environment and works at the root", () => {
   const [seconds, nanoseconds] = process.hrtime();
   assert.ok(seconds >= 0 && nanoseconds >= 0 && nanoseconds < 1e9);
   assert.throws(() => process.exit(0), /not available in Oleaph apps/);
+});
+
+test("an error says what happened and where, also on the console", () => {
+  // As the app's engine has it: `stack` is a getter that names the places alone.
+  const run = `
+    const places = "draw@app.js:1:2\\n@app.js:3:4\\n";
+    delete Error.captureStackTrace;
+    Object.defineProperty(Error.prototype, "stack", { configurable: true, get: () => places });
+    const said = [];
+    console.error = (...words) => said.push(words);
+    await import(${JSON.stringify(new URL("../node/globals.mjs", import.meta.url).href)});
+    const error = Object.create(TypeError.prototype, { message: { value: "no item" } });
+    console.error("so", error);
+    process.stdout.write(JSON.stringify(said));
+  `;
+  const said = execFileSync(globalThis.process.execPath, ["--input-type=module", "--eval", run], { encoding: "utf8" });
+  assert.deepEqual(JSON.parse(said), [["so", "TypeError: no item\n    at draw (app.js:1:2)\n    at app.js:3:4"]]);
 });

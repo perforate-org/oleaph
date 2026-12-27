@@ -1,0 +1,49 @@
+# The console in a browser
+
+A node can show its operators what it sees of each space: whether it runs, how busy this node is
+with it, and who leads each shard. The page only shows for now. Commands are still typed into
+[the node's console](cluster.md#the-console).
+
+## Open it
+
+The page is built into the binary, so make it before the node. This needs Node.js 22 or later, and
+fetches [NSH](https://nsh.dev), which draws the page, on Linux x86-64. Elsewhere, install NSH and
+set `NSH` to it.
+
+```sh
+crates/host/console/web/build.sh
+cargo build -p oleaph-node
+```
+
+Start the node with `--console`, then ask for a link in another terminal of the same machine:
+
+```sh
+oleaph run … --dir n1 --console 127.0.0.1:7600
+oleaph console n1        # prints http://localhost:7600/#invite=…
+```
+
+The first browser that opens the link becomes an operator of that node. A link works once, within
+ten minutes. The browser makes a key that cannot be copied out of it, and signs every request with
+it, so there is no password. Signing out has the browser
+forget the key.
+
+## Who can sign in
+
+- Anyone who can write to the node's directory can make a link, so guard the directory as you guard
+  the node's secret in it.
+- `console/operators` in that directory has a file for each browser that signed in, named after its
+  key. Remove the file to shut the browser out at once.
+- An operator reads the state of the whole cluster, but no data that it keeps.
+
+Each node has its own operators and asks nobody else about them. The page therefore opens on any
+node that runs, even when the others are gone.
+
+## From another machine
+
+Browsers sign only on `localhost` or over HTTPS. Either forward the port with
+`ssh -L 7600:localhost:7600 <node>` and use the link as it is, or put a proxy that speaks HTTPS in
+front and ask for a link to its address:
+
+```sh
+oleaph console n1 --at https://console.example.com
+```

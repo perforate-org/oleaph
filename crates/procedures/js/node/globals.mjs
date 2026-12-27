@@ -14,6 +14,33 @@ globalThis.setImmediate ??= (run, ...args) => {
   queueMicrotask(() => run(...args));
 };
 
+// The engine's `stack` names the places alone, as `draw@app.js:1:2`. What is
+// written for V8 prints it as all there is to know of an error, so it begins
+// with what the error says, and names the places as V8 does.
+const stack = Object.getOwnPropertyDescriptor(Error.prototype, "stack");
+if (stack?.get) {
+  Object.defineProperty(Error.prototype, "stack", {
+    ...stack,
+    get() {
+      const places = Reflect.apply(stack.get, this, []);
+      if (typeof places !== "string") return places;
+      const named = places.trimEnd().split("\n").filter(Boolean).map((place) => {
+        const at = place.lastIndexOf("@");
+        return at > 0 ? `    at ${place.slice(0, at)} (${place.slice(at + 1)})` : `    at ${place.slice(at + 1)}`;
+      });
+      return [Error.prototype.toString.call(this), ...named].join("\n");
+    },
+  });
+}
+
+// The console writes an error as the source that would make it. It is to say
+// what happened and where, as Node's does.
+for (const level of ["debug", "error", "info", "log", "trace", "warn"]) {
+  const write = console[level];
+  if (typeof write !== "function") continue;
+  console[level] = (...said) => Reflect.apply(write, console, said.map((one) => (one instanceof Error ? one.stack : one)));
+}
+
 // What asks the host while the app is built, where there is none to ask: it
 // would stop the build with a trap that names nothing. `performance.now()`
 // stands at 0, as it stands still in a call, and `Math.random()` draws from

@@ -1,0 +1,196 @@
+shadcn-nsh
+Copyright (c) 2026 aningdev (MIT License, see LICENSE)
+
+This project adapts the shared UI layer of NSH (Native Shell):
+
+  Source:   https://github.com/longbridge/nsh
+  Path:     examples/nsh-gallery-ui/
+  Copyright 2026 Longbridge <https://longbridge.com>
+  License:  Apache License, Version 2.0
+            https://www.apache.org/licenses/LICENSE-2.0
+
+What was changed: the looks of the shared controls (their state design and
+geometry) are re-expressed as copy-into-app components over `nsh/base`, with this
+library's own theme in place of the original colours — the theme's data is the
+library's (`packages/theme/theme.json` and `semantics.json`, stored in `oklch()`),
+and shadcn's neutral palette is an alternative theme installed by
+`init --theme shadcn`, not the build-time one. The Terminal idiom, the sounds and the
+website playground adapters are left out, and the API is named and composed the way
+shadcn/ui names and composes its own: a family keeps shadcn's part roles
+(`Trigger`, `Content`, `Item`, …) and the axes it writes (`variant`, `size`,
+`tone`).
+
+These files are adapted from it, each of them modified. The adapted parts keep this
+notice's license: Apache-2.0. Paths are this repository's; in an app the CLI copies
+`packages/ui` to `components/ui` and `lib/ui`, and `packages/theme` to `lib/ui` and
+`themes`.
+
+  apps/gallery/tests/calendar-disabled.fixture.tsx
+  apps/gallery/tests/calendar-highlight.fixture.tsx
+  apps/gallery/tests/item-states.fixture.tsx
+  apps/gallery/tests/list-highlight.fixture.tsx
+  apps/gallery/tests/table-states.fixture.tsx
+  apps/website/demos/avatar-data.ts
+  apps/website/demos/photos.ts
+  apps/website/demos/stage.tsx
+  packages/theme/materials.ts
+  packages/theme/runtime/colors.ts
+  packages/theme/runtime/controls.ts
+  packages/theme/runtime/feedback.ts
+  packages/theme/runtime/fixed-colors.ts
+  packages/theme/runtime/layers.ts
+  packages/theme/runtime/metrics.ts
+  packages/theme/runtime/motion.ts
+  packages/theme/runtime/state.ts
+  packages/theme/runtime/surfaces.ts
+  packages/theme/theme.ts
+  packages/theme/themes/nsh-gallery/index.ts
+  packages/ui/accordion.tsx
+  packages/ui/avatar.tsx
+  packages/ui/badge.tsx
+  packages/ui/button.tsx
+  packages/ui/calendar.tsx
+  packages/ui/card.tsx
+  packages/ui/carousel.tsx
+  packages/ui/checkbox.tsx
+  packages/ui/color-picker.tsx
+  packages/ui/combobox.tsx
+  packages/ui/command.tsx
+  packages/ui/data-table.tsx
+  packages/ui/date-picker.tsx
+  packages/ui/dialog.tsx
+  packages/ui/diff-view.tsx
+  packages/ui/dock-area.tsx
+  packages/ui/emoji-picker.tsx
+  packages/ui/lib/calendar-look.tsx
+  packages/ui/lib/choice.tsx
+  packages/ui/lib/date-format.ts
+  packages/ui/lib/disclosure.tsx
+  packages/ui/lib/feedback.ts
+  packages/ui/lib/field-edge.ts
+  packages/ui/lib/field-look.ts
+  packages/ui/lib/layer.tsx
+  packages/ui/lib/list-popup.tsx
+  packages/ui/lib/look.ts
+  packages/ui/lib/measure.ts
+  packages/ui/lib/motion.tsx
+  packages/ui/lib/outline-look.ts
+  packages/ui/lib/popup.tsx
+  packages/ui/lib/rows.tsx
+  packages/ui/lib/sizes.ts
+  packages/ui/lib/surface-look.tsx
+  packages/ui/lib/table-look.ts
+  packages/ui/lib/utils.tsx
+  packages/ui/link.tsx
+  packages/ui/menu.tsx
+  packages/ui/number-input.tsx
+  packages/ui/otp-input.tsx
+  packages/ui/pagination.tsx
+  packages/ui/plot.tsx
+  packages/ui/popover.tsx
+  packages/ui/progress.tsx
+  packages/ui/radio-group.tsx
+  packages/ui/resizable.tsx
+  packages/ui/rich-editor.tsx
+  packages/ui/scrollbar.tsx
+  packages/ui/select.tsx
+  packages/ui/sheet.tsx
+  packages/ui/slider.tsx
+  packages/ui/spinner.tsx
+  packages/ui/stat.tsx
+  packages/ui/status.tsx
+  packages/ui/switch.tsx
+  packages/ui/tabs.tsx
+  packages/ui/tests/look.test.ts
+  packages/ui/text-view.tsx
+  packages/ui/toast.tsx
+  packages/ui/toggle.tsx
+  packages/ui/toolbar.tsx
+  packages/ui/tooltip.tsx
+  packages/ui/tree.tsx
+
+The values of the HeroUI theme in `packages/theme/themes/heroui/index.ts` (colours, radii,
+sizes, shadows and motion) are adapted from HeroUI v3, re-expressed in this library's theme
+format:
+
+  Source:   https://github.com/heroui-inc/heroui
+  Path:     packages/styles/
+  Copyright 2025 NextUI Inc.
+  License:  Apache License, Version 2.0
+            https://www.apache.org/licenses/LICENSE-2.0
+
+The values of these style presets in `packages/theme/themes/<id>/index.ts` are adapted from the
+projects below, re-expressed in this library's theme format:
+
+  coss         https://github.com/cosscom/ui
+               Copyright (c) 2025 coss.com and Origin UI
+  solid-glass  https://github.com/deeplethe/solid-glass
+               Copyright (c) 2026 DeepLethe
+  bisel        https://github.com/InfinityZ25/bisel
+               Copyright (c) 2026 Juan Cedeno
+  win98        https://github.com/jdan/98.css
+               Copyright 2020 Jordan Scales
+  winxp        https://github.com/botoxparty/XP.css
+               Copyright 2020 Adam Hammad, Jordan Scales
+  arwes        https://github.com/arwes/arwes
+               Copyright (c) 2014 - 2024 Romel Perez (romelperez.dev)
+  system-css   https://github.com/sakofchit/system.css
+               Copyright (c) 2022 Sakun Acharige
+  retroui      https://github.com/neobrutalism/neobrutalism
+               Copyright (c) 2024 Arif Hossain
+  webtui       https://github.com/webtui/webtui
+               Copyright (c) 2025 WebTUI
+  omarchy      https://github.com/native-shell/nsh-omarchy
+               Copyright (c) 2026 Jason Lee
+  glisse       https://github.com/0kzh/glisse
+               Copyright (c) 2026 Kelvin Zhang
+  aqua         https://github.com/igorfelipeduca/aqua
+               Copyright (c) 2026 Igor Duca
+
+Each is licensed under the MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The built-in UI icons in `packages/ui/lib/icons.tsx` are path data from lucide:
+
+  Source:   https://github.com/lucide-icons/lucide
+  Package:  lucide 1.75.0
+  Copyright (c) 2026 Lucide Icons and Contributors
+  License:  ISC License
+            https://github.com/lucide-icons/lucide/blob/main/LICENSE
+
+Some of those icons derive from Feather (MIT License, Cole Bemis, 2013-present):
+https://github.com/feathericons/feather
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+RESPECT TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.

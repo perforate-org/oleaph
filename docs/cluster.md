@@ -43,6 +43,8 @@ status | members | add <id> <addr> <key> | promote <id> | remove <id> | collect 
 - `shards` lists the range, the epoch and the replicas of every shard. It and `split` work from any
   node that has a replica of the meta shard.
 
+To see the cluster in a browser instead, serve [the console there](browser.md) with `--console`.
+
 ## Add and remove nodes
 
 To add a fourth node, start it with the others as `--peer` and without `--found`. Then, on the

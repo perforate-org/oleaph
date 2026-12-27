@@ -956,7 +956,7 @@ async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<
 
 /// The number that an edge under `label`, one of those with properties, carries
 /// as `value`.
-fn number(label: EdgeLabel, value: &EdgeValue) -> Option<u64> {
+pub(crate) fn number(label: EdgeLabel, value: &EdgeValue) -> Option<u64> {
     match Form::of(label)? {
         Form::Bare => None,
         Form::Numbered => value.read(),

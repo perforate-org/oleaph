@@ -39,7 +39,7 @@ pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
-pub use parts::{BadPart, Manifest, Packed, Unmade};
+pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};

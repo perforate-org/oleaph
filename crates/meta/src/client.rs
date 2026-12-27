@@ -307,7 +307,8 @@ pub(crate) async fn install_as(
 ) -> Result<Installing> {
     if let Some(version) = Consignment::version(install) {
         let send = |sent| async move { deliver(meta, name, &sent, installer).await };
-        return Consignment::send(version, send).await;
+        let fetch = |digest| part(meta, name, digest, installer);
+        return Consignment::send(version, send, fetch).await;
     }
     retried(|| try_install(meta, name, install, installer)).await
 }
@@ -363,7 +364,7 @@ async fn try_deliver(
         return Ok(Installing::Uncontrolled(space));
     }
     let sizes = apps::sizes(&mut txn, space.id())?;
-    let fresh = match consignment.weigh(&mut txn, &sizes)? {
+    let fresh = match consignment.weigh(&mut txn, space.id(), &sizes)? {
         Weighed::Fit(fresh) => fresh,
         Weighed::Lacking(parts) => return Ok(Installing::Lacking(parts)),
         Weighed::Unadmitted(unadmitted) => {
@@ -378,6 +379,28 @@ async fn try_deliver(
     }
     let _version = txn.commit().await?;
     Ok(Installing::Installed(space))
+}
+
+/// The part of an app's body of `digest`, as `meta`, the meta shard's leader,
+/// has it packed, for `installer` to pack another over: `None` when there is
+/// none, or `installer` has no apps installed in the space called `name`.
+/// Which apps have the part is not asked: who names a digest had the part, or
+/// was told of it.
+pub(crate) async fn part(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    digest: Digest,
+    installer: Installer<'_>,
+) -> Result<Option<Packed>> {
+    let mut txn = meta.begin().await?;
+    let Ok(space) = installable(&mut txn, name)? else {
+        return Ok(None);
+    };
+    if installer.controls(&mut txn, space.id())? {
+        bodies::part(&mut txn, digest)
+    } else {
+        Ok(None)
+    }
 }
 
 /// The space called `name`, if its apps are recorded here, or what

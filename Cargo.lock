@@ -571,6 +571,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "concorde-highlight"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#bc38209c19951ebcb8290731272b2440ec1c7626"
+
+[[package]]
 name = "concorde-index"
 version = "0.1.0"
 source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
@@ -3354,6 +3359,7 @@ name = "oleaph-index"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "concorde-highlight",
  "concorde-rank",
  "concorde-segment",
  "crc32c",
@@ -3621,6 +3627,7 @@ dependencies = [
  "oleaph-resp",
  "oleaph-route",
  "oleaph-seal",
+ "oleaph-search",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-tls",
@@ -3874,6 +3881,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-search"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "oleaph-doors",
+ "oleaph-index",
+ "oleaph-storage",
+ "oleaph-web",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
@@ -3928,6 +3957,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-hands",
  "oleaph-itf",
+ "oleaph-metrics",
  "oleaph-pages",
  "oleaph-tree",
  "oleaph-wal",
@@ -4024,6 +4054,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "wasm-encoder 0.263.0",
  "wasmparser 0.263.0",
  "wasmtime",

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "oleaph-search"
+version = "0.0.0"
+description = "Oleaph Search's client for Python"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.12"
+# Never published yet: PyPI refuses what is private.
+classifiers = [
+    "Private :: Do Not Upload",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/perforate-org/oleaph"
+
+[dependency-groups]
+dev = ["pyright==1.1.414", "pytest>=9", "ruff>=0.15"]
+
+[tool.pyright]
+include = ["oleaph_search", "tests"]
+typeCheckingMode = "strict"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "ANN401",  # a document's field is of any type
+    "COM812",  # the formatter's own
+    "CPY",
+    "D105",    # what Python defines needs no more said
+    "D107",
+    "D203",
+    "D205",    # a summary may take two lines
+    "D212",
+    "D213",
+    "D401",    # "The name ..." says what is returned
+    "D404",
+    "E501",    # the formatter wraps code; words may run over
+    "EM",
+    "TRY003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "INP001", "PLR2004", "S"]

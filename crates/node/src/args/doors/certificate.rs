@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use oleaph_tls::{Spoken, Tls};
 use zeroize::Zeroizing;
 
-use super::UsageError;
+use crate::args::UsageError;
 
 /// The files of a certificate and its key, which others may replace while
 /// the node runs.
@@ -31,7 +31,7 @@ impl Certificate {
 
     /// The one whose files two options name, each given with what it says:
     /// `None` when neither does.
-    pub(super) fn given(
+    pub(in crate::args) fn given(
         (certificate, chain): (&'static str, Option<PathBuf>),
         (secret, key): (&'static str, Option<PathBuf>),
     ) -> Result<Option<Self>, UsageError> {
