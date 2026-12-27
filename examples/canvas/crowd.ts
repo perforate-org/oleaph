@@ -13,8 +13,7 @@ export interface Stroke {
   count: number;
 }
 
-/** How long a scene that is painted stays, and how long a person's stroke does. */
-const PAUSE = 4_000;
+/** How long a person's stroke stays. */
 const PERSONAL = 30_000;
 /** The steps to the cells around one. */
 const NEAR = [-SIDE - 1, -SIDE, -SIDE + 1, 1, SIDE + 1, SIDE, SIDE - 1, -1];
@@ -28,7 +27,6 @@ export class Crowd {
   readonly #kept = new Float64Array(CELLS);
   readonly #asked = new Set<number>();
   #scene = 0;
-  #left = CELLS;
   #painters = 0;
   #size = 0;
 
@@ -60,7 +58,7 @@ export class Crowd {
     while (painter < this.#size) {
       const cell = this.#next(at);
       if (cell === undefined) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 5));
         continue;
       }
       at = cell;
@@ -93,13 +91,8 @@ export class Crowd {
       const cell = (from + step) % CELLS;
       if (this.#wants(cell)) return cell;
     }
-    if (this.#left !== 0) {
-      this.#left = 0;
-      setTimeout(() => {
-        this.#scene = (this.#scene + 1) % SCENES.length;
-        this.#left = CELLS;
-      }, PAUSE);
-    }
+    // The next scene begins at once: a crowd that rests looks like nodes that stand still.
+    this.#scene = (this.#scene + 1) % SCENES.length;
     return undefined;
   }
 
