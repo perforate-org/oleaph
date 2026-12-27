@@ -118,6 +118,7 @@ impl Changed {
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Readiness(_)
+            | Call::Lacking(_)
             | Call::Rehearse(_)
             | Call::Run(_)
             | Call::Share(_)

@@ -4,9 +4,11 @@ use std::collections::BTreeSet;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardState;
-use oleaph_storage::{AppName, Command, Debut, Digest, Install, Outcome, Version};
+use oleaph_storage::{
+    AppName, Command, Debut, Digest, Install, Manifest, Outcome, Packed, Version,
+};
 
-use super::{Bodies, LOOSE_FOR, PART};
+use super::{Bodies, LOOSE_FOR};
 use crate::fixture::{caller, tick, vouchers};
 use crate::replica::annals::Annals;
 use crate::replica::ledger::{Ledger, Settled};
@@ -17,13 +19,20 @@ use crate::replica::terms::{Setting, Terms};
 use crate::view::Time;
 
 const NOW: Time = Time::new(5);
+const PART: usize = Packed::PART;
 
 fn shop() -> AppName {
     "shop".parse().unwrap()
 }
 
 fn part(bytes: &[u8]) -> Command {
-    Command::Install(Install::Part(bytes.to_vec()))
+    Command::Install(Install::Part(Packed::plain(bytes)))
+}
+
+/// That of the body `parts` make.
+fn manifest(parts: &[&[u8]]) -> Manifest {
+    let digests = parts.iter().map(|part| Digest::component(part)).collect();
+    Manifest::new(Digest::component(&parts.concat()), digests)
 }
 
 /// The list of `parts` as the body of the shop.
@@ -31,14 +40,13 @@ fn assembly(parts: &[&[u8]]) -> Command {
     Command::Install(Install::Assembly {
         app: shop(),
         debut: Debut::Live,
-        parts: parts.iter().map(|part| Digest::component(part)).collect(),
+        manifest: manifest(parts),
     })
 }
 
 /// Has the members make the body of `parts` ready.
 fn preparation(parts: &[&[u8]]) -> Command {
-    let parts = parts.iter().map(|part| Digest::component(part)).collect();
-    Command::Install(Install::Preparation(parts))
+    Command::Install(Install::Preparation(manifest(parts)))
 }
 
 fn whole(body: &[u8]) -> Command {
@@ -94,6 +102,12 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
         Ok(whole(b"aba")),
         "one part twice"
     );
+    assert_eq!(
+        bodies.read(assembly(&[b"b"]), NOW),
+        Ok(whole(b"b")),
+        "a part of a body held need not come again"
+    );
+    bodies.clear_but(&[Digest::component(b"b")]);
     refused(&mut bodies, assembly(&[b"a"]), "no part");
     assert_eq!(
         bodies.read(assembly(&[b"other"]), NOW),
@@ -103,14 +117,33 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
 }
 
 #[test]
+fn parts_that_make_another_body_than_said_are_not_put_together() {
+    let mut bodies = holding(&[b"a", b"b"]);
+    let parts = manifest(&[b"a", b"b"]).parts().to_vec();
+    let manifest = Manifest::new(Digest::component(b"ba"), parts);
+    let app = shop();
+    for install in [
+        Install::Preparation(manifest.clone()),
+        Install::Assembly {
+            app,
+            debut: Debut::Live,
+            manifest,
+        },
+    ] {
+        refused(&mut bodies, Command::Install(install), "another body");
+    }
+}
+
+#[test]
 fn a_body_is_made_ready_before_it_is_put_together() {
     interpreting();
     let mut bodies = holding(&[b"to be ", b"ready"]);
-    let before = bodies.clone();
     refused(&mut bodies, preparation(&[b"to be ", b"lost"]), "no part");
     let ready = preparation(&[b"to be ", b"ready"]);
-    assert_eq!(bodies.read(ready, NOW), Ok(Command::Tick), "no app's yet");
-    assert_eq!(bodies, before, "the parts stay");
+    let later = Time::new(NOW.get() + 1);
+    assert_eq!(bodies.read(ready, later), Ok(Command::Tick), "no app's yet");
+    bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
+    assert_eq!(bodies.loose.len(), 2, "the parts stay, as if sent again");
     assert!(prepared(b"to be ready"), "begun on");
     assert_eq!(
         bodies.read(assembly(&[b"to be ", b"ready"]), NOW),
@@ -149,10 +182,13 @@ fn parts_and_bodies_are_bounded() {
     let mut bodies = Bodies::new();
     refused(&mut bodies, part(b""), "1 to");
     refused(&mut bodies, part(&vec![0; PART + 1]), "1 to");
-    let parts: Vec<Vec<u8>> = (0..128).map(|n| vec![n; PART]).collect();
+    let parts: Vec<Vec<u8>> = (0..127).map(|n| vec![n; PART]).collect();
     for bytes in &parts {
         assert_eq!(bodies.read(part(bytes), NOW), Ok(Command::Tick));
     }
+    // The last of the room, but for what each part says of itself.
+    let last = vec![127; PART - 128 * Packed::plain(b"").bytes().len()];
+    assert_eq!(bodies.read(part(&last), NOW), Ok(Command::Tick));
     refused(&mut bodies, part(b"one more"), "at most");
     assert_eq!(
         bodies.read(part(&parts[0]), NOW),
@@ -179,13 +215,41 @@ fn only_the_bodies_of_installed_apps_stay() {
 }
 
 #[test]
+fn an_engine_goes_with_the_last_app_of_it() {
+    let app = |name: &str, own: &[u8]| {
+        let app = name.parse().unwrap();
+        let manifest = manifest(&[b"engine", own]);
+        Command::Install(Install::Assembly {
+            app,
+            debut: Debut::Live,
+            manifest,
+        })
+    };
+    let [one, two] = [b"engine, one", b"engine, two"].map(|body| Digest::component(body));
+    let mut bodies = holding(&[b"engine", b", one", b", two"]);
+    assert!(bodies.read(app("one", b", one"), NOW).is_ok());
+    assert!(bodies.read(app("two", b", two"), NOW).is_ok());
+    assert_eq!((bodies.parts.len(), bodies.loose.len()), (3, 0));
+    let engine = Digest::component(b"engine");
+    bodies.clear_but(&[two]);
+    assert_eq!(bodies.parts.len(), 2, "what was the first's alone went");
+    assert!(bodies.parts.contains_key(&engine));
+    // A part made ready again outlives the last app of it.
+    assert!(bodies.read(preparation(&[b"engine"]), NOW).is_ok());
+    bodies.clear_but(&[one]);
+    assert_eq!(bodies.parts.keys().collect::<Vec<_>>(), [&engine]);
+    bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
+    assert_eq!(bodies, Bodies::new());
+}
+
+#[test]
 fn bodies_survive_their_encoding_and_give_the_process_what_it_runs() {
     let mut bodies = holding(&[b"loose", b"looser"]);
     let long = vec![7; 2 * PART + 3];
     let _long = bodies.read(whole(&long), NOW).unwrap();
     let _short = bodies.read(whole(b"a body to read back"), NOW).unwrap();
     let (own, chunks) = cut(&bodies);
-    assert_eq!(chunks.len(), 2 + 3 + 1, "the parts, then the pieces");
+    assert_eq!(chunks.len(), 2 + 2 + 1, "each part once");
     assert_eq!(
         oleaph_storage::module(Digest::component(&long)),
         None,
@@ -197,12 +261,7 @@ fn bodies_survive_their_encoding_and_give_the_process_what_it_runs() {
         Some(long.as_slice())
     );
     assert_eq!(
-        decoded(&own, &chunks[..5]),
-        Err(DecodeError::Truncated),
-        "a piece short"
-    );
-    assert_eq!(
-        decoded(&own, &chunks[..1]),
+        decoded(&own, &chunks[..4]),
         Err(DecodeError::Truncated),
         "a part short"
     );
@@ -241,8 +300,10 @@ fn a_checkpoint_hands_each_piece_over_once() {
         assert_eq!(pieces.len(), 2, "each named");
         pieces.into_iter().filter_map(Piece::into_fresh).collect()
     };
-    let both = [b"loose".to_vec(), b"body".to_vec()];
-    assert_eq!(fresh(&mut bodies), both, "the first checkpoint");
+    let packed = |part: &[u8]| Packed::plain(part).bytes().to_vec();
+    let mut both = fresh(&mut bodies);
+    both.sort_unstable();
+    assert_eq!(both, [packed(b"body"), packed(b"loose")], "the first");
     assert_eq!(fresh(&mut bodies), Vec::<Vec<u8>>::new(), "the next");
     let mut right = bodies.split_off();
     assert!(right.loose.is_empty(), "no part goes with a split");
@@ -251,7 +312,7 @@ fn a_checkpoint_hands_each_piece_over_once() {
     joined.join(bodies.split_off());
     assert_eq!(joined.kept.keys().len(), 1, "and comes back with the shard");
     let pieces = right.cut(&mut Vec::new()).unwrap();
-    assert_eq!(pieces, [Piece::fresh(b"body".to_vec())], "to a new store");
+    assert_eq!(pieces, [Piece::fresh(packed(b"body"))], "to a new store");
 }
 
 #[test]
@@ -311,11 +372,10 @@ fn a_version_tried_keeps_its_body_until_the_namespace_keeps_it_no_more() {
         Ledger::new(ShardState::default()).on(Terms::first().with(Setting::Control(me)));
     let version = |body: &[u8]| Digest::component(body);
     let trying = |body: &[u8]| {
-        let parts = vec![version(body)];
         Command::Install(Install::Assembly {
             app: shop(),
             debut: Debut::Trial,
-            parts,
+            manifest: manifest(&[body]),
         })
     };
     let early = ledger.apply(&tick(1, vec![part(b"0"), trying(b"0")]), &vouchers());

@@ -79,7 +79,7 @@ pub fn told(name: &NamespaceName, installing: Installing) -> Result<String, Unre
         Installing::Unkept(_) => Err(Unrecorded::Unkept(name)),
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
-        other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
+        other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
 }
 
@@ -93,10 +93,13 @@ pub async fn install(store: &Store) -> Option<usize> {
     let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
     // Whether each version recorded is ready to run here.
     let ready = |digest| {
-        let body = meta.read_local(|state| module(state.kv(), digest));
-        body.ok().flatten().is_some_and(|body| {
-            oleaph_storage::prepare(digest, Arc::from(body)) == Readiness::Ready
-        })
+        // The body is read once: a round while it is prepared needs none.
+        let readiness = oleaph_storage::readiness(digest).or_else(|| {
+            let kept = meta.read_local(|state| module(state.kv(), digest));
+            let body = kept.ok().flatten()?.body()?;
+            Some(oleaph_storage::prepare(digest, Arc::from(body)))
+        });
+        readiness == Some(Readiness::Ready)
     };
     let mut applied = 0_usize;
     for replica in store

@@ -46,7 +46,7 @@ use crate::dag::{
 };
 use crate::dag::{Certificate, Weight};
 use crate::order::Docket;
-use crate::vertex::{Given, Lane, Laned, Lanes, Load};
+use crate::vertex::{Given, Lane, Laned, Lanes, Load, Section};
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
@@ -499,6 +499,7 @@ impl Wait {
 /// What a member does about an event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
+    sealed: Vec<Section>,
     made: Vec<Block>,
     taken: Vec<BlockId>,
     wanted: BTreeSet<BlockId>,
@@ -513,6 +514,14 @@ pub struct Step {
 }
 
 impl Step {
+    /// The sections of the batches of its next blocks, or of those it made,
+    /// that it sealed, in order: to send to every member before the blocks
+    /// it made. They promise nothing, so none need be kept.
+    #[must_use]
+    pub fn sealed(&self) -> &[Section] {
+        &self.sealed
+    }
+
     /// The blocks it made, in order: to keep, so that a restart finds
     /// them, and only then to send to every member.
     #[must_use]
@@ -1009,7 +1018,7 @@ impl Core {
         blocks.flat_map(|block| {
             let apart = block.header().payload().apart();
             let parcel = apart.and_then(|named| self.parcel(named));
-            let own = block.batch().commands().iter();
+            let own = block.batch().commands();
             let own = own.map(|command| command.docket().clone());
             own.chain(parcel.map(|parcel| Docket::new(parcel.bytes())))
         })
@@ -1153,6 +1162,8 @@ impl Core {
         // holds back only when nothing waits to commit.
         self.decide(&mut step);
         self.advance(&mut step);
+        // What goes with a later block goes ahead of it.
+        step.sealed = self.pending.seal();
         if !self.unladen() {
             self.busy = self.now;
         }
