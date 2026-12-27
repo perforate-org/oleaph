@@ -6,27 +6,27 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Span, Spans};
 
-use crate::id::{Epoch, NamespaceId, ShardId};
+use crate::id::{Epoch, ShardId, SpaceId};
 
-/// A shard as routing sees it: the namespace it belongs to, its id, the
-/// keys of the namespace it holds, and its epoch.
+/// A shard as routing sees it: the space it belongs to, its id, the
+/// keys of the space it holds, and its epoch.
 ///
-/// A shard belongs to one namespace for as long as it exists, and both
+/// A shard belongs to one space for as long as it exists, and both
 /// halves of a split belong to it too.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Shard {
-    namespace: NamespaceId,
+    space: SpaceId,
     id: ShardId,
     keys: Spans,
     epoch: Epoch,
 }
 
 impl Shard {
-    /// The shard `id` of `namespace` holding `span` at `epoch`.
+    /// The shard `id` of `space` holding `span` at `epoch`.
     #[must_use]
-    pub fn new(namespace: NamespaceId, id: ShardId, span: Span, epoch: Epoch) -> Self {
+    pub fn new(space: SpaceId, id: ShardId, span: Span, epoch: Epoch) -> Self {
         Self {
-            namespace,
+            space,
             id,
             keys: Spans::from(span),
             epoch,
@@ -45,30 +45,30 @@ impl Shard {
     }
 
     /// The shard a new cluster starts with: [`ShardId::FIRST`], holding
-    /// every key of [`NamespaceId::DEFAULT`], at [`Epoch::ZERO`].
+    /// every key of [`SpaceId::DEFAULT`], at [`Epoch::ZERO`].
     #[must_use]
     pub fn first() -> Self {
-        Self::whole(NamespaceId::DEFAULT, ShardId::FIRST)
+        Self::whole(SpaceId::DEFAULT, ShardId::FIRST)
     }
 
-    /// Shard `id` holding every key of `namespace` at [`Epoch::ZERO`]: how
-    /// the first shard of a namespace and the meta shard start, and how a
+    /// Shard `id` holding every key of `space` at [`Epoch::ZERO`]: how
+    /// the first shard of a space and the meta shard start, and how a
     /// replica that holds no state yet describes its shard.
     #[must_use]
-    pub fn whole(namespace: NamespaceId, id: ShardId) -> Self {
-        Self::new(namespace, id, Span::FULL, Epoch::ZERO)
+    pub fn whole(space: SpaceId, id: ShardId) -> Self {
+        Self::new(space, id, Span::FULL, Epoch::ZERO)
     }
 
-    /// Whether it holds every key of its namespace.
+    /// Whether it holds every key of its space.
     #[must_use]
     pub fn is_whole(&self) -> bool {
         self.keys == Spans::from(Span::FULL)
     }
 
-    /// The namespace it belongs to.
+    /// The space it belongs to.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// Its id.
@@ -121,10 +121,10 @@ impl Shard {
     /// This shard and `to` once it hands the keys of `span` over to `to`,
     /// both at their next epochs; or `None` when it cannot: it does not hold
     /// them all or holds nothing else, or `to` is itself, a shard of another
-    /// namespace, or the meta shard, as it may not be either.
+    /// space, or the meta shard, as it may not be either.
     #[must_use]
     pub fn hand_over(&self, span: &Span, to: &Self) -> Option<Handover> {
-        if to.id == self.id || to.namespace != self.namespace {
+        if to.id == self.id || to.space != self.space {
             return None;
         }
         Some(Handover {
@@ -156,14 +156,14 @@ impl Shard {
         self.next(taken)
     }
 
-    /// Writes the shard as `namespace u32 | id u64 | epoch u64 | keys`,
+    /// Writes the shard as `space u32 | id u64 | epoch u64 | keys`,
     /// the keys as [`Spans::encode`] writes them.
     ///
     /// # Errors
     ///
     /// When `out` fails or a key is too long for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.namespace.get().to_le_bytes())?;
+        out.write_all(&self.space.get().to_le_bytes())?;
         out.write_all(&self.id.get().to_le_bytes())?;
         out.write_all(&self.epoch.get().to_le_bytes())?;
         self.keys.encode(out)
@@ -176,7 +176,7 @@ impl Shard {
     ///
     /// As [`Span::decode`].
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = NamespaceId::new(reader.read()?);
+        let space = SpaceId::new(reader.read()?);
         let id = ShardId::new(reader.read()?);
         let epoch = Epoch::new(reader.read()?);
         let keys = Spans::decode(reader)?;
@@ -184,7 +184,7 @@ impl Shard {
             return Err(DecodeError::Invalid);
         }
         Ok(Self {
-            namespace,
+            space,
             id,
             keys,
             epoch,
@@ -197,7 +197,7 @@ impl fmt::Display for Shard {
         write!(
             f,
             "{} {} at {} in {}",
-            self.id, self.keys, self.epoch, self.namespace
+            self.id, self.keys, self.epoch, self.space
         )
     }
 }
@@ -321,7 +321,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Shard, Split};
-    use crate::id::{Epoch, NamespaceId, ShardId};
+    use crate::id::{Epoch, ShardId, SpaceId};
 
     fn key() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 0..4)
@@ -335,41 +335,36 @@ mod tests {
             key(),
             proptest::option::of(key()),
         )
-            .prop_filter_map("empty", |(namespace, id, epoch, start, end)| {
+            .prop_filter_map("empty", |(space, id, epoch, start, end)| {
                 let span = Span::new(start, end.map_or(End::Unbounded, End::Before))?;
-                let namespace = NamespaceId::new(namespace);
-                Some(Shard::new(
-                    namespace,
-                    ShardId::new(id),
-                    span,
-                    Epoch::new(epoch),
-                ))
+                let space = SpaceId::new(space);
+                Some(Shard::new(space, ShardId::new(id), span, Epoch::new(epoch)))
             })
     }
 
     #[test]
     fn a_split_applies_once_and_only_inside() {
         let first = Shard::first();
-        assert_eq!(first.to_string(), "s1 [, ..) at e0 in ns0", "display");
+        assert_eq!(first.to_string(), "s1 [, ..) at e0 in sp0", "display");
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
         let halves = first.split(&split).unwrap();
-        assert_eq!(halves.left().to_string(), "s1 [, m) at e1 in ns0", "left");
+        assert_eq!(halves.left().to_string(), "s1 [, m) at e1 in sp0", "left");
         assert_eq!(
             halves.right().to_string(),
-            "s2 [m, ..) at e1 in ns0",
+            "s2 [m, ..) at e1 in sp0",
             "right"
         );
-        let other = NamespaceId::new(3);
+        let other = SpaceId::new(3);
         let apart = Shard::whole(other, ShardId::new(9)).split(&split).unwrap();
-        assert_eq!(apart.left().namespace(), other, "the left half stays");
-        assert_eq!(apart.right().namespace(), other, "so does the right");
+        assert_eq!(apart.left().space(), other, "the left half stays");
+        assert_eq!(apart.right().space(), other, "so does the right");
         assert_eq!(halves.left().split(&split), None, "a later epoch");
         let own = Split::new("m", ShardId::FIRST, Epoch::ZERO);
         assert_eq!(first.split(&own), None, "its own id");
         let at_start = Split::new("", ShardId::new(2), Epoch::ZERO);
         assert_eq!(first.split(&at_start), None, "at the start");
         let last = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::FIRST,
             Span::FULL,
             Epoch::new(u64::MAX),
@@ -378,7 +373,7 @@ mod tests {
         assert_eq!(last.split(&at_last), None, "no next epoch");
         let into_meta = Split::new("m", ShardId::META, Epoch::ZERO);
         assert_eq!(first.split(&into_meta), None, "the meta shard's id");
-        let meta = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
+        let meta = Shard::whole(SpaceId::DEFAULT, ShardId::META);
         assert_eq!(meta.split(&split), None, "the meta shard");
     }
 
@@ -432,8 +427,8 @@ mod tests {
             if let Some(halves) = shard.split(&split) {
                 let (left, right) = (halves.left(), halves.right());
                 prop_assert_eq!(left.id(), shard.id(), "left keeps the id");
-                prop_assert_eq!(left.namespace(), shard.namespace(), "left stays");
-                prop_assert_eq!(right.namespace(), shard.namespace(), "right stays");
+                prop_assert_eq!(left.space(), shard.space(), "left stays");
+                prop_assert_eq!(right.space(), shard.space(), "right stays");
                 prop_assert_eq!(left.epoch(), right.epoch(), "same epoch");
                 prop_assert!(left.epoch() > shard.epoch(), "a later epoch");
                 prop_assert_eq!(

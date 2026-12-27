@@ -31,7 +31,7 @@ const LEASE: Duration = Duration::from_secs(6);
 /// # Errors
 ///
 /// When it cannot join the cluster, the cluster has no such CFT
-/// namespace, a token cannot be read, or the program cannot go on
+/// space, a token cannot be read, or the program cannot go on
 /// without its operator.
 pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     tracing_subscriber::fmt()
@@ -52,13 +52,13 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
         program = program.env("REDIS_URL", format!("redis://{}", listener.local_addr()?));
     }
     let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
-    if client.assurance(namespace) != Some(Assurance::Cft) {
-        return Err(NodeError::Untrusting(joining.namespace().clone()));
+    let space = resolve(&client, joining.space()).await?;
+    if client.assurance(space) != Some(Assurance::Cft) {
+        return Err(NodeError::Untrusting(joining.space().clone()));
     }
     let (shards, runtime) = (Arc::new(client), Handle::current());
     let name = resident.daemon();
-    let board = OleaphBoard::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    let board = OleaphBoard::new(Arc::clone(&shards), space, name, runtime.clone());
     let worker = Worker::new(
         program.hooked(&hooks)?,
         connected(resident.platform(), board)?,
@@ -68,8 +68,8 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     // post a message twice, which is better than a program that no longer
     // answers.
     .on_ambiguity(AmbiguousPolicy::RetrySend);
-    let lease = OleaphLease::new(Arc::clone(&shards), namespace, name, runtime.clone());
-    let mut plot = OleaphPlot::new(shards, namespace, name, runtime).claimed_with(&lease);
+    let lease = OleaphLease::new(Arc::clone(&shards), space, name, runtime.clone());
+    let mut plot = OleaphPlot::new(shards, space, name, runtime).claimed_with(&lease);
     if let Some(listener) = redis {
         plot = plot.with_redis(listener);
     }

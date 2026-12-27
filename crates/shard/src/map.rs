@@ -5,14 +5,14 @@ use std::ops::Bound;
 
 use oleaph_storage::Span;
 
-use crate::id::{NamespaceId, ShardId};
+use crate::id::{ShardId, SpaceId};
 use crate::shard::{Halves, Handover, Shard};
 
-/// Shards that hold every key of one namespace exactly once, ordered by
+/// Shards that hold every key of one space exactly once, ordered by
 /// the spans of keys they hold.
 ///
 /// A map changes only by whole splits and handovers, so it never has a gap or an
-/// overlap: [`ShardMap::locate`] always finds a shard. Each namespace has
+/// overlap: [`ShardMap::locate`] always finds a shard. Each space has
 /// a map of its own.
 ///
 /// ```
@@ -48,7 +48,7 @@ impl Default for ShardMap {
 
 impl ShardMap {
     /// The map of a new cluster: [`Shard::first`] holds every key of
-    /// [`NamespaceId::DEFAULT`].
+    /// [`SpaceId::DEFAULT`].
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -57,18 +57,15 @@ impl ShardMap {
         }
     }
 
-    /// The map of `namespace` made of those of `shards` that belong to it,
+    /// The map of `space` made of those of `shards` that belong to it,
     /// or `None` unless they hold every key of it exactly once and their
-    /// ids differ. Shards of other namespaces are passed over; the meta
+    /// ids differ. Shards of other spaces are passed over; the meta
     /// shard is in no map.
     #[must_use]
-    pub fn from_shards(
-        namespace: NamespaceId,
-        shards: impl IntoIterator<Item = Shard>,
-    ) -> Option<Self> {
+    pub fn from_shards(space: SpaceId, shards: impl IntoIterator<Item = Shard>) -> Option<Self> {
         let own: Vec<Shard> = shards
             .into_iter()
-            .filter(|shard| shard.namespace() == namespace)
+            .filter(|shard| shard.space() == space)
             .collect();
         let ids: BTreeSet<ShardId> = own.iter().map(Shard::id).collect();
         let mut spans: Vec<(Span, &Shard)> = own.iter().flat_map(spans).collect();
@@ -90,10 +87,10 @@ impl ShardMap {
         start.is_empty().then_some(Self { first, rest })
     }
 
-    /// The namespace whose keys the map tiles.
+    /// The space whose keys the map tiles.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.first.namespace()
+    pub const fn space(&self) -> SpaceId {
+        self.first.space()
     }
 
     /// The shard that holds `key`.
@@ -138,7 +135,7 @@ impl ShardMap {
     /// # Errors
     ///
     /// [`Stale`] when the map does not hold that shard as it was before the
-    /// split: of its namespace, at an earlier epoch, with the keys of both
+    /// split: of its space, at an earlier epoch, with the keys of both
     /// halves.
     pub fn split(&mut self, halves: &Halves) -> Result<(), Stale> {
         let (left, right) = (halves.left(), halves.right());
@@ -157,7 +154,7 @@ impl ShardMap {
     /// # Errors
     ///
     /// [`Stale`] when the map does not hold one of them as it was before:
-    /// of its namespace, at an earlier epoch, or, for the two together,
+    /// of its space, at an earlier epoch, or, for the two together,
     /// with the same keys.
     pub fn hand_over(&mut self, handover: &Handover) -> Result<(), Stale> {
         let (from, to) = (handover.from(), handover.to());
@@ -174,7 +171,7 @@ impl ShardMap {
     /// The shard `after` was before its latest change.
     fn before(&self, after: &Shard) -> Result<&Shard, Stale> {
         self.get(after.id())
-            .filter(|before| before.namespace() == after.namespace())
+            .filter(|before| before.space() == after.space())
             .filter(|before| before.epoch() < after.epoch())
             .ok_or_else(|| Stale(after.id()))
     }
@@ -208,7 +205,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::ShardMap;
-    use crate::id::{Epoch, NamespaceId, ShardId};
+    use crate::id::{Epoch, ShardId, SpaceId};
     use crate::shard::{Shard, Split};
     use oleaph_storage::{End, Span};
 
@@ -258,7 +255,7 @@ mod tests {
         assert!(map.split(&reused).is_err(), "an id in use");
         let left = halves.left();
         let same_epoch = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::FIRST,
             left.keys().iter().next().unwrap(),
             Epoch::ZERO,
@@ -271,7 +268,7 @@ mod tests {
             "a split of the span the map holds, but not at a later epoch"
         );
         let moved = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::FIRST,
             Span::FULL,
             halves.left().epoch(),
@@ -283,7 +280,7 @@ mod tests {
             "a later split of a span the map does not hold"
         );
         let unknown = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(9),
             halves.right().keys().iter().next().unwrap(),
             Epoch::ZERO,
@@ -292,14 +289,14 @@ mod tests {
         .unwrap();
         assert!(map.split(&unknown).is_err(), "an unknown shard");
         let elsewhere = Shard::new(
-            NamespaceId::new(4),
+            SpaceId::new(4),
             ShardId::new(2),
             halves.right().keys().iter().next().unwrap(),
             halves.right().epoch(),
         )
         .split(&Split::new("x", ShardId::new(11), halves.right().epoch()))
         .unwrap();
-        assert!(map.split(&elsewhere).is_err(), "another namespace's shard");
+        assert!(map.split(&elsewhere).is_err(), "another space's shard");
         assert_eq!(map.get(ShardId::new(2)), Some(halves.right()), "by id");
         assert_eq!(map.get(ShardId::new(9)), None, "not there");
     }
@@ -309,31 +306,27 @@ mod tests {
         let map = split_at(&[b"f".to_vec(), b"m".to_vec()]);
         let shards: Vec<Shard> = map.iter().cloned().collect();
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, shards.clone()),
+            ShardMap::from_shards(SpaceId::DEFAULT, shards.clone()),
             Some(map.clone()),
             "tiled"
         );
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, Vec::new()),
+            ShardMap::from_shards(SpaceId::DEFAULT, Vec::new()),
             None,
             "nothing"
         );
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, shards[1..].to_vec()),
+            ShardMap::from_shards(SpaceId::DEFAULT, shards[1..].to_vec()),
             None,
             "no first"
         );
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, shards[..2].to_vec()),
+            ShardMap::from_shards(SpaceId::DEFAULT, shards[..2].to_vec()),
             None,
             "no last"
         );
         let gap = vec![shards[0].clone(), shards[2].clone()];
-        assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, gap),
-            None,
-            "a gap"
-        );
+        assert_eq!(ShardMap::from_shards(SpaceId::DEFAULT, gap), None, "a gap");
         let twice = vec![
             shards[0].clone(),
             shards[1].clone(),
@@ -341,41 +334,41 @@ mod tests {
             shards[2].clone(),
         ];
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, twice),
+            ShardMap::from_shards(SpaceId::DEFAULT, twice),
             None,
             "an overlap"
         );
         let renamed = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             shards[0].id(),
             shards[2].keys().iter().next().unwrap(),
             shards[2].epoch(),
         );
         let same_id = vec![shards[0].clone(), shards[1].clone(), renamed];
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, same_id),
+            ShardMap::from_shards(SpaceId::DEFAULT, same_id),
             None,
             "an id twice"
         );
-        let meta = [Shard::whole(NamespaceId::DEFAULT, ShardId::META)];
+        let meta = [Shard::whole(SpaceId::DEFAULT, ShardId::META)];
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, meta),
+            ShardMap::from_shards(SpaceId::DEFAULT, meta),
             None,
             "the meta shard alone"
         );
         let mut with_meta = shards.clone();
         with_meta[1] = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::META,
             shards[1].keys().iter().next().unwrap(),
             shards[1].epoch(),
         );
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, with_meta),
+            ShardMap::from_shards(SpaceId::DEFAULT, with_meta),
             None,
             "the meta shard inside"
         );
-        let other = NamespaceId::new(2);
+        let other = SpaceId::new(2);
         let mut mixed = shards.clone();
         mixed[2] = Shard::new(
             other,
@@ -384,22 +377,22 @@ mod tests {
             shards[2].epoch(),
         );
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, mixed.clone()),
+            ShardMap::from_shards(SpaceId::DEFAULT, mixed.clone()),
             None,
-            "a shard of another namespace leaves a gap"
+            "a shard of another space leaves a gap"
         );
         assert_eq!(ShardMap::from_shards(other, mixed), None, "nor tiles that");
         let mut beside = shards;
         beside.push(Shard::whole(other, ShardId::new(1)));
         let apart = ShardMap::from_shards(other, beside.clone()).unwrap();
-        assert_eq!(apart.namespace(), other, "a namespace's own map");
+        assert_eq!(apart.space(), other, "a space's own map");
         assert_eq!(apart.iter().count(), 1, "its own shard alone");
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, beside),
+            ShardMap::from_shards(SpaceId::DEFAULT, beside),
             Some(map.clone()),
             "the others pass over it, even with an id it shares"
         );
-        assert_eq!(map.namespace(), NamespaceId::DEFAULT, "the default's");
+        assert_eq!(map.space(), SpaceId::DEFAULT, "the default's");
     }
 
     /// The ids and parts of the shards `span` meets.
@@ -461,7 +454,7 @@ mod tests {
         assert_eq!(map.iter().count(), 3, "each shard once still");
         let shards: Vec<Shard> = map.iter().cloned().collect();
         assert_eq!(
-            ShardMap::from_shards(NamespaceId::DEFAULT, shards),
+            ShardMap::from_shards(SpaceId::DEFAULT, shards),
             Some(map.clone()),
             "as from its shards"
         );
@@ -485,9 +478,9 @@ mod tests {
         assert_eq!(one.hand_over(&past, two), None, "partly another's");
         assert_eq!(one.hand_over(&span("", Some("f")), two), None, "all");
         assert_eq!(one.hand_over(&keys, one), None, "to itself");
-        let other = Shard::whole(NamespaceId::new(4), ShardId::new(2));
-        assert_eq!(one.hand_over(&keys, &other), None, "another namespace");
-        let meta = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
+        let other = Shard::whole(SpaceId::new(4), ShardId::new(2));
+        assert_eq!(one.hand_over(&keys, &other), None, "another space");
+        let meta = Shard::whole(SpaceId::DEFAULT, ShardId::META);
         assert_eq!(one.hand_over(&keys, &meta), None, "to the meta shard");
         assert_eq!(meta.hand_over(&keys, two), None, "from the meta shard");
     }
@@ -517,7 +510,7 @@ mod tests {
             prop_assert_eq!(holders.len(), 1, "exactly one holder");
             prop_assert_eq!(map.locate(&probe), holders[0], "located");
             let shards: Vec<Shard> = map.iter().cloned().collect();
-            prop_assert_eq!(ShardMap::from_shards(NamespaceId::DEFAULT, shards), Some(map.clone()), "tiled");
+            prop_assert_eq!(ShardMap::from_shards(SpaceId::DEFAULT, shards), Some(map.clone()), "tiled");
             if let Some(span) = Span::new(asked.0, asked.1.map_or(End::Unbounded, End::Before)) {
                 let found: Vec<&Shard> = map
                     .parts(&span)

@@ -366,7 +366,7 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
 }
 
 #[test]
-fn a_version_tried_keeps_its_body_until_the_namespace_keeps_it_no_more() {
+fn a_version_tried_keeps_its_body_until_the_space_keeps_it_no_more() {
     let me = Principal::of(&caller().verifying_key());
     let mut ledger =
         Ledger::new(ShardState::default()).on(Terms::first().with(Setting::Control(me)));

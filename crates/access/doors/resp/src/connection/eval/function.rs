@@ -1,11 +1,11 @@
 //! `FUNCTION` and `FCALL`: libraries of Lua functions, kept by the
-//! namespace itself.
+//! space itself.
 //!
-//! Every library of a namespace lies in one key that belongs to no name,
+//! Every library of a space lies in one key that belongs to no name,
 //! [`LIBRARIES`], as a count and each [`Library`] in turn, so a load,
 //! which checks that no other library registers its functions, reads
 //! and writes the libraries as one. The libraries live as long as the
-//! namespace's keys do: through restarts, splits and new replicas.
+//! space's keys do: through restarts, splits and new replicas.
 //!
 //! A call of a function is a call of its library's code, named by its
 //! digest, as `EVALSHA` calls a script, which runs the function of its
@@ -35,7 +35,7 @@ const FRESH: Duration = Duration::from_secs(1);
 /// another server changed them meanwhile, before it gives up.
 const TRIES: usize = 16;
 
-/// The key that holds every library of a namespace.
+/// The key that holds every library of a space.
 fn libraries_key() -> Vec<u8> {
     group::reserved(Slot::of(b"functions"), b"libraries")
 }

@@ -7,12 +7,12 @@ use oleaph_client::Direct;
 use oleaph_data::{Beside, NodeId, Record, Value as _};
 use oleaph_graph::{Answer as Told, Applied, Change, Ends, GlobalVertexId, Vgp};
 use oleaph_query::{Catalog, Catalogs, Name, Named, Value};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
 
-pub(crate) const HERE: NamespaceId = NamespaceId::DEFAULT;
+pub(crate) const HERE: SpaceId = SpaceId::DEFAULT;
 /// The partitions of the nodes, one after another: two on each shard.
 const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
 /// The slot the second shard starts at.
@@ -48,7 +48,7 @@ pub(crate) fn beside(vertex: GlobalVertexId) -> Vec<u8> {
     Beside::records().key(NodeId::new(vertex.vgp().get(), number))
 }
 
-/// A cluster whose namespace is on two shards.
+/// A cluster whose space is on two shards.
 pub(crate) async fn cluster(seed: u64) -> Cluster {
     let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
     cluster.settle().await.unwrap();

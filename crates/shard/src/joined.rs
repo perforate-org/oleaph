@@ -1,4 +1,4 @@
-//! Shards of one namespace, each as it was at one moment, made to agree on
+//! Shards of one space, each as it was at one moment, made to agree on
 //! the transactions between them, and made one.
 //!
 //! Neither has a place in a shard's log: whoever takes states out of an
@@ -31,8 +31,8 @@ pub enum Unjoined<E> {
     /// A key cannot be read or kept.
     #[error(transparent)]
     Medium(E),
-    /// Both hold some keys, or they are of two namespaces.
-    #[error("the shards are not two parts of one namespace")]
+    /// Both hold some keys, or they are of two spaces.
+    #[error("the shards are not two parts of one space")]
     Astray,
     /// One of them holds a transaction across shards prepared:
     /// [`ShardStateOn::abandon`] lets go of those nobody decided.
@@ -46,7 +46,7 @@ pub enum Unjoined<E> {
     Io(#[from] io::Error),
 }
 
-/// Has each of `states`, the shards of a namespace as of one moment, decide
+/// Has each of `states`, the shards of a space as of one moment, decide
 /// each part it holds prepared as any of them decided the transaction. Those
 /// that none decided stay as they are.
 ///
@@ -91,7 +91,7 @@ impl<M: Medium> ShardStateOn<M> {
         Ok(())
     }
 
-    /// Takes over all that `other` holds, a shard of the same namespace, as
+    /// Takes over all that `other` holds, a shard of the same space, as
     /// if it handed every key over: the newest value of each, its part of the
     /// graph, what it decided, and what it keeps for its apps. The clock is
     /// then at least at the other's.
@@ -102,7 +102,7 @@ impl<M: Medium> ShardStateOn<M> {
     pub fn join(&mut self, other: &Self) -> Result<(), Unjoined<M::Error>> {
         let (ours, theirs) = (self.shard(), other.shard());
         let apart = ours.keys().within(theirs.keys()).is_empty();
-        if !apart || ours.namespace() != theirs.namespace() {
+        if !apart || ours.space() != theirs.space() {
             return Err(Unjoined::Astray);
         }
         if self.kv().is_locked() || other.kv().is_locked() {
@@ -120,7 +120,7 @@ impl<M: Medium> ShardStateOn<M> {
         let given = other.holding(span)?;
         let now = self.kv().now().max(other.kv().now());
         let deadline = now.after(WHILE);
-        let primary = Primary::new(self.shard().namespace(), span.start().to_vec());
+        let primary = Primary::new(self.shard().space(), span.start().to_vec());
         let id = joining(&given);
         let open = Passage::new(id, primary.clone(), deadline, span.clone());
         self.taken(now, Command::Hand(Hand::Open(open)))?;
@@ -138,7 +138,7 @@ impl<M: Medium> ShardStateOn<M> {
         // As this shard has it: the contents name its apps too, which an
         // install that has not reached both may have made differ.
         let contents = self.holding(span)?.contents();
-        let nothing = Draft::new(Version::ZERO).into_part(primary.namespace());
+        let nothing = Draft::new(Version::ZERO).into_part(primary.space());
         let part = nothing.handing(Handing::new(Way::Take, span.clone(), contents));
         let digest = part.digest().map_err(io::Error::other)?;
         let outline = Outline::of([digest]).ok_or(Unjoined::Astray)?;

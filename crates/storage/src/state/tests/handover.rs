@@ -5,7 +5,7 @@ use crate::across::{Deadline, Primary, TxnId};
 use crate::command::Command;
 use crate::command::hand::{Hand, Passage};
 use crate::outcome::{Abort, Outcome};
-use crate::span::{NamespaceId, Span};
+use crate::span::{SpaceId, Span};
 use crate::version::Version;
 
 #[test]
@@ -14,7 +14,7 @@ fn a_span_expected_gives_way_to_another_once_its_deadline_passed() {
     let mut version = 0;
     let mut open = |moment, id, deadline| {
         version += 1;
-        let primary = Primary::new(NamespaceId::DEFAULT, "k");
+        let primary = Primary::new(SpaceId::DEFAULT, "k");
         let passage = Passage::new(
             TxnId::new(id),
             primary,

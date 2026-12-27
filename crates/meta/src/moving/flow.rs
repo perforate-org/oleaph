@@ -1,5 +1,5 @@
-//! Flushes: a span of a crash fault tolerant namespace's keys that the
-//! operator has written into another crash fault tolerant namespace, now
+//! Flushes: a span of a crash fault tolerant space's keys that the
+//! operator has written into another crash fault tolerant space, now
 //! and then, as it changes: from a hot tier, kept in memory, to a cold
 //! one, kept in pages.
 //!
@@ -20,8 +20,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{KvStateOn, Medium, ParcelDigest, Span};
 
 use crate::Unread;
-use crate::namespace::NamespaceName;
-use crate::namespace::durability::Period;
+use crate::space::SpaceName;
+use crate::space::durability::Period;
 
 /// The prefix of every flush's progress.
 const FLUSHED: &[u8] = b"flushed/";
@@ -31,7 +31,7 @@ const FLUSHED_END: &[u8] = b"flushed0";
 /// Where a flush writes its span's keys, and how.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Flow {
-    into: NamespaceName,
+    into: SpaceName,
     pick: Pick,
     after: After,
     cadence: Cadence,
@@ -52,11 +52,11 @@ pub enum Pick {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum After {
-    /// They stay: the other namespace holds a copy. Keys deleted where
+    /// They stay: the other space holds a copy. Keys deleted where
     /// they came from are deleted there too, or left, as it says.
     Keep(Deletes),
     /// They go, to free the memory they took, each together with its
-    /// write into the other namespace, and only while it is as the flush
+    /// write into the other space, and only while it is as the flush
     /// read it: a key written since stays, for the next flush.
     Evict,
 }
@@ -66,10 +66,10 @@ pub enum After {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Deletes {
-    /// It leaves them: the other namespace keeps every key it was given.
+    /// It leaves them: the other space keeps every key it was given.
     Leave,
     /// It deletes them, in the parcels it writes, so that the other
-    /// namespace holds what the span holds.
+    /// space holds what the span holds.
     Carry,
 }
 
@@ -98,10 +98,10 @@ const EVERY: u8 = 1;
 const ABOVE: u8 = 2;
 
 impl Flow {
-    /// Into the namespace so called, writing the parcels that changed,
+    /// Into the space so called, writing the parcels that changed,
     /// keeping the keys, leaving deletes, when the operator asks.
     #[must_use]
-    pub const fn new(into: NamespaceName) -> Self {
+    pub const fn new(into: SpaceName) -> Self {
         Self {
             into,
             pick: Pick::Changed,
@@ -128,9 +128,9 @@ impl Flow {
         Self { cadence, ..self }
     }
 
-    /// The namespace it writes into.
+    /// The space it writes into.
     #[must_use]
-    pub const fn into(&self) -> &NamespaceName {
+    pub const fn into(&self) -> &SpaceName {
         &self.into
     }
 
@@ -152,7 +152,7 @@ impl Flow {
         self.cadence
     }
 
-    /// Reads `<namespace> [whole] [evict|carry] [every <ms>|above
+    /// Reads `<space> [whole] [evict|carry] [every <ms>|above
     /// <bytes>]`, the words after `flush`.
     #[must_use]
     pub fn parse(words: &[&str]) -> Option<Self> {
@@ -181,7 +181,7 @@ impl Flow {
         Some(flow)
     }
 
-    /// Writes the namespace's name with its length, then a tag each for
+    /// Writes the space's name with its length, then a tag each for
     /// the pick and what comes after, then the cadence: `0`, `1 millis
     /// u64` or `2 bytes u64`.
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -211,7 +211,7 @@ impl Flow {
 
     /// Reads what [`Flow::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let into = NamespaceName::from_bytes(reader.bytes()?)?;
+        let into = SpaceName::from_bytes(reader.bytes()?)?;
         let pick = match reader.read::<u8>()? {
             CHANGED => Pick::Changed,
             WHOLE => Pick::Whole,
@@ -406,11 +406,11 @@ pub(crate) fn read<M: Medium>(
 }
 
 /// A flush the meta shard records, to run: which move it is, the
-/// namespace and span it reads, its flow, and how far it got.
+/// space and span it reads, its flow, and how far it got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flushing {
     serial: u64,
-    from: NamespaceName,
+    from: SpaceName,
     span: Span,
     flow: Flow,
     flushed: Flushed,
@@ -418,14 +418,9 @@ pub struct Flushing {
 
 impl Flushing {
     /// The `serial`th move, which flushes the keys of `span` of the
-    /// namespace `from` as `flow` says, and got as far as `flushed`.
+    /// space `from` as `flow` says, and got as far as `flushed`.
     #[must_use]
-    pub fn new(
-        serial: u64,
-        (from, span): (NamespaceName, Span),
-        flow: Flow,
-        flushed: Flushed,
-    ) -> Self {
+    pub fn new(serial: u64, (from, span): (SpaceName, Span), flow: Flow, flushed: Flushed) -> Self {
         Self {
             serial,
             from,
@@ -441,9 +436,9 @@ impl Flushing {
         self.serial
     }
 
-    /// The namespace it reads, and the span of its keys.
+    /// The space it reads, and the span of its keys.
     #[must_use]
-    pub const fn source(&self) -> (&NamespaceName, &Span) {
+    pub const fn source(&self) -> (&SpaceName, &Span) {
         (&self.from, &self.span)
     }
 
@@ -582,7 +577,7 @@ mod tests {
             prop_oneof![
                 Just(Cadence::Manual),
                 (1..u64::MAX).prop_map(|millis| Cadence::Every(
-                    crate::namespace::durability::Period::from_millis(millis).unwrap()
+                    crate::space::durability::Period::from_millis(millis).unwrap()
                 )),
                 (1..u64::MAX)
                     .prop_map(|bytes| Cadence::Above(std::num::NonZeroU64::new(bytes).unwrap())),

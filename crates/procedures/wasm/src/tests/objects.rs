@@ -1,4 +1,4 @@
-//! A procedure reaches the catalog of objects as its namespace grants,
+//! A procedure reaches the catalog of objects as its space grants,
 //! and a bucket its app makes is its own.
 
 use oleaph_crypto::Principal;
@@ -85,7 +85,7 @@ fn an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket() {
     assert_eq!(apply(&mut state, 11, gone), called(10, b"fault: NoSuchKey"));
     assert!(
         state.get(b"objects/attached/k/b.txt").unwrap().is_some(),
-        "the catalog lies among the namespace's keys"
+        "the catalog lies among the space's keys"
     );
 }
 

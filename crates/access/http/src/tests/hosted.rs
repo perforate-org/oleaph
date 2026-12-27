@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use hyper::Method;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     CDN_CACHE_CONTROL, DRAWN_BY, Digest, Edition, Incoming, Response, Shown, drawn_by,
 };
@@ -11,7 +11,7 @@ use oleaph_storage::{
 use super::{Echo, MOUNTED, exchange, request, request_with, signer_of, site, soon};
 use crate::Hosting;
 
-/// The apps of [`Echo`], each served at `<app>.<namespace>.apps.example`.
+/// The apps of [`Echo`], each served at `<app>.<space>.apps.example`.
 pub(super) fn hosted() -> Arc<Echo> {
     let apps = Echo::default();
     apps.hosting
@@ -55,10 +55,10 @@ async fn an_apps_origin_reaches_its_handler_mounted_at_the_root() {
         "{response}"
     );
     let calls = apps.calls.lock().unwrap().clone();
-    let [(namespace, call)] = calls.as_slice() else {
+    let [(space, call)] = calls.as_slice() else {
         panic!("one call: {calls:?}");
     };
-    assert_eq!(*namespace, NamespaceId::new(7));
+    assert_eq!(*space, SpaceId::new(7));
     let (_, target, told, body) = Incoming::try_from(call.args().concat().as_slice())
         .unwrap()
         .into_parts();

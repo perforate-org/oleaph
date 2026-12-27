@@ -1,7 +1,7 @@
 # Running a cluster
 
 This page starts three nodes on one machine, reads and writes from the console and from a client,
-and explains namespaces, which every other page builds on.
+and explains spaces, which every other page builds on.
 
 ## Start three nodes
 
@@ -29,8 +29,8 @@ A running node reads commands from its standard input. These are the ones to sta
 command lists them all, and [`console.rs`](../crates/node/src/console.rs) explains each.
 
 ```text
-put <key> <value> | del <key> | get <key> | split <key>    (each may end with: in <namespace>)
-shards | namespace <name> cft | namespaces
+put <key> <value> | del <key> | get <key> | split <key>    (each may end with: in <space>)
+shards | space <name> cft | spaces
 status | members | add <id> <addr> <key> | promote <id> | remove <id> | collect | quit
 ```
 
@@ -57,11 +57,11 @@ promote 4
 
 `promote` answers `cannot vote yet` until the node has caught up. `remove <id>` takes a node out.
 
-## Namespaces
+## Spaces
 
-A namespace is a separate set of keys. When you create one, you choose whom to trust with it. A
-shard belongs to one namespace, and splits stay inside it. The same key, such as `user/1`, is
-different data in another namespace. A key without a namespace is one of `default`, which every
+A space is a separate set of keys. When you create one, you choose whom to trust with it. A
+shard belongs to one space, and splits stay inside it. The same key, such as `user/1`, is
+different data in another space. A key without a space is one of `default`, which every
 cluster starts with.
 
 There are two choices, named after the faults they survive:
@@ -71,14 +71,14 @@ There are two choices, named after the faults they survive:
 - `bft` (Byzantine fault tolerant) is for operators that do not trust each other. Each operator runs
   one replica, and the data stays correct even if fewer than a third of them fail or lie. It is made
   from a file its members agree on, not from the console: see [Byzantine fault tolerant
-  namespaces](bft.md).
+  spaces](bft.md).
 
 ```text
-namespace payments cft       # make the namespace payments, on the voters of the meta shard
+space payments cft       # make the space payments, on the voters of the meta shard
 put melon red in payments
 get melon in payments        # red
 get melon                    # the melon of default, which is other data
-namespaces
+spaces
 ```
 
 A name is 1 to 63 lowercase letters, digits and `-`. It starts with a letter and does not end with
@@ -86,7 +86,7 @@ A name is 1 to 63 lowercase letters, digits and `-`. It starts with a letter and
 
 ### Durability
 
-A `cft` namespace syncs every write to the disks of a majority before it answers. The console's
+A `cft` space syncs every write to the disks of a majority before it answers. The console's
 `durability <name> …` trades some of that for speed:
 
 | Setting | A write is answered once |
@@ -96,9 +96,9 @@ A `cft` namespace syncs every write to the disks of a majority before it answers
 | `leader <ms>` | the leader's log holds it; as `interval` otherwise |
 | `fast` | as safe as `sync`, and a write that only sets or removes keys, which no other touched for a while, takes one round trip |
 
-### Transactions across namespaces
+### Transactions across spaces
 
-One transaction may span namespaces of the same kind freely. To span a `cft` and a `bft` namespace,
+One transaction may span spaces of the same kind freely. To span a `cft` and a `bft` space,
 an operator allows that pair first, with `mix <name> <name>`. Such a transaction commits on the
 `bft` side, but it is only as safe as the `cft` side: you trust the operator of that one.
 
@@ -116,8 +116,8 @@ $K client --dir client --peer $P1 get apple get melon
 ```
 
 `oleaph client` runs the operations it is given (`get <key>`, `put <key> <value>`, `del <key>`) as
-one transaction, across shards if need be. A key belongs to the namespace that `in <name>` names
-after the operation, or else to `--namespace <name>`, or else to `default`. The client learns from
+one transaction, across shards if need be. A key belongs to the space that `in <name>` names
+after the operation, or else to `--space <name>`, or else to `default`. The client learns from
 its `--peer` where the shards are, and asks each shard's leader directly. `committed at <version>`
 means that the writes are final; `aborted` means that another transaction came between, so run it
 again.

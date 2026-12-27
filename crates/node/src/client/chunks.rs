@@ -17,18 +17,18 @@ use oleaph_meta::Assurance;
 use oleaph_metrics::{Exposition, Label, Values};
 use oleaph_net::{Near, Offer, Wall};
 use oleaph_objects::{Auditing, Audits, Depot, Doubts, Marked, Mended, Mending, Seed};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use tokio::time::Instant;
 
 /// How often a node looks at which shards it holds, and whether it is to keep
 /// pieces: a chunk is pulled this soon after its shard came.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 
-/// How often a node mends the chunks of a namespace whose shards, and those
+/// How often a node mends the chunks of a space whose shards, and those
 /// that keep its pieces, stay.
 const MEND_EVERY: Duration = Duration::from_secs(3600);
 
-/// How long a node waits, at first, to mend again the chunks of a namespace
+/// How long a node waits, at first, to mend again the chunks of a space
 /// that it could not mend whole. Each time in a row doubles it, up to
 /// [`MEND_EVERY`].
 const MEND_AGAIN: Duration = LOOK_EVERY;
@@ -44,7 +44,7 @@ pub struct Chunks<S = Client<Near, Wall>> {
     depot: Arc<Depot>,
     offer: Offer,
     tally: Mutex<Tally>,
-    /// What says how each namespace is kept, once the node mends.
+    /// What says how each space is kept, once the node mends.
     client: OnceLock<Arc<S>>,
 }
 
@@ -64,15 +64,15 @@ impl<S: Shards> Chunks<S> {
         })
     }
 
-    /// How `namespace` is kept, as far as the node can tell. It waits for what
+    /// How `space` is kept, as far as the node can tell. It waits for what
     /// another node says of one it does not know, so it is not for the
     /// runtime's own threads.
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
         let client = self.client.get()?;
-        client.assurance(namespace).or_else(|| {
+        client.assurance(space).or_else(|| {
             let runtime = tokio::runtime::Handle::try_current().ok()?;
             let _learned = runtime.block_on(client.refresh());
-            client.assurance(namespace)
+            client.assurance(space)
         })
     }
 
@@ -84,7 +84,7 @@ impl<S: Shards> Chunks<S> {
 }
 
 impl Chunks {
-    /// Starts mending the chunks of each namespace that the node `me` keeps
+    /// Starts mending the chunks of each space that the node `me` keeps
     /// chunks or holds a shard of, or is to keep pieces of, reading the
     /// catalogs and reaching the other nodes through `client`, and scrubbing
     /// them all. It stops when dropped.
@@ -98,54 +98,51 @@ impl Chunks {
         Tidying { task }
     }
 
-    /// Mends the namespaces that are due, for good.
+    /// Mends the spaces that are due, for good.
     async fn mend(&self, me: NodeId, client: &Client<Near, Wall>) {
         let mut rounds = Rounds::default();
-        let mut doubts = BTreeMap::<NamespaceId, Doubts>::new();
+        let mut doubts = BTreeMap::<SpaceId, Doubts>::new();
         let began = Instant::now();
         let mut every = tokio::time::interval(LOOK_EVERY);
         loop {
             let _at = every.tick().await;
             // A look that learned nothing new goes by what it knew.
             let _learned = client.learn().await;
-            let Ok(kept) = self.depot.namespaces() else {
+            let Ok(kept) = self.depot.spaces() else {
                 continue;
             };
             let stakes = Direct::new(client).stakes(me, client.shards(), kept);
-            doubts.retain(|namespace, _| stakes.contains_key(namespace));
-            self.tally()
-                .keep(|namespace| stakes.contains_key(namespace));
-            for namespace in rounds.due(stakes, began.elapsed()) {
-                let doubts = doubts.entry(namespace).or_default();
-                let mended = self.round(me, client, (namespace, doubts)).await;
-                rounds.ended(namespace, mended.as_ref(), began.elapsed());
+            doubts.retain(|space, _| stakes.contains_key(space));
+            self.tally().keep(|space| stakes.contains_key(space));
+            for space in rounds.due(stakes, began.elapsed()) {
+                let doubts = doubts.entry(space).or_default();
+                let mended = self.round(me, client, (space, doubts)).await;
+                rounds.ended(space, mended.as_ref(), began.elapsed());
             }
         }
     }
 
-    /// Mends the chunks of `namespace` once, has the other nodes show that
+    /// Mends the chunks of `space` once, has the other nodes show that
     /// they have theirs, and counts what both came to: `None` when it could
     /// not read what the chunks are.
     async fn round(
         &self,
         me: NodeId,
         client: &Client<Near, Wall>,
-        (namespace, doubts): (NamespaceId, &mut Doubts),
+        (space, doubts): (SpaceId, &mut Doubts),
     ) -> Option<Mended> {
-        let marked = Marked::read(client, namespace, SystemTime::now())
-            .await
-            .ok()?;
+        let marked = Marked::read(client, space, SystemTime::now()).await.ok()?;
         let mended = Mending::new(client, &self.depot, me)
             .mend(&marked)
             .await
             .ok()?;
-        self.tally().note(namespace, mended);
+        self.tally().note(space, mended);
         let auditing = Auditing::new(client, &self.depot, me);
         // What was not asked for now is as likely to be the next time.
         if let Some(seed) = seed()
             && let Ok(audits) = auditing.audit(&marked, seed, doubts).await
         {
-            self.tally().audited(namespace, &audits, doubts);
+            self.tally().audited(space, &audits, doubts);
         }
         Some(mended)
     }
@@ -194,12 +191,12 @@ fn share(now: SystemTime) -> u8 {
     first
 }
 
-/// When the chunks of each namespace are mended next, on a clock that
+/// When the chunks of each space are mended next, on a clock that
 /// starts with the rounds.
 #[derive(Debug, Default)]
-struct Rounds(BTreeMap<NamespaceId, Round>);
+struct Rounds(BTreeMap<SpaceId, Round>);
 
-/// When the chunks of a namespace are mended next, and why.
+/// When the chunks of a space are mended next, and why.
 #[derive(Debug)]
 struct Round {
     /// What had the node keep chunks of it when it looked last.
@@ -211,21 +208,21 @@ struct Round {
 }
 
 impl Rounds {
-    /// The namespaces of `stakes` that are due at `now`: one it had another
+    /// The spaces of `stakes` that are due at `now`: one it had another
     /// stake in when asked last, or whose wait is over.
-    fn due(&mut self, stakes: BTreeMap<NamespaceId, Stake>, now: Duration) -> Vec<NamespaceId> {
-        self.0.retain(|namespace, _| stakes.contains_key(namespace));
+    fn due(&mut self, stakes: BTreeMap<SpaceId, Stake>, now: Duration) -> Vec<SpaceId> {
+        self.0.retain(|space, _| stakes.contains_key(space));
         let mut due = Vec::new();
-        for (namespace, stake) in stakes {
+        for (space, stake) in stakes {
             let waits = self
                 .0
-                .get(&namespace)
+                .get(&space)
                 .is_some_and(|round| round.stake == stake && round.due > now);
             if waits {
                 continue;
             }
-            due.push(namespace);
-            let round = self.0.entry(namespace).or_insert_with(|| Round {
+            due.push(space);
+            let round = self.0.entry(space).or_insert_with(|| Round {
                 stake: Stake::default(),
                 due: now,
                 again: MEND_AGAIN,
@@ -238,10 +235,10 @@ impl Rounds {
         due
     }
 
-    /// Notes that a round of `namespace` ended at `now`, and what it came
+    /// Notes that a round of `space` ended at `now`, and what it came
     /// to, if it read the catalog.
-    fn ended(&mut self, namespace: NamespaceId, mended: Option<&Mended>, now: Duration) {
-        let Some(round) = self.0.get_mut(&namespace) else {
+    fn ended(&mut self, space: SpaceId, mended: Option<&Mended>, now: Duration) {
+        let Some(round) = self.0.get_mut(&space) else {
             return;
         };
         let wait = if mended.is_some_and(Mended::is_whole) {
@@ -262,12 +259,12 @@ struct Tally {
     swept: u64,
     pulled: u64,
     left: u64,
-    /// What the last round of each namespace came to.
-    last: BTreeMap<NamespaceId, Mended>,
+    /// What the last round of each space came to.
+    last: BTreeMap<SpaceId, Mended>,
     /// What each node was found to have, or not to, when it was to show it.
     audited: BTreeMap<(NodeId, Audited), u64>,
-    /// How many parts each node fails to show again and again, by namespace.
-    failing: BTreeMap<NamespaceId, BTreeMap<NodeId, u64>>,
+    /// How many parts each node fails to show again and again, by space.
+    failing: BTreeMap<SpaceId, BTreeMap<NodeId, u64>>,
 }
 
 const LACKING: Values = Values::gauge(
@@ -316,29 +313,29 @@ const fn called(found: Audited) -> &'static str {
 }
 
 impl Tally {
-    /// Forgets what the last rounds came to of the namespaces that `are_kept`
+    /// Forgets what the last rounds came to of the spaces that `are_kept`
     /// does not say this node keeps chunks of still.
-    fn keep(&mut self, are_kept: impl Fn(&NamespaceId) -> bool) {
-        self.last.retain(|namespace, _| are_kept(namespace));
-        self.failing.retain(|namespace, _| are_kept(namespace));
+    fn keep(&mut self, are_kept: impl Fn(&SpaceId) -> bool) {
+        self.last.retain(|space, _| are_kept(space));
+        self.failing.retain(|space, _| are_kept(space));
     }
 
-    /// Counts what a round of audits of `namespace` found, and what it leaves
+    /// Counts what a round of audits of `space` found, and what it leaves
     /// to doubt.
-    fn audited(&mut self, namespace: NamespaceId, audits: &Audits, doubts: &Doubts) {
+    fn audited(&mut self, space: SpaceId, audits: &Audits, doubts: &Doubts) {
         for (node, found, count) in audits.iter() {
             let total = self.audited.entry((node, found)).or_default();
             *total = total.saturating_add(count);
         }
-        let _last = self.failing.insert(namespace, doubts.failing());
+        let _last = self.failing.insert(space, doubts.failing());
     }
 
-    /// Counts what a round of `namespace` came to.
-    fn note(&mut self, namespace: NamespaceId, mended: Mended) {
+    /// Counts what a round of `space` came to.
+    fn note(&mut self, space: SpaceId, mended: Mended) {
         self.swept = self.swept.saturating_add(mended.swept());
         self.pulled = self.pulled.saturating_add(mended.pulled());
         self.left = self.left.saturating_add(mended.left());
-        let _last = self.last.insert(namespace, mended);
+        let _last = self.last.insert(space, mended);
     }
 
     /// Its page of metrics, of a node that found `rotted` chunks bad.
@@ -395,38 +392,28 @@ impl<S: Shards + fmt::Debug + Send + Sync + 'static> oleaph_net::Holding for Chu
 
     /// Any node may hand it something, and it checks a chunk by its name, but
     /// a piece only by what comes with it: it takes one of a crash fault
-    /// tolerant namespace alone, where no node is taken to lie. A member of
+    /// tolerant space alone, where no node is taken to lie. A member of
     /// a committee goes by the pieces it has as its own.
-    fn hold(&self, namespace: NamespaceId, share: &Share) -> io::Result<()> {
+    fn hold(&self, space: SpaceId, share: &Share) -> io::Result<()> {
         let is_whole = share.part() == Part::Whole;
-        if !is_whole && self.assurance(namespace) != Some(Assurance::Cft) {
+        if !is_whole && self.assurance(space) != Some(Assurance::Cft) {
             return Err(io::Error::other(
-                "a piece is taken only in a crash fault tolerant namespace",
+                "a piece is taken only in a crash fault tolerant space",
             ));
         }
-        self.depot.hold(namespace, share)
+        self.depot.hold(space, share)
     }
 
-    fn give(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> io::Result<Option<Share>> {
-        self.depot.give(namespace, name, part)
+    fn give(&self, space: SpaceId, name: ChunkName, part: Part) -> io::Result<Option<Share>> {
+        self.depot.give(space, name, part)
     }
 
-    fn shares(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Vec<Share>> {
-        self.depot.shares(namespace, name)
+    fn shares(&self, space: SpaceId, name: ChunkName) -> io::Result<Vec<Share>> {
+        self.depot.shares(space, name)
     }
 
-    fn affirm(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> io::Result<Option<ChunkName>> {
-        self.depot.affirm(namespace, name, part)
+    fn affirm(&self, space: SpaceId, name: ChunkName, part: Part) -> io::Result<Option<ChunkName>> {
+        self.depot.affirm(space, name, part)
     }
 }
 
@@ -441,39 +428,39 @@ mod tests {
     use oleaph_meta::Assurance;
     use oleaph_net::{Holding as _, Near, Offer, Wall};
     use oleaph_objects::{Audits, Doubts, Mended};
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, TxnId};
 
     use super::{Chunks, MEND_AGAIN, MEND_EVERY, Rounds, SCRUB_EVERY, Tally, Tidying, share};
 
-    const NOTES: NamespaceId = NamespaceId::new(7);
+    const NOTES: SpaceId = SpaceId::new(7);
     const ME: NodeId = NodeId::new(1);
 
-    fn holding(shards: &[u64]) -> BTreeMap<NamespaceId, Stake> {
+    fn holding(shards: &[u64]) -> BTreeMap<SpaceId, Stake> {
         laid_out(shards, 0)
     }
 
     /// A stake in [`NOTES`]: `shards`, and the pieces of the layout `layout`.
-    fn laid_out(shards: &[u64], layout: u64) -> BTreeMap<NamespaceId, Stake> {
+    fn laid_out(shards: &[u64], layout: u64) -> BTreeMap<SpaceId, Stake> {
         let shards = shards.iter().copied().map(ShardId::new);
         let shards = shards.map(|id| (id, BTreeSet::from([ME]))).collect();
         BTreeMap::from([(NOTES, Stake::new(shards, layout))])
     }
 
-    /// A cluster where the namespace 8 is Byzantine fault tolerant, and the
-    /// namespace 9 is not known until it is asked for.
+    /// A cluster where the space 8 is Byzantine fault tolerant, and the
+    /// space 9 is not known until it is asked for.
     #[derive(Debug, Default)]
     struct Laid {
         learned: OnceLock<()>,
     }
 
     impl Shards for Laid {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             None
         }
 
-        fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-            match namespace.get() {
+        fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+            match space.get() {
                 8 => Some(Assurance::Bft),
                 9 => self.learned.get().map(|()| Assurance::Cft),
                 _ => Some(Assurance::Cft),
@@ -499,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_is_due_each_hour_and_as_soon_as_its_shards_change() {
+    fn a_space_is_due_each_hour_and_as_soon_as_its_shards_change() {
         let mut rounds = Rounds::default();
         let start = Duration::from_secs(5);
         let hour = start.saturating_add(MEND_EVERY);
@@ -585,7 +572,7 @@ mod tests {
 
     #[test]
     fn the_page_tells_of_each_node_what_it_showed() {
-        let other = NamespaceId::new(8);
+        let other = SpaceId::new(8);
         let two = NodeId::new(2);
         let mut tally = Tally::default();
         tally.audited.extend([
@@ -612,10 +599,10 @@ mod tests {
             ]
         );
         tally.note(NOTES, Mended::default());
-        tally.keep(|namespace| *namespace == other);
+        tally.keep(|space| *space == other);
         assert_eq!(tally.last.len(), 0);
         assert!(lines(&tally).contains(&"oleaph_audits_failing{node=\"2\"} 2".to_owned()));
-        // Of a namespace, what the last round left to doubt counts.
+        // Of a space, what the last round left to doubt counts.
         tally.audited(other, &Audits::default(), &Doubts::default());
         assert!(lines(&tally).contains(&"oleaph_audits_failing{node=\"2\"} 0".to_owned()));
     }
@@ -659,7 +646,7 @@ mod tests {
         let piece = Share::of(&chunk, ["4+2.0".parse().unwrap()]).pop().unwrap();
         // One that waits for what other nodes say, as the server has it do.
         let taken = tokio::task::spawn_blocking(move || {
-            [7, 8, 9].map(|id| chunks.hold(NamespaceId::new(id), &piece).is_ok())
+            [7, 8, 9].map(|id| chunks.hold(SpaceId::new(id), &piece).is_ok())
         });
         assert_eq!(taken.await.unwrap(), [true, false, true]);
     }

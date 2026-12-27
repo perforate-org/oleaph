@@ -16,15 +16,15 @@
 //! registry/pledge/<node>       the key a node votes with where it is
 //!                              seated next, until a committee seats it
 //! registry/pledged/<node><hash> each key a node ever pledged, by its hash
-//! registry/namespace/<namespace> who holds it: an operator or a shard
-//! registry/name/<name>         the namespace that goes by the name
-//! registry/leave/<shard><namespace> a shard's leave to take its word
-//! registry/feed/<shard><namespace><operator> the span of a shard the
-//!                              operator may import the namespace into
+//! registry/space/<space> who holds it: an operator or a shard
+//! registry/name/<name>         the space that goes by the name
+//! registry/leave/<shard><space> a shard's leave to take its word
+//! registry/feed/<shard><space><operator> the span of a shard the
+//!                              operator may import the space into
 //! registry/region/<principal> where an operator's region meta listens
 //! registry/requirements        what members must meet, once set
 //! registry/listen/<node>       where a node listens
-//! registry/span/<shard>        a shard's namespace, span, and the
+//! registry/span/<shard>        a shard's space, span, and the
 //!                              epoch its span is in, if it keeps one
 //! registry/split/<shard><epoch> how the shard's span changed in the
 //!                              epoch: a split, or a handover
@@ -34,7 +34,7 @@
 //!                              gave keys by could be made
 //! ```
 //!
-//! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
+//! Versions, shards, nodes and spaces in keys are big-endian, so that they sort
 //! in order. A record is never overwritten: each mutation is one version
 //! further.
 
@@ -52,7 +52,7 @@ use oleaph_codec::{DecodeError, Reader};
 use crate::{alone, under, whole};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{DualKey, Principal, VerifyingKey};
-use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
+use oleaph_shard::{Shard, ShardId, SpaceId, Split};
 use oleaph_storage::{Command, Deadline, Entry, FieldedState, PagedError, Span, Stage, WriteBatch};
 
 use super::anchor::{Anchor, AnchorCertificate};
@@ -64,13 +64,13 @@ use super::enrolment::{
 use super::feeding::{FeedingCertificate, feed_of, recorded};
 use super::listening::{Listening, ListeningCertificate, Successor};
 use super::mutation::{CharterCertificate, Mutation};
-use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::{Region, RegionCertificate};
 use super::requirement::{Requirements, RequirementsCertificate, Shortfall};
+use super::space::{ClaimCertificate, Holder, LeaveCertificate, Named};
 
-use crate::NamespaceName;
-use crate::namespace::tenants::standings;
+use crate::SpaceName;
 use crate::nodes::standing::Standing;
+use crate::space::tenants::standings;
 
 /// The key of the count of mutations recorded.
 const VERSION: &[u8] = b"registry/version";
@@ -86,13 +86,13 @@ const NODES: &[u8] = b"registry/node/";
 const PLEDGES: &[u8] = b"registry/pledge/";
 /// Where each key a node ever pledged is kept, by its hash.
 const PLEDGED: &[u8] = b"registry/pledged/";
-/// Where the operator of each namespace is kept.
-const NAMESPACES: &[u8] = b"registry/namespace/";
+/// Where the operator of each space is kept.
+const SPACES: &[u8] = b"registry/space/";
 /// Where each shard's leaves are kept.
 const LEAVES: &[u8] = b"registry/leave/";
 /// Where each shard's feeds are kept.
 const FEEDS: &[u8] = b"registry/feed/";
-/// Where the namespace each name names is kept.
+/// Where the space each name names is kept.
 const NAMES: &[u8] = b"registry/name/";
 /// Where the region meta of each operator is kept.
 const REGIONS: &[u8] = b"registry/region/";
@@ -100,7 +100,7 @@ const REGIONS: &[u8] = b"registry/region/";
 const LISTENINGS: &[u8] = b"registry/listen/";
 /// The key of what the registry requires of members, once set.
 const REQUIREMENTS: &[u8] = b"registry/requirements";
-/// Where the span of each shard that keeps a namespace is kept.
+/// Where the span of each shard that keeps a space is kept.
 const SPANS: &[u8] = b"registry/span/";
 /// Where each turn of each shard's span is kept, by the epoch of the span
 /// it changed.
@@ -208,14 +208,14 @@ fn pledged_key(node: NodeId, key: &VerifyingKey) -> Vec<u8> {
     [PLEDGED, &node.get().to_be_bytes(), &hash].concat()
 }
 
-/// The key of the namespace named `name`.
-pub(super) fn name_key(name: &NamespaceName) -> Vec<u8> {
+/// The key of the space named `name`.
+pub(super) fn name_key(name: &SpaceName) -> Vec<u8> {
     [NAMES, name.as_str().as_bytes()].concat()
 }
 
-/// The key of who holds `namespace`.
-pub(super) fn namespace_key(namespace: NamespaceId) -> Vec<u8> {
-    [NAMESPACES, &namespace.get().to_be_bytes()].concat()
+/// The key of who holds `space`.
+pub(super) fn space_key(space: SpaceId) -> Vec<u8> {
+    [SPACES, &space.get().to_be_bytes()].concat()
 }
 
 /// The prefix of `shard`'s leaves.
@@ -223,9 +223,9 @@ fn leaves_key(shard: ShardId) -> Vec<u8> {
     [LEAVES, &shard.get().to_be_bytes()].concat()
 }
 
-/// The key of `shard`'s leave to take `namespace`'s word.
-fn leave_key(shard: ShardId, namespace: NamespaceId) -> Vec<u8> {
-    [leaves_key(shard).as_slice(), &namespace.get().to_be_bytes()].concat()
+/// The key of `shard`'s leave to take `space`'s word.
+fn leave_key(shard: ShardId, space: SpaceId) -> Vec<u8> {
+    [leaves_key(shard).as_slice(), &space.get().to_be_bytes()].concat()
 }
 
 /// The side whose consent a mutation lacks.
@@ -315,28 +315,28 @@ pub enum Refusal {
     /// A node no operator vouched for.
     #[error("node {0} is not recorded")]
     Unrecorded(NodeId),
-    /// A namespace held before: a namespace is its holder's for good.
-    #[error("namespace {0} is held already")]
-    Claimed(NamespaceId),
-    /// A name a namespace goes by already.
+    /// A space held before: a space is its holder's for good.
+    #[error("space {0} is held already")]
+    Claimed(SpaceId),
+    /// A name a space goes by already.
     #[error("the name {0} is taken")]
-    Named(NamespaceName),
-    /// A namespace no operator claims.
-    #[error("namespace {0} is not claimed")]
-    Unclaimed(NamespaceId),
+    Named(SpaceName),
+    /// A space no operator claims.
+    #[error("space {0} is not claimed")]
+    Unclaimed(SpaceId),
     /// A leave or a feed for the meta shard, which keeps only the
     /// registry.
-    #[error("the meta shard takes no namespace's word or keys")]
+    #[error("the meta shard takes no space's word or keys")]
     Registry,
     /// A leave the shard has already.
-    #[error("{shard} takes namespace {namespace}'s word already")]
+    #[error("{shard} takes space {space}'s word already")]
     Left {
         /// The shard.
         shard: ShardId,
-        /// The namespace.
-        namespace: NamespaceId,
+        /// The space.
+        space: SpaceId,
     },
-    /// A split of a shard that keeps no namespace: the meta shard, or one
+    /// A split of a shard that keeps no space: the meta shard, or one
     /// chartered without one.
     #[error("{0} keeps no span to split")]
     Unspanned(ShardId),
@@ -484,53 +484,53 @@ impl Registry {
             .map_err(Refusal::Unreadable)
     }
 
-    /// Who holds `namespace`, if `kv` records it.
+    /// Who holds `space`, if `kv` records it.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn namespace(kv: &FieldedState, namespace: NamespaceId) -> Result<Option<Holder>, Refusal> {
-        kv.get(&namespace_key(namespace))?
+    pub fn space(kv: &FieldedState, space: SpaceId) -> Result<Option<Holder>, Refusal> {
+        kv.get(&space_key(space))?
             .map(|bytes| whole(&bytes, Holder::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
 
-    /// The namespace named `name`, if `kv` records it.
+    /// The space named `name`, if `kv` records it.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn named(kv: &FieldedState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
+    pub fn named(kv: &FieldedState, name: &SpaceName) -> Result<Option<SpaceId>, Refusal> {
         kv.get(&name_key(name))?
             .map(|bytes| whole(&bytes, read_id))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
 
-    /// What recording `holder` holds `namespace` writes, if neither its
+    /// What recording `holder` holds `space` writes, if neither its
     /// id nor its name is taken in `kv`.
-    fn hold(kv: &FieldedState, namespace: &Named, holder: Holder) -> Result<WriteBatch, Refusal> {
-        if Self::namespace(kv, namespace.id())?.is_some() {
-            return Err(Refusal::Claimed(namespace.id()));
+    fn hold(kv: &FieldedState, space: &Named, holder: Holder) -> Result<WriteBatch, Refusal> {
+        if Self::space(kv, space.id())?.is_some() {
+            return Err(Refusal::Claimed(space.id()));
         }
-        if Self::named(kv, namespace.name())?.is_some() {
-            return Err(Refusal::Named(namespace.name().clone()));
+        if Self::named(kv, space.name())?.is_some() {
+            return Err(Refusal::Named(space.name().clone()));
         }
         Ok(WriteBatch::new()
-            .put(namespace_key(namespace.id()), holder.to_bytes())
+            .put(space_key(space.id()), holder.to_bytes())
             .put(
-                name_key(namespace.name()),
-                namespace.id().get().to_le_bytes().to_vec(),
+                name_key(space.name()),
+                space.id().get().to_le_bytes().to_vec(),
             ))
     }
 
-    /// The namespaces whose word `shard` takes, as `kv` records them.
+    /// The spaces whose word `shard` takes, as `kv` records them.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of them does not read.
-    pub fn leaves(kv: &FieldedState, shard: ShardId) -> Result<BTreeSet<NamespaceId>, Refusal> {
+    pub fn leaves(kv: &FieldedState, shard: ShardId) -> Result<BTreeSet<SpaceId>, Refusal> {
         let prefix = leaves_key(shard);
         records(kv, &prefix)
             .map(|record| left_of(&prefix, &record?.0))
@@ -560,9 +560,9 @@ impl Registry {
             Mutation::Charter(certificate) => {
                 let (shard, standing) = self.charter(kv, certificate)?;
                 let batch = match certificate.charter().holding() {
-                    Some((namespace, holder)) => Self::hold(kv, namespace, holder)?.put(
+                    Some((space, holder)) => Self::hold(kv, space, holder)?.put(
                         span_key(shard),
-                        encoded(|out| Shard::whole(namespace.id(), shard).encode(out)),
+                        encoded(|out| Shard::whole(space.id(), shard).encode(out)),
                     ),
                     None => WriteBatch::new(),
                 };
@@ -730,7 +730,7 @@ impl Registry {
         Ok(WriteBatch::new().put(anchor_key(shard), encoded(|out| anchor.encode(out))))
     }
 
-    /// The namespace, span and span's epoch of `shard`, if `kv` records
+    /// The space, span and span's epoch of `shard`, if `kv` records
     /// that it keeps one.
     ///
     /// # Errors
@@ -748,7 +748,7 @@ impl Registry {
     /// and the new shard, under one id past every id the registry
     /// records, decided from its first epoch by the shard's committee of
     /// today under keys of their own there, taking the word of the
-    /// namespaces the shard takes.
+    /// spaces the shard takes.
     fn split(
         &self,
         kv: &FieldedState,
@@ -781,7 +781,7 @@ impl Registry {
                 .put(span_key(shard), encoded(|out| halves.left().encode(out)))
                 .put(span_key(right), encoded(|out| halves.right().encode(out)))
                 .put(shard_key(right), standing.to_bytes()),
-            |batch, namespace| batch.put(leave_key(right, namespace), Vec::new()),
+            |batch, space| batch.put(leave_key(right, space), Vec::new()),
         );
         // The new shard takes the imports the shard takes, as it takes
         // the word the shard takes.
@@ -1106,19 +1106,19 @@ impl Registry {
         Ok(WriteBatch::new().put(region_key(operator), bytes))
     }
 
-    /// What recording the namespace `certificate` claims writes, if the
+    /// What recording the space `certificate` claims writes, if the
     /// registry in `kv` allows it.
     fn claim(
         &self,
         kv: &FieldedState,
         certificate: &ClaimCertificate,
     ) -> Result<WriteBatch, Refusal> {
-        let (namespace, operator) = certificate.subject();
+        let (space, operator) = certificate.subject();
         let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
         if !certificate.signed_by(&key, self.meta(kv)?.domain()) {
             return Err(Refusal::Unvouched(operator));
         }
-        Self::hold(kv, namespace, Holder::Operator(operator))
+        Self::hold(kv, space, Holder::Operator(operator))
     }
 
     /// What recording the leave `certificate` names writes, if the
@@ -1128,16 +1128,16 @@ impl Registry {
         kv: &FieldedState,
         certificate: &LeaveCertificate,
     ) -> Result<WriteBatch, Refusal> {
-        let (shard, namespace) = certificate.subject();
+        let (shard, space) = certificate.subject();
         if shard == self.meta {
             return Err(Refusal::Registry);
         }
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
-        let Some(Holder::Operator(operator)) = Self::namespace(kv, namespace)? else {
-            return Err(Refusal::Unclaimed(namespace));
+        let Some(Holder::Operator(operator)) = Self::space(kv, space)? else {
+            return Err(Refusal::Unclaimed(space));
         };
-        if Self::leaves(kv, shard)?.contains(&namespace) {
-            return Err(Refusal::Left { shard, namespace });
+        if Self::leaves(kv, shard)?.contains(&space) {
+            return Err(Refusal::Left { shard, space });
         }
         let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
         certificate
@@ -1149,14 +1149,14 @@ impl Registry {
                 },
                 Dissent::Operator => Refusal::Unvouched(operator),
             })?;
-        Ok(WriteBatch::new().put(leave_key(shard, namespace), Vec::new()))
+        Ok(WriteBatch::new().put(leave_key(shard, space), Vec::new()))
     }
 
     /// What recording the feed `certificate` names writes, if the
     /// registry in `kv` allows it: in place of the feed its caller had
-    /// from the namespace into the shard, if any. A feed that grants a
-    /// span needs the signature of the namespace's operator; one
-    /// withdrawn does not, as the namespace may have changed hands since
+    /// from the space into the shard, if any. A feed that grants a
+    /// span needs the signature of the space's operator; one
+    /// withdrawn does not, as the space may have changed hands since
     /// it was granted.
     fn feed(
         &self,
@@ -1169,7 +1169,7 @@ impl Registry {
         }
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
         let holder = match feed.grant() {
-            Grant::Into(_) => match Self::namespace(kv, feed.source())? {
+            Grant::Into(_) => match Self::space(kv, feed.source())? {
                 Some(Holder::Operator(operator)) => Some(operator),
                 Some(_) | None => return Err(Refusal::Unclaimed(feed.source())),
             },
@@ -1383,18 +1383,18 @@ fn shard_of(key: &[u8], bytes: &[u8]) -> Result<(ShardId, Standing), Refusal> {
     Ok((ShardId::new(u64::from_be_bytes(id)), standing))
 }
 
-/// The namespace whose word the leave kept at `key`, under `prefix`,
+/// The space whose word the leave kept at `key`, under `prefix`,
 /// takes.
-fn left_of(prefix: &[u8], key: &[u8]) -> Result<NamespaceId, Refusal> {
+fn left_of(prefix: &[u8], key: &[u8]) -> Result<SpaceId, Refusal> {
     key.strip_prefix(prefix)
         .and_then(|id| <[u8; 4]>::try_from(id).ok())
-        .map(|id| NamespaceId::new(u32::from_be_bytes(id)))
+        .map(|id| SpaceId::new(u32::from_be_bytes(id)))
         .ok_or(Refusal::Unreadable(DecodeError::Invalid))
 }
 
-/// The shard whose leave is kept at `key`, and the namespace whose word
+/// The shard whose leave is kept at `key`, and the space whose word
 /// it takes.
-fn leave_of(key: &[u8]) -> Result<(ShardId, NamespaceId), Refusal> {
+fn leave_of(key: &[u8]) -> Result<(ShardId, SpaceId), Refusal> {
     let (id, _) = key
         .strip_prefix(LEAVES)
         .and_then(|rest| rest.split_first_chunk::<8>())
@@ -1428,9 +1428,9 @@ pub(super) fn pledging_spans(pledge: &Pledge) -> Vec<Span> {
         .collect()
 }
 
-/// Reads a namespace's id, as a name's key holds it.
-pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<NamespaceId, DecodeError> {
-    Ok(NamespaceId::new(reader.read()?))
+/// Reads a space's id, as a name's key holds it.
+pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<SpaceId, DecodeError> {
+    Ok(SpaceId::new(reader.read()?))
 }
 
 /// The members of `committee`, each with the key it votes with.
@@ -1466,7 +1466,7 @@ fn fit(kv: &FieldedState, committee: &Committee) -> Result<Vec<Node>, Refusal> {
 /// Whatever is listed of the meta shard's own committee, a follower goes on
 /// believing the one it believed, until that hands the shard to another.
 ///
-/// A shard may follow a directory of namespaces instead of the registry: then
+/// A shard may follow a directory of spaces instead of the registry: then
 /// it believes the shards that the directory says where they stand. No shard
 /// is both, so the keys tell which it follows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1505,7 +1505,7 @@ impl Directory for Listings {
         let mut version = 0;
         let mut shards = BTreeMap::new();
         let mut kept = Vec::new();
-        let mut leaves: BTreeMap<ShardId, BTreeSet<NamespaceId>> = BTreeMap::new();
+        let mut leaves: BTreeMap<ShardId, BTreeSet<SpaceId>> = BTreeMap::new();
         let mut feeds: BTreeMap<ShardId, Feeds> = BTreeMap::new();
         let mut splits = Vec::new();
         let mut conveyance = None;
@@ -1517,7 +1517,7 @@ impl Directory for Listings {
                 drop(shards.insert(shard, standing.vouchers().clone()));
             } else if key.starts_with(SPANS) {
                 let shard = whole(bytes, Shard::decode).map_err(Disallowed::new)?;
-                kept.push((shard.id(), shard.namespace()));
+                kept.push((shard.id(), shard.space()));
             } else if key.starts_with(SPLITS) {
                 let turn = whole(bytes, Turn::decode).map_err(Disallowed::new)?;
                 splits.extend(turn.into_split());
@@ -1529,8 +1529,8 @@ impl Directory for Listings {
                 let held = feeds.entry(shard).or_default();
                 *held = std::mem::take(held).with(feed);
             } else {
-                let (shard, namespace) = leave_of(key).map_err(Disallowed::new)?;
-                let _new = leaves.entry(shard).or_default().insert(namespace);
+                let (shard, space) = leave_of(key).map_err(Disallowed::new)?;
+                let _new = leaves.entry(shard).or_default().insert(space);
             }
         }
         let peers = shards
@@ -1538,9 +1538,9 @@ impl Directory for Listings {
             .fold(Peers::none(), |peers, (shard, vouchers)| {
                 peers.with(shard, vouchers)
             });
-        let peers = kept.into_iter().fold(peers, |peers, (shard, namespace)| {
-            peers.keeping(shard, namespace)
-        });
+        let peers = kept
+            .into_iter()
+            .fold(peers, |peers, (shard, space)| peers.keeping(shard, space));
         let granted = |shard| {
             Granted::new(
                 leaves.get(&shard).cloned().unwrap_or_default(),

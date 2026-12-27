@@ -1,7 +1,7 @@
-//! Carrying errands between the shards many namespaces share and the
-//! directory that places the namespaces there.
+//! Carrying errands between the shards many spaces share and the
+//! directory that places the spaces there.
 //!
-//! The directory opens and erases a namespace by an errand of its shard,
+//! The directory opens and erases a space by an errand of its shard,
 //! which the shard runs on a proof that the directory asks it, and the
 //! directory frees the name of an erased one on a proof that the shard
 //! erased it. It moves one by an errand to each of two shards: the one that
@@ -9,9 +9,9 @@
 //! It has one erased, too, on a proof that its shard was not paid for it for
 //! too long, which the shard finds when it is told to look ([`Overdue`]).
 //! It tells whoever asks where each shard stands, which the successions of the
-//! shard's committees carry on. Anyone may bring any of these: a client that opens a namespace does
+//! shard's committees carry on. Anyone may bring any of these: a client that opens a space does
 //! not wait for this. The members of each committee bring what no one did,
-//! from the other's proofs ([`carry`]). A namespace that moves, which nobody
+//! from the other's proofs ([`carry`]). A space that moves, which nobody
 //! writes to meanwhile, a member of the directory brings all the way
 //! ([`Movers`]).
 //!
@@ -47,11 +47,11 @@ use crate::{Net, client};
 /// turn is.
 pub const EVERY: Duration = Duration::from_secs(10);
 
-/// The most steps of errands, chunks of a namespace, or proofs for the
+/// The most steps of errands, chunks of a space, or proofs for the
 /// directory that a member brings in one round: the node's other chores wait for it.
 const MOST: usize = 64;
 
-/// At how many namespaces of a shard a member looks in one round, for whether
+/// At how many spaces of a shard a member looks in one round, for whether
 /// they are paid for.
 const LOOKS: u32 = 64;
 
@@ -66,8 +66,8 @@ pub enum Unbrought {
     /// terms believe no committee of it.
     #[error("no member of {0} proves what it holds")]
     Unproved(ShardId),
-    /// What the shard keeps of its errands and namespaces does not read.
-    #[error("what the shard keeps of its namespaces does not read: {0}")]
+    /// What the shard keeps of its errands and spaces does not read.
+    #[error("what the shard keeps of its spaces does not read: {0}")]
     Unread(String),
     /// What the directory holds does not read.
     #[error(transparent)]
@@ -92,9 +92,9 @@ pub enum Unbrought {
 /// bring the shard what others prove for it, if it is this member's turn:
 /// how many it brought.
 ///
-/// The next errands of a shard many namespaces share, from their directory,
+/// The next errands of a shard many spaces share, from their directory,
 /// what is on its way there, from the shards that gave it, and that some there
-/// are not paid for; to a directory, what it waits for of its namespaces, from
+/// are not paid for; to a directory, what it waits for of its spaces, from
 /// their shards, that some ended there, that one of those became busy or full,
 /// and that one is busy, or about to be full, and another is not. What the
 /// directory moves then, [`Movers`] bring there. To any other shard, nothing.
@@ -163,10 +163,10 @@ fn alone(key: &[u8], shard: ShardId) -> Result<Window, Unbrought> {
     span.map(Window::from).ok_or(Unbrought::Unproved(shard))
 }
 
-/// What a shard of a directory says of the namespaces it holds.
+/// What a shard of a directory says of the spaces it holds.
 struct Seen {
     shard: ShardId,
-    /// What it carries, as of late, unless it is reserved for one namespace:
+    /// What it carries, as of late, unless it is reserved for one space:
     /// then others neither open there nor are moved for it.
     burden: Option<Burden>,
     /// Those that ended there.
@@ -238,7 +238,7 @@ impl Bringing<'_> {
         Ok(MOST)
     }
 
-    /// Brings the shard the namespaces on their way to it, as far as the
+    /// Brings the shard the spaces on their way to it, as far as the
     /// shards that gave them prove what they held. One that is not given yet
     /// is left for later.
     async fn landings(&self) -> Result<usize, Unbrought> {
@@ -275,7 +275,7 @@ impl Bringing<'_> {
     }
 
     /// Brings the directory the proofs of what it waits for of its
-    /// namespaces. What did not come to pass yet is left for later.
+    /// spaces. What did not come to pass yet is left for later.
     async fn learnt(&self) -> Result<usize, Unbrought> {
         let read = self
             .replica
@@ -296,7 +296,7 @@ impl Bringing<'_> {
         Ok(brought)
     }
 
-    /// Has the shard, whose rules are `rules`, see to those of its namespaces
+    /// Has the shard, whose rules are `rules`, see to those of its spaces
     /// that hold what nobody pays for: how many it does anything about at
     /// `now`. It looks at some each turn.
     async fn overdue(&self, rules: Shared, now: Deadline) -> Result<usize, Unbrought> {
@@ -340,7 +340,7 @@ impl Bringing<'_> {
         Ok(seen)
     }
 
-    /// Has the directory erase the namespaces that ended where they are, as
+    /// Has the directory erase the spaces that ended where they are, as
     /// `seen` tells: how many.
     async fn lapsed(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
         let ended = seen
@@ -400,7 +400,7 @@ impl Bringing<'_> {
         said.map(|(grounds, _)| grounds)
     }
 
-    /// Has the directory move a namespace from the busiest of its shards to
+    /// Has the directory move a space from the busiest of its shards to
     /// the idlest, if that relieves it, on proofs of how busy each is: how
     /// many it moves. The directory refuses while an earlier one settles.
     ///
@@ -419,7 +419,7 @@ impl Bringing<'_> {
         Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
     }
 
-    /// Has the directory move a namespace from the fullest of its shards, if
+    /// Has the directory move a space from the fullest of its shards, if
     /// that is about to be full, to the one that holds the least, on proofs of
     /// what both carry and of what that one holds: how many it moves. It looks
     /// for the one to move among some of them each turn.

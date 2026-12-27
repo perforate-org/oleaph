@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use lenticel_core::{Held, Holder, Lease, LeaseError};
 use oleaph_client::{Error, Shards};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Answer, Ends, Failure, Lives, Op, Renew, Script, When};
 use tokio::runtime::Handle;
 
@@ -26,17 +26,12 @@ pub struct OleaphLease<S> {
 }
 
 impl<S: Shards + Send + 'static> OleaphLease<S> {
-    /// The lease of `daemon` in `namespace`, reached as
+    /// The lease of `daemon` in `space`, reached as
     /// [`OleaphPlot::new`](crate::OleaphPlot::new) says.
     #[must_use]
-    pub fn new(
-        shards: Arc<S>,
-        namespace: NamespaceId,
-        daemon: &DaemonName,
-        runtime: Handle,
-    ) -> Self {
+    pub fn new(shards: Arc<S>, space: SpaceId, daemon: &DaemonName, runtime: Handle) -> Self {
         Self {
-            reached: Reached::new(shards, namespace, runtime),
+            reached: Reached::new(shards, space, runtime),
             tenant: Tenant::new(Names::of(daemon).single(Single::Lease)),
         }
     }

@@ -1,5 +1,5 @@
 //! Writes on the fast path (CURP), under faults: clients set keys of a
-//! namespace kept `fast`, each key by one client at a time with rising
+//! space kept `fast`, each key by one client at a time with rising
 //! values, while replicas crash, lose power, restart and get cut off.
 //! Whatever happens, a write a client was told applied stays: a key never
 //! ends older than the last value acknowledged, nor holds a value never
@@ -24,9 +24,9 @@ use std::time::Duration;
 
 use futures_util::future::join;
 use oleaph_client::{Direct, Error};
-use oleaph_meta::{Durability, NamespaceName};
+use oleaph_meta::{Durability, SpaceName};
 use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Rng, each_seed};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::{SimInstant, SimRuntime};
@@ -57,28 +57,24 @@ struct Told {
     uncertain: u64,
 }
 
-/// A namespace called `quick`, kept `fast`, which the client knows of.
-async fn quick(cluster: &mut Cluster) -> NamespaceId {
-    let name: NamespaceName = "quick".parse().unwrap();
-    let namespace = cluster
-        .create_namespace(&name)
-        .await
-        .expect("created")
-        .namespace();
+/// A space called `quick`, kept `fast`, which the client knows of.
+async fn quick(cluster: &mut Cluster) -> SpaceId {
+    let name: SpaceName = "quick".parse().unwrap();
+    let space = cluster.create_space(&name).await.expect("created").space();
     cluster.settle().await.unwrap();
     assert!(
         cluster.keep(&name, Durability::Fast).await.is_some(),
         "kept fast"
     );
     cluster.settle().await.unwrap();
-    namespace
+    space
 }
 
 /// Sets key `index` to the next value.
-async fn set(cluster: &Cluster, namespace: NamespaceId, index: u64, told: Told) -> Told {
+async fn set(cluster: &Cluster, space: SpaceId, index: u64, told: Told) -> Told {
     let next = told.sent + 1;
     let batch = WriteBatch::new().put(key(index), next.to_string());
-    let stored = Direct::new(cluster).store(namespace, batch).await;
+    let stored = Direct::new(cluster).store(space, batch).await;
     match stored {
         Ok(()) => Told {
             acknowledged: next,
@@ -95,19 +91,14 @@ async fn set(cluster: &Cluster, namespace: NamespaceId, index: u64, told: Told) 
 }
 
 /// Two writes at once, of two keys.
-async fn writes(cluster: &Cluster, namespace: NamespaceId, rng: &mut Rng, told: &mut [Told]) {
+async fn writes(cluster: &Cluster, space: SpaceId, rng: &mut Rng, told: &mut [Told]) {
     let first = rng.below(KEYS);
     let second = (first + 1 + rng.below(KEYS - 1)) % KEYS;
     let (one, other) = join(
+        set(cluster, space, first, told[usize::try_from(first).unwrap()]),
         set(
             cluster,
-            namespace,
-            first,
-            told[usize::try_from(first).unwrap()],
-        ),
-        set(
-            cluster,
-            namespace,
+            space,
             second,
             told[usize::try_from(second).unwrap()],
         ),
@@ -141,11 +132,11 @@ fn run(seed: u64) -> Vec<Told> {
         let size = if seed.is_multiple_of(2) { 3 } else { 5 };
         let mut cluster = Cluster::start(seed, size, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
-        let namespace = quick(&mut cluster).await;
+        let space = quick(&mut cluster).await;
         let mut told = vec![Told::default(); usize::try_from(KEYS).unwrap()];
         for _ in 0..STEPS {
             match rng.below(100) {
-                0..70 => writes(&cluster, namespace, &mut rng, &mut told).await,
+                0..70 => writes(&cluster, space, &mut rng, &mut told).await,
                 70..75 => crash_one(&mut cluster, &mut rng),
                 75..78 => lose_power_of_one(&mut cluster, &mut rng),
                 78..90 => restart_one(&mut cluster, &mut rng),
@@ -168,7 +159,7 @@ fn run(seed: u64) -> Vec<Told> {
         }
         for (index, heard) in (0..KEYS).zip(&told) {
             let held = first
-                .get_in(namespace, &key(index))
+                .get_in(space, &key(index))
                 .map_or(0, |bytes| value(&bytes));
             assert!(
                 (heard.acknowledged..=heard.sent).contains(&held),
@@ -190,17 +181,17 @@ fn a_write_on_the_fast_path_that_was_done_stays() {
 
 /// One-way delay of every link in [`a_write_on_the_fast_path_takes_one_round_trip`].
 const ONE_WAY: Duration = Duration::from_millis(50);
-/// Writes timed in each namespace.
+/// Writes timed in each space.
 const TIMED: u64 = 20;
 
 /// How long `TIMED` writes, one after the other, take on average in
-/// `namespace`.
-async fn timed(cluster: &Cluster, namespace: NamespaceId) -> Duration {
+/// `space`.
+async fn timed(cluster: &Cluster, space: SpaceId) -> Duration {
     let start = SimInstant::now();
     for index in 0..TIMED {
         let batch = WriteBatch::new().put(key(index % KEYS), index.to_string());
         Direct::new(cluster)
-            .store(namespace, batch)
+            .store(space, batch)
             .await
             .expect("stored");
     }
@@ -222,12 +213,12 @@ fn a_write_on_the_fast_path_takes_one_round_trip() {
         faults.client_delay = ONE_WAY;
         let mut cluster = Cluster::start(61, 5, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
-        let namespace = quick(&mut cluster).await;
+        let space = quick(&mut cluster).await;
         cluster.set_faults(faults);
         // A leader that heard from every voter over the slower links.
         SimRuntime::sleep(Duration::from_secs(1)).await;
-        let slow = timed(&cluster, NamespaceId::DEFAULT).await;
-        let fast = timed(&cluster, namespace).await;
+        let slow = timed(&cluster, SpaceId::DEFAULT).await;
+        let fast = timed(&cluster, space).await;
         eprintln!("one-way {ONE_WAY:?}: sync {slow:?} a write, fast {fast:?}");
         let round_trip = ONE_WAY * 2;
         assert!(

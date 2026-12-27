@@ -1,19 +1,19 @@
-//! What the console asks of the apps of the namespaces, whose records the meta
+//! What the console asks of the apps of the spaces, whose records the meta
 //! shard keeps: to change them, and to show them.
 
 use std::collections::BTreeMap;
 
-use oleaph_meta::{Day, Meta, NamespaceName, Registry};
+use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent};
 
 use super::told;
 use crate::args::installation::{Installation, naming};
 
-/// Has the shards of the namespace `name` install `installation`.
+/// Has the shards of the space `name` install `installation`.
 pub(crate) async fn install(
     meta: &Meta<'_, Replica, Quic>,
-    name: NamespaceName,
+    name: SpaceName,
     installation: Installation,
 ) -> String {
     let kept = match installation.turns() {
@@ -37,22 +37,20 @@ pub(crate) async fn install(
     }
 }
 
-/// The versions of `app` that the namespace `name` keeps, as `registry` says,
+/// The versions of `app` that the space `name` keeps, as `registry` says,
 /// if it installed it.
-fn kept(registry: &Registry, name: &NamespaceName, app: &AppName) -> Option<Editions> {
-    let (_, namespace) = registry.namespaces().find(|(named, _)| *named == name)?;
-    let (_, editions) = registry
-        .apps(namespace.id())
-        .find(|(kept, _)| *kept == app)?;
+fn kept(registry: &Registry, name: &SpaceName, app: &AppName) -> Option<Editions> {
+    let (_, space) = registry.spaces().find(|(named, _)| *named == name)?;
+    let (_, editions) = registry.apps(space.id()).find(|(kept, _)| *kept == app)?;
     Some(editions.clone())
 }
 
 pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
     match meta.registry().await {
         Ok(registry) => registry
-            .namespaces()
-            .map(|(name, namespace)| {
-                let id = namespace.id();
+            .spaces()
+            .map(|(name, space)| {
+                let id = space.id();
                 let grants: BTreeMap<&AppName, &Grants> = registry.grants(id).collect();
                 let spent: BTreeMap<&AppName, Spent> = registry.spent(id).collect();
                 let limits: BTreeMap<&AppName, Limits> = registry.limits(id).collect();

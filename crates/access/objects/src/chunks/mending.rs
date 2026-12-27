@@ -2,7 +2,7 @@
 //! that are to keep them ([`Seats`]). A chunk lies outside its shard's
 //! history, so nothing brings it to a new replica, nor a piece to a keeper
 //! newly seated, but this: each node looks, now and then, at which chunks
-//! the catalog of a namespace names and who is to keep which part of each,
+//! the catalog of a space names and who is to keep which part of each,
 //! and then
 //!
 //! - sweeps the chunks that nothing names ([`Depot::sweep`]),
@@ -28,13 +28,13 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use oleaph_client::{ChunkName, Direct, Error, Part, Seats, Shards};
 use oleaph_consensus::NodeId;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use super::depot::Depot;
 use super::marking::{GRACE, Marked};
 use super::{AT_ONCE, blocking};
 
-/// What mending a namespace's chunks came to.
+/// What mending a space's chunks came to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Mended {
@@ -151,7 +151,7 @@ impl<'a, S: Shards> Mending<'a, S> {
         Self { shards, depot, me }
     }
 
-    /// Mends the chunks of the namespace of `marked`, which that names:
+    /// Mends the chunks of the space of `marked`, which that names:
     /// sweeps, pulls and lets go, as the module says.
     ///
     /// # Errors
@@ -159,20 +159,20 @@ impl<'a, S: Shards> Mending<'a, S> {
     /// When the depot was not read or swept, and nothing was pulled or let go
     /// of. A chunk that could not be is counted instead.
     pub async fn mend(&self, marked: &Marked) -> io::Result<Mended> {
-        let (namespace, marks) = (marked.namespace(), marked.marks());
+        let (space, marks) = (marked.space(), marked.marks());
         let before = marked.at().checked_sub(GRACE);
         let before = before.unwrap_or(SystemTime::UNIX_EPOCH);
         let (swept, kept) = {
             let (depot, marks) = (Arc::clone(self.depot), Arc::clone(marks));
             blocking(move || {
-                let swept = depot.sweep(namespace, &marks, before)?;
-                Ok((swept, depot.kept(namespace)?))
+                let swept = depot.sweep(space, &marks, before)?;
+                Ok((swept, depot.kept(space)?))
             })
             .await?
         };
         let (mut lacked, mut leaving, mut unplaced) = (Vec::new(), Vec::new(), 0_u64);
         for (name, _) in marks.iter() {
-            let due = self.due(namespace, name, marks.at(name));
+            let due = self.due(space, name, marks.at(name));
             let kept = kept.get(&name);
             let is_kept = |part| kept.is_some_and(|kept| kept.contains(part));
             let pulled = due.keep.iter().filter(|(part, _)| !is_kept(part));
@@ -191,11 +191,11 @@ impl<'a, S: Shards> Mending<'a, S> {
         leaving.sort_by_cached_key(|((name, _), _)| turn(self.me, *name));
         let pulls = lacked
             .into_iter()
-            .map(|(piece, key)| self.pull(namespace, key, piece));
+            .map(|(piece, key)| self.pull(space, key, piece));
         let (pulled, lacking) = counted(pulls).await;
         let leaves = leaving
             .into_iter()
-            .map(|(piece, keys)| self.leave(namespace, keys, piece));
+            .map(|(piece, keys)| self.leave(space, keys, piece));
         let (left, staying) = counted(leaves).await;
         Ok(Mended {
             swept,
@@ -207,11 +207,11 @@ impl<'a, S: Shards> Mending<'a, S> {
         })
     }
 
-    /// What this node is to do about the chunk of `namespace` named `name`,
+    /// What this node is to do about the chunk of `space` named `name`,
     /// of the objects at `keys`.
     fn due<'k>(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         name: ChunkName,
         keys: impl Iterator<Item = &'k Arc<[u8]>>,
     ) -> Due {
@@ -219,7 +219,7 @@ impl<'a, S: Shards> Mending<'a, S> {
         let mut noted = Vec::new();
         let mut due = Due::default();
         for key in keys {
-            let seats = direct.seats(namespace, Some(key), name);
+            let seats = direct.seats(space, Some(key), name);
             if !noted.contains(&seats) {
                 due.note(key, seats.as_ref(), self.me);
                 noted.push(seats);
@@ -228,49 +228,49 @@ impl<'a, S: Shards> Mending<'a, S> {
         due
     }
 
-    /// Pulls `part` of the chunk of `namespace` named `name`, of the object
+    /// Pulls `part` of the chunk of `space` named `name`, of the object
     /// at `key`, from the nodes that have it, or can make it.
     async fn pull(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         key: Arc<[u8]>,
         (name, part): Piece,
     ) -> Result<Done, Failed> {
         let direct = Direct::new(self.shards);
         let kept = Arc::clone(self.depot);
-        let own = blocking(move || kept.shares(namespace, name)).await?;
-        let pulled = direct.share(namespace, (&key, name), part, own).await?;
+        let own = blocking(move || kept.shares(space, name)).await?;
+        let pulled = direct.share(space, (&key, name), part, own).await?;
         let Some(share) = pulled else {
             return Ok(Done::Not);
         };
         let depot = Arc::clone(self.depot);
-        blocking(move || depot.hold(namespace, &share)).await?;
+        blocking(move || depot.hold(space, &share)).await?;
         Ok(Done::Did)
     }
 
-    /// Lets go of `part` of the chunk of `namespace` named `name` once every
+    /// Lets go of `part` of the chunk of `space` named `name` once every
     /// node that is to keep a part of it for the objects at `keys` has it,
     /// unless it is held in the meantime. Those that lack theirs are handed
     /// it when this node has all of the chunk, and pull it themselves
     /// otherwise, as the members of a committee always do.
     async fn leave(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         keys: Vec<Arc<[u8]>>,
         (name, part): Piece,
     ) -> Result<Done, Failed> {
         let direct = Direct::new(self.shards);
-        let Some(leaving) = self.depot.leave(namespace, name, part)? else {
+        let Some(leaving) = self.depot.leave(space, name, part)? else {
             return Ok(Done::Did);
         };
         for key in keys {
             let depot = Arc::clone(self.depot);
             let whole = async move {
                 // One that cannot be read is as one it does not have.
-                let read = blocking(move || depot.chunk(namespace, name)).await;
+                let read = blocking(move || depot.chunk(space, name)).await;
                 read.ok().flatten()
             };
-            direct.affirm(namespace, (&key, name), whole).await?;
+            direct.affirm(space, (&key, name), whole).await?;
         }
         Ok(if leaving.go()? { Done::Did } else { Done::Not })
     }

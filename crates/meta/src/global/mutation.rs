@@ -13,9 +13,9 @@ use super::division::DivisionCertificate;
 use super::enrolment::{NodeCertificate, OperatorCertificate, PledgeCertificate};
 use super::feeding::FeedingCertificate;
 use super::listening::ListeningCertificate;
-use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::RegionCertificate;
 use super::requirement::RequirementsCertificate;
+use super::space::{ClaimCertificate, Holder, LeaveCertificate, Named};
 
 /// What a signature on a charter is over, after the domain.
 const CHARTER: &[u8] = b"oleaph-registry charter";
@@ -28,9 +28,9 @@ const CHANGE_TAG: u8 = 1;
 const OPERATOR_TAG: u8 = 2;
 /// The tag of a node its operator vouches for.
 const NODE_TAG: u8 = 3;
-/// The tag of a namespace its operator claims.
+/// The tag of a space its operator claims.
 const CLAIM_TAG: u8 = 4;
-/// The tag of a shard's leave to take a namespace's word.
+/// The tag of a shard's leave to take a space's word.
 const LEAVE_TAG: u8 = 5;
 /// The tag of where an operator's region meta listens.
 const LOCATE_TAG: u8 = 6;
@@ -51,54 +51,54 @@ const SETTLE_TAG: u8 = 13;
 /// The tag of the key a node pledges to vote with.
 const PLEDGE_TAG: u8 = 14;
 
-/// The flag of a charter that keeps no namespace.
+/// The flag of a charter that keeps no space.
 const UNNAMED: u8 = 0;
-/// The flag of a charter that keeps a namespace.
+/// The flag of a charter that keeps a space.
 const NAMED: u8 = 1;
 
 /// A new BFT shard, with its first committee and where its members are,
-/// and the namespace it keeps, if any.
+/// and the space it keeps, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Charter {
     shard: ShardId,
     first: Change,
-    namespace: Option<Named>,
+    space: Option<Named>,
 }
 
 impl Charter {
     /// Shard `shard`, decided by `first`'s committee from its first
-    /// epoch on, keeping no namespace; or `None` unless `first` starts
+    /// epoch on, keeping no space; or `None` unless `first` starts
     /// the first epoch.
     #[must_use]
     pub fn new(shard: ShardId, first: Change) -> Option<Self> {
         (first.epoch() == Epoch::FIRST).then_some(Self {
             shard,
             first,
-            namespace: None,
+            space: None,
         })
     }
 
-    /// The same charter, whose shard keeps `namespace`.
+    /// The same charter, whose shard keeps `space`.
     #[must_use]
-    pub fn keeping(self, namespace: Named) -> Self {
+    pub fn keeping(self, space: Named) -> Self {
         Self {
-            namespace: Some(namespace),
+            space: Some(space),
             ..self
         }
     }
 
-    /// The namespace the shard keeps, if any.
+    /// The space the shard keeps, if any.
     #[must_use]
-    pub const fn namespace(&self) -> Option<&Named> {
-        self.namespace.as_ref()
+    pub const fn space(&self) -> Option<&Named> {
+        self.space.as_ref()
     }
 
-    /// The namespace the shard keeps, if any, with the shard as its
+    /// The space the shard keeps, if any, with the shard as its
     /// holder.
     pub(super) fn holding(&self) -> Option<(&Named, Holder)> {
-        self.namespace
+        self.space
             .as_ref()
-            .map(|namespace| (namespace, Holder::Shard(self.shard)))
+            .map(|space| (space, Holder::Shard(self.shard)))
     }
 
     /// The shard it charters.
@@ -131,15 +131,15 @@ impl Charter {
     }
 
     /// Writes the shard, `u64`, the first change, then a flag, and the
-    /// namespace after it if there is one.
+    /// space after it if there is one.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.shard.get().to_le_bytes())?;
         self.first.encode(out)?;
-        match &self.namespace {
+        match &self.space {
             None => out.write_all(&[UNNAMED]),
-            Some(namespace) => {
+            Some(space) => {
                 out.write_all(&[NAMED])?;
-                namespace.encode(out)
+                space.encode(out)
             }
         }
     }
@@ -234,10 +234,10 @@ pub enum Mutation {
     Operator(OperatorCertificate),
     /// Records a node its operator vouches for.
     Node(NodeCertificate),
-    /// Records a crash fault tolerant namespace its operator claims.
+    /// Records a crash fault tolerant space its operator claims.
     Claim(ClaimCertificate),
-    /// Has a shard take a namespace's word, with the consent of a quorum
-    /// of its committee of today and of the namespace's operator.
+    /// Has a shard take a space's word, with the consent of a quorum
+    /// of its committee of today and of the space's operator.
     Leave(LeaveCertificate),
     /// Records where an operator's region meta listens, as the operator
     /// says.
@@ -251,14 +251,14 @@ pub enum Mutation {
     /// committee of today, and hands the keys from the split on to a new
     /// shard.
     Split(DivisionCertificate),
-    /// Lets an operator import a crash fault tolerant namespace's keys
+    /// Lets an operator import a crash fault tolerant space's keys
     /// into a span of a shard, with the consent of a quorum of the
     /// shard's committee of today.
     Feed(FeedingCertificate),
     /// Anchors a shard's ledger, which more than `f` of its committee of
     /// today say they applied.
     Anchor(AnchorCertificate),
-    /// Opens a handover of keys between two shards of a namespace, with
+    /// Opens a handover of keys between two shards of a space, with
     /// the consent of a quorum of each one's committee of today.
     Convey(ConveyanceCertificate),
     /// Settles the open handover a shard is to give keys by, as this proof

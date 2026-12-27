@@ -17,7 +17,7 @@ use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
 use oleaph_storage::{Deadline, KeyValue, Span, Unsettled, Version};
 
@@ -28,11 +28,11 @@ use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
 
-/// The graph of a namespace as of one moment, whichever shards hold it.
+/// The graph of a space as of one moment, whichever shards hold it.
 #[derive(Debug)]
 pub struct Snapshot<'shards, S> {
     direct: Direct<'shards, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
     moment: Deadline,
 }
 
@@ -103,20 +103,20 @@ fn unfit() -> Error {
 }
 
 impl<'shards, S: Shards> Snapshot<'shards, S> {
-    /// The graph of `namespace` on `shards` as it is now, on the clock
+    /// The graph of `space` on `shards` as it is now, on the clock
     /// the coordinators share.
     #[must_use]
-    pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
-        Self::at(shards, namespace, shards.now())
+    pub fn now(shards: &'shards S, space: SpaceId) -> Self {
+        Self::at(shards, space, shards.now())
     }
 
-    /// The graph of `namespace` on `shards` as of `moment`, which an
+    /// The graph of `space` on `shards` as of `moment`, which an
     /// earlier snapshot gave.
     #[must_use]
-    pub const fn at(shards: &'shards S, namespace: NamespaceId, moment: Deadline) -> Self {
+    pub const fn at(shards: &'shards S, space: SpaceId, moment: Deadline) -> Self {
         Self {
             direct: Direct::new(shards),
-            namespace,
+            space,
             moment,
         }
     }
@@ -287,7 +287,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<(Vec<(Shard, Version)>, Vec<Option<Vec<u8>>>), Error> {
         let mut shards = BTreeMap::new();
         for key in touched {
-            let shard = self.direct.locate(self.namespace, &key)?;
+            let shard = self.direct.locate(self.space, &key)?;
             let _first = shards.entry(shard).or_insert(key);
         }
         let looks = shards.into_values().map(Look::Start);
@@ -445,7 +445,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         self.sweep(marks.collect(), Sweeping::paged(pages)).await
     }
 
-    /// The first `most` entries of the namespace in `span`, in their order.
+    /// The first `most` entries of the space in `span`, in their order.
     ///
     /// However many members of a Byzantine fault tolerant shard are behind,
     /// these are the entries as of the moment: one honest member at least
@@ -533,9 +533,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// `rosters`, each cut to the partitions that one shard holds: a call
     /// for each.
     fn rosters(&self, rosters: &[Roster]) -> Result<Vec<(ShardId, Part<Roster>)>, Error> {
-        let runs = self.direct.shards.partitions(self.namespace);
+        let runs = self.direct.shards.partitions(self.space);
         if runs.is_empty() {
-            return Err(Error::Unmapped(self.namespace));
+            return Err(Error::Unmapped(self.space));
         }
         let cut = |roster: &Roster| {
             let roster = *roster;
@@ -570,15 +570,15 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         match look {
             Look::Vertex(read) => self.partition(read.vgp()),
             Look::Vertices(roster) => self.partition(*roster.partitions().start()),
-            Look::Value(key) | Look::Start(key) => self.direct.locate(self.namespace, key),
-            Look::Sweep(window) => self.direct.locate(self.namespace, window.span().start()),
+            Look::Value(key) | Look::Start(key) => self.direct.locate(self.space, key),
+            Look::Sweep(window) => self.direct.locate(self.space, window.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
         }
     }
 
     /// The shard that holds partition `vgp`.
     fn partition(&self, vgp: Vgp) -> Result<ShardId, Error> {
-        self.direct.locate(self.namespace, &partition_start(vgp)?)
+        self.direct.locate(self.space, &partition_start(vgp)?)
     }
 
     /// What `part` finds on `shard`; the inner error when asking again

@@ -1,4 +1,4 @@
-//! What JavaScript sees: a cluster joined, its namespaces, and what a key
+//! What JavaScript sees: a cluster joined, its spaces, and what a key
 //! held as it was looked at. `ts/` wraps each; programs use those.
 //!
 //! A function here runs on JavaScript's thread only to copy what it was
@@ -80,18 +80,15 @@ pub struct Cluster {
 
 #[napi]
 impl Cluster {
-    /// The namespace named `name`.
+    /// The space named `name`.
     #[napi]
-    pub fn namespace<'env>(
+    pub fn space<'env>(
         &self,
         env: &'env Env,
         name: String,
-    ) -> napi::Result<PromiseRaw<'env, Namespace>> {
+    ) -> napi::Result<PromiseRaw<'env, Space>> {
         let answers = self.answers.clone();
-        promise(env, self.joined.namespace(name), |here| Namespace {
-            here,
-            answers,
-        })
+        promise(env, self.joined.space(name), |here| Space { here, answers })
     }
 
     /// Leaves the cluster once what is under way is done.
@@ -101,17 +98,17 @@ impl Cluster {
     }
 }
 
-/// A namespace of a cluster joined, whose keys and values are bytes: each
-/// call is as `oleaph_driver::Namespace` says.
+/// A space of a cluster joined, whose keys and values are bytes: each
+/// call is as `oleaph_driver::Space` says.
 #[napi]
 #[derive(Debug, Clone)]
-pub struct Namespace {
-    here: oleaph_driver::Namespace,
+pub struct Space {
+    here: oleaph_driver::Space,
     answers: Answers,
 }
 
 #[napi]
-impl Namespace {
+impl Space {
     /// The value `key` holds, or nothing.
     #[napi]
     pub fn get(&self, id: u32, key: &[u8]) {
@@ -130,7 +127,7 @@ impl Namespace {
         self.answers.answer(id, self.here.range(asked));
     }
 
-    /// The first of the entries [`Namespace::range`] reads, and the frame to
+    /// The first of the entries [`Space::range`] reads, and the frame to
     /// ask for the next page with.
     #[napi]
     pub fn page(&self, id: u32, asked: &[u8]) {
@@ -171,7 +168,7 @@ impl Namespace {
     }
 }
 
-/// The graph of a namespace as of one moment.
+/// The graph of a space as of one moment.
 #[napi]
 #[derive(Debug)]
 pub struct Snapshot {

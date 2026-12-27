@@ -1,4 +1,4 @@
-//! A catalog in the keys of a simulated cluster whose namespace is split
+//! A catalog in the keys of a simulated cluster whose space is split
 //! in the middle of a bucket: puts, the If-None-Match refusal, a listing
 //! that reads across the split, and a bucket removed once empty.
 
@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use oleaph_objects::{BucketName, Catalog, Keys, Listing, ObjectKey, Refused, Upload, When};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use openraft_rt_sim::SimRuntime;
 
@@ -22,7 +22,7 @@ fn a_catalog_keeps_its_objects_across_a_split() {
             "split"
         );
         cluster.settle().await.unwrap();
-        let catalog = Catalog::new(Keys::of(&cluster, NamespaceId::DEFAULT));
+        let catalog = Catalog::new(Keys::of(&cluster, SpaceId::DEFAULT));
         let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let notes: BucketName = "notes".parse().unwrap();
         catalog.create(&notes, now).await.unwrap();

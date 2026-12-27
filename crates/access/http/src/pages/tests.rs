@@ -14,7 +14,7 @@ use oleaph_codec::DecodeError;
 use oleaph_coding::Packed;
 use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     AppName, CDN_CACHE_CONTROL, Call, DRAWN_BY, Digest, Header, Incoming, Interpreted, KEPT_WHILE,
     Response, drawn_by,
@@ -37,7 +37,7 @@ use crate::asked::Visit;
 use crate::tests::Kept;
 use crate::{Apps, Door, Standing, Witness};
 
-const GAMES: NamespaceId = NamespaceId::new(7);
+const GAMES: SpaceId = SpaceId::new(7);
 
 /// An app that draws a page of its price.
 struct Shop {
@@ -145,25 +145,25 @@ impl State {
 impl Apps for Shop {
     type Objects<'apps> = Kept;
 
-    fn objects(&self, _namespace: NamespaceId) -> Kept {
+    fn objects(&self, _space: SpaceId) -> Kept {
         Kept::default()
     }
 
-    fn witness(&self, _namespace: NamespaceId) -> Witness {
+    fn witness(&self, _space: SpaceId) -> Witness {
         Witness::Node
     }
 
-    async fn namespace(&self, _name: &str) -> Option<NamespaceId> {
+    async fn space(&self, _name: &str) -> Option<SpaceId> {
         Some(GAMES)
     }
 
     async fn standing(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         app: &AppName,
         keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        assert_eq!((namespace, app.as_str()), (GAMES, "shop"));
+        assert_eq!((space, app.as_str()), (GAMES, "shop"));
         let told = {
             let mut state = self.state.lock();
             state.checked = state.checked.saturating_add(1);
@@ -174,8 +174,8 @@ impl Apps for Shop {
         Ok(told)
     }
 
-    async fn call(&self, namespace: NamespaceId, call: Call) -> Result<Interpreted, Error> {
-        assert_eq!(namespace, GAMES);
+    async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
+        assert_eq!(space, GAMES);
         let request = Incoming::try_from(call.args().first().unwrap().as_slice()).unwrap();
         let (_, target, headers, _) = request.into_parts();
         assert_eq!(&*target, "/items?of=now");
@@ -203,7 +203,7 @@ impl Apps for Shop {
 
     async fn search(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         _search: Search,
         _quality: Quality,
     ) -> Result<Vec<Hit>, Error> {
@@ -212,20 +212,20 @@ impl Apps for Shop {
 
     async fn ask(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         _question: String,
         _quality: Quality,
     ) -> Result<Answered, Error> {
         Err(Error::Unanswered)
     }
 
-    fn is_open(&self, _namespace: NamespaceId, _door: Door) -> bool {
+    fn is_open(&self, _space: SpaceId, _door: Door) -> bool {
         false
     }
 
     async fn query(
         &self,
-        _namespace: NamespaceId,
+        _space: SpaceId,
         _caller: Option<&Principal>,
         _query: Query,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
@@ -388,7 +388,7 @@ fn only_a_get_that_does_not_say_who_asks_is_for_a_page() {
     ];
     assert!(others.iter().all(|other| *other != named));
     assert!(others.iter().all(|other| other.app() == named.app()));
-    let elsewhere = Address::of((NamespaceId::new(8), &visit()), &Method::GET, &headers(&[]));
+    let elsewhere = Address::of((SpaceId::new(8), &visit()), &Method::GET, &headers(&[]));
     assert_ne!(elsewhere.unwrap().name().app(), named.app());
 }
 

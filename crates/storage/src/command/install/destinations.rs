@@ -1,4 +1,4 @@
-//! Where a namespace's apps may call out to.
+//! Where a space's apps may call out to.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -101,7 +101,7 @@ impl fmt::Display for Destination {
     }
 }
 
-/// Where a namespace's apps may call out to: no place until the operator
+/// Where a space's apps may call out to: no place until the operator
 /// names some.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Destinations(BTreeSet<Destination>);

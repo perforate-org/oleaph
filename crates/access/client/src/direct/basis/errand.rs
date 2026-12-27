@@ -3,7 +3,7 @@
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_gql::Carrying;
 use oleaph_graph::Vgp;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Deadline, Decided, Lock, Primary, Settling, TxnId};
 
@@ -19,7 +19,7 @@ use crate::shards::Shards;
 /// shards turned out to have moved.
 const ASKS: usize = 2;
 
-/// One run of a query that changes a crash fault tolerant namespace, on the
+/// One run of a query that changes a crash fault tolerant space, on the
 /// node of a leader, near what it reads.
 ///
 /// Its sender names the one transaction it may commit, where that is decided
@@ -29,7 +29,7 @@ const ASKS: usize = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Errand {
     id: TxnId,
-    namespace: NamespaceId,
+    space: SpaceId,
     /// The partition it is decided beside, and where its new vertices go
     /// that have no neighbors.
     home: Slot,
@@ -64,18 +64,13 @@ pub enum Fate {
 }
 
 impl Errand {
-    /// The next of `tries` to run a query over `namespace`, near partition
+    /// The next of `tries` to run a query over `space`, near partition
     /// `home`; near any one, without.
-    pub fn new(
-        shards: &impl Shards,
-        namespace: NamespaceId,
-        home: Option<Vgp>,
-        tries: &Tries,
-    ) -> Self {
+    pub fn new(shards: &impl Shards, space: SpaceId, home: Option<Vgp>, tries: &Tries) -> Self {
         let home = home.and_then(|vgp| Slot::new(vgp.get()));
         Self {
             id: shards.next_txn(),
-            namespace,
+            space,
             home: home.unwrap_or_else(|| draw(shards)),
             deadline: shards.now().after(LOCK_TTL),
             settling: tries.settling(),
@@ -83,10 +78,10 @@ impl Errand {
         }
     }
 
-    /// The namespace it is for.
+    /// The space it is for.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// Where vertices without neighbors go.
@@ -106,7 +101,7 @@ impl Errand {
 
     /// What its transaction goes by.
     pub(super) fn lock(&self) -> Lock {
-        let primary = Primary::new(self.namespace, self.home.start());
+        let primary = Primary::new(self.space, self.home.start());
         Lock::new(self.id, primary, self.deadline)
     }
 
@@ -115,7 +110,7 @@ impl Errand {
     /// changed there: nobody knows yet what the query touches.
     pub async fn send(&self, shards: &impl Shards, asked: Vec<u8>) -> Returned {
         caught_up(shards, |_, _| true).await;
-        let Some(shard) = shards.locate(self.namespace, &self.home.start()) else {
+        let Some(shard) = shards.locate(self.space, &self.home.start()) else {
             return Returned::Declined;
         };
         match shards.call(shard, Call::Run(asked)).await {
@@ -142,7 +137,7 @@ impl Errand {
     /// Appends it to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.id.get().to_le_bytes());
-        out.extend_from_slice(&self.namespace.get().to_le_bytes());
+        out.extend_from_slice(&self.space.get().to_le_bytes());
         out.extend_from_slice(&self.home.get().to_le_bytes());
         out.extend_from_slice(&self.deadline.nanos().to_le_bytes());
         out.push(match self.settling {
@@ -163,7 +158,7 @@ impl Errand {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             id: TxnId::new(reader.read()?),
-            namespace: NamespaceId::new(reader.read()?),
+            space: SpaceId::new(reader.read()?),
             home: Slot::new(reader.read()?).ok_or(DecodeError::Invalid)?,
             deadline: Deadline::from_nanos(reader.read()?),
             settling: match reader.read::<u8>()? {
@@ -202,10 +197,10 @@ mod tests {
         );
         let home = any::<u16>().prop_filter_map("no partition", Slot::new);
         (any::<u128>(), any::<u32>(), home, any::<u64>(), how).prop_map(
-            |(id, namespace, home, deadline, (settling, carrying))| Errand {
+            |(id, space, home, deadline, (settling, carrying))| Errand {
                 carrying,
                 id: TxnId::new(id),
-                namespace: NamespaceId::new(namespace),
+                space: SpaceId::new(space),
                 home,
                 deadline: Deadline::from_nanos(deadline),
                 settling,
@@ -227,10 +222,10 @@ mod tests {
 
     #[test]
     fn an_errand_of_no_known_settling_does_not_read() {
-        let namespace = NamespaceId::DEFAULT;
+        let space = SpaceId::DEFAULT;
         let errand = Errand {
             id: TxnId::new(7),
-            namespace,
+            space,
             home: Slot::FIRST,
             deadline: Deadline::from_millis(9),
             settling: Settling::Around,

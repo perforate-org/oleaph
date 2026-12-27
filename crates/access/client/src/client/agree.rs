@@ -387,7 +387,7 @@ mod tests {
     use std::task::Poll;
 
     use futures_util::FutureExt as _;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Abort, Access, Deadline, Unreadable, Version};
     use parking_lot::Mutex;
 
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn a_begin_counts_each_shard_apart() {
         let shard = Shard::first();
-        let forged = Shard::whole(NamespaceId::new(3), ShardId::new(4));
+        let forged = Shard::whole(SpaceId::new(3), ShardId::new(4));
         let mut tally = committee_of(4);
         assert_eq!(tally.add(begun(&forged, 9)), None, "forged");
         assert_eq!(tally.add(begun(&shard, 5)), None, "one");

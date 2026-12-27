@@ -1,13 +1,13 @@
 # Oleaph documentation
 
 Start with the [quick start](../README.md#quick-start), then
-[Running a cluster](cluster.md), which explains namespaces and clients.
+[Running a cluster](cluster.md), which explains spaces and clients.
 
 ## Use the database
 
 | Page | About |
 | --- | --- |
-| [Running a cluster](cluster.md) | nodes, the console, namespaces, durability, clients |
+| [Running a cluster](cluster.md) | nodes, the console, spaces, durability, clients |
 | [Redis clients](redis.md) | the commands, and what differs from Redis |
 | [GQL and SQL](queries.md) | querying the graph, indexes, permissions |
 | [Tables](tables.md) | declaring in SQL what a label holds |
@@ -31,8 +31,8 @@ Start with the [quick start](../README.md#quick-start), then
 | [The console in a browser](browser.md) | seeing nodes, shards and committees, and who may |
 | [Backup and restore](backup.md) | going back to any moment of the last days |
 | [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |
-| [Byzantine fault tolerant namespaces](bft.md) | committees of operators, and the registry |
-| [Sharing a shard](shared-shards.md) | many small namespaces on one shard |
+| [Byzantine fault tolerant spaces](bft.md) | committees of operators, and the registry |
+| [Sharing a shard](shared-shards.md) | many small spaces on one shard |
 
 ## Understand it
 

@@ -1,4 +1,4 @@
-//! The bodies of the apps of crash fault tolerant namespaces, as the meta
+//! The bodies of the apps of crash fault tolerant spaces, as the meta
 //! shard records them:
 //!
 //! ```text
@@ -16,7 +16,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     AppName, Debut, Digest, Install, KvStateOn, Language, Manifest, Medium, Packed, Sizes,
     Unadmitted, Unmade,
@@ -87,7 +87,7 @@ impl Consignment {
         Err(MetaError::Contended)
     }
 
-    /// What it comes to in a namespace whose sizes are `sizes`, by the records
+    /// What it comes to in a space whose sizes are `sizes`, by the records
     /// `txn` reads.
     ///
     /// # Errors
@@ -124,18 +124,14 @@ impl Consignment {
         })
     }
 
-    /// Records in `txn` that the app of `namespace` has this version, whose
+    /// Records in `txn` that the app of `space` has this version, whose
     /// parts [`keep_part`] kept: whether it does.
     ///
     /// # Errors
     ///
     /// As [`record_version`](super::record_version).
-    pub(crate) fn record(
-        &self,
-        txn: &mut impl Transaction,
-        namespace: NamespaceId,
-    ) -> Result<bool> {
-        super::record_version(txn, (namespace, &self.app), &self.manifest, self.debut)
+    pub(crate) fn record(&self, txn: &mut impl Transaction, space: SpaceId) -> Result<bool> {
+        super::record_version(txn, (space, &self.app), &self.manifest, self.debut)
     }
 
     /// Appends `bytes(app) | debut u8 | manifest | count u32 | bytes(part)*`.
@@ -173,7 +169,7 @@ impl Consignment {
     }
 }
 
-/// What a consignment comes to in a namespace, by the records.
+/// What a consignment comes to in a space, by the records.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Weighed {
     /// These parts are neither sent nor recorded, or were sent with too few
@@ -185,7 +181,7 @@ pub(crate) enum Weighed {
     Fit(BTreeMap<Digest, Packed>),
 }
 
-/// Why `manifest` and `parts` make no body of an app in a namespace whose
+/// Why `manifest` and `parts` make no body of an app in a space whose
 /// sizes are `sizes`.
 fn admit(
     manifest: &Manifest,

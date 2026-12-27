@@ -16,7 +16,7 @@ use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Mix};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Span, TxnId, Unsettled,
@@ -30,16 +30,16 @@ use crate::remote::{Call, Judging, Placed, Reply, Request};
 /// reaches them over the network; a simulation reaches its replicas
 /// directly.
 pub trait Shards: Sync {
-    /// The shard that holds `key` of `namespace`, as far as this client
-    /// knows, or `None` when it knows no shards of the namespace.
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId>;
+    /// The shard that holds `key` of `space`, as far as this client
+    /// knows, or `None` when it knows no shards of the space.
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId>;
 
-    /// The graph partitions of `namespace`, each run of them with the
+    /// The graph partitions of `space`, each run of them with the
     /// shard that holds it, ascending, as [`Shards::locate`] finds them:
-    /// empty when this client knows no shards of the namespace.
-    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+    /// empty when this client knows no shards of the space.
+    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
         let slots = (0..Slot::COUNT).filter_map(Slot::new);
-        let held = slots.filter_map(|slot| Some((slot, self.locate(namespace, &slot.start())?)));
+        let held = slots.filter_map(|slot| Some((slot, self.locate(space, &slot.start())?)));
         let mut runs: Vec<(RangeInclusive<Vgp>, ShardId)> = Vec::new();
         for (slot, shard) in held {
             let vgp = Vgp::new(slot.get());
@@ -53,20 +53,20 @@ pub trait Shards: Sync {
 
     /// The shard [`Shards::locate`] names, with the keys it holds, as far
     /// as this client knows: `None` when it does not know them.
-    fn located(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+    fn located(&self, _space: SpaceId, _key: &[u8]) -> Option<Shard> {
         None
     }
 
-    /// The parts of `span` that shards of `namespace` hold, ascending, each
+    /// The parts of `span` that shards of `space` hold, ascending, each
     /// with its shard, as [`Shards::located`] finds them: what comes after a
     /// shard whose keys this client does not know counts as that shard's.
-    fn parts(&self, namespace: NamespaceId, span: &Span) -> Vec<(Span, ShardId)> {
+    fn parts(&self, space: SpaceId, span: &Span) -> Vec<(Span, ShardId)> {
         let mut parts = Vec::new();
         let mut rest = Some(span.clone());
         while let Some(left) = rest.take()
-            && let Some(shard) = self.locate(namespace, left.start())
+            && let Some(shard) = self.locate(space, left.start())
         {
-            let held = self.located(namespace, left.start());
+            let held = self.located(space, left.start());
             let head = held.and_then(|held| held.keys().head(&left));
             let (part, after) = head.unwrap_or((left, None));
             parts.push((part, shard));
@@ -75,11 +75,11 @@ pub trait Shards: Sync {
         parts
     }
 
-    /// How `namespace` is kept, as far as this client knows, or `None`
-    /// when it knows no such namespace.
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance>;
+    /// How `space` is kept, as far as this client knows, or `None`
+    /// when it knows no such space.
+    fn assurance(&self, space: SpaceId) -> Option<Assurance>;
 
-    /// Every shard of every namespace, learned afresh.
+    /// Every shard of every space, learned afresh.
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send;
 
     /// Makes `call` on the leader of `shard`, following the leaders that
@@ -100,7 +100,7 @@ pub trait Shards: Sync {
     fn next_txn(&self) -> TxnId;
 
     /// Where a write on the fast path to `shard` goes, with an id no
-    /// other write has, when its namespace takes writes on the fast path:
+    /// other write has, when its space takes writes on the fast path:
     /// `None` when it does not, or this client does not know.
     fn fast(&self, _shard: ShardId) -> Option<Witnesses> {
         None
@@ -115,7 +115,7 @@ pub trait Shards: Sync {
     /// Makes `request` on `node` alone, following no leader it names: its
     /// reply, or `None` when it did not answer in time, or keeps no replica
     /// of the shard asked, as far as this client knows. A call on a shard is
-    /// for its replica there, and what concerns a chunk of a namespace is
+    /// for its replica there, and what concerns a chunk of a space is
     /// for any node.
     fn ask_one(
         &self,
@@ -126,7 +126,7 @@ pub trait Shards: Sync {
     }
 
     /// Who is to keep which piece of the chunks of crash fault tolerant
-    /// namespaces, as far as this client knows: no one, unless it learned
+    /// spaces, as far as this client knows: no one, unless it learned
     /// that there are keepers.
     fn layouts(&self) -> Arc<Layouts> {
         Arc::default()
@@ -149,16 +149,16 @@ pub trait Shards: Sync {
     /// did not learn whether it applies.
     fn finished(&self, _write: &Witnesses, _end: Ended) {}
 
-    /// How `namespace` is searchable, as far as this client knows: `None`
+    /// How `space` is searchable, as far as this client knows: `None`
     /// when it does not know.
-    fn searchable(&self, _namespace: NamespaceId) -> Option<Searchable> {
+    fn searchable(&self, _space: SpaceId) -> Option<Searchable> {
         None
     }
 
-    /// The versions of `app` that `namespace`, which installed it, keeps, and
+    /// The versions of `app` that `space`, which installed it, keeps, and
     /// what a call may use there, as far as this client knows: `None`
     /// when it knows of no such app.
-    fn installed(&self, _namespace: NamespaceId, _app: &AppName) -> Option<(Editions, Allowance)> {
+    fn installed(&self, _space: SpaceId, _app: &AppName) -> Option<(Editions, Allowance)> {
         None
     }
 
@@ -182,23 +182,23 @@ pub trait Shards: Sync {
     }
 }
 
-/// Shards shared, as when several namespaces are reached through one
+/// Shards shared, as when several spaces are reached through one
 /// client.
 impl<S: Shards + Send + 'static> Shards for Arc<S> {
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        S::locate(self, namespace, key)
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        S::locate(self, space, key)
     }
 
-    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        S::partitions(self, namespace)
+    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        S::partitions(self, space)
     }
 
-    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
-        S::located(self, namespace, key)
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
+        S::located(self, space, key)
     }
 
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        S::assurance(self, namespace)
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        S::assurance(self, space)
     }
 
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send {
@@ -253,12 +253,12 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::finished(self, write, end);
     }
 
-    fn searchable(&self, namespace: NamespaceId) -> Option<Searchable> {
-        S::searchable(self, namespace)
+    fn searchable(&self, space: SpaceId) -> Option<Searchable> {
+        S::searchable(self, space)
     }
 
-    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Editions, Allowance)> {
-        S::installed(self, namespace, app)
+    fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
+        S::installed(self, space, app)
     }
 
     fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
@@ -280,11 +280,11 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
     reason = "there is no such client to call these on"
 )]
 impl Shards for Infallible {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         match *self {}
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         match *self {}
     }
 
@@ -372,15 +372,15 @@ pub enum Error {
     /// ordered them: none runs one, or none answered.
     #[error("no judge answered")]
     Unjudged,
-    /// The client knows no shards of the namespace: there is no such
-    /// namespace, or not yet.
+    /// The client knows no shards of the space: there is no such
+    /// space, or not yet.
     #[error("no shards of {0} are known")]
-    Unmapped(NamespaceId),
-    /// The namespace is crash fault tolerant: its meta shard records what
+    Unmapped(SpaceId),
+    /// The space is crash fault tolerant: its meta shard records what
     /// it installs, and its nodes install it.
     #[error("what {0} installs, its cluster's console tells")]
-    Recorded(NamespaceId),
-    /// The transaction would span two namespaces of different assurances
+    Recorded(SpaceId),
+    /// The transaction would span two spaces of different assurances
     /// that have no leave to mix.
     #[error("{0} are not given leave to mix in one transaction")]
     Unmixed(Mix),
@@ -500,7 +500,7 @@ mod tests {
     use oleaph_graph::Vgp;
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
@@ -539,29 +539,29 @@ mod tests {
     }
 
     impl Shards for Noted {
-        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             self.note("locate");
             Some(ShardId::new(3))
         }
 
-        fn partitions(&self, _namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        fn partitions(&self, _space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
             self.note("partitions");
             vec![(Vgp::new(1)..=Vgp::new(2), ShardId::new(3))]
         }
 
-        fn located(&self, namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+        fn located(&self, space: SpaceId, _key: &[u8]) -> Option<Shard> {
             self.note("located");
-            Some(Shard::whole(namespace, ShardId::new(3)))
+            Some(Shard::whole(space, ShardId::new(3)))
         }
 
-        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
             self.note("assurance");
             Some(Assurance::Cft)
         }
 
         async fn refresh(&self) -> Vec<Shard> {
             self.note("refresh");
-            vec![Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST)]
+            vec![Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)]
         }
 
         async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
@@ -621,13 +621,13 @@ mod tests {
     #[test]
     fn shared_shards_are_the_shards_they_share() {
         let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
-        let (namespace, shard) = (NamespaceId::DEFAULT, ShardId::FIRST);
+        let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
-        assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
-        assert_eq!(noted.partitions(namespace).len(), 1);
-        let located = noted.located(namespace, b"k").map(|held| held.id());
+        assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
+        assert_eq!(noted.partitions(space).len(), 1);
+        let located = noted.located(space, b"k").map(|held| held.id());
         assert_eq!(located, Some(ShardId::new(3)));
-        assert_eq!(noted.assurance(namespace), Some(Assurance::Cft));
+        assert_eq!(noted.assurance(space), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
         assert_eq!(
             noted.call(shard, call()).now_or_never(),

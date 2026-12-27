@@ -5,56 +5,46 @@ use std::fmt;
 use std::io;
 
 use oleaph_client::{ChunkName, Leaf, Part, Reply, Share, Sharing};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 /// What keeps the chunks clients hand this node, whole or in pieces, for the
-/// shards it holds replicas of, or as a keeper of pieces: by namespace, as a
-/// namespace's shards share its chunks.
+/// shards it holds replicas of, or as a keeper of pieces: by space, as a
+/// space's shards share its chunks.
 pub trait Holding: Send + Sync + fmt::Debug {
     /// Whether this node keeps parts of chunks for shards it may hold no
     /// replica of.
     fn offer(&self) -> Offer;
 
-    /// Keeps `share` of a chunk of `namespace` durably, once and for all:
+    /// Keeps `share` of a chunk of `space` durably, once and for all:
     /// when it returns, a crash does not lose it.
     ///
     /// # Errors
     ///
     /// When it could not.
-    fn hold(&self, namespace: NamespaceId, share: &Share) -> io::Result<()>;
+    fn hold(&self, space: SpaceId, share: &Share) -> io::Result<()>;
 
-    /// `part` of the chunk of `namespace` named `name`, if it keeps it or
+    /// `part` of the chunk of `space` named `name`, if it keeps it or
     /// can cut it from the whole.
     ///
     /// # Errors
     ///
     /// When it could not read it.
-    fn give(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> io::Result<Option<Share>>;
+    fn give(&self, space: SpaceId, name: ChunkName, part: Part) -> io::Result<Option<Share>>;
 
-    /// Whatever it keeps of the chunk of `namespace` named `name`.
+    /// Whatever it keeps of the chunk of `space` named `name`.
     ///
     /// # Errors
     ///
     /// When it could not read it.
-    fn shares(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Vec<Share>>;
+    fn shares(&self, space: SpaceId, name: ChunkName) -> io::Result<Vec<Share>>;
 
-    /// `name`, if it keeps `part` of the chunk of `namespace` named so, once
+    /// `name`, if it keeps `part` of the chunk of `space` named so, once
     /// it read it whole: from then on it keeps it as one held now.
     ///
     /// # Errors
     ///
     /// When it could not read it.
-    fn affirm(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> io::Result<Option<ChunkName>>;
+    fn affirm(&self, space: SpaceId, name: ChunkName, part: Part) -> io::Result<Option<ChunkName>>;
 }
 
 /// Whether a node keeps parts of chunks for shards of others.
@@ -75,30 +65,26 @@ fn shown(share: &Share, leaf: Leaf) -> Reply {
     )
 }
 
-/// What `holding` answers to `sharing` about a chunk of `namespace`.
+/// What `holding` answers to `sharing` about a chunk of `space`.
 ///
 /// # Errors
 ///
 /// When it could not read or write what it keeps.
-pub(crate) fn shared(
-    holding: &dyn Holding,
-    namespace: NamespaceId,
-    sharing: Sharing,
-) -> io::Result<Reply> {
+pub(crate) fn shared(holding: &dyn Holding, space: SpaceId, sharing: Sharing) -> io::Result<Reply> {
     Ok(match sharing {
         Sharing::Hold(share) => {
-            holding.hold(namespace, &share)?;
+            holding.hold(space, &share)?;
             Reply::Held(share.chunk())
         }
         Sharing::Affirm(name, part) => holding
-            .affirm(namespace, name, part)?
+            .affirm(space, name, part)?
             .map_or_else(|| Reply::Shares(Vec::new()), Reply::Held),
         Sharing::Give(name, part) => {
-            Reply::Shares(holding.give(namespace, name, part)?.into_iter().collect())
+            Reply::Shares(holding.give(space, name, part)?.into_iter().collect())
         }
-        Sharing::Any(name) => Reply::Shares(holding.shares(namespace, name)?),
+        Sharing::Any(name) => Reply::Shares(holding.shares(space, name)?),
         Sharing::Prove(name, part, leaf) => {
-            let had = holding.give(namespace, name, part)?;
+            let had = holding.give(space, name, part)?;
             had.map_or_else(|| Reply::Shares(Vec::new()), |share| shown(&share, leaf))
         }
         _ => Reply::Failed("an ask about a chunk this node does not know".to_owned()),

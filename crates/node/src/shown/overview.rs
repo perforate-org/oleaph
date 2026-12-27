@@ -241,7 +241,7 @@ impl HeldShard {
         };
         Self {
             id: shard.id().get().to_string(),
-            space: shard.namespace().get().to_string(),
+            space: shard.space().get().to_string(),
             members: members.peers().map(seat).collect(),
             replica,
         }
@@ -306,7 +306,7 @@ struct Cluster {
     shards: Vec<Placed>,
 }
 
-/// A namespace, which operators know as a space.
+/// A space, which operators know as a space.
 #[derive(Debug, Serialize)]
 struct Named {
     id: String,
@@ -328,14 +328,14 @@ impl Cluster {
     fn seen(inbox: &Inbox) -> Option<Self> {
         let meta = inbox.replica(ShardId::META)?;
         let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
-        let named = registry.namespaces().map(|(name, namespace)| Named {
-            id: namespace.id().get().to_string(),
+        let named = registry.spaces().map(|(name, space)| Named {
+            id: space.id().get().to_string(),
             name: name.to_string(),
-            assurance: namespace.assurance().to_string(),
+            assurance: space.assurance().to_string(),
         });
         let placed = registry.placements().map(|placement| Placed {
             id: placement.id().get().to_string(),
-            space: placement.shard().namespace().get().to_string(),
+            space: placement.shard().space().get().to_string(),
             nodes: placement
                 .replicas()
                 .iter()

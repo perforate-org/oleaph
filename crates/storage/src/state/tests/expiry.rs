@@ -326,7 +326,7 @@ fn a_part_across_shards_does_not_hold_a_value_that_expires() {
     use crate::across::{Primary, TxnId};
     use crate::command::two_phase::{Part, Prepare};
     use crate::command::txn::{KeyRange, ReadSet, Transaction};
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
 
     let mut state = living();
     let mut id = 0_u128;
@@ -334,11 +334,8 @@ fn a_part_across_shards_does_not_hold_a_value_that_expires() {
         id = id.saturating_add(1);
         let read_at = Version::new(1);
         let writes = WriteBatch::new().put("w", "1");
-        let part = Part::new(
-            NamespaceId::DEFAULT,
-            Transaction::new(read_at, reads, writes),
-        );
-        let primary = Primary::new(NamespaceId::DEFAULT, "w");
+        let part = Part::new(SpaceId::DEFAULT, Transaction::new(read_at, reads, writes));
+        let primary = Primary::new(SpaceId::DEFAULT, "w");
         let prepare =
             Prepare::alone(TxnId::new(id), primary, Deadline::from_millis(1000), part).unwrap();
         at(state, version, moment, Command::Prepare(prepare))

@@ -31,7 +31,7 @@ export function linksTo(space: Space, me: Me): readonly Link[] {
         { title: "Install", code: "npm install @oleaph/client" },
         {
           title: "Connect",
-          code: `const cluster = await connect({ keyDir: "client", ${whence} });\nconst db = await cluster.namespace("${space.name}");`,
+          code: `const cluster = await connect({ keyDir: "client", ${whence} });\nconst db = await cluster.space("${space.name}");`,
         },
       ],
     },
