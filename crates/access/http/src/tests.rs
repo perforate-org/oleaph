@@ -158,11 +158,17 @@ impl Apps for Echo {
 
     async fn standing(
         &self,
-        _space: SpaceId,
-        _app: &AppName,
-        _keys: Vec<Vec<u8>>,
+        space: SpaceId,
+        shown: &Shown,
+        keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        Ok(Standing::new(hosted::running(), Vec::new()))
+        // `site` stands on `games` alone, with one version beside the one
+        // that runs, and holds nothing.
+        let stands = [site().into(), hosted::tried()].contains(shown);
+        if stands && space == GAMES && keys.is_empty() {
+            return Ok(Standing::new(hosted::running(), Vec::new()));
+        }
+        Err(Error::Unanswered)
     }
 
     async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {

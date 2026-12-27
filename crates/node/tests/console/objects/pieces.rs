@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
-use super::objects::{SECRET, answering, keeping, s3, seated};
-use super::{Console, SLOW_ROUNDS, ask_for, http_get, key_of, member_line, metrics_at};
+use super::{SECRET, answering, keeping, s3, seated};
+use crate::{Console, SLOW_ROUNDS, ask_for, http_get, key_of, member_line, metrics_at};
 
 /// The files under `dir`.
 fn files(dir: &Path) -> Vec<PathBuf> {

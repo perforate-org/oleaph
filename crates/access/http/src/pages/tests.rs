@@ -16,8 +16,8 @@ use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    AppName, CDN_CACHE_CONTROL, Call, DRAWN_BY, Digest, Header, Incoming, Interpreted, KEPT_WHILE,
-    Response, drawn_by,
+    CDN_CACHE_CONTROL, Call, DRAWN_BY, Digest, Header, Incoming, Interpreted, KEPT_WHILE, Response,
+    drawn_by,
 };
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -160,10 +160,10 @@ impl Apps for Shop {
     async fn standing(
         &self,
         space: SpaceId,
-        app: &AppName,
+        shown: &oleaph_storage::Shown,
         keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        assert_eq!((space, app.as_str()), (GAMES, "shop"));
+        assert_eq!((space, shown.to_string().as_str()), (GAMES, "shop"));
         let told = {
             let mut state = self.state.lock();
             state.checked = state.checked.saturating_add(1);

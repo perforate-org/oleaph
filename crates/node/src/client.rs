@@ -9,13 +9,16 @@ mod certified;
 pub mod chunks;
 pub mod copies;
 pub mod daemon;
+mod doors;
 mod faces;
 pub(crate) mod gql;
 pub mod keeping;
 mod names;
+mod sealed;
 mod sql;
 pub mod tending;
 
+pub use doors::Doors;
 pub use sql::Sql;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +29,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use futures_util::future::{OptionFuture, join_all};
+use futures_util::future::join_all;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -34,7 +37,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
-use oleaph_edge::{Entrance, Moved};
+use oleaph_edge::Entrance;
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
@@ -57,12 +60,11 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use self::certified::Certified;
 use self::faces::{Faces, Named};
 use self::names::Names;
+use self::sealed::Sealed;
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
-use crate::args::{Certificate, Entrances};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::install::told;
 
@@ -381,73 +383,6 @@ pub struct Web {
     origin: String,
 }
 
-/// Where the clients of a node's HTTP server come in.
-#[derive(Debug)]
-pub struct Doors {
-    listener: TcpListener,
-    /// What it encrypts with, if it does, and where those come in then who do
-    /// not, to be sent to the other door.
-    secure: Option<(Certificate, Option<TcpListener>)>,
-}
-
-/// The [`Doors`] of a server that has begun.
-struct Opened {
-    addr: SocketAddr,
-    entrance: Entrance,
-    certified: Option<Certified>,
-    /// Those who come in by the other door, and where they are sent.
-    moving: Option<(Moved, TcpListener)>,
-}
-
-impl Doors {
-    /// Those that `entrances` say.
-    ///
-    /// # Errors
-    ///
-    /// When another listens there.
-    pub async fn at(entrances: &Entrances) -> std::io::Result<Self> {
-        let (addr, secure) = match entrances {
-            Entrances::Plain(addr) => (addr, None),
-            Entrances::Edge {
-                addr,
-                certificate,
-                plain,
-            } => {
-                let plain = match plain {
-                    Some(plain) => Some(TcpListener::bind(plain).await?),
-                    None => None,
-                };
-                (addr, Some((certificate.clone(), plain)))
-            }
-        };
-        let listener = TcpListener::bind(addr).await?;
-        Ok(Self { listener, secure })
-    }
-
-    /// The same, of a server that gives apps their origins by `hosting`.
-    fn opened(self, hosting: Option<&oleaph_http::Hosting>) -> std::io::Result<Opened> {
-        let addr = self.listener.local_addr()?;
-        let Some((certificate, plain)) = self.secure else {
-            return Ok(Opened {
-                addr,
-                entrance: Entrance::plain(self.listener),
-                certified: None,
-                moving: None,
-            });
-        };
-        let spoken = Entrance::SPOKEN;
-        let certified = Certified::of(certificate, ("HTTP", spoken))?;
-        let port = hosting.map_or_else(|| Some(addr.port()), oleaph_http::Hosting::port);
-        let moved = Moved::to(port);
-        Ok(Opened {
-            addr,
-            entrance: Entrance::edge(self.listener, certified.tls().clone()),
-            certified: Some(certified),
-            moving: plain.map(|plain| (moved, plain)),
-        })
-    }
-}
-
 impl Web {
     /// Starts answering the HTTP requests of those who come in by `doors`
     /// through `client`, as `serving` says, with the pages of the apps kept
@@ -462,30 +397,14 @@ impl Web {
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
-        let hosting = serving.hosting.clone();
-        let Opened {
-            addr,
-            entrance,
-            certified,
-            moving,
-        } = doors.opened(hosting.as_ref())?;
-        let scheme = if certified.is_some() { "https" } else { "http" };
-        let mut origin = format!("{scheme}://{addr}");
-        if let Some((_, plain)) = &moving {
-            write!(
-                origin,
-                ", and sending those there who ask http://{}",
-                plain.local_addr()?
-            )
-            .map_err(std::io::Error::other)?;
-        }
         let apps = Arc::new(Apps::new(client, serving));
+        let origin = doors.origin()?;
+        let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
                 () = broadcasting.serve(entrance, apps, pages) => {}
-                Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
-                Some(()) = OptionFuture::from(moving.map(|(moved, plain)| moved.serve(plain))) => {}
+                () = changing => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
@@ -666,6 +585,11 @@ impl Apps {
         }
     }
 
+    /// Records in a folder of a space that it reaches, sealed by `ring`.
+    fn sealed(&self, place: (SpaceName, &str), ring: oleaph_seal::Keyring) -> Sealed {
+        Sealed::new(Arc::clone(&self.client), place, ring)
+    }
+
     /// How `app` meets the web, which its shards tell of.
     async fn ask_face(&self, app: Named) -> Option<Faced> {
         let now = Wall::default().now();
@@ -736,11 +660,15 @@ async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)
 /// The space `client` knows by `name`, looking again if it knows
 /// none, as one made since it last looked.
 async fn named(client: &Client<Near, Wall>, name: &str) -> Option<SpaceId> {
-    let name: SpaceName = name.parse().ok()?;
-    if let Some(id) = client.usable(&name) {
-        return Some(id);
+    known(client, &name.parse().ok()?).await
+}
+
+/// The same, once its name is read.
+async fn known(client: &Client<Near, Wall>, name: &SpaceName) -> Option<SpaceId> {
+    match client.usable(name) {
+        Some(id) => Some(id),
+        None => client.resolve(name).await.ok(),
     }
-    client.resolve(&name).await.ok()
 }
 
 impl oleaph_http::Apps for Apps {
@@ -798,12 +726,11 @@ impl oleaph_http::Apps for Apps {
     async fn standing(
         &self,
         space: SpaceId,
-        app: &AppName,
+        shown: &Shown,
         keys: Vec<Vec<u8>>,
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
-        let shown = app.clone().into();
-        let installed = direct.face(space, &shown);
+        let installed = direct.face(space, shown);
         let ((digest, _face), values) =
             futures_util::try_join!(installed, direct.get_all(space, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))

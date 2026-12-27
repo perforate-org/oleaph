@@ -4,12 +4,14 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use oleaph_acme::Authority;
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Trust};
 use oleaph_http::{Door, Hosting, Keeping};
 use oleaph_meta::SpaceName;
 
-use super::{Certificate, UsageError, addr, read};
+use super::certificate::Shared;
+use super::{Certificate, Identity, Issued, UsageError, addr, read};
 
 /// The option that has it answer them as they come.
 const PLAIN: &str = "--http";
@@ -31,6 +33,12 @@ const SEARCHES: &str = "--http-search";
 const SECURE: &str = "--https";
 const CERTIFICATE: &str = "--https-cert";
 const KEY: &str = "--https-key";
+/// Those that have certificates made for it.
+const AUTHORITY: &str = "--https-acme";
+const ROOT: &str = "--https-acme-root";
+/// Those that have them shared with other nodes.
+const SHARED: &str = "--https-acme-in";
+const SEAL: &str = "--https-acme-seal";
 
 /// Where a node answers HTTP requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +51,8 @@ pub enum Entrances {
     Edge {
         /// Where.
         addr: SocketAddr,
-        /// What it encrypts with.
-        certificate: Certificate,
+        /// What it shows them that it is who they mean.
+        identity: Identity,
         /// Where it sends those who come without to `addr`, if it does.
         plain: Option<SocketAddr>,
     },
@@ -156,6 +164,10 @@ pub(super) struct Asked {
     secure: Option<SocketAddr>,
     chain: Option<PathBuf>,
     key: Option<PathBuf>,
+    authority: Option<Authority>,
+    root: Option<PathBuf>,
+    shared: Option<SpaceName>,
+    seal: Option<PathBuf>,
     callers: Option<Callers>,
     root_key: Option<RootKey>,
     apps: Option<Hosting>,
@@ -177,6 +189,15 @@ impl Asked {
             SECURE => self.secure = Some(read(SECURE, &value(SECURE)?, addr)?),
             CERTIFICATE => self.chain = Some(value(CERTIFICATE)?.into()),
             KEY => self.key = Some(value(KEY)?.into()),
+            AUTHORITY => {
+                let named = value(AUTHORITY)?;
+                self.authority = Some(read(AUTHORITY, &named, |text| text.parse().ok())?);
+            }
+            ROOT => self.root = Some(value(ROOT)?.into()),
+            SHARED => {
+                self.shared = Some(read(SHARED, &value(SHARED)?, |text| text.parse().ok())?);
+            }
+            SEAL => self.seal = Some(value(SEAL)?.into()),
             // `classical` lets callers' keys be of any algorithm.
             CALLERS => {
                 let classical =
@@ -204,17 +225,38 @@ impl Asked {
         Ok(())
     }
 
+    /// Who makes certificates for it, if anyone does.
+    fn issued(&mut self) -> Result<Option<Issued>, UsageError> {
+        let shared = match (self.shared.take(), self.seal.take()) {
+            (Some(space), Some(seal)) => Some(Shared::new(space, seal)),
+            (Some(_), None) => return Err(UsageError::Without(SHARED, SEAL)),
+            (None, Some(_)) => return Err(UsageError::Without(SEAL, SHARED)),
+            (None, None) => None,
+        };
+        let root = self.root.take();
+        match self.authority.take() {
+            // They are made for the names of apps.
+            Some(_) if self.apps.is_none() => Err(UsageError::Without(AUTHORITY, APPS)),
+            Some(authority) => Ok(Some(Issued::by(authority, root).among(shared))),
+            None if root.is_some() => Err(UsageError::Without(ROOT, AUTHORITY)),
+            None if shared.is_some() => Err(UsageError::Without(SHARED, AUTHORITY)),
+            None => Ok(None),
+        }
+    }
+
     /// Where it answers: nowhere without `--http` or `--https`.
     fn entrances(&mut self) -> Result<Option<Entrances>, UsageError> {
         let certificate =
             Certificate::given((CERTIFICATE, self.chain.take()), (KEY, self.key.take()))?;
-        match (self.secure, certificate) {
-            (Some(addr), Some(certificate)) => Ok(Some(Entrances::Edge {
+        let issued = self.issued()?;
+        match (self.secure, Identity::of(certificate, issued)) {
+            (Some(addr), Some(identity)) => Ok(Some(Entrances::Edge {
                 addr,
-                certificate,
+                identity,
                 plain: self.addr,
             })),
             (Some(_), None) => Err(UsageError::Without(SECURE, CERTIFICATE)),
+            (None, Some(Identity::Issued(_))) => Err(UsageError::Without(AUTHORITY, SECURE)),
             (None, Some(_)) => Err(UsageError::Without(CERTIFICATE, SECURE)),
             (None, None) => Ok(self.addr.map(Entrances::Plain)),
         }
@@ -269,7 +311,7 @@ mod tests {
     use oleaph_crypto::{Callers, Trust};
     use oleaph_http::Keeping;
 
-    use super::{Certificate, Entrances, Http};
+    use super::{Certificate, Entrances, Http, Identity, Issued, Shared};
     use crate::args::{Invocation, UsageError, parse};
 
     /// What a node told `options` does with HTTP.
@@ -320,7 +362,7 @@ mod tests {
         let edge = "--https [::]:443 --https-cert c.pem --https-key k.pem";
         let told = |plain: Option<&str>| Entrances::Edge {
             addr: "[::]:443".parse().unwrap(),
-            certificate: Certificate::new("c.pem".into(), "k.pem".into()),
+            identity: Identity::Held(Certificate::new("c.pem".into(), "k.pem".into())),
             plain: plain.map(|plain| plain.parse().unwrap()),
         };
         let entrances = |options: &str| http(options).unwrap().unwrap().entrances().clone();
@@ -378,6 +420,73 @@ mod tests {
         }
         let other = http("--http 127.0.0.1:8080 --http-page 3,1");
         assert_eq!(other, Err(UsageError::Option("--http-page".to_owned())));
+    }
+
+    #[test]
+    fn a_node_has_certificates_made_for_the_names_of_its_apps() {
+        let apps = "--https [::]:443 --http-apps https://apps.example";
+        let identity = |options: &str| match http(&format!("{apps} {options}")) {
+            Ok(Some(Http {
+                entrances: Entrances::Edge { identity, .. },
+                ..
+            })) => identity,
+            other => panic!("{options}: {other:?}"),
+        };
+        let issued = |root: Option<&str>| {
+            let authority = "letsencrypt-staging".parse().unwrap();
+            Issued::by(authority, root.map(Into::into))
+        };
+        let acme = "--https-acme letsencrypt-staging";
+        assert_eq!(identity(acme), Identity::Issued(issued(None)));
+        let own = format!("{acme} --https-acme-root r.pem");
+        assert_eq!(identity(&own), Identity::Issued(issued(Some("r.pem"))));
+        let among = identity(&format!("{acme} --https-acme-in edge --https-acme-seal s"));
+        let shared = Shared::new("edge".parse().unwrap(), "s".into());
+        assert_eq!(among, Identity::Issued(issued(None).among(Some(shared))));
+        let both = identity(&format!("{acme} --https-cert c --https-key k"));
+        let held = Certificate::new("c".into(), "k".into());
+        assert_eq!(both, Identity::Both(held.clone(), issued(None)));
+        assert_eq!(
+            (both.held(), both.issued()),
+            (Some(&held), Some(&issued(None)))
+        );
+        for (options, lost, other) in [
+            (
+                format!("--https [::]:443 {acme}"),
+                "--https-acme",
+                "--http-apps",
+            ),
+            (
+                format!("--http [::]:80 --http-apps https://a.example {acme}"),
+                "--https-acme",
+                "--https",
+            ),
+            (
+                format!("{apps} --https-acme-root r.pem"),
+                "--https-acme-root",
+                "--https-acme",
+            ),
+            (
+                format!("{apps} --https-acme-in edge --https-acme-seal s"),
+                "--https-acme-in",
+                "--https-acme",
+            ),
+            (
+                format!("{apps} {acme} --https-acme-in edge"),
+                "--https-acme-in",
+                "--https-acme-seal",
+            ),
+            (
+                format!("{apps} {acme} --https-acme-seal s"),
+                "--https-acme-seal",
+                "--https-acme-in",
+            ),
+        ] {
+            let told = http(&options);
+            assert_eq!(told, Err(UsageError::Without(lost, other)), "{options}");
+        }
+        let unread = http(&format!("{apps} --https-acme letsdecrypt"));
+        assert!(matches!(unread, Err(UsageError::Value { .. })));
     }
 
     #[test]

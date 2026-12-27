@@ -121,8 +121,13 @@ async fn a_request_signed_for_one_host_is_no_others() {
 }
 
 /// The version of `site` that is tried.
-fn tried() -> Shown {
-    Shown::beside(site(), Edition::of(Digest::component(b"tried")))
+pub(super) fn tried() -> Shown {
+    beside(b"tried")
+}
+
+/// The version of `site` whose body is `body`.
+pub(super) fn beside(body: &[u8]) -> Shown {
+    Shown::beside(site(), Edition::of(Digest::component(body)))
 }
 
 #[tokio::test]

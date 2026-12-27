@@ -65,6 +65,8 @@ const REPLICAS: &str = "bft";
 const INDEXES: &str = "index";
 /// Where in its directory a node keeps the pages its apps drew.
 const PAGES: &str = "pages";
+/// Where it keeps the certificates that it has made.
+const CERTIFICATES: &str = "certificates";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -950,7 +952,7 @@ async fn http(
     let Some(http) = settings.http() else {
         return Ok(None);
     };
-    let doors = client::Doors::at(http.entrances()).await?;
+    let doors = client::Doors::at(http.entrances(), &settings.dir().join(CERTIFICATES)).await?;
     let client = inside(settings, me, server, anchors)?;
     Ok(Some(client::Web::start(
         doors,

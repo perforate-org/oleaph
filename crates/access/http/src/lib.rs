@@ -332,7 +332,7 @@ use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
-use oleaph_storage::{AppName, Bodies, Call, Deadline, Digest, Face, Interpreted, Shown};
+use oleaph_storage::{Bodies, Call, Deadline, Digest, Face, Interpreted, Shown};
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
@@ -344,7 +344,7 @@ use crate::signed::Signing;
 use crate::socket::Opening;
 
 pub use answer::POINTER;
-pub use asked::{Hosting, LISTED, NotHosting};
+pub use asked::{Hosting, LISTED, Names, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{Forged, Signer, Witness, caller};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
@@ -462,13 +462,13 @@ pub trait Apps: Send + Sync + 'static {
         Witness::Node
     }
 
-    /// The digest of the body of `app` that `space` has installed now,
-    /// and what each of `keys` holds now, in their order: a page kept is
+    /// The digest of the body of `shown` that `space` keeps now, if it
+    /// keeps that, and what each of `keys` holds now, in their order: a page kept is
     /// checked against them.
     fn standing(
         &self,
         space: SpaceId,
-        app: &AppName,
+        shown: &Shown,
         keys: Vec<Vec<u8>>,
     ) -> impl Future<Output = Result<Standing, Error>> + Send;
 

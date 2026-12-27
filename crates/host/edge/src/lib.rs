@@ -32,8 +32,6 @@ use oleaph_doors::Guest;
 use oleaph_tls::{Spoken, Tls, TlsStream};
 use tokio::net::TcpListener;
 
-/// How long a client has to agree on how to encrypt.
-const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a connection stays open that asks for nothing.
 const IDLE: Duration = Duration::from_secs(60);
 /// How often a connection over which nothing comes is asked whether the
@@ -139,15 +137,14 @@ impl Entrance {
     }
 }
 
-/// Has `answer` answer each request of `guest`, once it agreed with `tls` in
-/// time how to speak.
+/// Has `answer` answer each request of `guest`, once it agreed with `tls` how
+/// to speak.
 async fn admit<F>(guest: Guest, tls: Tls, answer: impl Fn(Request<Incoming>) -> F + Send + 'static)
 where
     F: Future<Output = Answered> + Send + 'static,
 {
     let origin = guest.origin();
-    let met = tokio::time::timeout(HANDSHAKE, tls.over(guest)).await;
-    if let Ok(Ok(stream)) = met {
+    if let Ok(stream) = tls.over(guest).await {
         meet(stream, move |request| answer(settled(request, origin))).await;
     }
 }

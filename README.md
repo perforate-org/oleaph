@@ -106,8 +106,6 @@ Oleaph DB is the base. The services keep their state in its spaces.
 ## Not there yet
 
 - Packages: the clients are not on npm or PyPI, and there are no binaries to download.
-- Certificates made by an authority such as Let's Encrypt: a node speaks [HTTPS](docs/https.md) with
-  the ones you bring.
 - Shortest paths in GQL, and `COPY` and `LISTEN` for PostgreSQL clients.
 - Independent operators for `bft`, and an audit.
 
