@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use oleaph_graph::{
     Answer, Applied, EdgeIntent, Ends, GlobalVertexId, Incident, MOST_EDGES, Refusal, Removal,
 };
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use crate::across::Across;
 use crate::shards::{Error, Shards};
@@ -71,11 +71,11 @@ impl Removing {
     }
 
     /// Puts into `across` what the next transaction changes in the graph of
-    /// `namespace`, `edges` being those read.
+    /// `space`, `edges` being those read.
     pub(super) async fn change<S: Shards>(
         &self,
         across: &mut Across<'_, S>,
-        namespace: NamespaceId,
+        space: SpaceId,
         edges: &[Ends],
     ) -> Result<(), Error> {
         match self.next {
@@ -84,14 +84,14 @@ impl Removing {
                 let distinct: BTreeSet<&Ends> = edges.iter().collect();
                 for &ends in distinct {
                     let unlink = EdgeIntent::unlink(ends);
-                    across.change_edge_in(namespace, unlink).await?;
+                    across.change_edge_in(space, unlink).await?;
                 }
                 Ok(())
             }
             Next::Remove => {
                 let ends = edges.iter().flat_map(|ends| [ends.from(), ends.to()]);
                 let removal = Removal::new(self.vertex, ends.map(GlobalVertexId::vgp));
-                across.remove_vertex_in(namespace, &removal).await
+                across.remove_vertex_in(space, &removal).await
             }
         }
     }

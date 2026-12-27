@@ -247,7 +247,7 @@ mod tests {
         };
         State {
             of: Identity::Bucket {
-                namespace: "app".to_owned(),
+                space: "app".to_owned(),
                 bucket: "photos".parse().unwrap(),
                 created: Moment::from_millis(0),
             },

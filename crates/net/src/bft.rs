@@ -34,7 +34,7 @@ use oleaph_client::{Admitted, Call, Reply};
 use oleaph_consensus::{Error, NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -93,10 +93,10 @@ impl Birth {
 
 /// Who hands out what the apps of the BFT shards a node keeps publish.
 pub trait Posts: Send + Sync + fmt::Debug {
-    /// Hands out `posted`, which an app of `namespace` published on the
+    /// Hands out `posted`, which an app of `space` published on the
     /// shard `notice` names. A replica calls it as it applies a height,
     /// in the order of the messages: it does not wait.
-    fn post(&self, notice: Notice, namespace: NamespaceId, posted: &Posted);
+    fn post(&self, notice: Notice, space: SpaceId, posted: &Posted);
 }
 
 /// Whom the replicas a node runs tell what their heights did.
@@ -337,11 +337,11 @@ impl Host for Wire {
         })
     }
 
-    fn post(&self, namespace: NamespaceId, posted: &Posted) {
+    fn post(&self, space: SpaceId, posted: &Posted) {
         if let Some(posts) = &self.tidings.posts {
             let (height, place) = posted.order();
             let notice = Notice::new(self.shard, (height.get(), place));
-            posts.post(notice, namespace, posted);
+            posts.post(notice, space, posted);
         }
     }
 }

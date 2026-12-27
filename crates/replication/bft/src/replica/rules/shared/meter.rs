@@ -1,12 +1,12 @@
-//! What the namespaces that share a shard use of it, and how much each may.
+//! What the spaces that share a shard use of it, and how much each may.
 //!
 //! What a command uses is counted in units before it runs: one, and one
-//! more for each whole [`UNIT_BYTES`] it is long. Each namespace has a share
+//! more for each whole [`UNIT_BYTES`] it is long. Each space has a share
 //! of so many units in a second of the shard's clock. What it uses past its
 //! share comes out of an allowance for all: a busy one so uses what is idle,
 //! and leaves the others their shares.
 //!
-//! What a namespace holds is counted too: the bytes of each of its keys with
+//! What a space holds is counted too: the bytes of each of its keys with
 //! its newest value, and for how long it held them, which it is billed by as
 //! well. One that holds as much as it may still reads and removes, so that
 //! it can make room, and writes nothing else until it did. Once a shard is
@@ -41,7 +41,7 @@ fn units(bytes: usize) -> u64 {
     u64::try_from(whole).map_or(u64::MAX, |whole| whole.saturating_add(1))
 }
 
-/// How many units the namespaces of a shard may use in a second, how much
+/// How many units the spaces of a shard may use in a second, how much
 /// each may hold, and what they pay for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quota {
@@ -60,7 +60,7 @@ impl Quota {
     /// ([`Ceiling::BFT`]), which this one does not.
     pub const DEFAULT: Self = Self::new(100, 1000);
 
-    /// `each` units for each namespace, its share, and `past` those for all
+    /// `each` units for each space, its share, and `past` those for all
     /// of them together; each may hold what it may by [`Quota::DEFAULT`].
     #[must_use]
     pub const fn new(each: u64, past: u64) -> Self {
@@ -73,7 +73,7 @@ impl Quota {
         }
     }
 
-    /// The same, where each namespace may hold `most` bytes, as
+    /// The same, where each space may hold `most` bytes, as
     /// [`Stored::bytes`](super::Stored::bytes) counts them. What a height writes counts at its
     /// end: the last one to write may go past that by what it used.
     #[must_use]
@@ -81,7 +81,7 @@ impl Quota {
         Self { most, ..self }
     }
 
-    /// The same, on a shard that is full once its namespaces hold `all` bytes
+    /// The same, on a shard that is full once its spaces hold `all` bytes
     /// together: its directory opens none there from some way before, and from
     /// [`Burden::LADEN`](super::Burden::LADEN) percent on each may hold less.
     #[must_use]
@@ -98,7 +98,7 @@ impl Quota {
     }
 }
 
-/// By how much what each namespace holds grew in a height.
+/// By how much what each space holds grew in a height.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Grown(BTreeMap<Tenant, Growth>);
 
@@ -135,7 +135,7 @@ impl Notes for Grown {
     }
 }
 
-/// What a namespace used, as of the last of its commands in a height.
+/// What a space used, as of the last of its commands in a height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tab {
     usage: Usage,
@@ -214,15 +214,15 @@ impl Meter {
         Ok(Tab::open(&tenancy, self.quota, self.second))
     }
 
-    /// Counts `command`, of `bytes`, for the namespace whose keys it is of,
+    /// Counts `command`, of `bytes`, for the space whose keys it is of,
     /// if it is of one, and nothing for one that only removes what expired: of what that one used before the height, `kv` tells.
     ///
     /// # Errors
     ///
-    /// When it writes and its namespace held as much as it may before the
+    /// When it writes and its space held as much as it may before the
     /// height, as full as the shard was, or has too little left of what was paid for it, or neither its
     /// share nor the allowance for all covers it: then it counts for nothing.
-    /// Also when `kv` cannot be read, or the namespace's record does not read.
+    /// Also when `kv` cannot be read, or the space's record does not read.
     pub fn charge(
         &mut self,
         kv: &FieldedState,
@@ -277,7 +277,7 @@ impl Meter {
         Ok(())
     }
 
-    /// What records that what the namespaces hold has `grown` by an errand, or
+    /// What records that what the spaces hold has `grown` by an errand, or
     /// as one of them came: nobody used anything by that. Nothing, if it is
     /// as it was.
     ///
@@ -297,8 +297,8 @@ impl Meter {
     }
 
     /// What records in `kv`, as the height's commands left it, what they
-    /// used and by how much what the namespaces hold has `grown`: nothing of
-    /// a namespace erased since.
+    /// used and by how much what the spaces hold has `grown`: nothing of
+    /// a space erased since.
     ///
     /// # Errors
     ///
@@ -373,7 +373,7 @@ mod tests {
         Command::Kv(WriteBatch::new().put(tenant.key(b"k"), "v"))
     }
 
-    /// Which of `commands`, each a namespace and its bytes, a height in
+    /// Which of `commands`, each a space and its bytes, a height in
     /// `second` takes.
     fn height(kv: &mut FieldedState, second: u64, commands: &[(Tenant, usize)]) -> Vec<bool> {
         let mut meter = Meter::new(kv, second, QUOTA).unwrap();
@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_namespace_leaves_another_its_share() {
+    fn a_busy_space_leaves_another_its_share() {
         let mut kv = shard();
         // Two of its share, three of the allowance, and no more.
         let busy = height(&mut kv, 1, &[(SHOP, 0); 6]);
@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_erased_in_the_height_gets_no_record_back() {
+    fn a_space_erased_in_the_height_gets_no_record_back() {
         let mut kv = shard();
         let mut meter = Meter::new(&kv, 1, QUOTA).unwrap();
         meter.charge(&kv, &write(SHOP), 0).unwrap();
@@ -467,7 +467,7 @@ mod tests {
             .stored()
     }
 
-    /// Records in `kv` that what the namespaces hold has `grown` by the
+    /// Records in `kv` that what the spaces hold has `grown` by the
     /// commands of a height in `second`, one of each.
     fn grow(kv: &mut FieldedState, second: u64, grown: &Grown) {
         let mut meter = Meter::new(kv, second, QUOTA).unwrap();
@@ -489,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_is_counted_the_bytes_it_holds_and_for_how_long() {
+    fn a_space_is_counted_the_bytes_it_holds_and_for_how_long() {
         let mut kv = shard();
         let (one, two) = (SHOP.key(b"1"), SHOP.key(b"2"));
         let both = [
@@ -517,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_namespace_only_removes_until_it_made_room() {
+    fn a_full_space_only_removes_until_it_made_room() {
         let quota = QUOTA.holding(9);
         let remove = Command::Kv(WriteBatch::new().delete(SHOP.key(b"1")));
         let judged = |held: &FieldedState, command: &Command| {
@@ -570,7 +570,7 @@ mod tests {
 
     /// 7 credits a unit, one for each GiB held for a second, and a day of that
     /// kept: 86400 of 2^30 bytes, a credit for each 12428 or a part of them. A
-    /// namespace itself counts as 2048.
+    /// space itself counts as 2048.
     const PRICES: Prices = Prices::new(7, 1, 1);
 
     /// Says in `kv` that `paid` was paid for `SHOP` in all.
@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_writes_for_what_was_paid_and_keeps_some() {
+    fn a_space_writes_for_what_was_paid_and_keeps_some() {
         let unpaid = || Some(Outcome::Aborted(Barred::Unpaid.into()));
         let remove = Command::Kv(WriteBatch::new().delete(SHOP.key(b"1")));
         let mut kv = shard();
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_is_billed_for_what_it_held_when_it_writes() {
+    fn a_space_is_billed_for_what_it_held_when_it_writes() {
         let mut kv = shard();
         pay(&mut kv, 1 << 40);
         let write = [(write(SHOP), 0), (write(SHOP), 0)];
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_the_shards_own_is_held_by_no_namespace() {
+    fn what_is_the_shards_own_is_held_by_no_space() {
         let mut kv = shard();
         let keys = [SHOP.record(), SHOP.fence(), b"plain".to_vec()].map(|key| (key, (0, 9)));
         hold(&mut kv, 1, &keys);
@@ -709,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_namespace_uses_leaves_what_it_holds_as_it_is() {
+    fn what_a_space_uses_leaves_what_it_holds_as_it_is() {
         let mut kv = shard();
         hold(&mut kv, 1, &[(SHOP.key(b"1"), (0, 7))]);
         assert_eq!(height(&mut kv, 3, &[(SHOP, 0)]), [true]);
@@ -741,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_of_no_namespace_counts_for_nothing() {
+    fn a_command_of_no_space_counts_for_nothing() {
         let kv = shard();
         let mut meter = Meter::new(&kv, 1, Quota::new(0, 0)).unwrap();
         meter.charge(&kv, &Command::Tick, 0).unwrap();
@@ -758,7 +758,7 @@ mod tests {
 
     proptest! {
         /// However the commands of a second fall into heights, the same are
-        /// taken, and each namespace gets its share.
+        /// taken, and each space gets its share.
         #[test]
         fn heights_do_not_change_what_a_second_takes(
             commands in prop::collection::vec((prop::bool::ANY, prop::sample::select(vec![0, UNIT_BYTES, 2 * UNIT_BYTES])), 0..12),

@@ -8,7 +8,7 @@ use std::time::Duration;
 use oleaph_codec::Reader;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, KvState, NamespaceId, Prepare, Primary, Retention,
+    Command, Deadline, Decide, Decision, Draft, KvState, Prepare, Primary, Retention, SpaceId,
     TxnId, Version,
 };
 
@@ -458,10 +458,10 @@ fn a_record_gives_the_ledger_as_it_was_at_a_moment() {
 
 /// The orders of a transaction that writes `c`, and commits at `at`.
 fn ahead(at: Deadline) -> Vec<Vec<u8>> {
-    let primary = || Primary::new(NamespaceId::DEFAULT, "c");
+    let primary = || Primary::new(SpaceId::DEFAULT, "c");
     let mut draft = Draft::new(Version::ZERO);
     draft.put("c", "1");
-    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = draft.into_part(SpaceId::DEFAULT);
     let (id, until) = (TxnId::new(1), Deadline::from_millis(60_000));
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let decide = Decide::new(id, primary(), until, Decision::Commit(at));

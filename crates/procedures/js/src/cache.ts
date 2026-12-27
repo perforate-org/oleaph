@@ -40,7 +40,7 @@ const numbers = defineMap("oleaph.tags", t.text, t.i64);
 
 /**
  * The most that `invalidate` adds to a tag's number, by chance. Nodes keep
- * pages on disk, and a namespace can go back to what it was, as when all its
+ * pages on disk, and a space can go back to what it was, as when all its
  * members crash and it need not outlast that. If one were added each time,
  * the number would then come to what a page drawn before the crash carries,
  * though something else was changed.

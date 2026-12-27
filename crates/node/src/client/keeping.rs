@@ -1,4 +1,4 @@
-//! Copying the buckets of a namespace elsewhere, and bringing them back.
+//! Copying the buckets of a space elsewhere, and bringing them back.
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -30,8 +30,8 @@ mod last;
 pub async fn keep(assigning: &Assigning) -> Result<String, NodeError> {
     let joining = assigning.joining();
     let (_endpoint, client) = joining.entry().join().await?;
-    let namespace = resolve(&client, joining.namespace()).await?;
-    let catalog = Catalog::new(Keys::of(&client, namespace));
+    let space = resolve(&client, joining.space()).await?;
+    let catalog = Catalog::new(Keys::of(&client, space));
     let (copying, bucket) = (Copying::of(&catalog), assigning.bucket());
     if let Some(places) = assigning.told() {
         copying.keep(bucket, places).await.map_err(refused)?;
@@ -51,7 +51,7 @@ pub async fn keep(assigning: &Assigning) -> Result<String, NodeError> {
     Ok(lines.join("\n"))
 }
 
-/// Copies the buckets of a namespace, or an archive, as `rounds` tells: once, and says how
+/// Copies the buckets of a space, or an archive, as `rounds` tells: once, and says how
 /// each fared, or again and again until the process ends, each time showing
 /// it.
 ///
@@ -64,9 +64,9 @@ pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
     match rounds.copied() {
         Copied::Buckets(joining) => {
             let (_endpoint, client) = joining.entry().join().await?;
-            let namespace = resolve(&client, joining.namespace()).await?;
-            let catalog = Catalog::new(Keys::of(&client, namespace));
-            let named = joining.namespace().to_string();
+            let space = resolve(&client, joining.space()).await?;
+            let catalog = Catalog::new(Keys::of(&client, space));
+            let named = joining.space().to_string();
             turn(Keeper::new(catalog, named, places), rounds.pace()).await
         }
         Copied::Archive(place, name) => {
@@ -157,8 +157,8 @@ pub async fn bring(bringing: &Bringing) -> Result<String, NodeError> {
     match bringing.to() {
         Target::Bucket(joining, bucket) => {
             let (_endpoint, client) = joining.entry().join().await?;
-            let namespace = resolve(&client, joining.namespace()).await?;
-            let catalog = Catalog::new(Keys::of(&client, namespace));
+            let space = resolve(&client, joining.space()).await?;
+            let catalog = Catalog::new(Keys::of(&client, space));
             let to = (&catalog, bucket);
             let brought = copies.bring(copy, to, SystemTime::now()).await?;
             Ok(format!("{bucket}: {}", Told(&brought)))
@@ -176,7 +176,7 @@ pub async fn bring(bringing: &Bringing) -> Result<String, NodeError> {
     }
 }
 
-/// The error of a namespace whose buckets answered with `refused`.
+/// The error of a space whose buckets answered with `refused`.
 fn refused(refused: Refused) -> NodeError {
     NodeError::Kept(refused.into())
 }

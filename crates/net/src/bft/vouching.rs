@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use oleaph_consensus::{NodeId, Tolerance};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::Digest;
 use parking_lot::Mutex;
 
@@ -64,8 +64,8 @@ impl Notice {
 }
 
 /// The committees a node believes keep the shards it serves apps of: each
-/// shard's namespace, and its members.
-pub type Believed = BTreeMap<ShardId, (NamespaceId, BTreeSet<NodeId>)>;
+/// shard's space, and its members.
+pub type Believed = BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)>;
 
 /// What to do with a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub struct Vouching(Mutex<Heard>);
 struct Heard {
     believed: Believed,
     shards: BTreeMap<ShardId, Telling>,
-    /// Whether someone told of a shard of a namespace it knows as none of
+    /// Whether someone told of a shard of a space it knows as none of
     /// the members it believes: the shard may have split, or changed
     /// hands.
     doubted: Doubted,
@@ -184,14 +184,14 @@ impl Vouching {
         heard.believed = believed;
     }
 
-    /// Whether it believes a committee of a shard of `namespace`: such a
-    /// namespace's apps publish through their committees alone.
+    /// Whether it believes a committee of a shard of `space`: such a
+    /// space's apps publish through their committees alone.
     #[must_use]
-    pub fn knows(&self, namespace: NamespaceId) -> bool {
-        self.0.lock().knows(namespace)
+    pub fn knows(&self, space: SpaceId) -> bool {
+        self.0.lock().knows(space)
     }
 
-    /// Whether someone it did not believe told of a shard of a namespace
+    /// Whether someone it did not believe told of a shard of a space
     /// it knows since it was last asked, so that the committees may be
     /// others by now.
     #[must_use]
@@ -209,19 +209,19 @@ impl Vouching {
     }
 
     /// What to do with the message `notice` names, which `from` tells: an
-    /// app of `namespace` published `message` on `channel`.
+    /// app of `space` published `message` on `channel`.
     #[must_use]
     pub fn heard(
         &self,
         from: NodeId,
         notice: Notice,
-        (namespace, channel, message): (NamespaceId, &[u8], &[u8]),
+        (space, channel, message): (SpaceId, &[u8], &[u8]),
     ) -> Verdict {
         let heard = &mut *self.0.lock();
         let members = match heard.believed.get(&notice.shard) {
-            Some((of, members)) if *of == namespace && members.contains(&from) => members,
+            Some((of, members)) if *of == space && members.contains(&from) => members,
             Some(_) | None => {
-                if heard.knows(namespace) {
+                if heard.knows(space) {
                     heard.doubted = Doubted::Yes;
                 }
                 return Verdict::Keep;
@@ -250,8 +250,8 @@ impl Vouching {
 }
 
 impl Heard {
-    fn knows(&self, namespace: NamespaceId) -> bool {
-        self.believed.values().any(|(of, _)| *of == namespace)
+    fn knows(&self, space: SpaceId) -> bool {
+        self.believed.values().any(|(of, _)| *of == space)
     }
 }
 
@@ -265,11 +265,11 @@ fn said(channel: &[u8], message: &[u8]) -> Digest {
 #[cfg(test)]
 mod tests {
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
 
     use super::{Believed, Notice, Told, Verdict, Vouching};
 
-    const OURS: NamespaceId = NamespaceId::new(7);
+    const OURS: SpaceId = SpaceId::new(7);
     const SHARD: ShardId = ShardId::new(40);
 
     fn committee(members: &[u64]) -> Believed {
@@ -350,17 +350,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_committee_is_believed_and_of_its_own_namespace() {
+    fn only_the_committee_is_believed_and_of_its_own_space() {
         let vouching = believing(&[1]);
         assert!(!vouching.doubted());
         assert!(vouching.knows(OURS));
-        let theirs = NamespaceId::new(8);
+        let theirs = SpaceId::new(8);
         assert!(!vouching.knows(theirs));
         let notice = Notice::new(SHARD, (1, 0));
         let one = NodeId::new(1);
         let of_theirs = vouching.heard(one, notice, (theirs, b"room", b"hi"));
         assert_eq!(of_theirs, Verdict::Keep);
-        assert!(!vouching.doubted(), "a namespace it does not know");
+        assert!(!vouching.doubted(), "a space it does not know");
         assert_eq!(told(&vouching, 2, 1, b"hi"), Verdict::Keep);
         assert!(vouching.doubted(), "node 2 may be a member by now");
         assert!(!vouching.doubted(), "told");

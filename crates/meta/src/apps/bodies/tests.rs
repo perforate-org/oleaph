@@ -10,7 +10,7 @@ use crate::alone::Alone;
 use crate::apps::controllers::Installer;
 use crate::apps::{Apps, Installing};
 use crate::client::{deliver, install};
-use crate::namespace::{Namespace, NamespaceName};
+use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
 const PART: usize = Packed::PART;
@@ -57,7 +57,7 @@ fn consignment(body: &[u8], sent: &[&[u8]]) -> Consignment {
 
 /// What delivering `sent` to `meta` came to.
 fn delivered(meta: &Alone, sent: &Consignment) -> Installing {
-    let name = NamespaceName::default_name();
+    let name = SpaceName::default_name();
     let ended = deliver(meta, &name, sent, Installer::Operator).now_or_never();
     ended.unwrap().unwrap()
 }
@@ -69,7 +69,7 @@ fn kept(meta: &Alone, digest: Digest) -> Option<Vec<u8>> {
 }
 
 fn installed() -> Installing {
-    Installing::Installed(Namespace::founding())
+    Installing::Installed(Space::founding())
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn recorded(meta: &Alone, digest: Digest) -> Packed {
 #[test]
 fn a_version_goes_over_the_one_before() {
     let meta = Alone::empty();
-    let name = NamespaceName::default_name();
+    let name = SpaceName::default_name();
     let mut body = noise(2 * PART);
     let puts = |put: &[u8]| {
         let app = "shop".parse().unwrap();
@@ -182,14 +182,14 @@ fn a_version_to_try_is_recorded_beside_that_of_an_app_installed() {
         debut: Debut::Trial,
         ..consignment(b"new", &[b"new"])
     };
-    let unkept = Installing::Unkept(Namespace::founding());
+    let unkept = Installing::Unkept(Space::founding());
     assert_eq!(delivered(&meta, &tried), unkept, "no app to try it of");
     let old = consignment(b"old", &[b"old"]);
     assert_eq!(delivered(&meta, &old), installed());
     assert_eq!(delivered(&meta, &tried), installed());
     let read = meta.read(|state| Apps::read(state.kv(), Ok).unwrap());
     let apps = read.now_or_never().unwrap().unwrap();
-    let (_, editions) = apps.of(Namespace::founding().id()).next().unwrap();
+    let (_, editions) = apps.of(Space::founding().id()).next().unwrap();
     assert_eq!(editions.live(), old.manifest.body(), "it runs as before");
     assert_eq!(editions.tried(), [tried.manifest.body()]);
     let body = kept(&meta, tried.manifest.body());
@@ -267,7 +267,7 @@ fn a_body_that_the_records_do_not_make_is_none() {
         app,
         body: body.to_vec(),
     };
-    let name = NamespaceName::default_name();
+    let name = SpaceName::default_name();
     let ended = install(&meta, &name, &whole).now_or_never().unwrap();
     assert_eq!(ended.unwrap(), installed());
     assert_eq!(kept(&meta, digest).as_deref(), Some(body.as_slice()));

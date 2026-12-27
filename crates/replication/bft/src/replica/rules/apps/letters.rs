@@ -135,13 +135,13 @@ impl Carried {
     pub(super) fn open(&self, (here, terms): (&Shard, &Terms)) -> Result<Vec<Shown>, Disallowed> {
         let (Self::Sent(_, certified) | Self::Taken(_, certified)) = self;
         let unproved = || Disallowed::new("no peer's committee certified it");
-        let Taking::Proven(peers) = terms.taking(here.namespace()) else {
+        let Taking::Proven(peers) = terms.taking(here.space()) else {
             return Err(unproved());
         };
         let vouched = grounds::open(peers, certified).ok_or_else(unproved)?;
         let from = vouched.state().map_err(|_| unproved())?.shard();
-        if from.namespace() != here.namespace() {
-            return Err(Disallowed::new("it is from another namespace"));
+        if from.space() != here.space() {
+            return Err(Disallowed::new("it is from another space"));
         }
         let shown: Vec<Shown> = match self {
             Self::Sent(ids, _) => {
@@ -240,7 +240,7 @@ impl Letter {
 /// Whether `call`, which a message makes, is for another shard than `here`,
 /// which proofs may bring it to, on `terms`.
 pub(super) fn is_away(call: &Call, (here, terms): (&Shard, &Terms)) -> bool {
-    let proven = matches!(terms.taking(here.namespace()), Taking::Proven(_));
+    let proven = matches!(terms.taking(here.space()), Taking::Proven(_));
     proven && !here.keys().contains(&call.home())
 }
 

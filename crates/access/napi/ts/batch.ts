@@ -18,7 +18,7 @@ export type SumLimits<N> = {
 };
 
 /**
- * Writes applied all or none by `Namespace.write`, in the order they are
+ * Writes applied all or none by `Space.write`, in the order they are
  * gathered:
  *
  * ```ts

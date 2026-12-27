@@ -1,11 +1,11 @@
-//! What curbs an app that spent more than its namespace lets it.
+//! What curbs an app that spent more than its space lets it.
 
 use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-/// What curbs an app that spent more than the limits its namespace sets
+/// What curbs an app that spent more than the limits its space sets
 /// it, as the meta shard last judged from what the shards' leaders
 /// reported.
 ///
@@ -17,12 +17,12 @@ pub enum Curb {
     /// Nothing: it keeps within them, the default.
     #[default]
     Free,
-    /// Its space stores more than its namespace lets it: a call of it that
+    /// Its space stores more than its space lets it: a call of it that
     /// writes is refused with [`Abort::Full`], one that only reads runs.
     ///
     /// [`Abort::Full`]: crate::Abort::Full
     Full,
-    /// It burned the fuel its namespace gives it for the period: a call of
+    /// It burned the fuel its space gives it for the period: a call of
     /// it is refused with [`Abort::Exhausted`] until the next.
     ///
     /// [`Abort::Exhausted`]: crate::Abort::Exhausted

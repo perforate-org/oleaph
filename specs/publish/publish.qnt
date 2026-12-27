@@ -6,7 +6,7 @@
 ///
 /// A CI service (GitHub Actions, GitLab CI) signs a short-lived token that
 /// says which repository a job runs for, on what event, and one string the
-/// job chose, its audience. The controllers of a namespace register such
+/// job chose, its audience. The controllers of a space register such
 /// jobs as publishers of an app, each with a right:
 ///
 /// - `pr`: to put versions of the app's stand-in for a pull request, which
@@ -16,7 +16,7 @@
 /// - `live`: to make a version live, or a candidate.
 ///
 /// A job says what it asks for in full, and has the audience be the hash of
-/// that: the namespace and app (`at`), the right, the hash of the version's
+/// that: the space and app (`at`), the right, the hash of the version's
 /// body, and after how many changes of the live version it is to come
 /// (`turn`). So the token is no secret worth having: whoever takes it can
 /// ask for the very same and no more. This is why neither a key of the job
@@ -51,7 +51,7 @@
 /// - A name of a repository may pass to another repository. Its number does
 ///   not.
 ///
-/// A CFT namespace follows the same rules, with the word of its meta shard's
+/// A CFT space follows the same rules, with the word of its meta shard's
 /// leader for a quorum's.
 module publishing {
   // ------------------------------------------------------------------

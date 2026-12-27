@@ -1,10 +1,10 @@
 //! What a controller tells the shards of a Byzantine fault tolerant
-//! namespace, against shards that answer from a script.
+//! space, against shards that answer from a script.
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest, Outcome,
     Packed, Readiness, Sizes, Version, Writers,
@@ -21,13 +21,13 @@ fn applied() -> Reply {
     Reply::Applied(Outcome::Committed(Version::new(1)))
 }
 
-/// Shards of a Byzantine fault tolerant namespace, as each look finds
+/// Shards of a Byzantine fault tolerant space, as each look finds
 /// them, which answer `replies`.
 fn committees(looks: &[&[u64]], replies: Vec<Reply>) -> Scripted {
     let looks = looks.iter().map(|ids| {
         ids.iter()
-            .map(|id| Shard::whole(NamespaceId::DEFAULT, ShardId::new(*id)))
-            .chain([Shard::whole(NamespaceId::new(9), ShardId::new(99))])
+            .map(|id| Shard::whole(SpaceId::DEFAULT, ShardId::new(*id)))
+            .chain([Shard::whole(SpaceId::new(9), ShardId::new(99))])
             .collect()
     });
     Scripted {
@@ -43,7 +43,7 @@ fn installing(
     install: &Install,
 ) -> (Result<(), Error>, Vec<(ShardId, Install)>) {
     let ended = Controller::new(shards)
-        .install(NamespaceId::DEFAULT, install)
+        .install(SpaceId::DEFAULT, install)
         .now_or_never()
         .expect("ends");
     let calls = std::mem::take(&mut *shards.calls.lock());
@@ -287,7 +287,7 @@ fn switching(members: &[&[Reply]]) -> (Result<(), Error>, bool, usize) {
         body: b"body".to_vec(),
     };
     let ended = Controller::new(&shards)
-        .install(NamespaceId::DEFAULT, &install)
+        .install(SpaceId::DEFAULT, &install)
         .now_or_never()
         .expect("ends");
     let calls = shards.calls.lock();
@@ -379,9 +379,9 @@ fn an_install_a_shard_refuses_is_not_tried_again() {
 }
 
 #[test]
-fn a_namespace_that_is_not_bft_or_has_no_shards_is_told_nothing() {
+fn a_space_that_is_not_bft_or_has_no_shards_is_told_nothing() {
     let fuel = Install::Fuel(Fuel::new(5));
-    let whole = NamespaceId::DEFAULT;
+    let whole = SpaceId::DEFAULT;
     for (shards, error) in [
         (Scripted::new([applied()]), Error::Recorded(whole)),
         (committees(&[&[]], vec![applied()]), Error::Unmapped(whole)),
@@ -411,7 +411,7 @@ fn a_controller_learns_which_versions_of_an_app_are_kept() {
     let kept = |reply: Reply| {
         let shards = Scripted::new([reply]);
         let kept = Controller::new(&shards)
-            .versions(NamespaceId::DEFAULT, &app)
+            .versions(SpaceId::DEFAULT, &app)
             .now_or_never()
             .expect("ready");
         assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone())]);

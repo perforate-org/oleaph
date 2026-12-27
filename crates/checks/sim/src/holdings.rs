@@ -4,7 +4,7 @@ use oleaph_storage::Sure;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use oleaph_shard::{NamespaceId, ShardId, ShardState};
+use oleaph_shard::{ShardId, ShardState, SpaceId};
 
 /// The state of every shard one node replicates, as it applied them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,22 +20,22 @@ impl Holdings {
         )
     }
 
-    /// The newest value of `key` of the default namespace, from the shard
+    /// The newest value of `key` of the default space, from the shard
     /// whose span holds it.
     #[must_use]
     pub fn get(&self, key: &[u8]) -> Option<Cow<'_, [u8]>> {
-        self.get_in(NamespaceId::DEFAULT, key)
+        self.get_in(SpaceId::DEFAULT, key)
     }
 
-    /// The newest value of `key` of `namespace`, from the shard of the
-    /// namespace whose span holds it.
+    /// The newest value of `key` of `space`, from the shard of the
+    /// space whose span holds it.
     #[must_use]
-    pub fn get_in(&self, namespace: NamespaceId, key: &[u8]) -> Option<Cow<'_, [u8]>> {
+    pub fn get_in(&self, space: SpaceId, key: &[u8]) -> Option<Cow<'_, [u8]>> {
         self.0
             .values()
             .find(|state| {
                 let shard = state.shard();
-                shard.namespace() == namespace && shard.keys().contains(key)
+                shard.space() == space && shard.keys().contains(key)
             })?
             .kv()
             .get(key)

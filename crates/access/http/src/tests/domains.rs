@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hyper::{Method, Request};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Incoming, Response};
 
 use super::hosted::{at, hosted};
@@ -83,8 +83,8 @@ async fn a_domain_and_an_app_that_name_each_other_reach_its_handler() {
     let answer = exchange(&apps, &at("Shop.example:8443", "POST", "/notes?x=2", "hi")).await;
     assert!(answer.starts_with("HTTP/1.1 201 Created\r\n"), "{answer}");
     let calls = apps.calls.lock().unwrap().clone();
-    let (namespace, call) = calls.last().unwrap();
-    assert_eq!(*namespace, NamespaceId::new(7));
+    let (space, call) = calls.last().unwrap();
+    assert_eq!(*space, SpaceId::new(7));
     let (_, target, told, body) = Incoming::try_from(call.args().concat().as_slice())
         .unwrap()
         .into_parts();
@@ -194,7 +194,7 @@ async fn a_page_kept_for_a_domain_is_drawn_for_it_alone() {
         let (mut parts, ()) = request.body(()).unwrap().into_parts();
         assert_eq!(domains.come(&apps, &mut parts).await, None);
         let visit = Visit::hosted("games".to_owned(), super::site().into(), &parts.uri);
-        Address::of((NamespaceId::new(7), &visit), &parts.method, &parts.headers)
+        Address::of((SpaceId::new(7), &visit), &parts.method, &parts.headers)
             .unwrap()
             .at(parts.extensions.get())
     };

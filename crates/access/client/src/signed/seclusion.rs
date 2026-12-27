@@ -1,7 +1,7 @@
 //! Which keys a call on a shard reads, for a member to tell whether a guest
 //! may.
 //!
-//! What a namespace that shares its shard holds is for those it admits, so a
+//! What a space that shares its shard holds is for those it admits, so a
 //! member asks who calls before it answers a guest. What tells nothing of the
 //! keys it answers to any guest of the shard: what became of a write whose id
 //! the caller knows, say, or who sits in the committee.
@@ -36,7 +36,7 @@ impl Tells {
             | Call::Watch { .. }
             | Call::Successions(_)
             | Call::Reshaped => Self::Of(Vec::new()),
-            // A client of a namespace that shares its shard asks none of
+            // A client of a space that shares its shard asks none of
             // these. Some read more keys than they name, and some have the
             // member work or sign for whoever asks.
             Call::Txn(..)

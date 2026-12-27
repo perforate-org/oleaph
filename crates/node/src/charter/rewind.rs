@@ -1,4 +1,4 @@
-//! Taking a BFT namespace back to a moment: as a new shard, which its own
+//! Taking a BFT space back to a moment: as a new shard, which its own
 //! committee starts, each member on what it checked itself.
 //!
 //! What a committee decided stays decided: the old shard keeps its history
@@ -8,7 +8,7 @@
 //! the new charter, so that members who start from different states never
 //! make one shard.
 //!
-//! The namespace may have lain in several shards by then. The charter shows
+//! The space may have lain in several shards by then. The charter shows
 //! the first of them, what that one believed at the moment shows the shards
 //! its splits made, and so on: the new shard starts from them all
 //! ([`oleaph_bft::reunite`]).
@@ -19,7 +19,7 @@ use std::fmt;
 use oleaph_bft::{Ledger, Parted, Time, Unwhole, Vouchers, reunite};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_raft::{Archive, Broken, Held};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use crate::NodeError;
 use crate::args::Rewinding;
@@ -27,7 +27,7 @@ use crate::bodies::Uncarried;
 use crate::charter::chronicle::{Chronicle, Told, Untold};
 use crate::charter::founding;
 
-/// Why a namespace was not taken back to a moment.
+/// Why a space was not taken back to a moment.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unwound {
@@ -37,7 +37,7 @@ pub enum Unwound {
     /// The shard is the registry of BFT shards.
     #[error("{0} keeps the registry of the BFT shards: a new one starts empty")]
     Registry(ShardId),
-    /// The shards the archives show make no whole namespace.
+    /// The shards the archives show make no whole space.
     #[error("{0}{1}")]
     Unwhole(#[source] Unwhole, Gaps),
     /// The bodies of its large objects do not come back.
@@ -45,7 +45,7 @@ pub enum Unwound {
     Bodies(#[from] Uncarried),
 }
 
-/// Why the archives do not show some shards of a namespace.
+/// Why the archives do not show some shards of a space.
 #[derive(Debug)]
 pub struct Gaps(Vec<Untold>);
 
@@ -65,15 +65,15 @@ struct Kindred<'charter> {
 }
 
 impl<'charter> Kindred<'charter> {
-    /// Those `archives` hold of the namespace of `charter`, to be taken back
+    /// Those `archives` hold of the space of `charter`, to be taken back
     /// to `to`.
     fn of(charter: &'charter Charter, archives: &[Archive], to: Time) -> Result<Self, Broken> {
-        let namespace = namespace(charter);
+        let space = space(charter);
         let mut lines = BTreeMap::<_, Vec<_>>::new();
         for archive in archives {
             for chronicle in Chronicle::all(archive)? {
                 let ours = chronicle.told()?;
-                let ours = ours.filter(|told| told.namespace() == namespace);
+                let ours = ours.filter(|told| told.space() == space);
                 let of = lines.entry(chronicle.shard()).or_default();
                 of.extend(ours.map(|told| (chronicle, told)));
             }
@@ -134,10 +134,10 @@ impl<'charter> Kindred<'charter> {
     }
 }
 
-/// The namespace of `charter`.
-fn namespace(charter: &Charter) -> NamespaceId {
-    let named = charter.namespace();
-    named.map_or(NamespaceId::DEFAULT, |(id, _)| *id)
+/// The space of `charter`.
+fn space(charter: &Charter) -> SpaceId {
+    let named = charter.space();
+    named.map_or(SpaceId::DEFAULT, |(id, _)| *id)
 }
 
 /// The shard of `charter` as it was at `to`, which `founding` makes, as the
@@ -188,7 +188,7 @@ pub async fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     let (hash, to) = founding::keep(&parted, rewinding.to())?;
     let mut lost = 0;
     for archive in archives {
-        let held = (&Held::of(archive), namespace(&charter));
+        let held = (&Held::of(archive), space(&charter));
         lost = founding::stash(&parted, held, &to)
             .await
             .map_err(Unwound::from)?;
@@ -215,7 +215,7 @@ mod tests {
     use crate::charter::chronicle::Untold;
 
     #[test]
-    fn a_namespace_that_is_not_whole_says_which_shards_were_not_shown() {
+    fn a_space_that_is_not_whole_says_which_shards_were_not_shown() {
         let late = |shard| Untold::Late(ShardId::new(shard));
         let early = || Unwhole::Early(ShardId::new(3));
         let unwound = Unwound::Unwhole(early(), Gaps(vec![late(4), late(5)]));

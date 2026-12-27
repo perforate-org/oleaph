@@ -221,7 +221,7 @@ impl Reached {
             version: ledger.kv().version(),
             shard: ledger.shard().clone(),
             callers: ledger.callers().clone(),
-            name: ledger.namespace_name(),
+            name: ledger.space_name(),
         }
     }
 
@@ -246,7 +246,7 @@ impl Reached {
         &self.shard
     }
 
-    /// The name of the shard's namespace, if it has one.
+    /// The name of the shard's space, if it has one.
     pub(super) const fn name(&self) -> Option<&Arc<str>> {
         self.name.as_ref()
     }

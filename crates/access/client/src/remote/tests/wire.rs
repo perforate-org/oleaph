@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
     ParcelDigest, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
@@ -94,7 +94,7 @@ fn sight() -> impl Strategy<Value = Sight> {
         proptest::option::of(bytes()).prop_map(Sight::Value),
         (any::<u64>(), any::<u64>()).prop_map(|(epoch, at)| Sight::Start {
             shard: Shard::new(
-                NamespaceId::DEFAULT,
+                SpaceId::DEFAULT,
                 ShardId::new(2),
                 Span::new("a", End::Unbounded).unwrap(),
                 Epoch::new(epoch),
@@ -408,7 +408,7 @@ fn parcel_of(entries: &[(Vec<u8>, Vec<u8>)]) -> Option<oleaph_storage::Parcel> {
 
 /// The lock of transaction `id`.
 fn lock(id: u64) -> oleaph_storage::Lock {
-    let primary = oleaph_storage::Primary::new(NamespaceId::DEFAULT, "p");
+    let primary = oleaph_storage::Primary::new(SpaceId::DEFAULT, "p");
     oleaph_storage::Lock::new(
         oleaph_storage::TxnId::new(id.into()),
         primary,

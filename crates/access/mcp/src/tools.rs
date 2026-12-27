@@ -6,7 +6,7 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Direct, MOST_HITS, Quality, Search, Shards};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, WriteBatch};
 use serde_json::{Map, Value, json};
 
@@ -20,11 +20,11 @@ const SEARCHED: u16 = 10;
 /// The prefix of the keys `remember` writes under.
 const NOTES: &str = "note/";
 
-/// One namespace, and the client that reaches it: what the tools work on.
+/// One space, and the client that reaches it: what the tools work on.
 #[derive(Debug)]
 pub struct Served<'shards, S> {
     direct: Direct<'shards, S>,
-    namespace: NamespaceId,
+    space: SpaceId,
 }
 
 impl<S> Clone for Served<'_, S> {
@@ -36,18 +36,18 @@ impl<S> Clone for Served<'_, S> {
 impl<S> Copy for Served<'_, S> {}
 
 impl<'shards, S: Shards> Served<'shards, S> {
-    /// `namespace`, reached through `direct`.
+    /// `space`, reached through `direct`.
     #[must_use]
-    pub const fn new(direct: Direct<'shards, S>, namespace: NamespaceId) -> Self {
-        Self { direct, namespace }
+    pub const fn new(direct: Direct<'shards, S>, space: SpaceId) -> Self {
+        Self { direct, space }
     }
 
     pub(crate) const fn direct(self) -> Direct<'shards, S> {
         self.direct
     }
 
-    pub(crate) const fn namespace(self) -> NamespaceId {
-        self.namespace
+    pub(crate) const fn space(self) -> SpaceId {
+        self.space
     }
 }
 
@@ -92,7 +92,7 @@ impl Tool {
         let (title, description, input) = match self {
             Self::Ask => (
                 "Ask",
-                "Answers a question in words from what the namespace holds: the reply of the \
+                "Answers a question in words from what the space holds: the reply of the \
                  procedure that answers it, or the passages that best match it, each with the key \
                  of its document, to read the answer from. When a procedure answers it but the \
                  question left out an argument, it names the procedure and what is missing: give \
@@ -108,7 +108,7 @@ impl Tool {
             ),
             Self::Call => (
                 "Call",
-                "Calls a procedure of the namespace's apps that only reads, one that procedures \
+                "Calls a procedure of the space's apps that only reads, one that procedures \
                  lists, with its arguments by name, and answers its reply; or names the \
                  required arguments left out or spelled wrong for their kinds.",
                 json!({
@@ -127,7 +127,7 @@ impl Tool {
             ),
             Self::Procedures => (
                 "Procedures",
-                "The procedures of the namespace's apps that only read: what each does, the \
+                "The procedures of the space's apps that only read: what each does, the \
                  arguments it takes and what it answers, to call.",
                 json!({ "type": "object", "properties": {} }),
             ),
@@ -192,7 +192,7 @@ fn quality() -> Value {
                         the best passages beside the question, which takes a fraction of a \
                         second and nodes that have one; judged has a judge model read them \
                         together and order them by how likely each answers, which takes \
-                        seconds and a node that runs one. Unless given, as the namespace \
+                        seconds and a node that runs one. Unless given, as the space \
                         declares.",
     })
 }
@@ -223,7 +223,7 @@ pub(crate) fn object(value: Value) -> Map<String, Value> {
 
 /// Runs the call `params` asks for on `served`.
 pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, Value>) -> Called {
-    let (direct, namespace) = (served.direct(), served.namespace());
+    let (direct, space) = (served.direct(), served.space());
     let Some(tool) = params
         .get("name")
         .and_then(Value::as_str)
@@ -246,7 +246,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
                 return Called::Unknown("ask takes a question".to_owned());
             };
             direct
-                .ask(namespace, question, quality)
+                .ask(space, question, quality)
                 .await
                 .map(|answered| oleaph_client::json::answered(&answered))
         }
@@ -261,11 +261,11 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
                 .unwrap_or(SEARCHED);
             let search = Search::new(query, most);
             direct
-                .search(namespace, &search, quality)
+                .search(space, &search, quality)
                 .await
                 .map(|hits| json!({ "passages": oleaph_client::json::hits(&hits) }))
         }
-        Tool::Procedures => direct.procedures(namespace).await.map(
+        Tool::Procedures => direct.procedures(space).await.map(
             |procedures| json!({ "procedures": oleaph_client::json::procedures(&procedures) }),
         ),
         Tool::Call => {
@@ -281,7 +281,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
                 );
             };
             direct
-                .invoke(namespace, &app, procedure, &given)
+                .invoke(space, &app, procedure, &given)
                 .await
                 .map(|answered| oleaph_client::json::answered(&answered))
         }
@@ -289,7 +289,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
             let Some(key) = text("key") else {
                 return Called::Unknown("get takes a key".to_owned());
             };
-            direct.get(namespace, key.as_bytes()).await.map(|value| {
+            direct.get(space, key.as_bytes()).await.map(|value| {
                 json!({ "key": key, "value": value.map(|value| String::from_utf8_lossy(&value).into_owned()) })
             })
         }
@@ -300,7 +300,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
             let key = note.key();
             let batch = WriteBatch::new().put(key.as_bytes(), note.value());
             direct
-                .write(namespace, batch)
+                .write(space, batch)
                 .await
                 .map(|version| json!({ "key": key, "version": version.get() }))
         }

@@ -1,4 +1,4 @@
-//! The lists a shard keeps of some of its namespaces, so that whoever looks
+//! The lists a shard keeps of some of its spaces, so that whoever looks
 //! for those need not look at all of them.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use super::Disallowed;
 use super::tenant::{AWAITED_HERE, ENDED_HERE, Tenant};
 use crate::rejection::{Faulty as _, Undone};
 
-/// A list a shard keeps of some of its namespaces, under a key of its own:
+/// A list a shard keeps of some of its spaces, under a key of its own:
 /// their numbers, `u64` each, in order. There is no empty one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Roll(&'static [u8]);
@@ -27,7 +27,7 @@ impl Roll {
         self.0
     }
 
-    /// The namespaces a shard lists that holds `value` under the key of a
+    /// The spaces a shard lists that holds `value` under the key of a
     /// list; `None` when that is no list.
     #[must_use]
     pub fn read(value: Option<&[u8]>) -> Option<BTreeSet<Tenant>> {
@@ -36,7 +36,7 @@ impl Roll {
         rest.is_empty().then(|| numbers.map(Tenant::new).collect())
     }
 
-    /// The namespaces the shard whose state is `kv` lists.
+    /// The spaces the shard whose state is `kv` lists.
     ///
     /// # Errors
     ///
@@ -44,7 +44,7 @@ impl Roll {
     pub fn of(self, kv: &FieldedState) -> Result<BTreeSet<Tenant>, Undone<Disallowed>> {
         let value = kv.get(self.0).faulty()?;
         Self::read(value.as_deref())
-            .ok_or_else(|| Disallowed::new("a list of the shard's namespaces is garbled").into())
+            .ok_or_else(|| Disallowed::new("a list of the shard's spaces is garbled").into())
     }
 
     /// `batch`, which also has `kv` list `tenant`.
@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn a_list_holds_each_namespace_once_until_it_is_taken_off() {
+    fn a_list_holds_each_space_once_until_it_is_taken_off() {
         let roll = Roll::ENDED;
         let mut kv = FieldedState::default();
         assert_eq!(roll.of(&kv).unwrap(), [].into());

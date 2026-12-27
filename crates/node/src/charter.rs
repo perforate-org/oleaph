@@ -17,7 +17,7 @@ use oleaph_bft::dag::{Cadence, Config, Member, Voter};
 use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Problem};
 use oleaph_crypto::{Signature, Trust};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 use oleaph_meta::global::Listings;
 use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -118,7 +118,7 @@ impl Seat {
             credentials: self.credentials,
             writers: charter.writers().clone(),
             trust: charter.trust().clone(),
-            name: charter.namespace().map(|(_, name)| name.clone()),
+            name: charter.space().map(|(_, name)| name.clone()),
             quic: quic.clone(),
             tidings: tidings.clone(),
             pace,
@@ -167,7 +167,7 @@ pub(crate) fn endorsement(signer: NodeId, signature: &Signature) -> String {
 /// splits make.
 ///
 /// Each votes with keys of its own, lets the same writers write,
-/// trusts the same keys, is of the same namespace and follows the registry, reaches its committee
+/// trusts the same keys, is of the same space and follows the registry, reaches its committee
 /// through the same transport, and hands on the shards its own splits
 /// make in the same way.
 #[derive(Debug, Clone)]
@@ -175,7 +175,7 @@ pub struct Kin {
     credentials: Credentials,
     writers: Writers,
     trust: Trust,
-    name: Option<NamespaceName>,
+    name: Option<SpaceName>,
     quic: Quic,
     tidings: Tidings,
     pace: Pace,

@@ -10,7 +10,7 @@ use super::apps::Apps;
 use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
-/// keys count, and which namespace a request has to be to.
+/// keys count, and which space a request has to be to.
 ///
 /// A node that takes a request in over HTTP signs the ingress that carries
 /// its call, and so could name any caller. The call therefore carries the
@@ -18,7 +18,7 @@ use crate::order::Asked;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Credence<'ledger> {
     trust: &'ledger Trust,
-    /// The namespace's name, if the shard's charter gives it one: a shard
+    /// The space's name, if the shard's charter gives it one: a shard
     /// that has none takes no signed request.
     name: Option<&'ledger str>,
     /// The shard, and what it owes the handlers of its apps.
@@ -29,7 +29,7 @@ pub(crate) struct Credence<'ledger> {
 }
 
 impl<'ledger> Credence<'ledger> {
-    /// In what `trust` checks, of the namespace called `name`, to vouch for
+    /// In what `trust` checks, of the space called `name`, to vouch for
     /// the call that `asked` makes, or for one that no ingress carries if it
     /// asks nothing.
     pub(crate) const fn new(
@@ -88,7 +88,7 @@ impl<'ledger> Credence<'ledger> {
         }
         let name = self
             .name
-            .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;
+            .ok_or_else(|| Disallowed::new("the shard's space has no name to sign for"))?;
         let (to, when) = ((name, met(kv, call)), (now, self.trust));
         let by_user = self.asked.is_by_user(call, to, when);
         by_user.map_err(|unproven| match unproven {

@@ -27,7 +27,7 @@ use oleaph_graph::{
     Answer, Applied, Change, Ends, Failure, GlobalVertexId, Neighbors, Refusal, Removed, Vgp,
 };
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{End, Span};
@@ -138,7 +138,7 @@ impl Run {
                 vgp: Vgp::new(vgp),
                 labels: Vec::new(),
             };
-            let added = Direct::new(&cluster).change_graph(NamespaceId::DEFAULT, change);
+            let added = Direct::new(&cluster).change_graph(SpaceId::DEFAULT, change);
             let Ok(Answer::Applied(Applied::Added(vertex))) = added.await else {
                 panic!("a vertex");
             };
@@ -168,7 +168,7 @@ impl Run {
             return false;
         };
         let coordinator = Coordinator::new(&self.cluster);
-        let handed = coordinator.hand_over(NamespaceId::DEFAULT, &span, to).await;
+        let handed = coordinator.hand_over(SpaceId::DEFAULT, &span, to).await;
         let _learnt: Vec<Shard> = self.cluster.refresh().await;
         handed.is_ok()
     }
@@ -193,7 +193,7 @@ impl Run {
             } else {
                 Change::RemoveEdge(ends)
             };
-            Direct::new(&self.cluster).change_graph(NamespaceId::DEFAULT, change)
+            Direct::new(&self.cluster).change_graph(SpaceId::DEFAULT, change)
         }));
         let reading = join_all([self.traverse(), self.traverse()]);
         let (answers, read) = join(changing, reading).await;
@@ -251,7 +251,7 @@ impl Run {
             told.least > 0 && (edge.0 == vertex || edge.1 == vertex) && edge.0.vgp() != edge.1.vgp()
         });
         let changes = self.changes(rng);
-        let change = |change| Direct::new(&self.cluster).change_graph(NamespaceId::DEFAULT, change);
+        let change = |change| Direct::new(&self.cluster).change_graph(SpaceId::DEFAULT, change);
         let removing = change(Change::RemoveNode(vertex));
         let (worked, answer) = join(self.at_once(changes), removing).await;
         let labels = Vec::new();
@@ -363,7 +363,7 @@ impl Run {
     /// Follows edges three hops from every vertex as of now, and checks
     /// where that leads: 1 when there were edges to follow.
     async fn traverse(&self) -> u64 {
-        let snapshot = Snapshot::now(&self.cluster, NamespaceId::DEFAULT);
+        let snapshot = Snapshot::now(&self.cluster, SpaceId::DEFAULT);
         let start = self.vertices.first().copied();
         let steps = [
             Step::new(FOLLOWS, Direction::Outgoing),
@@ -440,7 +440,7 @@ fn run(seed: u64, besides: Besides) -> Seen {
         settled.unwrap_or_else(|error| panic!("seed {seed}: {error}"));
         // Past the deadline of every part left behind.
         SimRuntime::sleep(Duration::from_secs(10)).await;
-        let snapshot = Snapshot::now(&run.cluster, NamespaceId::DEFAULT);
+        let snapshot = Snapshot::now(&run.cluster, SpaceId::DEFAULT);
         let edges = run.edges(&snapshot).await.expect("the last read");
         for (edge, told) in &run.told {
             let held = edges.get(edge).copied().unwrap_or_default();
@@ -505,7 +505,7 @@ fn place_past_a_split(seed: u64) {
         let add = |to, vgp| {
             let (vgp, labels) = (Vgp::new(vgp), Vec::new());
             let change = Change::AddNode { vgp, labels };
-            Direct::new(to).change_graph(NamespaceId::DEFAULT, change)
+            Direct::new(to).change_graph(SpaceId::DEFAULT, change)
         };
         let mut neighbors = Vec::new();
         for vgp in [1, 9, 9] {
@@ -521,7 +521,7 @@ fn place_past_a_split(seed: u64) {
                 assert_eq!(cluster.split(&middle).await, Outcome::Acked, "split");
             }
             let direct = Direct::new(&cluster);
-            let adding = (0..4).map(|_| direct.add_vertex(NamespaceId::DEFAULT, &[], &neighbors));
+            let adding = (0..4).map(|_| direct.add_vertex(SpaceId::DEFAULT, &[], &neighbors));
             for answer in join_all(adding).await {
                 added.push(answer.unwrap().expect("room"));
             }
@@ -537,7 +537,7 @@ fn place_past_a_split(seed: u64) {
             .iter()
             .map(|vertex| Neighbors::new(*vertex, FOLLOWS, Direction::Outgoing))
             .collect();
-        let snapshot = Snapshot::now(&cluster, NamespaceId::DEFAULT);
+        let snapshot = Snapshot::now(&cluster, SpaceId::DEFAULT);
         let found = snapshot.read(&reads).await.unwrap();
         assert!(
             found

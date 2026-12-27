@@ -12,7 +12,7 @@ use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec as _;
 use oleaph_graph::{Change, Ends, GlobalVertexId, Vgp};
 use oleaph_shard::{
-    Applied, Manifest, Missing, NamespaceId, Shard, ShardId, ShardState, Split, Unjoined, settle,
+    Applied, Manifest, Missing, Shard, ShardId, ShardState, SpaceId, Split, Unjoined, settle,
 };
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
@@ -23,7 +23,7 @@ use proptest::prelude::*;
 use tempfile as _;
 use thiserror as _;
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const SPACE: SpaceId = SpaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 const SLOTS: u16 = 6;
 
@@ -192,26 +192,23 @@ fn shards_that_are_not_parts_of_one_are_not_joined() {
     let astray = |joined| matches!(joined, Err(Unjoined::Astray));
     assert!(astray(low.clone().join(&low)), "the same keys");
     let elsewhere = ShardState::new(
-        Shard::whole(NamespaceId::new(9), ShardId::new(5)),
+        Shard::whole(SpaceId::new(9), ShardId::new(5)),
         KvState::default(),
     );
-    assert!(astray(low.join(&elsewhere)), "of another namespace");
+    assert!(astray(low.join(&elsewhere)), "of another space");
     let mut other = ShardState::new(
-        Shard::whole(NamespaceId::new(9), ShardId::new(5)),
+        Shard::whole(SpaceId::new(9), ShardId::new(5)),
         KvState::default(),
     );
     let far = split(&mut other, 3, 6);
-    assert!(
-        astray(low.join(&far)),
-        "keys apart, but of another namespace"
-    );
+    assert!(astray(low.join(&far)), "keys apart, but of another space");
 
     let prepared = prepare(&mut high, 1, key(4, 0));
     assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
     assert!(matches!(low.clone().join(&high), Err(Unjoined::Locked)));
     assert!(matches!(high.clone().join(&low), Err(Unjoined::Locked)));
     high.abandon().sure();
-    assert!(!low.shard().is_whole(), "half of its namespace");
+    assert!(!low.shard().is_whole(), "half of its space");
     low.join(&high).unwrap();
     assert!(low.shard().is_whole());
 }

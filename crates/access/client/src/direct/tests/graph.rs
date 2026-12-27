@@ -22,7 +22,7 @@ fn change_graph(
     change: oleaph_graph::Change,
 ) -> Result<oleaph_graph::Answer, Error> {
     Direct::new(shards)
-        .change_graph(NamespaceId::DEFAULT, change)
+        .change_graph(SpaceId::DEFAULT, change)
         .now_or_never()
         .expect("ready")
 }
@@ -72,7 +72,7 @@ fn two(replies: impl IntoIterator<Item = Reply>) -> Scripted {
     let (_, middle) = edge_across();
     let begun = |id, start: Vec<u8>, end| Reply::Begun {
         shard: Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::new(id),
             oleaph_storage::Span::new(start, end).unwrap(),
             Epoch::ZERO,
@@ -171,7 +171,7 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
 fn what_a_shard_could_never_hear_the_end_of_is_not_tried_again() {
     let (ends, middle) = edge_across();
     let stamp = Stamp::new(Version::new(5), Deadline::from_millis(6));
-    let abort = Abort::Unheard(NamespaceId::DEFAULT);
+    let abort = Abort::Unheard(SpaceId::DEFAULT);
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let refusing = || {
         two([
@@ -185,7 +185,7 @@ fn what_a_shard_could_never_hear_the_end_of_is_not_tried_again() {
     assert_eq!(changed, Err(Error::Refused(abort.clone())), "a change");
     let batch = WriteBatch::new().put([0], "1").put(middle, "2");
     let written = Direct::new(&refusing())
-        .write(NamespaceId::DEFAULT, batch)
+        .write(SpaceId::DEFAULT, batch)
         .now_or_never()
         .expect("ready");
     assert_eq!(written, Err(Error::Refused(abort)), "a batch");
@@ -198,7 +198,7 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let held = Abort::Held {
         by: TxnId::new(7),
-        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        primary: Primary::new(SpaceId::DEFAULT, "a"),
         deadline: Deadline::from_millis(1_000),
     };
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
@@ -244,7 +244,7 @@ fn many_changes_to_edges_are_one_transaction() {
     let change = |replies: Vec<Reply>| {
         let shards = two([]);
         *shards.replies.lock() = Scripted::new(replies).replies.into_inner();
-        let changing = Direct::new(&shards).change_edges(NamespaceId::DEFAULT, &changes);
+        let changing = Direct::new(&shards).change_edges(SpaceId::DEFAULT, &changes);
         (changing.now_or_never().unwrap(), shards)
     };
 
@@ -262,7 +262,7 @@ fn many_changes_to_edges_are_one_transaction() {
     let locked = Abort::Locked {
         key: b"a".to_vec(),
         by: TxnId::new(7),
-        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        primary: Primary::new(SpaceId::DEFAULT, "a"),
         deadline: Deadline::from_millis(1_000),
     };
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
@@ -293,10 +293,8 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
         ends.from(),
     ));
     let shards = two([]);
-    let mut across = crate::across::Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
-    let changed = across
-        .change_edge_in(NamespaceId::DEFAULT, back)
-        .now_or_never();
+    let mut across = crate::across::Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+    let changed = across.change_edge_in(SpaceId::DEFAULT, back).now_or_never();
     assert_eq!(changed, Some(Ok(())));
     let committed = across.commit().now_or_never();
     assert_eq!(committed, Some(crate::Transacted::Unknown), "no answer");
@@ -482,7 +480,7 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
     );
     let shards = Scripted::new([misrouted(), Reply::Graph(Ok(neighbors(vec![vertex])))]);
     let found = Direct::new(&shards)
-        .read_graph(NamespaceId::DEFAULT, read)
+        .read_graph(SpaceId::DEFAULT, read)
         .now_or_never()
         .expect("ready");
     assert_eq!(found, Ok(Ok(vec![vertex])), "found");
@@ -504,14 +502,14 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
     );
     let unsent = Scripted::new([]);
     let refused = Direct::new(&unsent)
-        .read_graph(NamespaceId::DEFAULT, beyond)
+        .read_graph(SpaceId::DEFAULT, beyond)
         .now_or_never()
         .expect("ready");
     assert!(matches!(refused, Err(Error::Failed(_))), "no slot");
     assert!(unsent.calls.lock().is_empty(), "nothing sent");
     let failed = Scripted::new([Reply::Failed("down".to_owned())]);
     let answered = Direct::new(&failed)
-        .read_graph(NamespaceId::DEFAULT, read)
+        .read_graph(SpaceId::DEFAULT, read)
         .now_or_never()
         .expect("ready");
     assert_eq!(
@@ -521,7 +519,7 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
     );
     let another = Scripted::new([Reply::Graph(Ok(oleaph_graph::Found::Degree(1)))]);
     let wrong = Direct::new(&another)
-        .read_graph(NamespaceId::DEFAULT, read)
+        .read_graph(SpaceId::DEFAULT, read)
         .now_or_never()
         .expect("ready");
     assert!(matches!(wrong, Err(Error::Failed(_))), "no answer to it");
@@ -564,7 +562,7 @@ type Reached = Result<Result<Vec<oleaph_graph::GlobalVertexId>, oleaph_graph::Re
 
 /// Where two hops of [`FOLLOWS`] on `shards` lead from `starts`.
 fn two_hops(shards: &Scripted, starts: &[oleaph_graph::GlobalVertexId]) -> Reached {
-    let reached = crate::Snapshot::now(shards, NamespaceId::DEFAULT)
+    let reached = crate::Snapshot::now(shards, SpaceId::DEFAULT)
         .follow(starts.iter().copied(), &[FOLLOWS, FOLLOWS])
         .now_or_never()
         .unwrap_or(Err(Error::Unanswered))?;
@@ -573,7 +571,7 @@ fn two_hops(shards: &Scripted, starts: &[oleaph_graph::GlobalVertexId]) -> Reach
 
 #[test]
 fn a_traversal_reads_every_hop_as_of_one_moment() {
-    let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
+    let now = crate::Snapshot::now(&Scripted::default(), SpaceId::DEFAULT).moment();
     assert_eq!(now, Deadline::from_millis(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
     let shards = Scripted {
@@ -643,7 +641,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
     let a = vertex(1, 1);
     let held = Abort::Held {
         by: TxnId::new(3),
-        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        primary: Primary::new(SpaceId::DEFAULT, "a"),
         deadline: Deadline::from_millis(50),
     };
     let aborted = || Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
@@ -670,7 +668,7 @@ fn add_vertex(shards: &Scripted, partitions: &[u16]) -> Added {
         .collect();
     Direct::new(shards)
         .add_vertex(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             &[lara_graph::NodeLabel::new(4)],
             &neighbors,
         )
@@ -809,7 +807,7 @@ fn a_snapshot_lists_the_vertices_of_every_shard_page_by_page() {
         ])
     };
     let label = Some(lara_graph::NodeLabel::new(3));
-    let snapshot = crate::Snapshot::now(&shards, NamespaceId::DEFAULT);
+    let snapshot = crate::Snapshot::now(&shards, SpaceId::DEFAULT);
     let listed = snapshot.vertices(label).now_or_never().expect("ready");
     let listed = listed.expect("listed");
     assert_eq!(listed.len(), full.len() + 2, "every page");
@@ -840,7 +838,7 @@ fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
             page(vec![]),
         ])
     };
-    let snapshot = crate::Snapshot::now(&shards, NamespaceId::DEFAULT);
+    let snapshot = crate::Snapshot::now(&shards, SpaceId::DEFAULT);
     let label = Some(lara_graph::NodeLabel::new(3));
     let listed = snapshot.vertices(label).now_or_never().expect("ready");
     assert_eq!(listed.ok(), Some(vec![vertex(1, 1)]));
@@ -848,7 +846,7 @@ fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
     assert_eq!(again, Some(listing(5..=16_383, None)), "that alone");
     assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
     let wrong = Scripted::new([Reply::AsOf(vec![crate::Sight::Value(None)])]);
-    let unfit = crate::Snapshot::now(&wrong, NamespaceId::DEFAULT);
+    let unfit = crate::Snapshot::now(&wrong, SpaceId::DEFAULT);
     let refused = unfit.vertices(None).now_or_never().expect("ready");
     assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
 }
@@ -863,7 +861,7 @@ fn a_snapshot_reads_values_in_the_order_asked_for() {
         second: Some(b"m"),
         ..Scripted::new([values(&["1", "3"]), values(&["2"])])
     };
-    let snapshot = crate::Snapshot::now(&shards, NamespaceId::DEFAULT);
+    let snapshot = crate::Snapshot::now(&shards, SpaceId::DEFAULT);
     let keys = ["a", "x", "b"].map(|key| key.as_bytes().to_vec());
     let found = snapshot.values(keys).now_or_never().expect("ready");
     let wanted = ["1", "2", "3"].map(|value| Some(value.as_bytes().to_vec()));

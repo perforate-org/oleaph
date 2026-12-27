@@ -1,11 +1,11 @@
-//! What a controller of a Byzantine fault tolerant namespace changes of
+//! What a controller of a Byzantine fault tolerant space changes of
 //! the apps it installs: each shard is told by commands the controller
 //! signs, since its committee trusts no meta shard's record.
 
 use std::collections::BTreeSet;
 
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{AppName, Command, Debut, Editions, Install, Lacked, Outcome};
 
 use super::{Direct, pauses};
@@ -17,7 +17,7 @@ mod shipment;
 
 use self::shipment::Shipment;
 
-/// Changes what Byzantine fault tolerant namespaces install, through the
+/// Changes what Byzantine fault tolerant spaces install, through the
 /// shards `S` reaches, as the controller that signs its writes.
 #[derive(Debug)]
 pub struct Controller<'shards, S> {
@@ -31,7 +31,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         Self { shards }
     }
 
-    /// Has every shard of the Byzantine fault tolerant `namespace` install
+    /// Has every shard of the Byzantine fault tolerant `space` install
     /// `install`, an app's version, its removal, or what else a controller
     /// tells of apps. A body goes in parts ([`oleaph_storage::Manifest`]), of
     /// which a shard is sent those it lacks, and it runs the version before
@@ -41,23 +41,23 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Recorded`] when the namespace is crash fault tolerant,
+    /// [`Error::Recorded`] when the space is crash fault tolerant,
     /// [`Error::Failed`] when a shard refused it, as one does that names
     /// this client no controller, its members could not run the app or were
     /// not ready to in time, or `install` is of the limits or sizes
     /// only a meta shard judges by, and as [`Direct::write`](crate::Direct::write). The shards
     /// told before the one that failed have installed it.
-    pub async fn install(&self, namespace: NamespaceId, install: &Install) -> Result<(), Error> {
-        match self.shards.assurance(namespace) {
+    pub async fn install(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
+        match self.shards.assurance(space) {
             Some(Assurance::Bft) => {}
-            Some(Assurance::Cft | _) => return Err(Error::Recorded(namespace)),
-            None => return Err(Error::Unmapped(namespace)),
+            Some(Assurance::Cft | _) => return Err(Error::Recorded(space)),
+            None => return Err(Error::Unmapped(space)),
         }
         // A meta shard judges by these, and a shard drops them: nothing
         // would hold an app to them here.
         if matches!(install, Install::Limits { .. } | Install::Sizes(_)) {
             return Err(Error::Failed(
-                "a byzantine fault tolerant namespace takes no limits or sizes".to_owned(),
+                "a byzantine fault tolerant space takes no limits or sizes".to_owned(),
             ));
         }
         let mut shipment = match install {
@@ -68,7 +68,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         let mut told = BTreeSet::new();
         // A shard that split meanwhile may have done so before it was told:
         // the shards are learned until none is new.
-        while let Some(shard) = self.untold(namespace, &told).await {
+        while let Some(shard) = self.untold(space, &told).await {
             match &mut shipment {
                 Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
                 None => self.tell(shard, install).await?,
@@ -76,12 +76,12 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             let _first = told.insert(shard);
         }
         if told.is_empty() {
-            return Err(Error::Unmapped(namespace));
+            return Err(Error::Unmapped(space));
         }
         Ok(())
     }
 
-    /// The versions of `app` that the shards of `namespace` keep, as they
+    /// The versions of `app` that the shards of `space` keep, as they
     /// tell.
     ///
     /// # Errors
@@ -89,9 +89,9 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// [`Error::Refused`] with
     /// [`Abort::Uninstalled`](oleaph_storage::Abort::Uninstalled) when they
     /// have not installed it, and as [`Direct::get`].
-    pub async fn versions(&self, namespace: NamespaceId, app: &AppName) -> Result<Editions, Error> {
+    pub async fn versions(&self, space: SpaceId, app: &AppName) -> Result<Editions, Error> {
         let direct = Direct::new(self.shards);
-        let shard = direct.locate(namespace, &[])?;
+        let shard = direct.locate(space, &[])?;
         let reply = direct.call(shard, Call::Editions(app.clone())).await?;
         if let Reply::Editions(editions) = reply {
             Ok(editions)
@@ -100,13 +100,13 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         }
     }
 
-    /// A shard of `namespace` that is not among `told`, as learned afresh.
-    async fn untold(&self, namespace: NamespaceId, told: &BTreeSet<ShardId>) -> Option<ShardId> {
+    /// A shard of `space` that is not among `told`, as learned afresh.
+    async fn untold(&self, space: SpaceId, told: &BTreeSet<ShardId>) -> Option<ShardId> {
         self.shards
             .refresh()
             .await
             .iter()
-            .filter(|shard| shard.namespace() == namespace)
+            .filter(|shard| shard.space() == space)
             .map(Shard::id)
             .find(|shard| !told.contains(shard))
     }

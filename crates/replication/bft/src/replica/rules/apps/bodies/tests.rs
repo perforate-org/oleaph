@@ -458,7 +458,7 @@ fn a_controller_is_told_what_is_lacking_and_what_to_pack_it_over() {
 }
 
 #[test]
-fn a_version_tried_keeps_its_body_until_the_namespace_keeps_it_no_more() {
+fn a_version_tried_keeps_its_body_until_the_space_keeps_it_no_more() {
     let me = Principal::of(&caller().verifying_key());
     let mut ledger =
         Ledger::new(ShardState::default()).on(Terms::first().with(Setting::Control(me)));

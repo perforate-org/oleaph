@@ -30,16 +30,16 @@ pub struct Heap(u16);
 pub struct BadHeap;
 
 impl Heap {
-    /// The least a namespace may let a call hold: 1 MiB, which holds what
+    /// The least a space may let a call hold: 1 MiB, which holds what
     /// small procedures written in Rust begin with.
     pub const LEAST: Self = Self(1);
 
-    /// A shard's until its namespace says another: 128 MiB. An Express app
+    /// A shard's until its space says another: 128 MiB. An Express app
     /// begins with 17 MiB, and took more than 32 MiB to read 4 MiB of JSON
     /// and more than 64 MiB to read 10 MiB; 128 MiB held them all.
     pub const DEFAULT: Self = Self(128);
 
-    /// The most a namespace may let a call hold: 512 MiB. Every member of
+    /// The most a space may let a call hold: 512 MiB. Every member of
     /// a committee has to have as much for a call, and a node runs as many
     /// calls at once as fit the memory it gives them all.
     pub const MOST: Self = Self(512);
@@ -107,7 +107,7 @@ impl fmt::Display for Heap {
 /// memory an app's may hold, and how large the bodies of its requests and
 /// responses may be.
 ///
-/// It is its shard's, set by the namespace, so that every replica runs a
+/// It is its shard's, set by the space, so that every replica runs a
 /// call within the same.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Allowance {
@@ -118,7 +118,7 @@ pub struct Allowance {
 }
 
 impl Allowance {
-    /// A shard's until its namespace says another: the default of each.
+    /// A shard's until its space says another: the default of each.
     pub const DEFAULT: Self = Self::new(
         Fuel::DEFAULT,
         ReadFuel::DEFAULT,

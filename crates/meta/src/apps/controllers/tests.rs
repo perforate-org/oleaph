@@ -4,15 +4,15 @@ use std::io;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Digest, Fuel, Grants, Install, WriteBatch, Writers};
 
 use super::{BadControllers, Controllers};
 use crate::alone::Alone;
-use crate::registry::namespace_key;
+use crate::registry::space_key;
 use crate::{
-    Answer, Ask, Assurance, Call, Controlling, Installing, MetaError, Namespace, NamespaceName,
-    Outside, answer_client, control, controllers,
+    Answer, Ask, Assurance, Call, Controlling, Installing, MetaError, Outside, Space, SpaceName,
+    answer_client, control, controllers,
 };
 
 fn key(seed: u8) -> VerifyingKey {
@@ -42,11 +42,11 @@ fn controllers_list_their_keys_alone() {
     assert!(!Controllers::NONE.lists(&key(1)), "no one is listed");
 }
 
-fn name(name: &str) -> NamespaceName {
+fn name(name: &str) -> SpaceName {
     name.parse().unwrap()
 }
 
-/// The meta shard with a namespace `ledger` its committee keeps, one
+/// The meta shard with a space `ledger` its committee keeps, one
 /// `games`, which no client controls, and the default one, which the client
 /// of key 1 does.
 fn controlled() -> Alone {
@@ -55,9 +55,9 @@ fn controlled() -> Alone {
         .into_iter()
         .fold(WriteBatch::new(), |held, (called, id, assurance)| {
             let mut record = Vec::new();
-            let namespace = Namespace::new(NamespaceId::new(id), assurance);
-            namespace.encode(&mut record).unwrap();
-            held.put(namespace_key(&name(called)), record)
+            let space = Space::new(SpaceId::new(id), assurance);
+            space.encode(&mut record).unwrap();
+            held.put(space_key(&name(called)), record)
         });
     let meta = Alone::holding(held);
     let them = Controllers(vec![key(1)]);
@@ -66,12 +66,12 @@ fn controlled() -> Alone {
         .unwrap();
     assert_eq!(
         controlling.unwrap(),
-        Controlling::Controlled(Namespace::founding(), them)
+        Controlling::Controlled(Space::founding(), them)
     );
     meta
 }
 
-/// What `meta` answers the client of `key` that has the namespace
+/// What `meta` answers the client of `key` that has the space
 /// called `within` install `install`.
 fn installs(meta: &Alone, key: &VerifyingKey, within: &str, install: Install) -> Installing {
     let call = Call::Install(name(within), install);
@@ -86,7 +86,7 @@ fn installs(meta: &Alone, key: &VerifyingKey, within: &str, install: Install) ->
 fn a_controller_installs_what_guards_no_machine() {
     let meta = controlled();
     let app = || "shop".parse().unwrap();
-    let founding = Namespace::founding();
+    let founding = Space::founding();
     let grants = Install::Grants {
         app: app(),
         grants: Grants::NONE,
@@ -145,7 +145,7 @@ fn a_client_asks_the_meta_shard_nothing_else() {
 }
 
 #[test]
-fn a_charter_names_the_controllers_of_a_namespace_a_committee_keeps() {
+fn a_charter_names_the_controllers_of_a_space_a_committee_keeps() {
     let meta = controlled();
     let them = Controllers(vec![key(1)]);
     let told = control(&meta, &name("ledger"), &them).now_or_never();
@@ -189,7 +189,7 @@ impl Ask for Nodes {
     }
 }
 
-/// What comes of a controller having the namespace called `within`
+/// What comes of a controller having the space called `within`
 /// install something through `nodes`, numbered from 1.
 fn through(nodes: Vec<Asked>, within: &str) -> crate::Result<Installing> {
     let (at, within) = (
@@ -228,7 +228,7 @@ fn a_controller_finds_the_leader_before_it_sends_what_to_install() {
             through(vec![leader()], "nowhere"),
             Ok(Installing::Unknown(_))
         ),
-        "no such namespace"
+        "no such space"
     );
     assert!(
         matches!(through(Vec::new(), "default"), Err(MetaError::NoLeader)),
@@ -255,7 +255,7 @@ fn an_operator_installs_no_app_here_that_its_committee_is_to_install() {
         assert!(
             matches!(
                 installing,
-                Some(Ok(Installing::Uninstalled(namespace))) if namespace.id() == NamespaceId::new(7)
+                Some(Ok(Installing::Uninstalled(space))) if space.id() == SpaceId::new(7)
             ),
             "{install:?}"
         );
@@ -284,6 +284,6 @@ fn only_a_controller_reads_the_parts_of_apps() {
     assert_eq!(reads(1, "default", digest).as_deref(), Some(&body[..]));
     assert_eq!(reads(1, "default", Digest::component(b"none")), None);
     assert_eq!(reads(2, "default", digest), None, "no controller");
-    assert_eq!(reads(1, "games", digest), None, "of another namespace");
+    assert_eq!(reads(1, "games", digest), None, "of another space");
     assert_eq!(reads(1, "ledger", digest), None, "a committee's");
 }
