@@ -1,14 +1,18 @@
 //! The codings the body of a response is sent in (RFC 9110, section 8.4.1):
-//! which of those a server has the client takes, Brotli (RFC 7932), and what
-//! changed since a file that the client has (RFC 9842).
+//! which of those a server has the client takes, Brotli (RFC 7932), Zstandard
+//! (RFC 8878), and what changed since a file that the client has (RFC 9842).
 
 mod form;
 mod packed;
 mod since;
+mod taking;
+
+use bytes::Bytes;
 
 pub use form::Form;
 pub use packed::Packed;
 pub use since::Since;
+pub use taking::Taking;
 
 /// A coding a body may be sent in, by its name in `Content-Encoding`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,10 +20,17 @@ pub use since::Since;
 pub enum Coding {
     /// Brotli.
     Brotli,
+    /// Zstandard.
+    Zstandard,
     /// Zstandard with a file that the client has for its dictionary (RFC
     /// 9842).
     DictionaryZstandard,
 }
+
+/// How hard Zstandard is to try. On pages and JSON of 3 to 340 KB, 3 leaves
+/// about a twentieth more than Brotli does at 5, in a tenth of its time; 6
+/// leaves a fiftieth less in up to three times that of 3.
+const LEVEL: i32 = 3;
 
 impl Coding {
     /// Its name, in `Accept-Encoding` and `Content-Encoding`.
@@ -27,9 +38,33 @@ impl Coding {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Brotli => "br",
+            Self::Zstandard => "zstd",
             Self::DictionaryZstandard => "dcz",
         }
     }
+
+    /// `body` in it; `None` when that would save less than an eighth of it,
+    /// and so is not worth the work of reading it, or when it takes more than
+    /// the body, as a dictionary.
+    ///
+    /// It takes about a millisecond for each 30 KB in Brotli, and for each
+    /// 700 KB in Zstandard.
+    #[must_use]
+    pub fn coded(self, body: &[u8]) -> Option<Bytes> {
+        match self {
+            Self::Brotli => Packed::of(body).map(|packed| packed.coded()),
+            Self::Zstandard => {
+                let coded = zstd::bulk::compress(body, LEVEL).ok()?;
+                is_worth(&coded, body).then(|| coded.into())
+            }
+            Self::DictionaryZstandard => None,
+        }
+    }
+}
+
+/// Whether `coded` saves enough of `body` to be sent for it.
+const fn is_worth(coded: &[u8], body: &[u8]) -> bool {
+    coded.len() < body.len().saturating_sub(body.len().div_ceil(8))
 }
 
 /// How much a client likes something, in thousandths; nothing is not at all.
@@ -168,14 +203,36 @@ mod tests {
 
     #[test]
     fn the_first_of_what_a_client_likes_as_much_is_sent() {
-        let offered = [Coding::DictionaryZstandard, Coding::Brotli];
+        let offered = [
+            Coding::DictionaryZstandard,
+            Coding::Zstandard,
+            Coding::Brotli,
+        ];
         for (value, best) in [
-            ("br, dcz", Coding::DictionaryZstandard),
-            ("br, dcz;q=0.9", Coding::Brotli),
-            ("br, dcb", Coding::Brotli),
+            ("br, dcz, zstd", Some(Coding::DictionaryZstandard)),
+            ("gzip, br, zstd", Some(Coding::Zstandard)),
+            ("br, dcz;q=0.9", Some(Coding::Brotli)),
+            ("br, dcb", Some(Coding::Brotli)),
+            ("zstd;q=0.5, br", Some(Coding::Brotli)),
+            ("gzip", None),
         ] {
-            assert_eq!(Accepted::of([value]).best(offered), Some(best), "{value}");
+            assert_eq!(Accepted::of([value]).best(offered), best, "{value}");
         }
+    }
+
+    #[test]
+    fn a_body_is_coded_where_that_saves_enough() {
+        let page = "<li>lamp</li>".repeat(100);
+        for coding in [Coding::Brotli, Coding::Zstandard] {
+            assert_eq!(coding.coded(b"abc"), None);
+            assert!(coding.coded(page.as_bytes()).unwrap().len() < 100);
+        }
+        let bare = Coding::DictionaryZstandard.coded(page.as_bytes());
+        assert_eq!(bare, None);
+        let coded = Coding::Zstandard.coded(page.as_bytes()).unwrap();
+        let whole = zstd::bulk::decompress(&coded, page.len()).unwrap();
+        assert_eq!(whole, page.as_bytes());
+        assert!(super::is_worth(&[0; 6], &[0; 8]) && !super::is_worth(&[0; 7], &[0; 8]));
     }
 
     #[test]
