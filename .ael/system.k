@@ -175,7 +175,7 @@ ael.Component("resp") {
 
 ael.Component("deploy") {
     title = "Deploying an app"
-    statement = "Puts what a build left, an app and its files, where it is to run: the files a bucket lacks first, each with the smaller forms that pay, and then the version, so that no page names a file that is not there."
+    statement = "Puts what a build left, an app and its files, where it is to run: first a record of which files the version has, so that no other deploy removes them, then those the bucket lacks, each with the smaller forms that pay, and then the version, so that no page names a file that is not there."
 }
 
 ael.Component("http") {
