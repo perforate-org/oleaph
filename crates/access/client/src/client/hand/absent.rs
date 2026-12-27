@@ -6,7 +6,9 @@
 //! whole lifetime, and with them the batches in flight, until none is
 //! left to fly. A member that answered nothing for [`GRACE`] counts as
 //! away: the client hands its writes and its questions to the others
-//! first, and asks it once every [`PROBE`] until it answers again, beside
+//! first. So does one that did not answer about a write that took long and
+//! settled without it ([`Usual`](super::Usual)). The client asks a member
+//! that is away once every [`PROBE`] until it answers again, beside
 //! the members a write needs, so that no write waits to learn whether it
 //! is back. A member that is only slow answers within the grace, and keeps
 //! its turn.
@@ -50,6 +52,18 @@ impl Absent {
             since: now,
             asked: now,
         });
+    }
+
+    /// The member `id` was asked before `now`, and did not answer though
+    /// others did, long since: it counts as away at once.
+    pub(crate) fn passed_by(&self, id: NodeId, now: Deadline) {
+        let since = now.ago(GRACE);
+        let _missed = self
+            .members
+            .lock()
+            .entry(id)
+            .and_modify(|unanswered| unanswered.since = unanswered.since.min(since))
+            .or_insert(Unanswered { since, asked: now });
     }
 
     /// Whether the member `id` counts as away at `now`: it answered nothing
@@ -159,6 +173,11 @@ mod tests {
         assert!(absent.away(one, at(grace + probe)), "until it answers");
         absent.answered(one);
         assert!(!absent.away(one, at(grace * 10)), "back");
+        absent.passed_by(one, at(grace * 11));
+        assert!(absent.away(one, at(grace * 11)), "others answered");
+        assert_eq!(probed(grace * 11), [].into(), "asked just now");
+        assert_eq!(probed(grace * 11 + probe), [one].into(), "and later");
+        absent.answered(one);
         assert_eq!(probed(grace * 10), [].into());
     }
 }

@@ -14,7 +14,8 @@ use oleaph_storage::{Deadline, Version, Window};
 use super::agree::Asks;
 use super::anchor::Anchor;
 use super::carry::{Carries, Lands};
-use super::hand::{Budget, Hands};
+use super::hand::{Budget, Hands, Usual};
+use super::signs;
 use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
 use super::{Client, Missed, Time};
 use crate::remote::{Call, Reach, Reply, Request};
@@ -110,7 +111,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         let target = self.target(shard)?;
         let signer = self.signs.all()?;
         let reply = match grounds {
-            None => self.batched(&committee, &target, signer, command).await,
+            None => signs::batched((self, signer), &committee, &target, command).await,
             Some(grounds) => {
                 let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
                 self.settle(&committee, shard, calls).await
@@ -190,5 +191,16 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
 
     fn budget(&self) -> &Budget {
         &self.hands
+    }
+
+    fn usual(&self) -> &Usual {
+        &self.usual
+    }
+
+    fn passed_by(&self, members: &BTreeSet<NodeId>) {
+        let now = self.time.now();
+        for id in members {
+            self.absent.passed_by(*id, now);
+        }
     }
 }

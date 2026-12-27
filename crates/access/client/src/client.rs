@@ -35,7 +35,7 @@ use self::anchor::{Anchor, Checks, Following};
 use self::batch::{Batching, Taken, Turn};
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Absent, Budget, Hearing, Write, settle};
+use self::hand::{Absent, Budget, Hearing, Usual, Write, settle};
 #[cfg(feature = "bft")]
 use self::signs::Signs;
 #[cfg(feature = "bft")]
@@ -50,7 +50,7 @@ use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
-use crate::signed::{STATUS_PAUSE, moment};
+use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
@@ -137,6 +137,9 @@ pub struct Client<R, T> {
     /// more member.
     #[cfg(feature = "bft")]
     hands: Budget,
+    /// How long its writes to each such shard take to settle.
+    #[cfg(feature = "bft")]
+    usual: Usual,
     /// The members it could not reach lately.
     #[cfg(feature = "bft")]
     absent: Absent,
@@ -400,6 +403,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             #[cfg(feature = "bft")]
             hands: Budget::default(),
             #[cfg(feature = "bft")]
+            usual: Usual::default(),
+            #[cfg(feature = "bft")]
             absent: Absent::default(),
             #[cfg(feature = "bft")]
             batching: Batching::default(),
@@ -419,6 +424,26 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub const fn beside(mut self, me: NodeId) -> Self {
         self.beside = Some(me);
+        self
+    }
+
+    /// The client, signing its writes to Byzantine fault tolerant shards
+    /// as `signer`. Without one, a node writes for it, in the node's name.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn signing(mut self, signer: Signer) -> Self {
+        self.signs = Signs::All(signer);
+        self
+    }
+
+    /// The client, signing as `signer` its writes to the Byzantine fault
+    /// tolerant shards that the node it runs in, which [`Client::beside`]
+    /// names, does not keep. That node writes for it to those it keeps, in
+    /// the node's name.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn signing_abroad(mut self, signer: Signer) -> Self {
+        self.signs = Signs::Abroad(signer);
         self
     }
 
@@ -1063,7 +1088,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         // A registry never splits, and is no namespace's.
         let target = Shard::whole(NamespaceId::DEFAULT, registry);
-        let told = self.batched(members, &target, signer, command).await;
+        let told = signs::batched((self, signer), members, &target, command).await;
         matches!(
             told,
             Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
@@ -1463,7 +1488,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         if matches!(call, Call::Propose(_) | Call::Grounded(..)) {
             // A write waits as long as its ingress may still apply.
             let reply = if let Some(signer) = self.signs.to(self.beside, &committee) {
-                self.write(&committee, shard, call, signer).await
+                signs::write((self, signer), &committee, shard, call).await
             } else {
                 self.call_nodes(shard, call).await
             };

@@ -15,6 +15,18 @@ fn signing(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
     committee(nodes).signing(crate::Signer::key(key))
 }
 
+/// The members that `client` handed a signed write, in order.
+fn handed(client: &Client<Nodes, Stopped>) -> Vec<u64> {
+    client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect()
+}
+
 #[test]
 fn a_signed_write_settles_once_f_plus_one_agree() {
     let committed = Outcome::Committed(Version::new(5));
@@ -74,21 +86,16 @@ fn a_client_in_a_node_signs_what_it_writes_to_the_shards_that_node_does_not_keep
             .beside(NodeId::new(me))
             .signing_abroad(crate::Signer::key(key))
     };
-    let submitted = |client: &Client<Nodes, Stopped>| {
-        let asked = client.reach.asked.lock();
-        let mut asked = asked.iter();
-        asked.any(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-    };
     let abroad = beside(5);
     assert_eq!(
         agreed(&abroad, write()),
         Some(Reply::Applied(Outcome::Committed(Version::new(5)))),
         "as f + 1 agree"
     );
-    assert!(submitted(&abroad), "signed");
+    assert_eq!(handed(&abroad), [1], "signed");
     let home = beside(1);
     let _reply = agreed(&home, write());
-    assert!(!submitted(&home), "the node writes it");
+    assert!(handed(&home).is_empty(), "the node writes it");
     assert_eq!(home.reach.calls(), [1], "that node alone");
 }
 
@@ -104,16 +111,8 @@ fn writes_take_turns_at_the_members_that_carry_them() {
     for _ in 0..4 {
         assert!(agreed(&client, write()).is_some(), "applied");
     }
-    let handed: Vec<u64> = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .map(|(id, _)| id.get())
-        .collect();
     assert_eq!(
-        handed,
+        handed(&client),
         [1, 2, 3, 4],
         "each write goes to one member, the next in turn"
     );
@@ -148,6 +147,29 @@ fn no_write_waits_to_learn_whether_a_member_that_went_away_is_back() {
 }
 
 #[test]
+fn a_write_that_takes_long_goes_to_one_member_more_and_the_silent_one_is_passed_over() {
+    // They say so once it settled, the one handed the write too.
+    let settled = Reply::Status(crate::Status::Applied(Outcome::Committed(Version::new(5))));
+    let up = |id| (id, Node::says(settled.clone()));
+    let client = signing(&[up(1), up(2), up(3), up(4)]);
+    client.time.move_on(Duration::from_secs(3));
+    assert!(agreed(&client, write()).is_some(), "how long one takes");
+    // What it waits for the member's answer, it waits for good.
+    *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
+    let stopped = [(NodeId::new(2), Node::Hangs)];
+    client.reach.behaviour.lock().extend(stopped);
+    client.reach.asked.lock().clear();
+    for _ in 0..5 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(
+        handed(&client),
+        [2, 4, 3, 4, 1, 3],
+        "to another beside it, and then to it no more"
+    );
+}
+
+#[test]
 fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
     let committed = Outcome::Committed(Version::new(5));
     let client = signing(&[
@@ -156,15 +178,6 @@ fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then(
         (3, Node::Settles(committed.clone())),
         (4, Node::Settles(committed)),
     ]);
-    let handed = |of: &Client<Nodes, Stopped>| -> Vec<u64> {
-        of.reach
-            .asked
-            .lock()
-            .iter()
-            .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-            .map(|(id, _)| id.get())
-            .collect()
-    };
     for _ in 0..4 {
         assert!(agreed(&client, write()).is_some(), "applied");
     }
@@ -365,15 +378,7 @@ fn a_write_that_does_not_settle_goes_to_one_more_member_after_ever_longer() {
         matches!(applied, Some(Reply::Applied(_))),
         "applied once two members it went to settle it: {applied:?}"
     );
-    let handed: Vec<u64> = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .map(|(id, _)| id.get())
-        .collect();
-    assert_eq!(handed, [1, 2, 3], "one more member at a time");
+    assert_eq!(handed(&client), [1, 2, 3], "one more member at a time");
     assert_eq!(
         *client.time.pauses.lock(),
         4,
@@ -423,15 +428,11 @@ fn a_write_a_member_holds_no_replica_for_goes_to_the_next_at_once() {
     ]);
     let applied = agreed(&client, write());
     assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
-    let handed: Vec<u64> = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .map(|(id, _)| id.get())
-        .collect();
-    assert_eq!(handed, [1, 3, 2], "the next at once, one more later");
+    assert_eq!(
+        handed(&client),
+        [1, 3, 2],
+        "the next at once, one more later"
+    );
     assert_eq!(
         *client.time.pauses.lock(),
         2,
