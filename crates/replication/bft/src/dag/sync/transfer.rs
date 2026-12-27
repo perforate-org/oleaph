@@ -362,6 +362,8 @@ impl Transfer {
                 }
             }
             Message::Blocks(_)
+            | Message::Section(_)
+            | Message::Lean(_)
             | Message::Want(_)
             | Message::Round(..)
             | Message::All(_)

@@ -449,7 +449,7 @@ impl Assembly {
             .flat_map(Subdag::blocks)
             .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
             .filter(|block| whose(block.header().author()))
-            .flat_map(|block| block.batch().commands().iter().cloned())
+            .flat_map(|block| block.batch().commands().cloned())
             .collect()
     }
 

@@ -2,16 +2,14 @@
 //! it to.
 
 use std::collections::BTreeSet;
-use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
-use oleaph_postgres::{Guests, Known, Tls};
-use zeroize::Zeroizing;
+use oleaph_postgres::{Guests, Known};
 
-use super::{UsageError, addr, read};
+use super::{Certificate, UsageError, addr, read};
 
 /// The options that say who is let in.
 const ANYONE: &str = "--postgres-anyone";
@@ -47,52 +45,6 @@ impl Postgres {
     #[must_use]
     pub const fn certificate(&self) -> Option<&Certificate> {
         self.certificate.as_ref()
-    }
-}
-
-/// The files of a certificate and its key, which others may replace while
-/// the node runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Certificate {
-    chain: PathBuf,
-    key: PathBuf,
-}
-
-/// What the files of a [`Certificate`] held once.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Held {
-    chain: Vec<u8>,
-    key: Zeroizing<Vec<u8>>,
-}
-
-impl Certificate {
-    /// The one in the file `chain`, whose key is in another.
-    pub(crate) const fn new(chain: PathBuf, key: PathBuf) -> Self {
-        Self { chain, key }
-    }
-
-    /// What the files hold now.
-    pub(crate) fn held(&self) -> io::Result<Held> {
-        let read = |path: &PathBuf| {
-            let told = |error| io::Error::other(format!("{}: {error}", path.display()));
-            std::fs::read(path).map_err(told)
-        };
-        Ok(Held {
-            chain: read(&self.chain)?,
-            key: read(&self.key)?.into(),
-        })
-    }
-}
-
-impl Held {
-    /// How to encrypt with it.
-    pub(crate) fn tls(&self) -> io::Result<Tls> {
-        Tls::new(&self.chain, &self.key).map_err(io::Error::other)
-    }
-
-    /// Has `tls` go by it from now on.
-    pub(crate) fn renew(&self, tls: &Tls) -> io::Result<()> {
-        tls.renew(&self.chain, &self.key).map_err(io::Error::other)
     }
 }
 
@@ -165,12 +117,7 @@ impl Asked {
             }
             (None, writers, open) => Guests::Known(Known::new(writers, open)),
         };
-        let certificate = match (self.chain, self.key) {
-            (Some(chain), Some(key)) => Some(Certificate::new(chain, key)),
-            (None, None) => None,
-            (Some(_), None) => return Err(UsageError::Without(CERTIFICATE, KEY)),
-            (None, Some(_)) => return Err(UsageError::Without(KEY, CERTIFICATE)),
-        };
+        let certificate = Certificate::given((CERTIFICATE, self.chain), (KEY, self.key))?;
         Ok(Some(Postgres {
             addr,
             guests,

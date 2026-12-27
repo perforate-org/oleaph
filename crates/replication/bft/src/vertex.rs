@@ -16,14 +16,15 @@
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
-pub use self::batch::{Batch, Command, TooLong};
+pub use self::batch::{Batch, Command, Section, TooLong};
 pub use self::lanes::{Lane, Laned};
 pub(crate) use self::lanes::{Lanes, Load};
+pub use self::lean::Lean;
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
 use crate::committee::{Committee, Domain};
@@ -35,6 +36,7 @@ use crate::wire::{put_count, put_signature, read_count, read_signature};
 pub(crate) mod attest;
 mod batch;
 mod lanes;
+mod lean;
 mod packed;
 mod parcel;
 mod payload;
@@ -480,12 +482,63 @@ impl Vertex {
     }
 }
 
+/// What the consensus reads of a block, with its author's signature of the
+/// header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signed {
+    vertex: Vertex,
+    signature: Signature,
+}
+
+impl Signed {
+    /// Checks that its author, a member of `committee`, signed the header in
+    /// `domain`, and that the header names the blocks it refers to.
+    fn check(&self, committee: &Committee, domain: Domain) -> Result<(), Unsound> {
+        let Vertex { header, refs } = &self.vertex;
+        if parents(refs) != header.parents {
+            return Err(Unsound::OtherParents);
+        }
+        Ok(header.check(committee, domain, &self.signature)?)
+    }
+
+    /// Writes the header, the signature, the count of the blocks referred
+    /// to, `u32`, and each in order, its round and its author, `u64`
+    /// each, before its name.
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.vertex.header.encode())?;
+        put_signature(out, &self.signature)?;
+        put_count(out, self.vertex.refs.len())?;
+        self.vertex
+            .refs
+            .iter()
+            .try_for_each(|cited| out.write_all(&written(*cited)))
+    }
+
+    /// Reads what [`Signed::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let header = BlockHeader::decode(reader)?;
+        let signature = read_signature(reader)?;
+        let count = read_count(reader)?;
+        let mut refs = BTreeSet::new();
+        let mut last = None;
+        for _ in 0..count {
+            let cited = read_cited(reader)?;
+            if last.is_some_and(|last| last >= cited) {
+                return Err(DecodeError::Invalid);
+            }
+            last = Some(cited);
+            let _new = refs.insert(cited);
+        }
+        let vertex = Vertex { header, refs };
+        Ok(Self { vertex, signature })
+    }
+}
+
 /// A block: its header, its author's signature of it, the blocks it
 /// refers to, and the commands it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
-    vertex: Vertex,
-    signature: Signature,
+    signed: Signed,
     batch: Batch,
 }
 
@@ -499,9 +552,10 @@ impl Block {
         header: BlockHeader,
         refs: BTreeSet<Cited>,
     ) -> Self {
+        let signature = key.sign(&header.signed(domain));
+        let vertex = Vertex { header, refs };
         Self {
-            signature: key.sign(&header.signed(domain)),
-            vertex: Vertex { header, refs },
+            signed: Signed { vertex, signature },
             batch: Batch::EMPTY,
         }
     }
@@ -516,25 +570,25 @@ impl Block {
     /// What the consensus reads of it.
     #[must_use]
     pub const fn vertex(&self) -> &Vertex {
-        &self.vertex
+        &self.signed.vertex
     }
 
     /// Its header.
     #[must_use]
     pub const fn header(&self) -> &BlockHeader {
-        &self.vertex.header
+        &self.signed.vertex.header
     }
 
     /// Its author's signature.
     #[must_use]
     pub const fn signature(&self) -> &Signature {
-        &self.signature
+        &self.signed.signature
     }
 
     /// The blocks it refers to, each with its round and author.
     #[must_use]
     pub const fn cited(&self) -> &BTreeSet<Cited> {
-        &self.vertex.refs
+        &self.signed.vertex.refs
     }
 
     /// The commands it carries.
@@ -557,48 +611,35 @@ impl Block {
         committee: &Committee,
         domain: Domain,
     ) -> Result<(BlockId, Header), Unsound> {
-        if parents(&self.vertex.refs) != self.vertex.header.parents {
-            return Err(Unsound::OtherParents);
-        }
+        let payload = self.header().payload();
         // Commands that travel apart are not here to check: a member
         // checks them against the header when they come.
-        let whole = match self.vertex.header.payload {
+        let whole = match payload {
             Payload::External(named) => self.batch == Batch::EMPTY && Parcel::fits(named.size()),
-            Payload::Empty | Payload::Inline(_) => {
-                self.batch.payload() == self.vertex.header.payload
-            }
+            Payload::Empty | Payload::Inline(_) => self.batch.payload() == payload,
         };
         if !whole {
             return Err(Unsound::OtherCommands);
         }
-        self.vertex
-            .header
-            .check(committee, domain, &self.signature)?;
-        Ok((self.vertex.header.id(), self.rules()))
+        self.signed.check(committee, domain)?;
+        Ok((self.header().id(), self.rules()))
     }
 
     /// What the rules read of it.
     pub(crate) fn rules(&self) -> Header {
-        self.vertex.header.rules(&self.vertex.refs)
+        self.signed.vertex.header.rules(&self.signed.vertex.refs)
     }
 
     /// Writes the header, the signature, the count of the blocks referred
     /// to, `u32`, and each in order, its round and its author, `u64`
-    /// each, before its name, then the length of the commands, `u32`,
-    /// and the commands ([`Batch::packed`]).
+    /// each, before its name, then the commands ([`Batch::encode`]).
     ///
     /// # Errors
     ///
     /// When `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.vertex.header.encode())?;
-        put_signature(out, &self.signature)?;
-        put_count(out, self.vertex.refs.len())?;
-        self.vertex
-            .refs
-            .iter()
-            .try_for_each(|cited| out.write_all(&written(*cited)))?;
-        put_bytes(out, self.batch.packed())
+        self.signed.encode(out)?;
+        self.batch.encode(out)
     }
 
     /// Reads a block written by [`Block::encode`].
@@ -609,25 +650,9 @@ impl Block {
     /// commands are none, or the blocks referred to are not in order,
     /// each once.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let header = BlockHeader::decode(reader)?;
-        let signature = read_signature(reader)?;
-        let count = read_count(reader)?;
-        let mut refs = BTreeSet::new();
-        let mut last = None;
-        for _ in 0..count {
-            let cited = read_cited(reader)?;
-            if last.is_some_and(|last| last >= cited) {
-                return Err(DecodeError::Invalid);
-            }
-            last = Some(cited);
-            let _new = refs.insert(cited);
-        }
-        let batch = Batch::unpack(reader.bytes()?)?;
-        Ok(Self {
-            vertex: Vertex { header, refs },
-            signature,
-            batch,
-        })
+        let signed = Signed::decode(reader)?;
+        let batch = Batch::decode(reader)?;
+        Ok(Self { signed, batch })
     }
 }
 
@@ -642,7 +667,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
-    use super::{Batch, Carried, Command, Parcel, Payload};
+    use super::{Batch, Carried, Command, Lean, Parcel, Payload};
     use crate::committee::{Committee, Domain};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::header::{BlockId, Cited, Claim, Round};
@@ -685,6 +710,13 @@ mod tests {
             .filter_map(|bytes| Command::new(bytes).ok())
             .collect();
         Batch::fill(&mut waiting)
+    }
+
+    /// How many bytes `batch` is written in.
+    fn lengthened(batch: &Batch) -> usize {
+        let mut bytes = Vec::new();
+        batch.encode(&mut bytes).unwrap();
+        bytes.len()
     }
 
     fn decoded(bytes: &[u8]) -> Result<BlockHeader, DecodeError> {
@@ -856,6 +888,20 @@ mod tests {
     }
 
     #[test]
+    fn a_block_without_its_commands_is_still_its_authors() {
+        let good = block(2, &[1, 2, 3]);
+        assert_eq!(Lean::of(&good).check(&committee(), DOMAIN), Ok(()));
+        let others = Block::sign(
+            &key(3),
+            DOMAIN,
+            header(2, good.cited()),
+            good.cited().clone(),
+        );
+        let checked = Lean::of(&others).check(&committee(), DOMAIN);
+        assert!(checked.is_err(), "another signed it");
+    }
+
+    #[test]
     fn a_signed_block_is_its_authors() {
         let block = block(2, &[1, 2, 3]);
         let (id, rules) = block.verify(&committee(), DOMAIN).unwrap();
@@ -939,7 +985,7 @@ mod tests {
                 "commands that travel apart, too few to"
             );
         }
-        let parcel = Parcel::new(&vec![3; Batch::LIMIT + 1]).unwrap();
+        let parcel = Parcel::new(&vec![3; Command::LIMIT + 1]).unwrap();
         apart.payload = parcel.payload();
         let named = Block::sign(&key(2), DOMAIN, apart, refs);
         let (_, rules) = named.verify(&committee(), DOMAIN).unwrap();
@@ -957,7 +1003,7 @@ mod tests {
         let block = block(1, &[1, 2]);
         let mut bytes = Vec::new();
         block.encode(&mut bytes).unwrap();
-        let carried = 4 + batch(8).packed().len();
+        let carried = lengthened(&batch(8));
         let names = bytes.len() - carried - 2 * super::CITED_LEN;
         let read = |written: &[u8]| Block::decode(&mut Reader::new(written));
         let mut twice = bytes.clone();

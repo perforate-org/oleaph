@@ -16,6 +16,8 @@ mod apps;
 mod archive;
 #[path = "console/daemon.rs"]
 mod daemon;
+#[path = "console/edge.rs"]
+mod edge;
 #[path = "console/engine.rs"]
 mod engine;
 #[path = "console/gql.rs"]
