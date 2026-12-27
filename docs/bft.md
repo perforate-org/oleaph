@@ -76,6 +76,11 @@ with `--bft`. Give it those of other `bft` namespaces with `--charter <file>`. I
 will split, also give the charter of the [registry](#the-registry), whose committee proves where
 the parts went.
 
+A node that is no member signs what its clients write with its own key, and hands it to `f + 1`
+members, so that no single one can change it or make up the answer. If the charter has `writer`
+lines, list there what `oleaph key <dir> --caller` prints for that node. A write that is under way
+when a member stops may take a second or two longer, and does not fail.
+
 ## Change the committee
 
 1. A member runs `renew <shard>` in the console. Each member posts its next vote key, and the

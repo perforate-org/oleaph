@@ -467,7 +467,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = rounds(namespace::KEPT_EVERY);
     let mut replaces = rounds(committees::endorse::EVERY);
     let mut errands = rounds(errand::EVERY);
-    let mover = within(&settings, me.clone(), (&store, &server), &anchors)?;
+    let starts = Starts {
+        anchors: &anchors,
+        credentials: &credentials,
+    };
+    let mover = within(&settings, me.clone(), (&store, &server), starts)?;
     let mover = mover.signing(oleaph_client::Signer::key(credentials.caller().clone()));
     let mut movers = errand::Movers::new(mover);
     let mut looks = rounds(errand::MOVES_EVERY);
@@ -475,7 +479,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
-        within(&settings, me.clone(), (&store, &server), &anchors)?,
+        within(&settings, me.clone(), (&store, &server), starts)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
     let mut archives = rounds(archive::LOOKS);
@@ -484,7 +488,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .map(|kept| {
             let archive = kept.place().open()?;
             let births = settings.dir().join(REPLICAS);
-            let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
+            let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
             Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
@@ -865,7 +869,7 @@ impl oleaph_net::Routing for Routes {
 /// for it.
 async fn redis(
     settings: &Settings,
-    (me, anchors): (Peer, &Anchors),
+    (me, starts): (Peer, Starts<'_>),
     server: &Server,
     store: &Store,
     (quic, hearers): (Quic, &client::Hearers),
@@ -883,23 +887,32 @@ async fn redis(
             (Some(clustering), Numbered::default())
         }
     };
-    let client = inside(settings, me, server, anchors)?;
+    let client = inside(settings, me, server, starts)?;
     let publishing = Publishing::new(settings.id(), quic, hearers);
     Ok(Some(client::Inside::start(
         listener, client, clustering, numbered, publishing,
     )?))
 }
 
+/// What a client inside the node starts with.
+#[derive(Debug, Clone, Copy)]
+struct Starts<'node> {
+    /// The committees of the shards it believes.
+    anchors: &'node Anchors,
+    /// What the node writes as where no replica of its own does.
+    credentials: &'node Credentials,
+}
+
 /// A client that reaches the cluster from inside node `me`, through
-/// `server`, entering at the nodes `settings` name, and starts from
-/// `anchors`.
+/// `server`, entering at the nodes `settings` name, from what
+/// `starts` gives it.
 fn inside(
     settings: &Settings,
     me: Peer,
     server: &Server,
-    anchors: &Anchors,
+    starts: Starts<'_>,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    nearby(settings.id(), entries(settings, me), server, anchors)
+    nearby(settings.id(), entries(settings, me), server, starts)
 }
 
 /// A client like [`inside`]'s, entering at the nodes `store` knows of too.
@@ -908,11 +921,11 @@ fn within(
     settings: &Settings,
     me: Peer,
     (store, serving): (&Store, &Serving),
-    anchors: &Anchors,
+    starts: Starts<'_>,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
     let mut entry = entries(settings, me);
     entry.extend(store.inbox().memberships().nodes());
-    nearby(settings.id(), entry, &serving.server, anchors)
+    nearby(settings.id(), entry, &serving.server, starts)
 }
 
 /// The nodes `settings` name, and this one, reached as `me`.
@@ -923,12 +936,12 @@ fn entries(settings: &Settings, me: Peer) -> BTreeMap<NodeId, Peer> {
 
 /// A client that reaches the cluster from inside node `me`, through
 /// `server`, asks that node before others, enters at the nodes `entry`, and
-/// starts from `anchors`.
+/// begins as `starts` says.
 fn nearby(
     me: NodeId,
     entry: BTreeMap<NodeId, Peer>,
     server: &Server,
-    anchors: &Anchors,
+    starts: Starts<'_>,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
     let client = oleaph_client::Client::new(
         server.near(me),
@@ -936,14 +949,16 @@ fn nearby(
         entry,
         oleaph_join::origin()?,
     );
-    Ok(anchors.give(client.beside(me)))
+    let caller = oleaph_client::Signer::key(starts.credentials.caller().clone());
+    let client = client.beside(me).signing_abroad(caller);
+    Ok(starts.anchors.give(client))
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
 /// if `settings` ask for it.
 async fn http(
     settings: &Settings,
-    (me, anchors): (Peer, &Anchors),
+    (me, starts): (Peer, Starts<'_>),
     server: &Server,
     broadcasting: Arc<client::Broadcasting>,
 ) -> Result<Option<client::Web>, NodeError> {
@@ -951,7 +966,7 @@ async fn http(
         return Ok(None);
     };
     let doors = client::Doors::at(http.entrances()).await?;
-    let client = inside(settings, me, server, anchors)?;
+    let client = inside(settings, me, server, starts)?;
     Ok(Some(client::Web::start(
         doors,
         client,
@@ -971,14 +986,14 @@ async fn http(
 /// `settings` ask for it.
 async fn postgres(
     settings: &Settings,
-    (me, anchors): (Peer, &Anchors),
+    (me, starts): (Peer, Starts<'_>),
     server: &Server,
 ) -> Result<Option<client::Sql>, NodeError> {
     let Some(postgres) = settings.postgres() else {
         return Ok(None);
     };
     let listener = TcpListener::bind(postgres.addr()).await?;
-    let client = inside(settings, me, server, anchors)?;
+    let client = inside(settings, me, server, starts)?;
     let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
     Ok(Some(client::Sql::start(listener, client, guarded)?))
 }
@@ -987,7 +1002,7 @@ async fn postgres(
 /// of the file `settings` name, if they ask for it.
 async fn s3(
     settings: &Settings,
-    (me, anchors): (Peer, &Anchors),
+    (me, starts): (Peer, Starts<'_>),
     server: &Server,
 ) -> Result<Option<client::Buckets>, NodeError> {
     let Some(s3) = settings.s3() else {
@@ -1000,7 +1015,7 @@ async fn s3(
             error,
         })?;
     let listener = TcpListener::bind(s3.addr()).await?;
-    let client = inside(settings, me, server, anchors)?;
+    let client = inside(settings, me, server, starts)?;
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
@@ -1166,6 +1181,10 @@ async fn open(
         said.extend(started.said);
     }
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
+    let starts = Starts {
+        anchors: &anchors,
+        credentials,
+    };
     let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
@@ -1197,17 +1216,17 @@ async fn open(
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
     let tidying = Arc::clone(&chunks).tidy(
         settings.id(),
-        inside(settings, me.clone(), &server, &anchors)?,
+        inside(settings, me.clone(), &server, starts)?,
     );
-    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, &anchors)?);
+    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, starts)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
-    let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
+    let redis = redis(settings, (me.clone(), starts), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
-    let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
-    let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
-    let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
-    let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
+    let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, starts)?);
+    let http = http(settings, (me.clone(), starts), &server, broadcasting).await?;
+    let postgres = postgres(settings, (me.clone(), starts), &server).await?;
+    let s3 = s3(settings, (me.clone(), starts), &server).await?;
     begin(settings, &store, me.clone())?;
     let desk = desk(settings, &store, &replicas).await?;
     Ok(Opened {

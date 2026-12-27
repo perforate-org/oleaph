@@ -25,19 +25,15 @@ impl<R: Reach, T: Time> Lands for Client<R, T> {
         &self,
         committee: &BTreeSet<NodeId>,
         shard: ShardId,
-        [submit, ask]: [Call; 2],
+        calls: [Call; 2],
     ) -> Option<Reply> {
-        self.settle_each(committee, shard, submit, vec![ask])
-            .await
-            .into_iter()
-            .next()
-            .flatten()
+        self.settle_one(committee, shard, calls).await
     }
 }
 
 impl<R: Reach, T: Time> Carries for Client<R, T> {
     fn signer(&self) -> Option<&Signer> {
-        self.signer.as_ref()
+        self.signs.all()
     }
 
     fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
@@ -55,7 +51,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
     }
 
     fn writer(&self) -> Option<Principal> {
-        self.signer.as_ref().map(Signer::sender)
+        self.signs.all().map(Signer::sender)
     }
 
     fn believes(&self, shard: ShardId) -> bool {
@@ -112,7 +108,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
     ) -> Option<Reply> {
         let committee = self.sitting(shard).await?.committee();
         let target = self.target(shard)?;
-        let signer = self.signer.as_ref()?;
+        let signer = self.signs.all()?;
         let reply = match grounds {
             None => self.batched(&committee, &target, signer, command).await,
             Some(grounds) => {

@@ -59,6 +59,40 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
 }
 
 #[test]
+fn a_client_in_a_node_signs_what_it_writes_to_the_shards_that_node_does_not_keep() {
+    let settled = |at| Node::Settles(Outcome::Committed(Version::new(at)));
+    let members = [
+        // It makes up what became of the write.
+        (1, settled(9)),
+        (2, settled(5)),
+        (3, settled(5)),
+        (4, settled(5)),
+    ];
+    let beside = |me| {
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]);
+        committee(&members)
+            .beside(NodeId::new(me))
+            .signing_abroad(crate::Signer::key(key))
+    };
+    let submitted = |client: &Client<Nodes, Stopped>| {
+        let asked = client.reach.asked.lock();
+        let mut asked = asked.iter();
+        asked.any(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+    };
+    let abroad = beside(5);
+    assert_eq!(
+        agreed(&abroad, write()),
+        Some(Reply::Applied(Outcome::Committed(Version::new(5)))),
+        "as f + 1 agree"
+    );
+    assert!(submitted(&abroad), "signed");
+    let home = beside(1);
+    let _reply = agreed(&home, write());
+    assert!(!submitted(&home), "the node writes it");
+    assert_eq!(home.reach.calls(), [1], "that node alone");
+}
+
+#[test]
 fn writes_take_turns_at_the_members_that_carry_them() {
     let committed = Outcome::Committed(Version::new(5));
     let client = signing(&[
