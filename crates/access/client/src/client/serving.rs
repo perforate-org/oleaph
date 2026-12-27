@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_bft::{Grounds, Listed};
+use oleaph_bft::{Grounds, Listed, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
@@ -40,8 +40,8 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
         self.known.lock().maps.get(&space).cloned()
     }
 
-    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        self.committee(shard)
+    fn vouchers_of(&self, shard: ShardId) -> Option<Vouchers> {
+        Some(self.anchor(shard)?.vouchers().clone())
     }
 }
 
@@ -110,7 +110,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         let target = self.target(shard)?;
         let signer = self.signs.all()?;
         let reply = match grounds {
-            None => self.batched((signer, &committee), &target, command).await,
+            None => self.batched((signer, &committee), target, command).await,
             Some(grounds) => {
                 let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
                 self.settle(&committee, shard, calls).await

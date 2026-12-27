@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
-use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
 use super::{Client, Node, Nodes, Stopped, Time as _, agreed, committee, ledger, ready, write};
@@ -64,9 +63,10 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
         panic!("not a signed ingress");
     };
     let keys = oleaph_crypto::Trust::keys_only();
+    let whom = client.target(ledger().id()).unwrap();
     assert!(
         signed
-            .verify(&ledger(), oleaph_bft::Time::new(0), &keys)
+            .verify(&whom, oleaph_bft::Time::new(0), &keys)
             .is_ok(),
         "signed for the shard written"
     );
@@ -296,10 +296,11 @@ fn writes_that_come_together_are_signed_together() {
         panic!("a batch: {orders:?}");
     };
     let keys = oleaph_crypto::Trust::keys_only();
+    let whom = client.target(ledger().id()).unwrap();
     assert_eq!(
         batch
             .clone()
-            .verified(&ledger(), oleaph_bft::Time::new(0), &keys)
+            .verified(&whom, oleaph_bft::Time::new(0), &keys)
             .map(|ingresses| ingresses.len()),
         Ok(3),
         "signed together for the shard"
@@ -374,8 +375,8 @@ fn a_write_the_committee_refuses_is_told_as_it_is() {
 fn a_registry_that_is_asked_to_record_a_change_is_told_to_have_once_it_commits() {
     let entered = |node: Node| {
         let client = signing(&[1, 2, 3, 4].map(|id| (id, node.clone())));
-        let members = (1..=4).map(NodeId::new).collect();
-        let entered = client.enter(ShardId::new(1), &members, b"change".to_vec());
+        let anchor = client.anchor(ledger().id()).unwrap();
+        let entered = client.enter(ledger().id(), anchor.vouchers(), b"change".to_vec());
         (ready(entered), client.reach.calls().len())
     };
     let committed = Outcome::Committed(Version::new(5));
