@@ -158,7 +158,7 @@ impl Cluster {
     /// The metrics that say how far the copy of `notes` at `place` is.
     fn standing(&self, place: &str) -> Vec<String> {
         let page = http_get(&self.metrics, "/metrics");
-        let labels = format!("{{namespace=\"default\",bucket=\"notes\",place=\"{place}\"}}");
+        let labels = format!("{{space=\"default\",bucket=\"notes\",place=\"{place}\"}}");
         let lines = page.lines().filter(|line| line.contains(&labels));
         lines.map(|line| line.replace(&labels, "")).collect()
     }

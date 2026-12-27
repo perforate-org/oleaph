@@ -8,8 +8,8 @@ use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_addr, put_bytes};
 use oleaph_consensus::{FastId, NodeId, Peer};
 use oleaph_crypto::{Algorithm, SigningKey};
-use oleaph_meta::{Assurance, Gateway, Mix, Namespace, NamespaceName, Placement, Registry};
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_meta::{Assurance, Gateway, Mix, Placement, Registry, Space, SpaceName};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
@@ -50,8 +50,8 @@ fn halves() -> [Shard; 2] {
     let left = Span::new("", End::Before(b"m".to_vec())).unwrap();
     let right = Span::new("m", End::Unbounded).unwrap();
     [
-        Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, left, Epoch::new(1)),
-        Shard::new(NamespaceId::DEFAULT, ShardId::new(2), right, Epoch::new(1)),
+        Shard::new(SpaceId::DEFAULT, ShardId::FIRST, left, Epoch::new(1)),
+        Shard::new(SpaceId::DEFAULT, ShardId::new(2), right, Epoch::new(1)),
     ]
 }
 
@@ -61,26 +61,26 @@ fn registry(shards: &[Shard]) -> Registry {
 }
 
 /// A registry that places each of `shards` on nodes 1, 2 and 3, and
-/// records `namespaces` besides the default, and the leave `mixes`
+/// records `spaces` besides the default, and the leave `mixes`
 /// gives.
-fn named(shards: &[Shard], namespaces: &[(NamespaceName, Namespace)], mixes: &[Mix]) -> Registry {
-    placed(shards, &[1, 2, 3], namespaces, mixes)
+fn named(shards: &[Shard], spaces: &[(SpaceName, Space)], mixes: &[Mix]) -> Registry {
+    placed(shards, &[1, 2, 3], spaces, mixes)
 }
 
-/// The Byzantine fault tolerant namespace `ledger`, whose one shard
+/// The Byzantine fault tolerant space `ledger`, whose one shard
 /// [`ledger`] the committee of `members` keeps.
 fn chartered(members: &[u8]) -> Registry {
-    let namespace = Namespace::new(ledger().namespace(), Assurance::Bft);
+    let space = Space::new(ledger().space(), Assurance::Bft);
     placed(
         &[ledger()],
         members,
-        &[("ledger".parse().unwrap(), namespace)],
+        &[("ledger".parse().unwrap(), space)],
         &[],
     )
 }
 
 fn ledger() -> Shard {
-    Shard::whole(NamespaceId::new(2), ShardId::new(5))
+    Shard::whole(SpaceId::new(2), ShardId::new(5))
 }
 
 /// A registry that places each of `shards` on `nodes`, as [`named`]
@@ -88,13 +88,13 @@ fn ledger() -> Shard {
 pub(super) fn placed(
     shards: &[Shard],
     nodes: &[u8],
-    namespaces: &[(NamespaceName, Namespace)],
+    spaces: &[(SpaceName, Space)],
     mixes: &[Mix],
 ) -> Registry {
-    laid(shards, nodes, namespaces, mixes, &[])
+    laid(shards, nodes, spaces, mixes, &[])
 }
 
-/// A registry as [`placed`] gives, whose namespaces `fast` take
+/// A registry as [`placed`] gives, whose spaces `fast` take
 /// writes on the fast path.
 /// Where node 1 serves Redis clients in a registry [`laid`] gives.
 const REDIS: ([u8; 4], u16) = ([127, 0, 0, 1], 6379);
@@ -102,20 +102,20 @@ const REDIS: ([u8; 4], u16) = ([127, 0, 0, 1], 6379);
 fn laid(
     shards: &[Shard],
     nodes: &[u8],
-    namespaces: &[(NamespaceName, Namespace)],
+    spaces: &[(SpaceName, Space)],
     mixes: &[Mix],
-    fast: &[NamespaceId],
+    fast: &[SpaceId],
 ) -> Registry {
-    laid_with(shards, (nodes, namespaces), mixes, fast, None)
+    laid_with(shards, (nodes, spaces), mixes, fast, None)
 }
 
-/// A registry as [`laid`] gives, where the default namespace has the
+/// A registry as [`laid`] gives, where the default space has the
 /// app `installed` names, at its digest, and lets a call use that much.
 fn laid_with(
     shards: &[Shard],
-    (nodes, namespaces): (&[u8], &[(NamespaceName, Namespace)]),
+    (nodes, spaces): (&[u8], &[(SpaceName, Space)]),
     mixes: &[Mix],
-    fast: &[NamespaceId],
+    fast: &[SpaceId],
     installed: Option<(&str, Digest, Allowance)>,
 ) -> Registry {
     let mut out = 3_u64.to_le_bytes().to_vec();
@@ -128,16 +128,16 @@ fn laid_with(
             .unwrap();
         put_bytes(&mut out, &placement).unwrap();
     }
-    out.extend_from_slice(&u32::try_from(namespaces.len()).unwrap().to_le_bytes());
-    for (name, namespace) in namespaces {
+    out.extend_from_slice(&u32::try_from(spaces.len()).unwrap().to_le_bytes());
+    for (name, space) in spaces {
         put_bytes(&mut out, name.as_str().as_bytes()).unwrap();
         let mut encoded = Vec::new();
-        namespace.encode(&mut encoded).unwrap();
+        space.encode(&mut encoded).unwrap();
         put_bytes(&mut out, &encoded).unwrap();
     }
     out.extend_from_slice(&u32::try_from(mixes.len()).unwrap().to_le_bytes());
     for mix in mixes {
-        let (low, high) = mix.namespaces();
+        let (low, high) = mix.spaces();
         out.extend_from_slice(&low.get().to_le_bytes());
         out.extend_from_slice(&high.get().to_le_bytes());
     }
@@ -146,14 +146,14 @@ fn laid_with(
         out.extend_from_slice(&id.get().to_le_bytes());
         out.push(3);
     }
-    // No namespace signs its logs.
+    // No space signs its logs.
     out.extend_from_slice(&0_u32.to_le_bytes());
-    // No namespace but the default has apps or lets a call use other than
+    // No space but the default has apps or lets a call use other than
     // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its space, or records what an
+    // search, grants an app keys outside its area, or records what an
     // app spent.
     if let Some((app, digest, allowance)) = installed {
-        let default = NamespaceId::DEFAULT.get().to_le_bytes();
+        let default = SpaceId::DEFAULT.get().to_le_bytes();
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
@@ -457,28 +457,24 @@ fn begin(client: &Client<Nodes, Stopped>, shard: ShardId) -> Option<Reply> {
 }
 
 #[test]
-fn a_client_routes_each_namespace_by_its_own_shards() {
-    let payments: NamespaceName = "payments".parse().unwrap();
-    let id = NamespaceId::new(1);
-    let namespace = (payments.clone(), Namespace::new(id, Assurance::Cft));
+fn a_client_routes_each_space_by_its_own_shards() {
+    let payments: SpaceName = "payments".parse().unwrap();
+    let id = SpaceId::new(1);
+    let space = (payments.clone(), Space::new(id, Assurance::Cft));
     let own = Shard::whole(id, ShardId::new(3));
     let mut shards = halves().to_vec();
     shards.push(own.clone());
-    let ledger = NamespaceId::new(2);
+    let ledger = SpaceId::new(2);
     let chartered = (
         "ledger".parse().unwrap(),
-        Namespace::new(ledger, Assurance::Bft),
+        Space::new(ledger, Assurance::Bft),
     );
-    let mix = Mix::new(ledger, NamespaceId::DEFAULT).unwrap();
-    let registry = named(&shards, &[chartered, namespace], &[mix]);
+    let mix = Mix::new(ledger, SpaceId::DEFAULT).unwrap();
+    let registry = named(&shards, &[chartered, space], &[mix]);
     let nodes = Nodes::new(&[(1, Node::Leads)], registry);
     let client = client(nodes, &[1]);
-    assert_eq!(client.namespace(&payments), None, "not learned yet");
-    assert_eq!(
-        client.mixed(NamespaceId::DEFAULT, ledger),
-        None,
-        "no leave yet"
-    );
+    assert_eq!(client.space(&payments), None, "not learned yet");
+    assert_eq!(client.mixed(SpaceId::DEFAULT, ledger), None, "no leave yet");
     assert_eq!(client.locate(id, b"a"), None, "no shards known");
     assert_eq!(client.partitions(id), [], "nor partitions");
     assert!(client.gateways().is_empty(), "no gateways yet");
@@ -488,17 +484,13 @@ fn a_client_routes_each_namespace_by_its_own_shards() {
         [Gateway::new(node(1), REDIS.into())],
         "where node 1 serves Redis clients"
     );
-    assert_eq!(client.namespace(&payments), Some(id), "by name");
-    let default = NamespaceName::default_name();
-    assert_eq!(
-        client.namespace(&default),
-        Some(NamespaceId::DEFAULT),
-        "default"
-    );
+    assert_eq!(client.space(&payments), Some(id), "by name");
+    let default = SpaceName::default_name();
+    assert_eq!(client.space(&default), Some(SpaceId::DEFAULT), "default");
     assert_eq!(client.locate(id, b"a"), Some(own.id()), "its own shard");
     assert_eq!(client.located(id, b"a"), Some(own.clone()), "whole");
     assert_eq!(
-        client.locate(NamespaceId::DEFAULT, b"a"),
+        client.locate(SpaceId::DEFAULT, b"a"),
         Some(ShardId::FIRST),
         "the same key elsewhere"
     );
@@ -508,39 +500,30 @@ fn a_client_routes_each_namespace_by_its_own_shards() {
         [(every[0]..=every[1], own.id())],
         "every partition of its own shard"
     );
-    assert_eq!(client.shards(), shards, "every shard, by namespace");
+    assert_eq!(client.shards(), shards, "every shard, by space");
     assert_eq!(client.assurance(id), Some(Assurance::Cft), "cft");
     assert_eq!(client.assurance(ledger), Some(Assurance::Bft), "bft");
-    assert_eq!(client.assurance(NamespaceId::new(9)), None, "unknown");
-    assert!(
-        client.mixed(ledger, NamespaceId::DEFAULT).is_some(),
-        "leave"
-    );
+    assert_eq!(client.assurance(SpaceId::new(9)), None, "unknown");
+    assert!(client.mixed(ledger, SpaceId::DEFAULT).is_some(), "leave");
     assert_eq!(client.mixed(ledger, id), None, "no leave");
     assert_eq!(client.mixed(ledger, ledger), None, "not with itself");
 }
 
 #[test]
-fn a_client_writes_on_the_fast_path_where_the_namespace_says_so() {
-    let quick = NamespaceId::new(1);
-    let slow = NamespaceId::new(2);
+fn a_client_writes_on_the_fast_path_where_the_space_says_so() {
+    let quick = SpaceId::new(1);
+    let slow = SpaceId::new(2);
     let fast = Shard::whole(quick, ShardId::new(3));
     let plain = Shard::whole(slow, ShardId::new(4));
-    let bft = Shard::whole(NamespaceId::new(4), ShardId::new(5));
-    let namespaces = [
-        (
-            "quick".parse().unwrap(),
-            Namespace::new(quick, Assurance::Cft),
-        ),
-        (
-            "slow".parse().unwrap(),
-            Namespace::new(slow, Assurance::Cft),
-        ),
+    let bft = Shard::whole(SpaceId::new(4), ShardId::new(5));
+    let spaces = [
+        ("quick".parse().unwrap(), Space::new(quick, Assurance::Cft)),
+        ("slow".parse().unwrap(), Space::new(slow, Assurance::Cft)),
     ];
     let registry = laid(
         &[fast.clone(), plain.clone()],
         &[1, 2, 3],
-        &namespaces,
+        &spaces,
         &[],
         &[quick],
     );
@@ -569,16 +552,13 @@ fn a_client_writes_on_the_fast_path_where_the_namespace_says_so() {
 
 #[test]
 fn a_client_names_the_writes_it_gave_up_on_until_one_after_applied() {
-    let quick = NamespaceId::new(1);
+    let quick = SpaceId::new(1);
     let fast = Shard::whole(quick, ShardId::new(3));
-    let namespace = (
-        "quick".parse().unwrap(),
-        Namespace::new(quick, Assurance::Cft),
-    );
+    let space = ("quick".parse().unwrap(), Space::new(quick, Assurance::Cft));
     let registry = laid(
         std::slice::from_ref(&fast),
         &[1, 2, 3],
-        &[namespace],
+        &[space],
         &[],
         &[quick],
     );
@@ -614,7 +594,7 @@ fn a_client_learns_the_shards_from_any_node() {
     let nodes = Nodes::new(&[(1, Node::Down), (2, Node::Leads)], registry(&halves()));
     let client = client(nodes, &[1, 2]);
     assert_eq!(
-        client.locate(NamespaceId::DEFAULT, b"z"),
+        client.locate(SpaceId::DEFAULT, b"z"),
         Some(ShardId::FIRST),
         "one shard at first"
     );
@@ -622,12 +602,12 @@ fn a_client_learns_the_shards_from_any_node() {
     let shards = client.refresh().now_or_never().unwrap();
     assert_eq!(shards, halves(), "both halves");
     assert_eq!(
-        client.locate(NamespaceId::DEFAULT, b"a"),
+        client.locate(SpaceId::DEFAULT, b"a"),
         Some(ShardId::FIRST),
         "left"
     );
     assert_eq!(
-        client.locate(NamespaceId::DEFAULT, b"z"),
+        client.locate(SpaceId::DEFAULT, b"z"),
         Some(ShardId::new(2)),
         "right"
     );
@@ -698,7 +678,7 @@ fn a_call_tries_each_replica_and_pauses_before_unnamed_ones() {
 #[cfg(feature = "bft")]
 #[test]
 fn a_name_it_does_not_know_is_asked_about_once_more() {
-    let notes = Namespace::new(NamespaceId::new(3), Assurance::Cft);
+    let notes = Space::new(SpaceId::new(3), Assurance::Cft);
     let names = [("notes".parse().unwrap(), notes)];
     let up = named(&[Shard::first()], &names, &[]);
     let learned = client(Nodes::new(&[(1, Node::Leads)], up), &[1]);
@@ -707,7 +687,7 @@ fn a_name_it_does_not_know_is_asked_about_once_more() {
         client.resolve(&name).now_or_never().unwrap()
     };
     let made_since = resolve(&learned, "notes");
-    assert_eq!(made_since, Ok(NamespaceId::new(3)), "made since it looked");
+    assert_eq!(made_since, Ok(SpaceId::new(3)), "made since it looked");
     let unnamed = resolve(&learned, "nowhere");
     assert_eq!(unnamed, Err(Unresolved::Unnamed), "no such name");
     let down = Nodes::new(&[(1, Node::Down)], registry(&[Shard::first()]));
@@ -836,7 +816,7 @@ fn a_misrouted_reply_makes_the_client_learn_the_shards() {
     assert_eq!(reply, Some(Reply::Misrouted(Shard::first())), "misrouted");
     assert_eq!(client.reach.maps(), 1, "learned afresh");
     assert_eq!(
-        client.locate(NamespaceId::DEFAULT, b"z"),
+        client.locate(SpaceId::DEFAULT, b"z"),
         Some(ShardId::new(2)),
         "the split"
     );
@@ -861,7 +841,7 @@ fn anchored(client: Client<Nodes, Stopped>) -> Client<Nodes, Stopped> {
         crate::proved::fixture::vouchers(),
         peers(&[1, 2, 3, 4]),
     );
-    let at = (ledger().namespace(), ledger().id());
+    let at = (ledger().space(), ledger().id());
     client.anchored(&"ledger".parse().unwrap(), at, charter)
 }
 
@@ -892,16 +872,12 @@ fn a_committee_only_a_region_meta_tells_of_is_not_asked() {
     let name = "ledger".parse().unwrap();
     assert!(!client.unanchored(&name), "not heard of");
     assert!(client.learn().now_or_never().unwrap(), "learned");
-    assert_eq!(
-        client.namespace(&name),
-        Some(ledger().namespace()),
-        "by name"
-    );
+    assert_eq!(client.space(&name), Some(ledger().space()), "by name");
     assert!(client.unanchored(&name), "with no charter");
     assert_eq!(client.usable(&name), None, "nor used");
-    let default = NamespaceName::default_name();
+    let default = SpaceName::default_name();
     assert!(!client.unanchored(&default), "a crash fault tolerant one");
-    assert_eq!(client.usable(&default), Some(NamespaceId::DEFAULT));
+    assert_eq!(client.usable(&default), Some(SpaceId::DEFAULT));
     let refused = Reply::Failed(format!(
         "no charter vouches for {}'s committee",
         ledger().id()
@@ -914,16 +890,16 @@ fn a_committee_only_a_region_meta_tells_of_is_not_asked() {
 
 #[cfg(feature = "bft")]
 #[test]
-fn a_client_with_a_charter_believes_no_region_meta_about_its_namespace() {
-    let name: NamespaceName = "ledger".parse().unwrap();
-    let elsewhere = Shard::whole(ledger().namespace(), ShardId::new(6));
-    let renumbered = Shard::whole(NamespaceId::new(3), ShardId::new(7));
-    let cft = |shard: &Shard| Namespace::new(shard.namespace(), Assurance::Cft);
-    let region = |shard: &Shard, namespace| {
+fn a_client_with_a_charter_believes_no_region_meta_about_its_space() {
+    let name: SpaceName = "ledger".parse().unwrap();
+    let elsewhere = Shard::whole(ledger().space(), ShardId::new(6));
+    let renumbered = Shard::whole(SpaceId::new(3), ShardId::new(7));
+    let cft = |shard: &Shard| Space::new(shard.space(), Assurance::Cft);
+    let region = |shard: &Shard, space| {
         placed(
             std::slice::from_ref(shard),
             &[6, 7, 8, 9],
-            &[(name.clone(), namespace)],
+            &[(name.clone(), space)],
             &[],
         )
     };
@@ -942,19 +918,15 @@ fn a_client_with_a_charter_believes_no_region_meta_about_its_namespace() {
         let reach = Nodes::new(&nodes, heard).naming(&[6, 7, 8, 9]);
         let client = anchored(client(reach, &[6]));
         assert!(client.learn().now_or_never().unwrap(), "learned");
-        assert_eq!(
-            client.namespace(&name),
-            Some(ledger().namespace()),
-            "{told}"
-        );
+        assert_eq!(client.space(&name), Some(ledger().space()), "{told}");
         assert!(!client.unanchored(&name), "{told}");
         assert_eq!(
-            client.assurance(ledger().namespace()),
+            client.assurance(ledger().space()),
             Some(Assurance::Bft),
             "{told}"
         );
         assert_eq!(
-            client.locate(ledger().namespace(), b"a"),
+            client.locate(ledger().space(), b"a"),
             Some(ledger().id()),
             "{told}"
         );
@@ -1392,8 +1364,8 @@ fn a_transaction_s_proof_is_passed_on_once_it_came_as_far_as_asked() {
     let id = TxnId::new(7);
     let mut draft = Draft::new(Version::new(3));
     draft.put("d", "d");
-    let namespace = ledger().namespace();
-    let (primary, part) = (Primary::new(namespace, "d"), draft.into_part(namespace));
+    let space = ledger().space();
+    let (primary, part) = (Primary::new(space, "d"), draft.into_part(space));
     let prepare = Prepare::alone(id, primary, Deadline::from_millis(1_000), part).unwrap();
     let kept = ledger_after(ledger(), Some(Command::Prepare(prepare)));
     let proof = encoded(&certified(&kept, &oleaph_bft::Claim::Txn(id), ATTESTED));
@@ -1617,43 +1589,39 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     assert!(client.learn().now_or_never().unwrap());
     let shop: AppName = "shop".parse().unwrap();
     assert_eq!(
-        client.installed(NamespaceId::DEFAULT, &shop),
+        client.installed(SpaceId::DEFAULT, &shop),
         Some((Editions::new(digest), allowance))
     );
     let other: AppName = "other".parse().unwrap();
     assert_eq!(
-        client.installed(NamespaceId::DEFAULT, &other),
+        client.installed(SpaceId::DEFAULT, &other),
         None,
         "not installed"
     );
     assert_eq!(
-        client.installed(NamespaceId::new(77), &shop),
+        client.installed(SpaceId::new(77), &shop),
         None,
-        "unknown namespace"
+        "unknown space"
     );
     let shared = std::sync::Arc::new(client);
     assert_eq!(
-        <std::sync::Arc<_> as crate::shards::Shards>::installed(
-            &shared,
-            NamespaceId::DEFAULT,
-            &shop
-        ),
+        <std::sync::Arc<_> as crate::shards::Shards>::installed(&shared, SpaceId::DEFAULT, &shop),
         Some((Editions::new(digest), allowance)),
         "shared, as the HTTP entry holds it"
     );
 }
 
 #[test]
-fn a_client_knows_how_each_namespace_is_searchable() {
+fn a_client_knows_how_each_space_is_searchable() {
     let nodes = Nodes::new(&[(1, Node::Leads)], registry(&halves()));
     let client = client(nodes, &[1]);
     assert!(client.learn().now_or_never().unwrap());
     assert_eq!(
-        client.searchable(NamespaceId::DEFAULT),
+        client.searchable(SpaceId::DEFAULT),
         Some(oleaph_storage::Searchable::Not),
         "known, and not declared"
     );
-    assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
+    assert_eq!(client.searchable(SpaceId::new(77)), None, "unknown");
 }
 
 #[test]

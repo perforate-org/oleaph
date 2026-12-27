@@ -3,19 +3,19 @@
 //! A browser keeps what a page stores (`IndexedDB`, cookies, the keys a page
 //! makes) per origin, so apps that share one can read or use each other's.
 //! A server given a [`Hosting`] serves the HTTP handler of the app `app`
-//! of the namespace `namespace` at `<app>.<namespace>.<base>`, mounted at
+//! of the space `space` at `<app>.<space>.<base>`, mounted at
 //! `/`, as the Internet Computer serves each canister at a subdomain of
 //! its own. A version of it kept beside the one it runs is served at an
-//! origin of its own too, `0<version>-<app>.<namespace>.<base>`
-//! ([`Shown`]), where it only reads. Namespace and app names are DNS labels already, so they need
+//! origin of its own too, `0<version>-<app>.<space>.<base>`
+//! ([`Shown`]), where it only reads. Space and app names are DNS labels already, so they need
 //! no encoding.
 //!
-//! An operator serves `*.<namespace>.<base>` with a wildcard certificate
-//! for each namespace and lists `<base>` in the Public Suffix List, so
+//! An operator serves `*.<space>.<base>` with a wildcard certificate
+//! for each space and lists `<base>` in the Public Suffix List, so
 //! that browsers take each app for a site of its own and share no cookies
 //! between them. Browsers resolve `*.localhost` to the machine itself, so
 //! `http://localhost:<port>` serves each app at
-//! `http://<app>.<namespace>.localhost:<port>` with no DNS or certificate.
+//! `http://<app>.<space>.localhost:<port>` with no DNS or certificate.
 
 use std::fmt;
 use std::str::FromStr;
@@ -96,30 +96,30 @@ impl fmt::Display for Hosting {
 }
 
 impl Hosting {
-    /// The namespace and the version of an app whose origin a request to
+    /// The space and the version of an app whose origin a request to
     /// `uri` with `headers` is to, if its host is
-    /// `<shown>.<namespace>.<base>`.
+    /// `<shown>.<space>.<base>`.
     pub(crate) fn hosted(&self, uri: &Uri, headers: &HeaderMap) -> Option<(String, Shown)> {
         let host = host(uri, headers)?.to_ascii_lowercase();
         let name = host.split(':').next()?;
         let labels = name.strip_suffix(&self.base)?.strip_suffix('.')?;
-        let (shown, namespace) = labels.split_once('.')?;
-        if !is_label(namespace.as_bytes()) {
+        let (shown, space) = labels.split_once('.')?;
+        if !is_label(space.as_bytes()) {
             return None;
         }
-        Some((namespace.to_owned(), shown.parse().ok()?))
+        Some((space.to_owned(), shown.parse().ok()?))
     }
 
-    /// The origin of `shown` of `namespace`.
-    pub(crate) fn origin(&self, namespace: &str, shown: &Shown) -> String {
-        format!("{}://{}", self.scheme.as_str(), self.host(namespace, shown))
+    /// The origin of `shown` of `space`.
+    pub(crate) fn origin(&self, space: &str, shown: &Shown) -> String {
+        format!("{}://{}", self.scheme.as_str(), self.host(space, shown))
     }
 
-    /// The host of the origin of `shown` of `namespace`, with its port if
+    /// The host of the origin of `shown` of `space`, with its port if
     /// it has one.
-    pub(crate) fn host(&self, namespace: &str, shown: &Shown) -> String {
+    pub(crate) fn host(&self, space: &str, shown: &Shown) -> String {
         let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
-        format!("{shown}.{namespace}.{}{port}", self.base)
+        format!("{shown}.{space}.{}{port}", self.base)
     }
 
     /// Whether browsers reach the origins over TLS alone.
@@ -186,12 +186,12 @@ mod tests {
     }
 
     #[test]
-    fn a_host_two_labels_below_the_base_names_an_app_and_its_namespace() {
+    fn a_host_two_labels_below_the_base_names_an_app_and_its_space() {
         let hosting: Hosting = "http://localhost:18480".parse().expect("an origin");
         let uri = Uri::from_static("/notes/1");
         let hosted = hosting.hosted(&uri, &asked("notes.default.localhost:18480"));
         assert_eq!(
-            hosted.map(|(namespace, app)| (namespace, app.to_string())),
+            hosted.map(|(space, app)| (space, app.to_string())),
             Some(("default".to_owned(), "notes".to_owned()))
         );
         let shouted = hosting.hosted(&uri, &asked("Notes.Default.LOCALHOST"));
@@ -214,10 +214,7 @@ mod tests {
         let hosting: Hosting = "https://apps.example".parse().expect("an origin");
         let uri = Uri::from_static("https://notes.default.apps.example/x");
         let hosted = hosting.hosted(&uri, &asked("other.example"));
-        assert_eq!(
-            hosted.map(|(namespace, _)| namespace),
-            Some("default".to_owned())
-        );
+        assert_eq!(hosted.map(|(space, _)| space), Some("default".to_owned()));
     }
 
     #[test]

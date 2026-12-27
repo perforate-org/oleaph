@@ -17,33 +17,33 @@ use crate::command::two_phase::{Part, Whole};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Parcel;
 use crate::outcome::{Abort, Failure, Outcome, Stale};
-use crate::span::{End, NamespaceId, Span, Spans};
+use crate::span::{End, SpaceId, Span, Spans};
 use crate::version::Version;
 use crate::{Deadline, Digest, Primary, TxnId};
 
-/// The space, whose prefix ends at the last byte there is.
-fn space() -> Prefix {
+/// The area, whose prefix ends at the last byte there is.
+fn area() -> Prefix {
     Prefix::new(b"t\xFF")
 }
 
-/// `held` in the space, between two neighbours that hold it too.
+/// `held` in the area, between two neighbours that hold it too.
 fn among(held: &Living) -> Living {
-    let spaces = [Prefix::new("t"), space(), Prefix::new("u")];
-    let placed = spaces.iter().flat_map(|space| {
+    let areas = [Prefix::new("t"), area(), Prefix::new("u")];
+    let placed = areas.iter().flat_map(|area| {
         held.iter()
-            .map(|(key, value)| (space.key(key), value.clone()))
+            .map(|(key, value)| (area.key(key), value.clone()))
     });
     placed.collect()
 }
 
 fn placed(script: Script) -> Script {
-    match space().command(Command::Script(script)) {
+    match area().command(Command::Script(script)) {
         Some(Command::Script(placed)) => placed,
         other => panic!("{other:?}"),
     }
 }
 
-/// Checks that `script` writes and answers in the space what it does on
+/// Checks that `script` writes and answers in the area what it does on
 /// `held` alone.
 fn alike(script: &Script, held: &Living) {
     let alone = run_at(script, held, 5);
@@ -51,11 +51,11 @@ fn alike(script: &Script, held: &Living) {
     match (alone, there) {
         (Ok((batch, answers)), Ok((written, told))) => {
             assert_eq!(told, answers);
-            let batch = space().command(Command::Kv(batch));
+            let batch = area().command(Command::Kv(batch));
             assert_eq!(batch, Some(Command::Kv(written)));
         }
         (Err(alone), Err(there)) => {
-            let there = space().abort(Abort::Failed(there));
+            let there = area().abort(Abort::Failed(there));
             assert_eq!(there, Some(Abort::Failed(alone)));
         }
         other => panic!("{other:?}"),
@@ -153,7 +153,7 @@ fn every_kind() -> Vec<Op> {
 }
 
 #[test]
-fn each_operation_does_in_a_space_what_it_does_alone() {
+fn each_operation_does_in_an_area_what_it_does_alone() {
     let ops = every_kind();
     for many in 1..=ops.len() {
         let script = ops
@@ -164,7 +164,7 @@ fn each_operation_does_in_a_space_what_it_does_alone() {
         assert!(run_at(&script, &living(), 5).is_ok(), "{many} run");
         alike(&script, &living());
     }
-    // It fails on the key as the space names it.
+    // It fails on the key as the area names it.
     alike(
         &Script::new().then(Op::Refuse { key: b"a".to_vec() }),
         &living(),
@@ -173,17 +173,17 @@ fn each_operation_does_in_a_space_what_it_does_alone() {
 
 proptest! {
     #[test]
-    fn scripts_do_in_a_space_what_they_do_alone(ops in proptest::collection::vec(op(), 0..6)) {
+    fn scripts_do_in_an_area_what_they_do_alone(ops in proptest::collection::vec(op(), 0..6)) {
         let script = ops.into_iter().fold(Script::new(), Script::then);
         alike(&script, &living());
     }
 }
 
 #[test]
-fn a_watch_and_reads_move_into_the_space() {
+fn a_watch_and_reads_move_into_the_area() {
     let watch = Watch::new(Version::new(3), [b"a".to_vec()]);
     let script = placed(Script::new().get("b").watching(watch));
-    let watched = Watch::new(Version::new(3), [space().key(b"a")]);
+    let watched = Watch::new(Version::new(3), [area().key(b"a")]);
     assert_eq!(script.watch(), Some(&watched));
 
     let reads = |keys: &[&[u8]], ranges| {
@@ -197,11 +197,11 @@ fn a_watch_and_reads_move_into_the_space() {
     ];
     let writes = WriteBatch::new().put("a", "1");
     let transaction = Transaction::new(Version::new(7), reads(&[b"k"], ranges), writes);
-    let Some(Command::Txn(moved)) = space().command(Command::Txn(transaction)) else {
+    let Some(Command::Txn(moved)) = area().command(Command::Txn(transaction)) else {
         panic!("a transaction moves");
     };
     assert_eq!(moved.read_at(), Version::new(7));
-    let written = WriteBatch::new().put(space().key(b"a"), "1");
+    let written = WriteBatch::new().put(area().key(b"a"), "1");
     assert_eq!(moved.writes(), &written);
     for (key, read) in [
         (&b"k"[..], true),
@@ -212,27 +212,27 @@ fn a_watch_and_reads_move_into_the_space() {
         (b"d\0", true),
         (b"\xFF\xFF", true),
     ] {
-        assert_eq!(moved.read_key(&space().key(key)), read, "{key:?}");
+        assert_eq!(moved.read_key(&area().key(key)), read, "{key:?}");
     }
-    let whole = Spans::from(space().span(&Span::FULL).unwrap());
-    assert!(moved.fits(&whole), "nothing past the space");
+    let whole = Spans::from(area().span(&Span::FULL).unwrap());
+    assert!(moved.fits(&whole), "nothing past the area");
 }
 
 #[test]
 fn a_transaction_decided_in_one_command_moves_as_one_the_shard_keeps_no_decision_of() {
     let writes = WriteBatch::new().put("a", "1");
     let transaction = Transaction::new(Version::new(7), ReadSet::default(), writes);
-    let part = Part::new(NamespaceId::DEFAULT, transaction.clone());
+    let part = Part::new(SpaceId::DEFAULT, transaction.clone());
     let whole = |piece| {
-        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
         let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), piece);
         Command::Whole(whole.unwrap().unwrap())
     };
-    let moved = space().command(whole(part.clone()));
+    let moved = area().command(whole(part.clone()));
     assert!(moved.is_some(), "it is of keys alone");
-    assert_eq!(moved, space().command(Command::Txn(transaction)));
+    assert_eq!(moved, area().command(Command::Txn(transaction)));
     let app = part.by("app".parse().unwrap(), Digest::of(b"app"));
-    assert_eq!(space().command(whole(app)), None, "an app's is not");
+    assert_eq!(area().command(whole(app)), None, "an app's is not");
 }
 
 #[test]
@@ -256,12 +256,12 @@ fn a_transaction_is_told_by_the_first_key_it_touches() {
 }
 
 #[test]
-fn only_reads_and_writes_of_keys_move_into_a_space() {
-    assert_eq!(space().command(Command::Tick), None);
+fn only_reads_and_writes_of_keys_move_into_an_area() {
+    assert_eq!(area().command(Command::Tick), None);
 }
 
 #[test]
-fn what_a_shard_answers_names_the_keys_of_the_space() {
+fn what_a_shard_answers_names_the_keys_of_the_area() {
     let version = Version::new(3);
     let stale = |key: Vec<u8>| Stale::Written { key, version };
     let aborts: [fn(Vec<u8>) -> Abort; 6] = [
@@ -276,40 +276,40 @@ fn what_a_shard_answers_names_the_keys_of_the_space() {
         |key| Abort::Failed(Failure::NotANumber(key)),
     ];
     for abort in aborts {
-        let there = Outcome::Aborted(abort(space().key(b"a")));
+        let there = Outcome::Aborted(abort(area().key(b"a")));
         let alone = Outcome::Aborted(abort(b"a".to_vec()));
-        assert_eq!(space().outcome(there), Some(alone));
+        assert_eq!(area().outcome(there), Some(alone));
         let other = Outcome::Aborted(abort(b"ua".to_vec()));
-        assert_eq!(space().outcome(other), None, "another's key");
+        assert_eq!(area().outcome(other), None, "another's key");
     }
-    let watched = Abort::Watched(stale(space().key(b"a")));
+    let watched = Abort::Watched(stale(area().key(b"a")));
     assert_eq!(
-        space().abort(watched),
+        area().abort(watched),
         Some(Abort::Watched(stale(b"a".to_vec())))
     );
     for outcome in [
         Outcome::Committed(version),
         Outcome::Aborted(Abort::Crowded),
     ] {
-        assert_eq!(space().outcome(outcome.clone()), Some(outcome), "no key");
+        assert_eq!(area().outcome(outcome.clone()), Some(outcome), "no key");
     }
 }
 
 #[test]
-fn a_parcel_leaves_the_space() {
+fn a_parcel_leaves_the_area() {
     let stored = crate::lifetime::Stored::new(b"1", until(9)).encode();
     let parcel = |key: Vec<u8>| Parcel::of(vec![(key, stored.clone())]).unwrap();
-    let moved = space().parcel(parcel(space().key(b"a")));
+    let moved = area().parcel(parcel(area().key(b"a")));
     assert_eq!(moved, Some(parcel(b"a".to_vec())));
-    assert_eq!(space().parcel(parcel(b"ua".to_vec())), None, "another's");
+    assert_eq!(area().parcel(parcel(b"ua".to_vec())), None, "another's");
 }
 
 #[test]
-fn a_span_keeps_its_keys_in_the_space() {
+fn a_span_keeps_its_keys_in_the_area() {
     let span = Span::new("b", End::Before(b"c".to_vec())).unwrap();
-    let moved = space().span(&span).unwrap();
+    let moved = area().span(&span).unwrap();
     for (key, inside) in [(b"a", false), (b"b", true), (b"c", false)] {
-        assert_eq!(moved.contains(&space().key(key)), inside, "{key:?}");
+        assert_eq!(moved.contains(&area().key(key)), inside, "{key:?}");
     }
     assert!(!moved.contains(b"b"), "outside");
 }

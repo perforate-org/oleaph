@@ -2,7 +2,7 @@
 
 When may a leader answer a write before a majority has it?
 
-A `cft` namespace with durability `leader` answers a write as soon as the leader has it in its log.
+A `cft` space with durability `leader` answers a write as soon as the leader has it in its log.
 The leader must already know that the write will succeed. Something in the log that is not yet
 applied could still stop it: a transaction that locks the key, or a split that takes the key away.
 

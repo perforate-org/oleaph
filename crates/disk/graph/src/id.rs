@@ -1,4 +1,4 @@
-//! What names a vertex across a namespace, the partition it lives in and
+//! What names a vertex across a space, the partition it lives in and
 //! its number there, an edge, its ends and its label, and a hop: the edges
 //! of a label that lead one way.
 //!
@@ -29,13 +29,13 @@ pub const fn is_named(number: u16) -> bool {
 
 /// A virtual graph partition: one lara-graph, which a shard holds whole.
 ///
-/// A shard never splits a partition. A namespace numbers its partitions as it numbers its
+/// A shard never splits a partition. A space numbers its partitions as it numbers its
 /// slots, so a partition moves with the slot of the same number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Vgp(u16);
 
 impl Vgp {
-    /// How many partitions a namespace has.
+    /// How many partitions a space has.
     pub const COUNT: u16 = 16_384;
 
     /// Partition `number`.
@@ -62,7 +62,7 @@ impl fmt::Display for Vgp {
     }
 }
 
-/// A vertex anywhere in a namespace: its partition and its node there.
+/// A vertex anywhere in a space: its partition and its node there.
 ///
 /// It is the node's own number, so no table maps one
 /// to the other, and it never changes while the vertex lives, wherever

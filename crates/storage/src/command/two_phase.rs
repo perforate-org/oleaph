@@ -89,7 +89,7 @@ use crate::command::outcall::message::Delivery;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::{holds_reached, meets};
-use crate::span::{NamespaceId, Span, Spans};
+use crate::span::{SpaceId, Span, Spans};
 use crate::version::Version;
 
 /// The first phase on one shard: its part of the transaction, to check and
@@ -180,7 +180,7 @@ impl Prepare {
     /// shard holds, or gives some of it away.
     pub(crate) fn touches(&self, span: &Span) -> bool {
         let decided =
-            self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
+            self.primary.space() == self.part.space() && span.contains(self.primary.key());
         let mut vgps = self.part.edges().reached();
         decided
             || self.transaction().touches(span)
@@ -203,11 +203,11 @@ impl Prepare {
             .filter(|digest| self.outline.names(*digest))
     }
 
-    /// Whether this shard's part is in `held` of `namespace`. The primary
+    /// Whether this shard's part is in `held` of `space`. The primary
     /// key may be anywhere.
     #[must_use]
-    pub fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
-        self.part.namespace() == namespace && self.part.fits(held)
+    pub fn fits(&self, space: SpaceId, held: &Spans) -> bool {
+        self.part.space() == space && self.part.fits(held)
     }
 
     /// Appends `id u128 | primary | deadline u64 | outline | part`, the
@@ -303,11 +303,11 @@ impl Whole {
     }
 
     /// Whether all of it, and the key its decision is kept with, is in
-    /// `held` of `namespace`.
-    pub(crate) fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+    /// `held` of `space`.
+    pub(crate) fn fits(&self, space: SpaceId, held: &Spans) -> bool {
         let primary = self.0.primary();
-        let decides = primary.namespace() == namespace && held.contains(primary.key());
-        decides && self.0.fits(namespace, held)
+        let decides = primary.space() == space && held.contains(primary.key());
+        decides && self.0.fits(space, held)
     }
 
     /// Appends `id u128 | primary | deadline u64 | part`, as [`Prepare`]
@@ -346,11 +346,11 @@ pub const MAX_PARTS: usize = 1024;
 const PART_LEN: usize = 32;
 
 /// One shard's part of a transaction across shards: what it reads and
-/// writes in one namespace. Its writes may be none, on a shard it only
+/// writes in one space. Its writes may be none, on a shard it only
 /// read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
-    namespace: NamespaceId,
+    space: SpaceId,
     transaction: Transaction,
     /// The app, at the version of its digest, whose call ran ahead to
     /// write it, if one did: boxed, as parts travel inside futures that
@@ -365,11 +365,11 @@ pub struct Part {
 }
 
 impl Part {
-    /// `transaction`, in `namespace`.
+    /// `transaction`, in `space`.
     #[must_use]
-    pub fn new(namespace: NamespaceId, transaction: Transaction) -> Self {
+    pub fn new(space: SpaceId, transaction: Transaction) -> Self {
         Self {
-            namespace,
+            space,
             transaction,
             by: None,
             edges: Box::default(),
@@ -427,7 +427,7 @@ impl Part {
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
-    /// it may write the app's space and what its grants open, which the
+    /// it may write the app's area and what its grants open, which the
     /// shard checks, with the version the app runs there.
     #[must_use]
     pub fn by(self, app: AppName, digest: Digest) -> Self {
@@ -494,10 +494,10 @@ impl Part {
         self.by.as_deref()
     }
 
-    /// The namespace its keys are keys of.
+    /// The space its keys are keys of.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn space(&self) -> SpaceId {
+        self.space
     }
 
     /// What it reads and writes.
@@ -521,7 +521,7 @@ impl Part {
         Ok(PartDigest(hash(PART, &encoded)))
     }
 
-    /// Appends `namespace u32 | transaction | by | edges | handing`, the
+    /// Appends `space u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its digest, or a 2, the same
     /// and the digest of the claim the shard found it from, each followed
@@ -529,7 +529,7 @@ impl Part {
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
     /// for none, or as [`Handing::encode`] writes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        out.extend_from_slice(&self.namespace.get().to_le_bytes());
+        out.extend_from_slice(&self.space.get().to_le_bytes());
         self.transaction.encode(out)?;
         match self.by.as_deref() {
             None => out.push(0),
@@ -559,8 +559,8 @@ impl Part {
 
     /// Reads a part written by [`Part::encode`].
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = NamespaceId::new(reader.read()?);
-        let part = Self::new(namespace, Transaction::decode(reader)?);
+        let space = SpaceId::new(reader.read()?);
+        let part = Self::new(space, Transaction::decode(reader)?);
         let part = match reader.read::<u8>()? {
             0 => part,
             1 => {
@@ -1376,11 +1376,11 @@ mod whole {
     use crate::command::install::{Install, Writers};
     use crate::draft::Draft;
     use crate::outcome::{Abort, Outcome};
-    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::span::{End, SpaceId, Span, Spans};
     use crate::state::{KvState, Sure as _};
     use crate::version::Version;
 
-    const SPACE: NamespaceId = NamespaceId::DEFAULT;
+    const SPACE: SpaceId = SpaceId::DEFAULT;
     const EXPIRES: Deadline = Deadline::from_millis(100);
 
     /// A state, and the version it applied last.
@@ -1500,7 +1500,7 @@ mod whole {
         let held = |start: &str| Spans::from(&Span::new(start, End::Unbounded).unwrap());
         assert!(command.fits(SPACE, &held("m")));
         assert!(!command.fits(SPACE, &held("n")));
-        assert!(!command.fits(NamespaceId::new(7), &held("m")));
+        assert!(!command.fits(SpaceId::new(7), &held("m")));
         let part = Draft::new(Version::ZERO).into_part(SPACE);
         let reads = |primary| Whole::new(TxnId::new(1), primary, EXPIRES, part.clone());
         let decided = |space, key: &str| {
@@ -1509,7 +1509,7 @@ mod whole {
         };
         assert!(decided(SPACE, "m"));
         assert!(!decided(SPACE, "a"), "decided elsewhere");
-        assert!(!decided(NamespaceId::new(7), "m"), "in another namespace");
+        assert!(!decided(SpaceId::new(7), "m"), "in another space");
     }
 }
 
@@ -1525,13 +1525,13 @@ mod tests {
     };
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
-    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::span::{End, SpaceId, Span, Spans};
     use crate::version::Version;
 
-    fn part(namespace: u32, key: &str) -> Part {
+    fn part(space: u32, key: &str) -> Part {
         let writes = WriteBatch::new().put(key, "v");
         let transaction = Transaction::new(Version::new(1), ReadSet::default(), writes);
-        Part::new(NamespaceId::new(namespace), transaction)
+        Part::new(SpaceId::new(space), transaction)
     }
 
     fn digest(byte: u8) -> PartDigest {
@@ -1543,7 +1543,7 @@ mod tests {
     fn made(those: &[(u128, &str, u64)]) -> Decisions {
         let mut decisions = Decisions::none();
         for (id, key, deadline) in those {
-            let primary = Primary::new(NamespaceId::DEFAULT, *key);
+            let primary = Primary::new(SpaceId::DEFAULT, *key);
             let at = Stamp::new(Version::new(9), Deadline::from_millis(1));
             let committed = Decided::Committed(at);
             let record = Record::new(primary, Deadline::from_millis(*deadline), None, committed);
@@ -1618,9 +1618,9 @@ mod tests {
             let writes = WriteBatch::new().put(written, "v");
             let transaction = Transaction::new(Version::new(1), ReadSet::default(), writes);
             let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
-            let part = Part::new(NamespaceId::DEFAULT, transaction)
+            let part = Part::new(SpaceId::DEFAULT, transaction)
                 .changing(EdgeIntents::default().adding(vertex));
-            let primary = Primary::new(NamespaceId::DEFAULT, decided);
+            let primary = Primary::new(SpaceId::DEFAULT, decided);
             let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(1), part);
             prepare.unwrap().touches(&span)
         };
@@ -1648,10 +1648,10 @@ mod tests {
     }
 
     #[test]
-    fn the_same_writes_in_two_namespaces_are_two_parts() {
+    fn the_same_writes_in_two_spaces_are_two_parts() {
         let one = part(1, "a").digest().unwrap();
         let other = part(2, "a").digest().unwrap();
-        assert_ne!(one, other, "the namespace is part of the part");
+        assert_ne!(one, other, "the space is part of the part");
         assert_eq!(part(1, "a").digest().unwrap(), one, "a part has one digest");
         assert_ne!(part(1, "b").digest().unwrap(), one, "so is what it writes");
     }

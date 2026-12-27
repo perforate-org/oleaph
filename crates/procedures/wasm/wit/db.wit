@@ -2,10 +2,10 @@ package oleaph:db@0.1.0;
 
 /// The keys a call declares, as of the moment it runs at.
 ///
-/// A call of an app names every key from the app's space, `app/<name>/`:
-/// key `k` is the namespace's `app/<name>/k`, and the keys it is handed
+/// A call of an app names every key from the app's area, `app/<name>/`:
+/// key `k` is the space's `app/<name>/k`, and the keys it is handed
 /// back are named so too. It declares prefixes, named so as well, or none
-/// for the whole space: it reaches only the keys that begin with one
+/// for the whole area: it reaches only the keys that begin with one
 /// of them, which lie on the shard it runs on, and sees its own writes.
 interface keys {
   /// Why the host refused an operation: it wrote nothing.
@@ -34,7 +34,7 @@ interface keys {
   /// number.
   add: func(key: list<u8>, by: u64) -> result<s64, refusal>;
   /// The first `limit` keys from `start` up to `end`, or past every key
-  /// (of the space, for a call of an app),
+  /// (of the area, for a call of an app),
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
@@ -42,13 +42,13 @@ interface keys {
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
-/// The keys outside an app's space a call of it declares, named as they
+/// The keys outside an app's area a call of it declares, named as they
 /// are, as of the moment it runs at.
 ///
-/// The namespace grants an app such keys: those under a prefix it may
+/// The space grants an app such keys: those under a prefix it may
 /// read, or read and write. A call declares the prefixes it reaches, each
 /// within a grant, or it does not run; it writes only where a grant lets
-/// it, or it writes nothing. A call by digest has no space, and reaches
+/// it, or it writes nothing. A call by digest has no area, and reaches
 /// nothing here.
 interface shared {
   use keys.{refusal};
@@ -73,10 +73,10 @@ interface shared {
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
-/// The namespace's graph: nodes, and labeled edges between them, under the
+/// The space's graph: nodes, and labeled edges between them, under the
 /// names `lara-graph` gives the same operations.
 ///
-/// The namespace grants an app the graph, to read or to read and write: a
+/// The space grants an app the graph, to read or to read and write: a
 /// call of one that has no such grant and reaches for it writes nothing. A
 /// call sees the changes it made, which apply with its writes, or not at
 /// all.
@@ -191,7 +191,7 @@ interface graph {
 }
 
 /// The same graph as an engine of a query language reads it: the names the
-/// namespace gave its labels and properties, and the records that it keeps
+/// space gave its labels and properties, and the records that it keeps
 /// beside its nodes, by which a node or an edge has properties of any
 /// type.
 ///
@@ -298,7 +298,7 @@ interface engine {
   change: func(outline: list<u8>) -> result<list<node>, refusal>;
 }
 
-/// GQL over the namespace's graph, as a language that links no engine into
+/// GQL over the space's graph, as a language that links no engine into
 /// its apps asks it. The app carries the engine, a component of the world
 /// `querying` in its custom section `oleaph:gql`, and it runs within the
 /// app's call and on its fuel. An app that carries none is told so.
@@ -334,7 +334,7 @@ interface gql {
 
   /// Whose eyes a query sees the graph with.
   enum eyes {
-    /// The app's: all that the namespace grants it.
+    /// The app's: all that the space grants it.
     app,
     /// Those of whoever made the call: what they may see, as if there were
     /// nothing else. Such a query only reads.
@@ -349,7 +349,7 @@ interface gql {
 /// Searches of the values at the app's keys, by their words and, where the
 /// node has a model for it, by their meaning.
 ///
-/// The namespace has to be searchable, and the call one that only reads,
+/// The space has to be searchable, and the call one that only reads,
 /// answered by one node from the index that it keeps of the shard. The index
 /// follows the keys a moment behind: an app that must not show what is no
 /// longer so gets the keys it finds.
@@ -372,7 +372,7 @@ interface search {
     undeclared,
     /// The call may write: only one that only reads searches.
     writing,
-    /// There is no index where the call runs: the namespace is not
+    /// There is no index where the call runs: the space is not
     /// searchable, or was not a moment ago, or has Byzantine fault
     /// tolerant shards, or the call reaches for more than one shard.
     unindexed,
@@ -380,20 +380,20 @@ interface search {
 
   /// The best passages for `query`, at most `limit` and 100, best first and
   /// one of each value, of the values at the keys from `start` up to `end`,
-  /// or past every key of the space. The range lies within one declared
+  /// or past every key of the area. The range lies within one declared
   /// prefix's keys. What other keys hold tells in nothing it answers.
   find: func(query: string, start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<hit>, refusal>;
 }
 
-/// The buckets and objects of the namespace (Oleaph Storage), as a call
+/// The buckets and objects of the space (Oleaph Storage), as a call
 /// of an app reaches them.
 ///
-/// Their records lie among the namespace's keys, named as they are: a
+/// Their records lie among the space's keys, named as they are: a
 /// bucket's at `objects/_/<bucket>`, and the object at `<key>` in it at
 /// `objects/<bucket>/k/<key>`. A call reaches them as it reaches any key
-/// outside its app's space: it declares, among its prefixes, the record
+/// outside its app's area: it declares, among its prefixes, the record
 /// of each bucket it reaches and the keys of the objects it reaches in
-/// it, and the namespace grants them to the app. A bucket an app makes
+/// it, and the space grants them to the app. A bucket an app makes
 /// is its own: no other app, and no S3 client, reaches it.
 ///
 /// An object's body lies in the catalog up to 16 KiB. A call puts no
@@ -549,7 +549,7 @@ interface caller {
 /// is given `context`, then a status: `0` and the status code in two
 /// bytes, big-endian, then the body and each header's name and value in
 /// turn for an answer; or a byte that tells why there was none: `1` the
-/// server did not answer in time, `2` the namespace does not let its apps
+/// server did not answer in time, `2` the space does not let its apps
 /// call there, `3` the answer was larger than `limit`, `4` it could not be
 /// sent or read. Only a call of an app may call out.
 interface outcalls {
@@ -581,14 +581,14 @@ interface outcalls {
   /// once.
   send: func(request: request) -> result<_, refusal>;
 
-  /// A call of a procedure of an app of the same namespace, which may
+  /// A call of a procedure of an app of the same space, which may
   /// lie on another shard.
   record message {
     /// The app whose procedure takes it.
     app: string,
     /// The procedure of that app it calls.
     procedure: string,
-    /// The prefixes of keys in that app's space the procedure declares.
+    /// The prefixes of keys in that app's area the procedure declares.
     keys: list<list<u8>>,
     /// The arguments the procedure is given.
     args: list<list<u8>>,
@@ -735,10 +735,10 @@ world procedures {
 
 /// What an app's HTTP handler imports besides the `wasi:http/proxy`
 /// world: a component that exports `wasi:http/incoming-handler` takes
-/// every request to its app's mount, `/<namespace>/<app>/`, its path from
+/// every request to its app's mount, `/<space>/<app>/`, its path from
 /// the `/` after the app's name. It runs as a procedure does, on every
 /// replica alike, a `GET` or `HEAD` as a query and the rest as updates,
-/// and reaches the whole of the app's space. Its clocks read the moment
+/// and reaches the whole of the app's area. Its clocks read the moment
 /// the call runs at and do not move, `wasi:random` is seeded from the
 /// call, it sends no HTTP requests of its own, and what it prints goes
 /// nowhere. It reads who called as procedures do. To take the replies

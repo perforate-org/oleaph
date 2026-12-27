@@ -134,7 +134,7 @@ mod tests {
     };
 
     use super::{Course, LOOKED, LookOn, ReapPass, Reapable};
-    use crate::{Epoch, NamespaceId, Shard, ShardId};
+    use crate::{Epoch, Shard, ShardId, SpaceId};
 
     /// A shard of the keys before `m`.
     struct Half {
@@ -146,7 +146,7 @@ mod tests {
         fn new() -> Self {
             let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
             Self {
-                shard: Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1)),
+                shard: Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1)),
                 kv: KvStateOn::default(),
             }
         }

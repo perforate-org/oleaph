@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Replicated};
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 
 /// A shard as the registry records it: the shard, the nodes in its
 /// membership, and the log entry of that membership in the shard's own
@@ -61,9 +61,9 @@ impl Placement {
         self.shard.id()
     }
 
-    /// Whether the shard is of one of `namespaces`.
-    pub(crate) fn is_among(&self, namespaces: &BTreeSet<NamespaceId>) -> bool {
-        namespaces.contains(&self.shard.namespace())
+    /// Whether the shard is of one of `spaces`.
+    pub(crate) fn is_among(&self, spaces: &BTreeSet<SpaceId>) -> bool {
+        spaces.contains(&self.shard.space())
     }
 
     /// The nodes that hold a replica of it, voters and learners.
@@ -143,7 +143,7 @@ pub(crate) mod tests {
 
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{End, Span};
     use proptest::prelude::*;
 
@@ -156,10 +156,10 @@ pub(crate) mod tests {
             any::<u64>(),
             proptest::collection::vec(any::<u8>(), 0..4),
         )
-            .prop_map(|(namespace, id, epoch, start)| {
+            .prop_map(|(space, id, epoch, start)| {
                 let span = Span::new(start, End::Unbounded).unwrap();
-                let namespace = NamespaceId::new(namespace);
-                Shard::new(namespace, ShardId::new(id), span, Epoch::new(epoch))
+                let space = SpaceId::new(space);
+                Shard::new(space, ShardId::new(id), span, Epoch::new(epoch))
             })
     }
 
@@ -178,7 +178,7 @@ pub(crate) mod tests {
     fn placement(epoch: u64, membership: u64) -> Placement {
         let replicas = BTreeSet::from([NodeId::new(1), NodeId::new(2)]);
         let shard = Shard::new(
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             ShardId::FIRST,
             Span::FULL,
             Epoch::new(epoch),
@@ -196,19 +196,14 @@ pub(crate) mod tests {
         assert!(!placement(1, 4).supersedes(&base), "an earlier membership");
         assert_eq!(
             base.shard(),
-            &Shard::new(
-                NamespaceId::DEFAULT,
-                ShardId::FIRST,
-                Span::FULL,
-                Epoch::new(1)
-            ),
+            &Shard::new(SpaceId::DEFAULT, ShardId::FIRST, Span::FULL, Epoch::new(1)),
             "shard"
         );
         assert_eq!(base.replicas().len(), 2, "replicas");
         assert_eq!(base.id(), ShardId::FIRST, "id");
         assert_eq!(
             base.to_string(),
-            "s1 [, ..) at e1 in ns0 on n1 n2",
+            "s1 [, ..) at e1 in sp0 on n1 n2",
             "display"
         );
     }

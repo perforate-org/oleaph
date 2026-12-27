@@ -1,5 +1,5 @@
 // Where node/fs.cjs keeps what an app writes: the map `oleaph.fs` of the
-// app's space, a record by path.
+// app's area, a record by path.
 //
 // A module that names what it imports: one that is required is bundled
 // whole, with what this has no use for.

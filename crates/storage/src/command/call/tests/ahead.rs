@@ -17,18 +17,18 @@ use crate::command::script::scout::{Missing, Scout};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, NamespaceId, Span, Spans};
+use crate::span::{End, SpaceId, Span, Spans};
 use crate::state::{KvState, Noted};
 use crate::version::Version;
 
-/// Reads a key of each shard and all of the space, and writes one of each.
+/// Reads a key of each shard and all of the area, and writes one of each.
 const SUMS: &str =
     "read app/shop/a\nread app/shop/z\nall\nput app/shop/b 1\nput app/shop/y 1\nburn 7";
 
 const ID: TxnId = TxnId::new(9);
 
 fn txn() -> (TxnId, Primary, Deadline) {
-    let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/b");
+    let primary = Primary::new(SpaceId::DEFAULT, "app/shop/b");
     (ID, primary, Deadline::from_millis(100))
 }
 
@@ -61,7 +61,7 @@ fn write(state: &mut KvState, key: &str, value: &str) {
     let batch = WriteBatch::new().put(key, value);
     let sums = Digest::component(SUMS.as_bytes());
     assert_eq!(prepare(state, 3, batch, Some(sums)), prepared());
-    let primary = Primary::new(NamespaceId::DEFAULT, key);
+    let primary = Primary::new(SpaceId::DEFAULT, key);
     let commit = Decision::Commit(Deadline::ZERO);
     let decide = Decide::new(TxnId::new(3), primary, Deadline::from_millis(100), commit);
     let decided = command(state, 4, Command::Decide(decide));
@@ -125,9 +125,9 @@ fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
     let at = Version::new(2);
     let digest = Digest::component(body.as_bytes());
     let shards = spans().map(|span| (span, at)).to_vec();
-    let namespace = NamespaceId::DEFAULT;
+    let space = SpaceId::DEFAULT;
     let ran = (digest, Deadline::ZERO);
-    Claim::new((namespace, call), ran, read, shards).unwrap()
+    Claim::new((space, call), ran, read, shards).unwrap()
 }
 
 /// How the shard at `place` takes `claim` at version 3.
@@ -161,7 +161,7 @@ fn each_shard_finds_its_own_part_of_what_the_call_wrote() {
     assert_eq!(writes(left), WriteBatch::new().put("app/shop/b", "1"));
     assert_eq!(writes(right), WriteBatch::new().put("app/shop/y", "1"));
     for (state, span) in states.iter().zip(spans()) {
-        assert!(part(state).fits(NamespaceId::DEFAULT, &span));
+        assert!(part(state).fits(SpaceId::DEFAULT, &span));
     }
     // What it read stays as it is until the call is decided: keys it read
     // by themselves, and keys that would come up among those it read all
@@ -222,10 +222,10 @@ fn a_shard_refuses_a_claim_its_keys_do_not_bear_out() {
     let refused = Outcome::Aborted(Abort::Unfounded(ID));
     assert_eq!(lies(&|_| {}), prepared());
     let whole = |entries: &[(&str, &str)]| {
-        let space = Span::new("app/shop/", End::past_prefix(b"app/shop/")).unwrap();
+        let area = Span::new("app/shop/", End::past_prefix(b"app/shop/")).unwrap();
         let entries = entries.iter().map(|(k, v)| ((*k).into(), (*v).into()));
         let mut read = Scout::default();
-        read.scanned(&space, entries.collect());
+        read.scanned(&area, entries.collect());
         read
     };
     let told = |entries: &[(&str, &str)]| lies(&|read| *read = whole(entries));
@@ -308,7 +308,7 @@ fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
     let [left, right] = spans();
     let told = |spans: &[&Spans]| {
         let shards = spans.iter().map(|span| ((*span).clone(), Version::new(2)));
-        let made = (NamespaceId::DEFAULT, call());
+        let made = (SpaceId::DEFAULT, call());
         let ran = (digest, Deadline::ZERO);
         let claim = Claim::new(made, ran, read.clone(), shards.collect()).unwrap();
         send(&mut states[0].clone(), &claim, 0)
@@ -332,7 +332,7 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
     let body = "read app/shop/a\nput app/shop/y 1";
     let states = shards(body);
     let [left, _right] = spans();
-    let made = (NamespaceId::DEFAULT, call());
+    let made = (SpaceId::DEFAULT, call());
     let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
     let shards = vec![(left, Version::new(2))];
     let claim = Claim::new(made, ran, read(&states, body), shards).unwrap();
@@ -358,7 +358,7 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
     let mut states = shards(SUMS);
     let read = read(&states, SUMS);
     let claimed = claim(SUMS, read.clone());
-    let made = (NamespaceId::DEFAULT, call());
+    let made = (SpaceId::DEFAULT, call());
     let late = (
         Digest::component(SUMS.as_bytes()),
         Deadline::from_millis(60_001),
@@ -399,7 +399,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let made = |call: Call, shards: &[&Spans]| {
         let shards = shards.iter().map(|span| ((*span).clone(), at)).collect();
         let ran = (digest, Deadline::ZERO);
-        Claim::new((NamespaceId::DEFAULT, call), ran, Scout::default(), shards)
+        Claim::new((SpaceId::DEFAULT, call), ran, Scout::default(), shards)
     };
     assert!(made(call(), &[&left, &right]).is_some());
     assert!(made(call(), &[]).is_none());
@@ -425,19 +425,19 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
 fn it_goes_to_the_shard_that_holds_its_place() {
     let states = shards(SUMS);
     let claim = claim(SUMS, read(&states, SUMS));
-    let fits = |place, namespace, held: &Spans| {
+    let fits = |place, space, held: &Spans| {
         let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
-        Command::Ahead(Box::new(ahead)).fits(namespace, held)
+        Command::Ahead(Box::new(ahead)).fits(space, held)
     };
     let [left, right] = spans();
-    assert!(fits(0, NamespaceId::DEFAULT, &left));
-    assert!(fits(1, NamespaceId::DEFAULT, &right));
+    assert!(fits(0, SpaceId::DEFAULT, &left));
+    assert!(fits(1, SpaceId::DEFAULT, &right));
     let whole = Spans::from(Span::FULL);
-    assert!(fits(0, NamespaceId::DEFAULT, &whole), "it grew since");
-    assert!(!fits(1, NamespaceId::DEFAULT, &left));
-    assert!(!fits(0, NamespaceId::new(5), &left));
+    assert!(fits(0, SpaceId::DEFAULT, &whole), "it grew since");
+    assert!(!fits(1, SpaceId::DEFAULT, &left));
+    assert!(!fits(0, SpaceId::new(5), &left));
     let half = Span::new("", End::Before(b"app/shop/c".to_vec())).unwrap();
-    assert!(!fits(0, NamespaceId::DEFAULT, &half.into()), "split since");
+    assert!(!fits(0, SpaceId::DEFAULT, &half.into()), "split since");
 }
 
 #[test]
@@ -483,7 +483,7 @@ fn decide(state: &mut KvState, version: u64, decision: Decision) -> Outcome {
 /// key besides, on the first shard.
 fn taking(call: &Call) -> Command {
     let transaction = Transaction::new(Version::new(2), ReadSet::default(), WriteBatch::new());
-    let part = Part::new(NamespaceId::DEFAULT, transaction)
+    let part = Part::new(SpaceId::DEFAULT, transaction)
         .by(shop(), Digest::component(PUTS.as_bytes()))
         .leaving(Leaving::of(
             call,
@@ -631,7 +631,7 @@ fn a_part_that_takes_a_message_lies_where_its_call_begins() {
     let begins = span("app/shop/", "app/shop/a");
     assert!(left.touches(&begins), "though it writes nothing there");
     assert!(!right.touches(&begins));
-    let fits = |held: Span| left.fits(NamespaceId::DEFAULT, &held.into());
+    let fits = |held: Span| left.fits(SpaceId::DEFAULT, &held.into());
     assert!(fits(span("app/shop/", "app/shop/c")));
     assert!(!fits(span("app/shop/a", "app/shop/c")));
     for whole in [left, right] {
@@ -739,7 +739,7 @@ fn what_a_call_leaves_is_of_its_part() {
         let here = span(at, &format!("{at}~"));
         assert!(part.touches(&here), "{at}, though it writes nothing there");
         let beside = Spans::from(span("app/shop/c", "app/shop/d"));
-        assert!(!part.fits(NamespaceId::DEFAULT, &beside));
+        assert!(!part.fits(SpaceId::DEFAULT, &beside));
     }
     assert!(!left.touches(&span("app/shop/y", "app/shop/zz")));
     for whole in [left, right] {
@@ -784,7 +784,7 @@ fn a_claim_without_the_shard_of_its_call_s_first_key_is_refused() {
     let told = |call: Call| {
         let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
         let shards = vec![(held.clone(), Version::new(2))];
-        let made = (NamespaceId::DEFAULT, call);
+        let made = (SpaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, found.clone(), shards).unwrap();
         send(&mut right.clone(), &claim, 0)
     };

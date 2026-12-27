@@ -1,4 +1,4 @@
-//! How large a namespace lets the body of an app be: its bytes, and the
+//! How large a space lets the body of an app be: its bytes, and the
 //! code, functions and globals of each module it holds.
 
 use std::fmt;
@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-/// How large a namespace lets the body of an app be, read before the app
+/// How large a space lets the body of an app be, read before the app
 /// is installed.
 ///
 /// Written `body <bytes> code <bytes> functions <n> globals <n>`. The
@@ -54,7 +54,7 @@ pub struct Exceeds {
 pub struct BadSizes;
 
 impl Sizes {
-    /// The bounds of a namespace that sets none.
+    /// The bounds of a space that sets none.
     pub const DEFAULT: Self = Self {
         body: 64 << 20,
         code: 12 << 20,
@@ -62,7 +62,7 @@ impl Sizes {
         globals: 1_000,
     };
 
-    /// The most any namespace may let a body be: the Internet Computer's
+    /// The most any space may let a body be: the Internet Computer's
     /// largest module, and twenty times its functions and globals.
     pub const MOST: Self = Self {
         body: 100 << 20,

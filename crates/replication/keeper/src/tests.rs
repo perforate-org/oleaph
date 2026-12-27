@@ -379,7 +379,7 @@ async fn a_bucket_comes_back_from_its_places_alone() {
     assert_eq!(one.copy, other.copy);
     let holds = one.holds.as_ref().unwrap();
     let of = Identity::Bucket {
-        namespace: "app".to_owned(),
+        space: "app".to_owned(),
         bucket: world.bucket.clone(),
         created: Moment::of(at(0)),
     };

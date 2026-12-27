@@ -20,7 +20,7 @@ use crate::indexing::Indexing;
 use crate::site::{Pass, Site};
 use crate::unanswered::{Broken, Unanswered};
 
-/// The tables of a namespace, as they are made, changed and dropped.
+/// The tables of a space, as they are made, changed and dropped.
 #[derive(Debug)]
 pub(crate) struct Tabling<L> {
     indexing: Indexing<L>,

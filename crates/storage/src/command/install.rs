@@ -4,8 +4,8 @@
 //! An app is a name the shard maps to the digest of a component it keeps.
 //! Installing a new version under the name is one command in the log, so
 //! every replica runs the calls before it with the old version and those
-//! after with the new one. Each app keeps the keys of its space
-//! ([`AppName::space`]): while it is installed, only its own calls write
+//! after with the new one. Each app keeps the keys of its area
+//! ([`AppName::area`]): while it is installed, only its own calls write
 //! them. A shard whose keys only apps may write refuses every other
 //! write, and still serves every read.
 
@@ -47,14 +47,14 @@ pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
 
-/// What the keys of every app's space begin with: [`AppName::space`].
-const SPACE: &[u8] = crate::group::APPS;
+/// What the keys of every app's area begin with: [`AppName::area`].
+const AREA: &[u8] = crate::group::APPS;
 
 /// Whether `bytes` spell a DNS label.
 ///
 /// A label is 1 to 63 lowercase ASCII letters, digits and hyphens,
 /// starting with a letter and not ending with a hyphen. App names follow
-/// this rule, as do the names of namespaces and of the places nodes stand
+/// this rule, as do the names of spaces and of the places nodes stand
 /// in.
 #[must_use]
 pub fn is_label(bytes: &[u8]) -> bool {
@@ -68,7 +68,7 @@ pub fn is_label(bytes: &[u8]) -> bool {
         && bytes.iter().all(allowed)
 }
 
-/// The name an app goes by within its namespace: a DNS label, as
+/// The name an app goes by within its space: a DNS label, as
 /// [`is_label`] tells.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AppName(Box<str>);
@@ -93,21 +93,21 @@ impl AppName {
     /// `app/<name>/`. A call of the app names its keys from there, and
     /// nothing but the app's calls writes them while it is installed.
     #[must_use]
-    pub fn space(&self) -> Vec<u8> {
-        [SPACE, self.0.as_bytes(), b"/"].concat()
+    pub fn area(&self) -> Vec<u8> {
+        [AREA, self.0.as_bytes(), b"/"].concat()
     }
 
-    /// What follows the app's [space](AppName::space) in `key`, if it lies
+    /// What follows the app's [area](AppName::area) in `key`, if it lies
     /// there.
     pub(crate) fn within<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
-        key.strip_prefix(SPACE)?
+        key.strip_prefix(AREA)?
             .strip_prefix(self.0.as_bytes())?
             .strip_prefix(b"/")
     }
 
-    /// The name of the app whose space `key` lies in, if it lies in one.
+    /// The name of the app whose area `key` lies in, if it lies in one.
     pub(crate) fn owning(key: &[u8]) -> Option<&str> {
-        let name = key.get(SPACE.len()..crate::group::space_end(key)?.checked_sub(1)?)?;
+        let name = key.get(AREA.len()..crate::group::area_end(key)?.checked_sub(1)?)?;
         std::str::from_utf8(name).ok()
     }
 
@@ -140,7 +140,7 @@ impl FromStr for AppName {
 }
 
 /// An app's name orders as its text does, so a map of apps finds one by
-/// the text of a key of its space.
+/// the text of a key of its area.
 impl Borrow<str> for AppName {
     fn borrow(&self) -> &str {
         &self.0
@@ -230,7 +230,7 @@ impl Writers {
 pub struct Fuel(u64);
 
 impl Fuel {
-    /// A billion, a shard's fuel until its namespace says another: some
+    /// A billion, a shard's fuel until its space says another: some
     /// quarter of a second of a processor. An Express app burned 370
     /// million to read 1 MiB of JSON, and 680 to read 2 MiB.
     pub const DEFAULT: Self = Self(1_000_000_000);
@@ -305,11 +305,11 @@ impl fmt::Display for Fuel {
 pub struct ReadFuel(Fuel);
 
 impl ReadFuel {
-    /// Five billion, until a shard's namespace says another: a second and a
+    /// Five billion, until a shard's space says another: a second and a
     /// quarter of a processor, as the queries of an ICP canister may take.
     pub const DEFAULT: Self = Self(Fuel::new(5_000_000_000));
 
-    /// The most a namespace may say, [`Fuel::MOST`].
+    /// The most a space may say, [`Fuel::MOST`].
     pub const MOST: Self = Self(Fuel::MOST);
 
     /// `fuel`, if a call that only reads may be let burn as much.
@@ -395,7 +395,7 @@ pub enum Install {
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
-    /// The keys outside its space the app may reach from now on, in place
+    /// The keys outside its area the app may reach from now on, in place
     /// of those it was granted before.
     Grants {
         /// The app.
@@ -404,14 +404,14 @@ pub enum Install {
         grants: Grants,
     },
     /// What curbs the app from now on, for what it spent beyond what its
-    /// namespace lets it.
+    /// space lets it.
     Curb {
         /// The app.
         app: AppName,
         /// What curbs it.
         curb: Curb,
     },
-    /// What the app's namespace lets it spend from now on. The meta shard
+    /// What the app's space lets it spend from now on. The meta shard
     /// records it, and judges by it what the app spent: a shard takes no
     /// notice.
     Limits {
@@ -420,7 +420,7 @@ pub enum Install {
         /// What it may spend.
         limits: Limits,
     },
-    /// How large the namespace lets the body of an app be from now on.
+    /// How large the space lets the body of an app be from now on.
     /// The meta shard records it, and admits by it each app's version it
     /// is asked to install: a shard takes no notice.
     Sizes(Sizes),
@@ -523,7 +523,7 @@ impl Install {
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
     /// `5 | searchable` for whether replicas index values, or
-    /// `6 | name | grants` for what an app may reach outside its space,
+    /// `6 | name | grants` for what an app may reach outside its area,
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body, packed,

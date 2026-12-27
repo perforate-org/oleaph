@@ -1,13 +1,13 @@
 # Oleaph Apps
 
 An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md) or in Rust
-with [`oleaph-procedure`](../crates/procedures/guest), that a namespace holds. Its procedures run
+with [`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run
 inside the database, next to the data. A call that writes runs on every replica alike, as part of
 applying the write.
 
 ## Install an app
 
-In a `cft` namespace the operator installs apps from the console:
+In a `cft` space the operator installs apps from the console:
 
 ```text
 install default shop shop.wasm    # install, or replace with another version
@@ -15,15 +15,15 @@ try default shop new.wasm         # keep another version beside the one that run
 switch default shop 1a2b3c4d5e6f  # run a version that is kept, by the 12 digits `try` and `apps` show
 rollback default shop             # run the version before
 uninstall default shop
-apps                              # what every namespace has installed, with its limits
+apps                              # what every space has installed, with its limits
 ```
 
 Clients whose keys the console's `controllers <name> <key>…` lists can do the same from elsewhere,
-with `oleaph apps`. In a `bft` namespace, those are the ones that the `controller <principal>`
+with `oleaph apps`. In a `bft` space, those are the ones that the `controller <principal>`
 lines of its [charter](bft.md) name:
 
 ```sh
-oleaph apps --dir me --charter ledger.charter --namespace ledger install shop shop.wasm
+oleaph apps --dir me --charter ledger.charter --space ledger install shop shop.wasm
 ```
 
 Every member of the committee compiles the new version ahead of time, and all switch at the same
@@ -31,15 +31,15 @@ height. The old version answers until then.
 
 An app is sent and kept in parts, cut where its large sections start and end and at every 1 MiB.
 Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are
-kept once, and only the parts that the namespace does not have yet are sent, packed with Brotli.
+kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
 
 ## Try a version, and go back
 
-Of each app a namespace keeps the version that runs, the last three that ran before it, and the
+Of each app a space keeps the version that runs, the last three that ran before it, and the
 last three that were tried. `oleaph apps` has `try`, `switch`, `rollback` and `versions` too.
 
 A node with `--http-apps https://apps.example` shows each version that is kept at
-`https://0<version>-<app>.<namespace>.apps.example/`. One that does not run reads the app's real
+`https://0<version>-<app>.<space>.apps.example/`. One that does not run reads the app's real
 data and writes nothing:
 
 - `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket
@@ -60,7 +60,7 @@ changes, keep it one that the version before can read.
 | `http <name> <n>MiB <m>MiB` | bodies of an HTTP request and of its response | 2 and 4 MiB | 32 MiB each |
 | `sizes <name> body <bytes> …` | the size of an app | 64 MiB | 100 MiB |
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
-| `writers <name> apps` | who writes the namespace: its apps alone, or `anyone` | `anyone` | |
+| `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
 
 Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
@@ -70,7 +70,7 @@ the next height.
 ## Call an app over HTTP
 
 Start a node with `--http <addr>`. An app with an HTTP handler, such as one written with Hono,
-answers everything under `/<namespace>/<app>/`. A procedure is called by its name:
+answers everything under `/<space>/<app>/`. A procedure is called by its name:
 
 ```sh
 curl 'http://127.0.0.1:8080/default/shop/stock?key=item%2F&arg=sword'
@@ -85,7 +85,7 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
   nothing is written.
 - A call over prefixes on several shards runs as a transaction across them, which takes more
   rounds. It cannot call out or publish yet.
-- `--http-apps <origin>` serves each app at an origin of its own, `<app>.<namespace>.<base>`, so
+- `--http-apps <origin>` serves each app at an origin of its own, `<app>.<space>.<base>`, so
   that apps do not share cookies and storage in the browser. `--http-domains` adds domains of your
   own. See [HTTPS](https.md) and [`oleaph-http`](../crates/access/http/src/lib.rs).
 
@@ -106,14 +106,14 @@ A request may carry a signature, and the app then sees who made it. Without one,
 nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests and WebSocket
 messages in a web page.
 
-In a `bft` namespace the signed request itself goes to the committee. Every member checks the
+In a `bft` space the signed request itself goes to the committee. Every member checks the
 signature and derives the call from the request, so the node in between can change neither the
 caller nor what was asked. The app sees only the headers that the signature covers. For messages of
 a WebSocket, the node in between can still delay them, for five minutes at most, drop them, or
 reorder them; the `connection-message` header numbers them, so an app can tell. The notice that a
 connection closed is not signed: treat it as a hint.
 
-## Byzantine fault tolerant namespaces
+## Byzantine fault tolerant spaces
 
 - A call that may write goes through consensus, and every member runs it at the same height. One
   that only reads does not: it is answered once `f + 1` members give the same answer at the same
@@ -136,7 +136,7 @@ names. All replicas see the same response.
 - Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
   sent, so the receiver should drop repeats by that key.
 - A response has 10 seconds, and as many bytes as the request allows.
-- In a `bft` namespace no single member is believed. `f + 1` members send the same request and the
+- In a `bft` space no single member is believed. `f + 1` members send the same request and the
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random
   number never agrees. It may have 1 MiB. Every member sees the request: put no secret in it.

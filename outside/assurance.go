@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// Assurance is which faults the namespaces of a cluster stand.
+// Assurance is which faults the spaces of a cluster stand.
 type Assurance string
 
 const (
-	// Crash has three nodes keep the default namespace, one of which may
+	// Crash has three nodes keep the default space, one of which may
 	// fail.
 	Crash Assurance = "cft"
-	// Byzantine has four nodes keep two namespaces, each on a shard of its
+	// Byzantine has four nodes keep two spaces, each on a shard of its
 	// own: one of the four may lie.
 	Byzantine Assurance = "bft"
 )
@@ -26,10 +26,10 @@ const (
 	audit  = "audit"
 )
 
-// committee is the shard that keeps a namespace of a Byzantine cluster.
+// committee is the shard that keeps a space of a Byzantine cluster.
 type committee struct {
-	name             string
-	namespace, shard int
+	name         string
+	space, shard int
 }
 
 var committees = []committee{{ledger, 7, 40}, {audit, 8, 41}}
@@ -65,7 +65,7 @@ func (a Assurance) patience() time.Duration {
 }
 
 // home is where a key of `oleaph client` is, as its command line says: half
-// of the keys in each namespace of a Byzantine cluster, so that most
+// of the keys in each space of a Byzantine cluster, so that most
 // transactions span both committees.
 func (a Assurance) home(key string) []string {
 	if a == Crash {
@@ -74,13 +74,13 @@ func (a Assurance) home(key string) []string {
 	return []string{"in", committees[int(key[1])%len(committees)].name}
 }
 
-func (c *Cluster) charter(namespace string) string { return filepath.Join(c.Dir, namespace+".charter") }
+func (c *Cluster) charter(space string) string { return filepath.Join(c.Dir, space+".charter") }
 
 // charters writes the files that name the committees: every node in both,
 // under a key of its own to vote with in each.
 func (c *Cluster) charters() error {
 	for _, one := range committees {
-		text := fmt.Sprintf("shard %d\nnamespace %d %s\n", one.shard, one.namespace, one.name)
+		text := fmt.Sprintf("shard %d\nspace %d %s\n", one.shard, one.space, one.name)
 		for _, n := range c.Nodes {
 			vote, err := c.keyOf(n.disk.Dir, "--vote", fmt.Sprint(one.shard))
 			if err != nil {
@@ -105,10 +105,10 @@ func (c *Cluster) estranged() error {
 		if out, err := c.Transact(0, both, 10*time.Second); err == nil || !strings.Contains(out, "believes no proof") {
 			return fmt.Errorf("strangers are not told apart: %v: %s", err, lastLine(out))
 		}
-		for _, namespace := range order {
-			out, err := c.Transact(0, []string{"put", key, value, "in", namespace}, 10*time.Second)
+		for _, space := range order {
+			out, err := c.Transact(0, []string{"put", key, value, "in", space}, 10*time.Second)
 			if last := lastLine(out); err != nil || !strings.HasPrefix(last, "committed at") {
-				return fmt.Errorf("a key of %s stays locked: %v: %s", namespace, err, last)
+				return fmt.Errorf("a key of %s stays locked: %v: %s", space, err, last)
 			}
 		}
 	}
@@ -126,7 +126,7 @@ func (c *Cluster) acquaint() error {
 // sign the words of the other, and one of them hands them in.
 func (c *Cluster) introduce(one, other committee) error {
 	first := c.Nodes[0]
-	told, err := first.Ask("vouchers", fmt.Sprintf("peer %d %d ", other.shard, other.namespace), len(c.Nodes)+1)
+	told, err := first.Ask("vouchers", fmt.Sprintf("peer %d %d ", other.shard, other.space), len(c.Nodes)+1)
 	if err != nil {
 		return err
 	}

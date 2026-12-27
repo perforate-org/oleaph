@@ -7,7 +7,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
     Allowance, AppName, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
     Searchable, Spent, WriteBatch, Writers,
@@ -17,76 +17,72 @@ use oleaph_wal::{Protection, Signer};
 use crate::Unread;
 use crate::apps::{Apps, Day};
 
-use crate::namespace::durability::{DURABILITIES, DURABILITIES_END, Durability};
-use crate::namespace::mix::{MIXES, MIXES_END, Mix};
-use crate::namespace::signing::{self, SIGNED, SIGNED_END};
-use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::nodes::keepers::layout::Layout;
 use crate::nodes::keepers::{self, Keeper, LAYOUTS, Layouts};
 use crate::nodes::placement::Placement;
+use crate::space::durability::{DURABILITIES, DURABILITIES_END, Durability};
+use crate::space::mix::{MIXES, MIXES_END, Mix};
+use crate::space::signing::{self, SIGNED, SIGNED_END};
+use crate::space::{Assurance, Space, SpaceName};
 
 /// The key of the next id.
 pub(crate) const NEXT: &[u8] = b"next";
-/// The key of the next namespace's id.
-pub(crate) const NEXT_NAMESPACE: &[u8] = b"next-namespace";
+/// The key of the next space's id.
+pub(crate) const NEXT_SPACE: &[u8] = b"next-space";
 /// The prefix of every placement's key.
 const SHARDS: &[u8] = b"shard/";
 /// The first key after every placement's.
 const SHARDS_END: &[u8] = b"shard0";
-/// The prefix of every namespace's key.
-const NAMESPACES: &[u8] = b"namespace/";
-/// The first key after every namespace's.
-const NAMESPACES_END: &[u8] = b"namespace0";
+/// The prefix of every space's key.
+const SPACES: &[u8] = b"space/";
+/// The first key after every space's.
+const SPACES_END: &[u8] = b"space0";
 
-/// The key of the namespace called `name`, so that no two share one.
-pub(crate) fn namespace_key(name: &NamespaceName) -> Vec<u8> {
-    [NAMESPACES, name.as_str().as_bytes()].concat()
+/// The key of the space called `name`, so that no two share one.
+pub(crate) fn space_key(name: &SpaceName) -> Vec<u8> {
+    [SPACES, name.as_str().as_bytes()].concat()
 }
 
-/// Every namespace, by name: the default and those the records hold. No
+/// Every space, by name: the default and those the records hold. No
 /// two share a name or an id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Namespaces(BTreeMap<NamespaceName, Namespace>);
+struct Spaces(BTreeMap<SpaceName, Space>);
 
-impl Namespaces {
-    /// The default namespace alone.
+impl Spaces {
+    /// The default space alone.
     fn founding() -> Self {
         Self(BTreeMap::from([(
-            NamespaceName::default_name(),
-            Namespace::founding(),
+            SpaceName::default_name(),
+            Space::founding(),
         )]))
     }
 
-    /// Adds `namespace`, called `name`.
+    /// Adds `space`, called `name`.
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Invalid`] when a namespace has that name or that id
+    /// [`DecodeError::Invalid`] when a space has that name or that id
     /// already.
-    fn add(&mut self, name: NamespaceName, namespace: Namespace) -> Result<(), DecodeError> {
+    fn add(&mut self, name: SpaceName, space: Space) -> Result<(), DecodeError> {
         let taken =
-            self.0.contains_key(&name) || self.0.values().any(|other| other.id() == namespace.id());
+            self.0.contains_key(&name) || self.0.values().any(|other| other.id() == space.id());
         if taken {
             return Err(DecodeError::Invalid);
         }
-        let _new: Option<Namespace> = self.0.insert(name, namespace);
+        let _new: Option<Space> = self.0.insert(name, space);
         Ok(())
     }
 
-    /// `mix`, when both its namespaces are here.
+    /// `mix`, when both its spaces are here.
     ///
     /// # Errors
     ///
     /// [`DecodeError::Invalid`] when one is not.
     fn mix(&self, mix: Mix) -> Result<Mix, DecodeError> {
-        let (low, high) = mix.namespaces();
-        let has = |id| {
-            self.0
-                .values()
-                .any(|namespace: &Namespace| namespace.id() == id)
-        };
+        let (low, high) = mix.spaces();
+        let has = |id| self.0.values().any(|space: &Space| space.id() == id);
         if has(low) && has(high) {
             Ok(mix)
         } else {
@@ -94,7 +90,7 @@ impl Namespaces {
         }
     }
 
-    /// `durability` for the namespace `id`, when it is here and may be
+    /// `durability` for the space `id`, when it is here and may be
     /// kept so: only a crash fault tolerant one may sync only so often.
     /// [`Durability::Sync`] has no record, so it is not taken either.
     ///
@@ -103,13 +99,13 @@ impl Namespaces {
     /// [`DecodeError::Invalid`] when it may not.
     fn keeps(
         &self,
-        id: NamespaceId,
+        id: SpaceId,
         durability: Durability,
-    ) -> Result<(NamespaceId, Durability), DecodeError> {
+    ) -> Result<(SpaceId, Durability), DecodeError> {
         let crash_tolerant = self
             .0
             .values()
-            .any(|namespace| namespace.id() == id && namespace.assurance() == Assurance::Cft);
+            .any(|space| space.id() == id && space.assurance() == Assurance::Cft);
         if crash_tolerant && durability != Durability::Sync {
             Ok((id, durability))
         } else {
@@ -117,36 +113,36 @@ impl Namespaces {
         }
     }
 
-    /// The namespace `id`, when it is here and its replicas may sign:
+    /// The space `id`, when it is here and its replicas may sign:
     /// only a crash fault tolerant one's choose to.
     ///
     /// # Errors
     ///
     /// [`DecodeError::Invalid`] when they may not.
-    fn signs(&self, id: NamespaceId) -> Result<NamespaceId, DecodeError> {
+    fn signs(&self, id: SpaceId) -> Result<SpaceId, DecodeError> {
         self.crash_tolerant(id)
     }
 
-    /// The namespace `id`, when it is here and the operator installs its
+    /// The space `id`, when it is here and the operator installs its
     /// apps: only a crash fault tolerant one's.
     ///
     /// # Errors
     ///
     /// [`DecodeError::Invalid`] when the operator does not.
-    fn installs(&self, id: NamespaceId) -> Result<NamespaceId, DecodeError> {
+    fn installs(&self, id: SpaceId) -> Result<SpaceId, DecodeError> {
         self.crash_tolerant(id)
     }
 
-    /// The namespace `id`, when it is here and crash fault tolerant.
+    /// The space `id`, when it is here and crash fault tolerant.
     ///
     /// # Errors
     ///
     /// [`DecodeError::Invalid`] when it is not.
-    fn crash_tolerant(&self, id: NamespaceId) -> Result<NamespaceId, DecodeError> {
+    fn crash_tolerant(&self, id: SpaceId) -> Result<SpaceId, DecodeError> {
         let crash_tolerant = self
             .0
             .values()
-            .any(|namespace| namespace.id() == id && namespace.assurance() == Assurance::Cft);
+            .any(|space| space.id() == id && space.assurance() == Assurance::Cft);
         if crash_tolerant {
             Ok(id)
         } else {
@@ -154,25 +150,23 @@ impl Namespaces {
         }
     }
 
-    /// Every namespace a cluster makes, which every registry does not
+    /// Every space a cluster makes, which every registry does not
     /// hold from the start: all but the default.
-    fn made(&self) -> impl Iterator<Item = (&NamespaceName, &Namespace)> {
+    fn made(&self) -> impl Iterator<Item = (&SpaceName, &Space)> {
         self.0
             .iter()
-            .filter(|(_, namespace)| namespace.id() != NamespaceId::DEFAULT)
+            .filter(|(_, space)| space.id() != SpaceId::DEFAULT)
     }
 }
 
-/// The id stored as `next-namespace`, or the first id after
-/// [`NamespaceId::DEFAULT`] when none is.
-pub(crate) fn next_namespace(stored: Option<&[u8]>) -> Result<NamespaceId, DecodeError> {
+/// The id stored as `next-space`, or the first id after
+/// [`SpaceId::DEFAULT`] when none is.
+pub(crate) fn next_space(stored: Option<&[u8]>) -> Result<SpaceId, DecodeError> {
     let Some(bytes) = stored else {
-        return Ok(NamespaceId::new(
-            NamespaceId::DEFAULT.get().saturating_add(1),
-        ));
+        return Ok(SpaceId::new(SpaceId::DEFAULT.get().saturating_add(1)));
     };
     let raw: [u8; 4] = bytes.try_into().map_err(|_| DecodeError::Invalid)?;
-    Ok(NamespaceId::new(u32::from_le_bytes(raw)))
+    Ok(SpaceId::new(u32::from_le_bytes(raw)))
 }
 
 /// The key of the placement of `id`. Big-endian, so placements sort by id.
@@ -200,18 +194,18 @@ const fn first_free() -> ShardId {
     ShardId::new(ShardId::FIRST.get().saturating_add(1))
 }
 
-/// What the meta shard records: every namespace, every shard but itself,
+/// What the meta shard records: every space, every shard but itself,
 /// where its replicas are, and the id the next split gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registry {
-    namespaces: Namespaces,
+    spaces: Spaces,
     mixes: BTreeSet<Mix>,
-    /// The durability of each namespace not kept [`Durability::Sync`].
-    durabilities: BTreeMap<NamespaceId, Durability>,
-    /// The namespaces whose replicas sign their logs, with which key.
-    signed: BTreeMap<NamespaceId, Signer>,
-    /// The apps installed in each namespace, and who may write it: boxed,
-    /// as most namespaces have none.
+    /// The durability of each space not kept [`Durability::Sync`].
+    durabilities: BTreeMap<SpaceId, Durability>,
+    /// The spaces whose replicas sign their logs, with which key.
+    signed: BTreeMap<SpaceId, Signer>,
+    /// The apps installed in each space, and who may write it: boxed,
+    /// as most spaces have none.
     apps: Box<Apps>,
     placements: BTreeMap<ShardId, Placement>,
     /// Where each node that serves Redis clients serves them.
@@ -229,7 +223,7 @@ impl Registry {
     /// What to write to the meta shard of a cluster restored with the
     /// shards `planted`, for it to record them and no other, whose records
     /// may be of a little earlier or later: where they are, and an id for
-    /// the next split that none of them has. The records of namespaces kept
+    /// the next split that none of them has. The records of spaces kept
     /// otherwise than crash fault tolerant stay as they are.
     ///
     /// # Errors
@@ -237,10 +231,10 @@ impl Registry {
     /// When a placement is too long to encode.
     pub fn reconcile(&self, planted: &[Placement]) -> io::Result<WriteBatch> {
         let kept: BTreeSet<ShardId> = planted.iter().map(Placement::id).collect();
-        let crash_tolerant: BTreeSet<NamespaceId> = self
-            .namespaces()
-            .filter(|(_, namespace)| namespace.assurance() == Assurance::Cft)
-            .map(|(_, namespace)| namespace.id())
+        let crash_tolerant: BTreeSet<SpaceId> = self
+            .spaces()
+            .filter(|(_, space)| space.assurance() == Assurance::Cft)
+            .map(|(_, space)| space.id())
             .collect();
         let gone = self.placements().filter(|placement| {
             placement.is_among(&crash_tolerant) && !kept.contains(&placement.id())
@@ -259,28 +253,28 @@ impl Registry {
     }
 
     /// The registry the meta shard's state `kv` holds. The default
-    /// namespace is there from the start, and so is its first shard, at
+    /// space is there from the start, and so is its first shard, at
     /// its first epoch, until a report replaces it; its replicas are not
     /// known until then.
     ///
     /// # Errors
     ///
     /// When a record does not decode, is stored under another shard's
-    /// key, or a namespace's key names no namespace, or the default, or
-    /// two namespaces share an id, or a leave to mix names a namespace
+    /// key, or a space's key names no space, or the default, or
+    /// two spaces share an id, or a leave to mix names a space
     /// there is not.
     pub fn read<M: Medium>(kv: &KvStateOn<M>) -> Result<Self, Unread<M::Error>> {
-        let mut namespaces = Namespaces::founding();
-        for entry in kv.range(Bound::Included(NAMESPACES), Bound::Excluded(NAMESPACES_END)) {
+        let mut spaces = Spaces::founding();
+        for entry in kv.range(Bound::Included(SPACES), Bound::Excluded(SPACES_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
-            let name = key.strip_prefix(NAMESPACES).ok_or(DecodeError::Invalid)?;
-            let name = NamespaceName::from_bytes(name)?;
-            namespaces.add(name, Namespace::decode(&value)?)?;
+            let name = key.strip_prefix(SPACES).ok_or(DecodeError::Invalid)?;
+            let name = SpaceName::from_bytes(name)?;
+            spaces.add(name, Space::decode(&value)?)?;
         }
         let mut mixes = BTreeSet::new();
         for entry in kv.range(Bound::Included(MIXES), Bound::Excluded(MIXES_END)) {
             let (key, _) = entry.map_err(Unread::Medium)?;
-            let _new: bool = mixes.insert(namespaces.mix(Mix::from_key(&key)?)?);
+            let _new: bool = mixes.insert(spaces.mix(Mix::from_key(&key)?)?);
         }
         let mut durabilities = BTreeMap::new();
         let kept = (
@@ -290,7 +284,7 @@ impl Registry {
         for entry in kv.range(kept.0, kept.1) {
             let (key, value) = entry.map_err(Unread::Medium)?;
             let durability = Durability::from_record(&value)?;
-            let (id, durability) = namespaces.keeps(Durability::namespace(&key)?, durability)?;
+            let (id, durability) = spaces.keeps(Durability::space(&key)?, durability)?;
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
         let mut signed = BTreeMap::new();
@@ -299,10 +293,10 @@ impl Registry {
             let mut reader = Reader::new(&value);
             let chosen = signing::decode_signer(&mut reader)?;
             reader.finish()?;
-            let id = namespaces.signs(signing::namespace(&key)?)?;
+            let id = spaces.signs(signing::space(&key)?)?;
             let _earlier: Option<Signer> = signed.insert(id, chosen);
         }
-        let apps = Box::new(Apps::read(kv, |id| namespaces.installs(id))?);
+        let apps = Box::new(Apps::read(kv, |id| spaces.installs(id))?);
         let (start, end) = shard_keys();
         let mut placements = BTreeMap::new();
         for entry in kv.range(start, end) {
@@ -330,7 +324,7 @@ impl Registry {
             let _earlier: Option<JudgeNode> = judges.insert(judge.node(), judge);
         }
         Ok(Self {
-            namespaces,
+            spaces,
             mixes,
             durabilities,
             signed,
@@ -344,10 +338,10 @@ impl Registry {
         })
     }
 
-    /// Whether one transaction may span `one` and `other`, namespaces of
+    /// Whether one transaction may span `one` and `other`, spaces of
     /// different assurances: whether the operator gave the pair leave.
     #[must_use]
-    pub fn mixes(&self, one: NamespaceId, other: NamespaceId) -> bool {
+    pub fn mixes(&self, one: SpaceId, other: SpaceId) -> bool {
         Mix::new(one, other).is_some_and(|mix| self.mixes.contains(&mix))
     }
 
@@ -356,27 +350,27 @@ impl Registry {
         self.mixes.iter()
     }
 
-    /// How durably the replicas of the namespace `id` keep its writes:
+    /// How durably the replicas of the space `id` keep its writes:
     /// [`Durability::Sync`] unless the operator said otherwise.
     #[must_use]
-    pub fn durability(&self, id: NamespaceId) -> Durability {
+    pub fn durability(&self, id: SpaceId) -> Durability {
         self.durabilities.get(&id).copied().unwrap_or_default()
     }
 
-    /// How the replicas of the namespace `id` protect the entries their
+    /// How the replicas of the space `id` protect the entries their
     /// logs hold: those of a crash fault tolerant one
     /// [`Protection::Checksum`] unless the operator said otherwise, and
     /// those of a Byzantine fault tolerant one always
     /// [`Protection::Signature`] with a key that stands against a quantum
     /// computer.
     #[must_use]
-    pub fn protection(&self, id: NamespaceId) -> Protection {
-        // @ael-label bft-namespaces-sign
+    pub fn protection(&self, id: SpaceId) -> Protection {
+        // @ael-label bft-spaces-sign
         let byzantine = self
-            .namespaces
+            .spaces
             .0
             .values()
-            .any(|namespace| namespace.id() == id && namespace.assurance() == Assurance::Bft);
+            .any(|space| space.id() == id && space.assurance() == Assurance::Bft);
         if byzantine {
             Protection::Signature(Signer::PostQuantum)
         } else {
@@ -386,76 +380,72 @@ impl Registry {
         }
     }
 
-    /// The apps installed in `namespace`, each with the versions of it
+    /// The apps installed in `space`, each with the versions of it
     /// kept, in order of their names.
-    pub fn apps(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, &Editions)> {
-        self.apps.of(namespace)
+    pub fn apps(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Editions)> {
+        self.apps.of(space)
     }
 
-    /// Who may write `namespace`'s keys.
+    /// Who may write `space`'s keys.
     #[must_use]
-    pub fn writers(&self, namespace: NamespaceId) -> Writers {
-        self.apps.writers(namespace)
+    pub fn writers(&self, space: SpaceId) -> Writers {
+        self.apps.writers(space)
     }
 
-    /// What a call in `namespace` may use: what [`Allowance::DEFAULT`] says
+    /// What a call in `space` may use: what [`Allowance::DEFAULT`] says
     /// but for what the operator said.
     #[must_use]
-    pub fn allowance(&self, namespace: NamespaceId) -> Allowance {
-        self.apps.allowance(namespace)
+    pub fn allowance(&self, space: SpaceId) -> Allowance {
+        self.apps.allowance(space)
     }
 
-    /// Where the apps of `namespace` may call out to: nowhere unless the
+    /// Where the apps of `space` may call out to: nowhere unless the
     /// operator said where.
     #[must_use]
-    pub fn destinations(&self, namespace: NamespaceId) -> Destinations {
-        self.apps.destinations(namespace)
+    pub fn destinations(&self, space: SpaceId) -> Destinations {
+        self.apps.destinations(space)
     }
 
-    /// Whether the replicas of `namespace` index its values for search:
+    /// Whether the replicas of `space` index its values for search:
     /// not unless the operator said so.
     #[must_use]
-    pub fn searchable(&self, namespace: NamespaceId) -> Searchable {
-        self.apps.searchable(namespace)
+    pub fn searchable(&self, space: SpaceId) -> Searchable {
+        self.apps.searchable(space)
     }
 
-    /// What each app of `namespace` granted any keys outside its space
+    /// What each app of `space` granted any keys outside its area
     /// may reach, by name: nothing unless the operator granted it.
-    pub fn grants(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
-        self.apps.grants(namespace)
+    pub fn grants(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
+        self.apps.grants(space)
     }
 
-    /// What each app of `namespace` that spent anything spent on all its
+    /// What each app of `space` that spent anything spent on all its
     /// shards together, as their leaders last reported, by name.
-    pub fn spent(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Spent)> {
-        self.apps.spent(namespace)
+    pub fn spent(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Spent)> {
+        self.apps.spent(space)
     }
 
-    /// What each app of `namespace` with limits may spend, by name.
-    pub fn limits(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Limits)> {
-        self.apps.limits(namespace)
+    /// What each app of `space` with limits may spend, by name.
+    pub fn limits(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Limits)> {
+        self.apps.limits(space)
     }
 
-    /// What curbs each app of `namespace` that spent more than its
+    /// What curbs each app of `space` that spent more than its
     /// limits let it, its fuel counted from the start of `today`, by
-    /// name: the leader of each of the namespace's shards installs it.
-    pub fn curbs(
-        &self,
-        namespace: NamespaceId,
-        today: Day,
-    ) -> impl Iterator<Item = (&AppName, Curb)> {
-        self.apps.curbs(namespace, today)
+    /// name: the leader of each of the space's shards installs it.
+    pub fn curbs(&self, space: SpaceId, today: Day) -> impl Iterator<Item = (&AppName, Curb)> {
+        self.apps.curbs(space, today)
     }
 
-    /// The namespace called `name`, if there is one.
+    /// The space called `name`, if there is one.
     #[must_use]
-    pub fn namespace(&self, name: &NamespaceName) -> Option<&Namespace> {
-        self.namespaces.0.get(name)
+    pub fn space(&self, name: &SpaceName) -> Option<&Space> {
+        self.spaces.0.get(name)
     }
 
-    /// Every namespace, by name.
-    pub fn namespaces(&self) -> impl Iterator<Item = (&NamespaceName, &Namespace)> {
-        self.namespaces.0.iter()
+    /// Every space, by name.
+    pub fn spaces(&self) -> impl Iterator<Item = (&SpaceName, &Space)> {
+        self.spaces.0.iter()
     }
 
     /// The placement of `id`, if the registry records it.
@@ -519,27 +509,27 @@ impl Registry {
         self.next
     }
 
-    /// The map clients route by in `namespace`, or `None` while the shards
+    /// The map clients route by in `space`, or `None` while the shards
     /// recorded there do not hold every key of it exactly once: a split
-    /// reported by one half, or a namespace there is not.
+    /// reported by one half, or a space there is not.
     #[must_use]
-    pub fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
+    pub fn map(&self, space: SpaceId) -> Option<ShardMap> {
         let shards = self.placements().map(|placement| placement.shard().clone());
-        ShardMap::from_shards(namespace, shards)
+        ShardMap::from_shards(space, shards)
     }
 
     /// Writes the registry as `next u64 | count u32 | bytes(placement)*
-    /// | count u32 (bytes(name) bytes(namespace))* | count u32 (low u32
-    /// high u32)* | count u32 (namespace u32 durability)* | count u32
-    /// namespace u32* | apps | count u32 (node u64 addr)* | count u32 (node u64
+    /// | count u32 (bytes(name) bytes(space))* | count u32 (low u32
+    /// high u32)* | count u32 (space u32 durability)* | count u32
+    /// space u32* | apps | count u32 (node u64 addr)* | count u32 (node u64
     /// model [u8; 32])* | keepers | layouts`, placements by
-    /// id, namespaces by name, pairs given leave to mix, durabilities and
-    /// the namespaces that sign by namespace in order, the apps as
+    /// id, spaces by name, pairs given leave to mix, durabilities and
+    /// the spaces that sign by space in order, the apps as
     /// the apps module encodes them, the keepers and layouts as theirs does, and
     /// gateways and judges by node,
     /// each as [`Placement::encode`],
-    /// [`Namespace::encode`] and a durability's record write it. The
-    /// default namespace is left out, since every registry holds it, and
+    /// [`Space::encode`] and a durability's record write it. The
+    /// default space is left out, since every registry holds it, and
     /// so is every durability that is [`Durability::Sync`].
     ///
     /// # Errors
@@ -554,12 +544,12 @@ impl Registry {
             placement.encode(&mut encoded)?;
             put_bytes(out, &encoded)?;
         }
-        let made_count = u32::try_from(self.namespaces.made().count()).map_err(io::Error::other)?;
+        let made_count = u32::try_from(self.spaces.made().count()).map_err(io::Error::other)?;
         out.extend_from_slice(&made_count.to_le_bytes());
-        for (name, namespace) in self.namespaces.made() {
+        for (name, space) in self.spaces.made() {
             put_bytes(out, name.as_str().as_bytes())?;
             let mut encoded = Vec::new();
-            namespace.encode(&mut encoded)?;
+            space.encode(&mut encoded)?;
             put_bytes(out, &encoded)?;
         }
         let mix_count = u32::try_from(self.mixes.len()).map_err(io::Error::other)?;
@@ -599,9 +589,9 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// When it does not decode, or names a shard, a namespace or a pair
+    /// When it does not decode, or names a shard, a space or a pair
     /// twice or out of order, or names the meta shard, or the default
-    /// namespace or its id, or pairs a namespace there is not.
+    /// space or its id, or pairs a space there is not.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let next = ShardId::new(reader.read()?);
         let mut placements = BTreeMap::new();
@@ -616,22 +606,18 @@ impl Registry {
             }
             drop(placements.insert(id, placement));
         }
-        let mut namespaces = Namespaces::founding();
+        let mut spaces = Spaces::founding();
         for _ in 0..reader.read::<u32>()? {
-            let name = NamespaceName::from_bytes(reader.bytes()?)?;
+            let name = SpaceName::from_bytes(reader.bytes()?)?;
             // Above the last, so in order and once.
-            if namespaces
-                .made()
-                .last()
-                .is_some_and(|(last, _)| *last >= name)
-            {
+            if spaces.made().last().is_some_and(|(last, _)| *last >= name) {
                 return Err(DecodeError::Invalid);
             }
-            namespaces.add(name, Namespace::decode(reader.bytes()?)?)?;
+            spaces.add(name, Space::decode(reader.bytes()?)?)?;
         }
         let mut mixes = BTreeSet::new();
         for _ in 0..reader.read::<u32>()? {
-            let mix = namespaces.mix(Mix::decode(reader)?)?;
+            let mix = spaces.mix(Mix::decode(reader)?)?;
             // Above the last, so in order and once.
             if mixes.last().is_some_and(|last| *last >= mix) {
                 return Err(DecodeError::Invalid);
@@ -640,8 +626,8 @@ impl Registry {
         }
         let mut durabilities = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
-            let id = NamespaceId::new(reader.read()?);
-            let (id, durability) = namespaces.keeps(id, Durability::decode(reader)?)?;
+            let id = SpaceId::new(reader.read()?);
+            let (id, durability) = spaces.keeps(id, Durability::decode(reader)?)?;
             // Above the last, so in order and once.
             if durabilities
                 .last_key_value()
@@ -653,7 +639,7 @@ impl Registry {
         }
         let mut signed = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
-            let id = namespaces.signs(NamespaceId::new(reader.read()?))?;
+            let id = spaces.signs(SpaceId::new(reader.read()?))?;
             let chosen = signing::decode_signer(reader)?;
             // Above the last, so in order and once.
             if signed.last_key_value().is_some_and(|(last, _)| *last >= id) {
@@ -661,7 +647,7 @@ impl Registry {
             }
             let _earlier: Option<Signer> = signed.insert(id, chosen);
         }
-        let apps = Box::new(Apps::decode(reader, |id| namespaces.installs(id))?);
+        let apps = Box::new(Apps::decode(reader, |id| spaces.installs(id))?);
         let mut gateways = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let gateway = Gateway::decode(reader)?;
@@ -689,7 +675,7 @@ impl Registry {
         let keepers = keepers::decode(reader)?;
         let layouts = Layouts::decode(reader)?;
         Ok(Self {
-            namespaces,
+            spaces,
             mixes,
             durabilities,
             signed,
@@ -710,20 +696,20 @@ mod tests {
 
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
     use oleaph_storage::{Allowance, Command, Heap, KvState, Version, WriteBatch};
 
     use oleaph_codec::{Reader, put_bytes};
 
-    use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
+    use super::{NEXT, Registry, next_space, shard_key, space_key};
     use crate::Unread;
-    use crate::namespace::durability::{Durability, Period};
-    use crate::namespace::mix::Mix;
-    use crate::namespace::signing;
-    use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::nodes::announcement::Gateway;
     use crate::nodes::announcement::{JudgeNode, Model, judge_key};
     use crate::nodes::placement::Placement;
+    use crate::space::durability::{Durability, Period};
+    use crate::space::mix::Mix;
+    use crate::space::signing;
+    use crate::space::{Assurance, Space, SpaceName};
     use oleaph_wal::{Protection, Signer};
 
     fn record(state: &mut KvState, version: u64, key: Vec<u8>, value: Vec<u8>) {
@@ -745,7 +731,7 @@ mod tests {
     fn an_empty_meta_shard_holds_the_first_shard() {
         let registry = Registry::read(&KvState::default()).unwrap();
         assert_eq!(
-            registry.map(NamespaceId::DEFAULT),
+            registry.map(SpaceId::DEFAULT),
             Some(ShardMap::new()),
             "the first shard"
         );
@@ -764,7 +750,7 @@ mod tests {
         let left = placed(halves.left());
         record(&mut state, 1, shard_key(ShardId::FIRST), encoded(&left));
         assert_eq!(
-            Registry::read(&state).unwrap().map(NamespaceId::DEFAULT),
+            Registry::read(&state).unwrap().map(SpaceId::DEFAULT),
             None,
             "a gap"
         );
@@ -775,7 +761,7 @@ mod tests {
         let mut expected = ShardMap::new();
         expected.split(&halves).unwrap();
         assert_eq!(
-            registry.map(NamespaceId::DEFAULT),
+            registry.map(SpaceId::DEFAULT),
             Some(expected),
             "both halves"
         );
@@ -786,13 +772,13 @@ mod tests {
 
     #[test]
     fn a_registry_tells_what_each_app_is_granted() {
-        let name: NamespaceName = "games".parse().unwrap();
-        let games = NamespaceId::new(1);
-        let namespace = Namespace::new(games, Assurance::Cft);
+        let name: SpaceName = "games".parse().unwrap();
+        let games = SpaceId::new(1);
+        let space = Space::new(games, Assurance::Cft);
         let mut bytes = Vec::new();
-        namespace.encode(&mut bytes).unwrap();
+        space.encode(&mut bytes).unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, namespace_key(&name), bytes);
+        record(&mut state, 1, space_key(&name), bytes);
         let key = [&b"grants/"[..], &games.get().to_be_bytes(), b"shop"].concat();
         record(&mut state, 2, key, b"read:users/".to_vec());
         let registry = Registry::read(&state).unwrap();
@@ -801,18 +787,18 @@ mod tests {
             .map(|(app, grants)| (app.to_string(), grants.to_string()))
             .collect();
         assert_eq!(granted, [("shop".to_owned(), "read:users/".to_owned())]);
-        assert_eq!(registry.grants(NamespaceId::DEFAULT).count(), 0, "none");
+        assert_eq!(registry.grants(SpaceId::DEFAULT).count(), 0, "none");
     }
 
     #[test]
     fn a_registry_tells_what_a_call_may_use() {
-        let name: NamespaceName = "games".parse().unwrap();
-        let games = NamespaceId::new(1);
-        let namespace = Namespace::new(games, Assurance::Cft);
+        let name: SpaceName = "games".parse().unwrap();
+        let games = SpaceId::new(1);
+        let space = Space::new(games, Assurance::Cft);
         let mut bytes = Vec::new();
-        namespace.encode(&mut bytes).unwrap();
+        space.encode(&mut bytes).unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, namespace_key(&name), bytes);
+        record(&mut state, 1, space_key(&name), bytes);
         let key = [&b"heap/"[..], &games.get().to_be_bytes()].concat();
         record(&mut state, 2, key, b"256MiB".to_vec());
         let registry = Registry::read(&state).unwrap();
@@ -821,37 +807,37 @@ mod tests {
             Allowance::DEFAULT.holding(Heap::new(256).unwrap()),
             "as the operator said"
         );
-        assert_eq!(registry.allowance(NamespaceId::DEFAULT), Allowance::DEFAULT);
+        assert_eq!(registry.allowance(SpaceId::DEFAULT), Allowance::DEFAULT);
     }
 
     #[test]
-    fn namespaces_route_by_their_own_shards() {
-        let name: NamespaceName = "payments".parse().unwrap();
-        let other = NamespaceId::new(1);
-        let namespace = Namespace::new(other, Assurance::Cft);
+    fn spaces_route_by_their_own_shards() {
+        let name: SpaceName = "payments".parse().unwrap();
+        let other = SpaceId::new(1);
+        let space = Space::new(other, Assurance::Cft);
         let mut bytes = Vec::new();
-        namespace.encode(&mut bytes).unwrap();
+        space.encode(&mut bytes).unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, namespace_key(&name), bytes);
+        record(&mut state, 1, space_key(&name), bytes);
         let own = Shard::whole(other, ShardId::new(2));
         record(&mut state, 2, shard_key(own.id()), encoded(&placed(&own)));
         let registry = Registry::read(&state).unwrap();
-        assert_eq!(registry.namespace(&name), Some(&namespace), "by name");
-        let default = registry.namespace(&NamespaceName::default_name());
-        assert_eq!(default, Some(&Namespace::founding()), "the default");
+        assert_eq!(registry.space(&name), Some(&space), "by name");
+        let default = registry.space(&SpaceName::default_name());
+        assert_eq!(default, Some(&Space::founding()), "the default");
         let names: Vec<&str> = registry
-            .namespaces()
+            .spaces()
             .map(|(called, _)| called.as_str())
             .collect();
         assert_eq!(names, ["default", "payments"], "both, by name");
         assert_eq!(
-            registry.map(NamespaceId::DEFAULT),
+            registry.map(SpaceId::DEFAULT),
             Some(ShardMap::new()),
             "default"
         );
         let own_map = registry.map(other).unwrap();
         assert_eq!(own_map.locate(b"k"), &own, "its own shard");
-        assert_eq!(registry.map(NamespaceId::new(9)), None, "no such namespace");
+        assert_eq!(registry.map(SpaceId::new(9)), None, "no such space");
         let mut out = Vec::new();
         registry.encode(&mut out).unwrap();
         let mut reader = Reader::new(&out);
@@ -861,16 +847,16 @@ mod tests {
 
     #[test]
     fn a_restored_registry_forgets_the_crash_tolerant_shards_that_are_gone() {
-        let name: NamespaceName = "ledger".parse().unwrap();
-        let ledger = NamespaceId::new(1);
+        let name: SpaceName = "ledger".parse().unwrap();
+        let ledger = SpaceId::new(1);
         let mut bytes = Vec::new();
-        Namespace::new(ledger, Assurance::Bft)
+        Space::new(ledger, Assurance::Bft)
             .encode(&mut bytes)
             .unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, namespace_key(&name), bytes);
+        record(&mut state, 1, space_key(&name), bytes);
         let kept = Shard::whole(ledger, ShardId::new(5));
-        let gone = Shard::whole(NamespaceId::DEFAULT, ShardId::new(3));
+        let gone = Shard::whole(SpaceId::DEFAULT, ShardId::new(3));
         for (version, shard) in [(2, &kept), (3, &gone)] {
             let placement = encoded(&placed(shard));
             record(&mut state, version, shard_key(shard.id()), placement);
@@ -886,36 +872,33 @@ mod tests {
     }
 
     #[test]
-    fn pairs_given_leave_mix_and_name_namespaces_there_are() {
-        let name: NamespaceName = "ledger".parse().unwrap();
-        let ledger = NamespaceId::new(3);
+    fn pairs_given_leave_mix_and_name_spaces_there_are() {
+        let name: SpaceName = "ledger".parse().unwrap();
+        let ledger = SpaceId::new(3);
         let mut bytes = Vec::new();
-        Namespace::new(ledger, Assurance::Bft)
+        Space::new(ledger, Assurance::Bft)
             .encode(&mut bytes)
             .unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, namespace_key(&name), bytes);
-        let mix = Mix::new(ledger, NamespaceId::DEFAULT).unwrap();
+        record(&mut state, 1, space_key(&name), bytes);
+        let mix = Mix::new(ledger, SpaceId::DEFAULT).unwrap();
         record(&mut state, 2, mix.key(), Vec::new());
         let registry = Registry::read(&state).unwrap();
-        assert!(registry.mixes(NamespaceId::DEFAULT, ledger), "given leave");
-        assert!(registry.mixes(ledger, NamespaceId::DEFAULT), "either way");
+        assert!(registry.mixes(SpaceId::DEFAULT, ledger), "given leave");
+        assert!(registry.mixes(ledger, SpaceId::DEFAULT), "either way");
         assert!(!registry.mixes(ledger, ledger), "not with itself");
-        assert!(
-            !registry.mixes(ledger, NamespaceId::new(4)),
-            "not with another"
-        );
+        assert!(!registry.mixes(ledger, SpaceId::new(4)), "not with another");
         assert_eq!(registry.mixed().collect::<Vec<_>>(), [&mix], "listed");
         let mut out = Vec::new();
         registry.encode(&mut out).unwrap();
         let mut reader = Reader::new(&out);
         assert_eq!(Registry::decode(&mut reader), Ok(registry), "roundtrip");
-        let stranger = Mix::new(ledger, NamespaceId::new(4)).unwrap();
+        let stranger = Mix::new(ledger, SpaceId::new(4)).unwrap();
         record(&mut state, 3, stranger.key(), Vec::new());
         assert_eq!(
             Registry::read(&state),
             Err(Unread::Record(DecodeError::Invalid)),
-            "a namespace there is not"
+            "a space there is not"
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
@@ -930,7 +913,7 @@ mod tests {
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
         };
-        let later = Mix::new(NamespaceId::new(4), NamespaceId::DEFAULT).unwrap();
+        let later = Mix::new(SpaceId::new(4), SpaceId::DEFAULT).unwrap();
         assert!(mixed_wire(&[mix, later]).is_ok(), "in order");
         for (pairs, why) in [([later, mix], "out of order"), ([mix, mix], "twice")] {
             assert_eq!(mixed_wire(&pairs), Err(DecodeError::Invalid), "{why}");
@@ -938,24 +921,24 @@ mod tests {
     }
 
     #[test]
-    fn a_crash_fault_tolerant_namespace_syncs_as_its_record_says() {
+    fn a_crash_fault_tolerant_space_syncs_as_its_record_says() {
         let interval = Durability::Interval(Period::from_millis(100).unwrap());
         let mut state = KvState::default();
-        let payments: NamespaceName = "payments".parse().unwrap();
-        record(&mut state, 1, namespace_key(&payments), namespace(2));
-        let kept = Durability::key(NamespaceId::new(2));
+        let payments: SpaceName = "payments".parse().unwrap();
+        record(&mut state, 1, space_key(&payments), space(2));
+        let kept = Durability::key(SpaceId::new(2));
         record(&mut state, 2, kept.clone(), interval.record().unwrap());
-        let default = Durability::key(NamespaceId::DEFAULT);
+        let default = Durability::key(SpaceId::DEFAULT);
         record(&mut state, 3, default, interval.record().unwrap());
         let registry = Registry::read(&state).unwrap();
-        assert_eq!(registry.durability(NamespaceId::new(2)), interval, "kept");
+        assert_eq!(registry.durability(SpaceId::new(2)), interval, "kept");
         assert_eq!(
-            registry.durability(NamespaceId::DEFAULT),
+            registry.durability(SpaceId::DEFAULT),
             interval,
             "the default"
         );
         assert_eq!(
-            registry.durability(NamespaceId::new(9)),
+            registry.durability(SpaceId::new(9)),
             Durability::Sync,
             "no record"
         );
@@ -967,9 +950,9 @@ mod tests {
         for (key, value, why) in [
             (kept.clone(), vec![0], "sync has no record"),
             (
-                Durability::key(NamespaceId::new(9)),
+                Durability::key(SpaceId::new(9)),
                 interval.record().unwrap(),
-                "no such namespace",
+                "no such space",
             ),
             (kept.clone(), vec![1, 0], "damaged"),
             (
@@ -983,17 +966,17 @@ mod tests {
             assert!(Registry::read(&bad).is_err(), "{why}");
         }
         let mut ledger = KvState::default();
-        let name: NamespaceName = "ledger".parse().unwrap();
+        let name: SpaceName = "ledger".parse().unwrap();
         let mut bytes = Vec::new();
-        Namespace::new(NamespaceId::new(2), Assurance::Bft)
+        Space::new(SpaceId::new(2), Assurance::Bft)
             .encode(&mut bytes)
             .unwrap();
-        record(&mut ledger, 1, namespace_key(&name), bytes);
+        record(&mut ledger, 1, space_key(&name), bytes);
         record(&mut ledger, 2, kept, interval.record().unwrap());
         assert_eq!(
             Registry::read(&ledger),
             Err(Unread::Record(DecodeError::Invalid)),
-            "a bft namespace syncs each write"
+            "a bft space syncs each write"
         );
 
         let kept_wire = |ids: &[u32]| {
@@ -1012,36 +995,34 @@ mod tests {
         for (ids, why) in [
             (&[2, 1][..], "out of order"),
             (&[1, 1][..], "twice"),
-            (&[3][..], "no such namespace"),
+            (&[3][..], "no such space"),
         ] {
             assert_eq!(kept_wire(ids), Err(DecodeError::Invalid), "{why}");
         }
     }
 
     #[test]
-    fn a_crash_fault_tolerant_namespace_signs_as_its_record_says() {
+    fn a_crash_fault_tolerant_space_signs_as_its_record_says() {
         let mut state = KvState::default();
-        let payments: NamespaceName = "payments".parse().unwrap();
-        record(&mut state, 1, namespace_key(&payments), namespace(2));
-        let signed = signing::key(NamespaceId::new(2));
+        let payments: SpaceName = "payments".parse().unwrap();
+        record(&mut state, 1, space_key(&payments), space(2));
+        let signed = signing::key(SpaceId::new(2));
         record(&mut state, 2, signed.clone(), vec![1]);
         let registry = Registry::read(&state).unwrap();
         assert_eq!(
-            registry.protection(NamespaceId::new(2)),
+            registry.protection(SpaceId::new(2)),
             Protection::Signature(Signer::PostQuantum),
             "signed"
         );
         let mut fast = state.clone();
         record(&mut fast, 3, signed.clone(), vec![2]);
         assert_eq!(
-            Registry::read(&fast)
-                .unwrap()
-                .protection(NamespaceId::new(2)),
+            Registry::read(&fast).unwrap().protection(SpaceId::new(2)),
             Protection::Signature(Signer::Classical),
             "signed by Ed25519"
         );
         assert_eq!(
-            registry.protection(NamespaceId::DEFAULT),
+            registry.protection(SpaceId::DEFAULT),
             Protection::Checksum,
             "no record"
         );
@@ -1056,11 +1037,7 @@ mod tests {
             (signed.clone(), Vec::new(), "no signer"),
             (signed.clone(), vec![0], "a checksum"),
             (signed.clone(), vec![1, 1], "more"),
-            (
-                signing::key(NamespaceId::new(9)),
-                vec![1],
-                "no such namespace",
-            ),
+            (signing::key(SpaceId::new(9)), vec![1], "no such space"),
             (b"signed/\0\0\x02".to_vec(), vec![1], "a short key"),
         ] {
             let mut bad = state.clone();
@@ -1068,24 +1045,22 @@ mod tests {
             assert!(Registry::read(&bad).is_err(), "{why}");
         }
         let mut ledger = KvState::default();
-        let name: NamespaceName = "ledger".parse().unwrap();
+        let name: SpaceName = "ledger".parse().unwrap();
         let mut bytes = Vec::new();
-        Namespace::new(NamespaceId::new(2), Assurance::Bft)
+        Space::new(SpaceId::new(2), Assurance::Bft)
             .encode(&mut bytes)
             .unwrap();
-        record(&mut ledger, 1, namespace_key(&name), bytes);
+        record(&mut ledger, 1, space_key(&name), bytes);
         assert_eq!(
-            Registry::read(&ledger)
-                .unwrap()
-                .protection(NamespaceId::new(2)),
+            Registry::read(&ledger).unwrap().protection(SpaceId::new(2)),
             Protection::Signature(Signer::PostQuantum),
-            "a bft namespace signs without a record"
+            "a bft space signs without a record"
         );
         record(&mut ledger, 2, signed, vec![1]);
         assert_eq!(
             Registry::read(&ledger),
             Err(Unread::Record(DecodeError::Invalid)),
-            "a bft namespace always signs"
+            "a bft space always signs"
         );
 
         let signed_wire = |ids: &[u32]| {
@@ -1104,7 +1079,7 @@ mod tests {
         for (ids, why) in [
             (&[2, 1][..], "out of order"),
             (&[1, 1][..], "twice"),
-            (&[3][..], "no such namespace"),
+            (&[3][..], "no such space"),
         ] {
             assert_eq!(signed_wire(ids), Err(DecodeError::Invalid), "{why}");
         }
@@ -1204,70 +1179,69 @@ mod tests {
         assert_eq!(listed(&[one, one]), Err(DecodeError::Invalid), "twice");
     }
 
-    /// A namespace's record.
-    fn namespace(id: u32) -> Vec<u8> {
+    /// A space's record.
+    fn space(id: u32) -> Vec<u8> {
         let mut out = Vec::new();
-        Namespace::new(NamespaceId::new(id), Assurance::Cft)
+        Space::new(SpaceId::new(id), Assurance::Cft)
             .encode(&mut out)
             .unwrap();
         out
     }
 
-    /// The bytes of a registry with no placements and `namespaces`, each
+    /// The bytes of a registry with no placements and `spaces`, each
     /// a name and its record, in the order given.
-    fn wire(namespaces: &[(&str, u32)]) -> Vec<u8> {
+    fn wire(spaces: &[(&str, u32)]) -> Vec<u8> {
         let mut out = 2_u64.to_le_bytes().to_vec();
         out.extend_from_slice(&0_u32.to_le_bytes());
-        out.extend_from_slice(&u32::try_from(namespaces.len()).unwrap().to_le_bytes());
-        for (name, id) in namespaces {
+        out.extend_from_slice(&u32::try_from(spaces.len()).unwrap().to_le_bytes());
+        for (name, id) in spaces {
             put_bytes(&mut out, name.as_bytes()).unwrap();
-            put_bytes(&mut out, &namespace(*id)).unwrap();
+            put_bytes(&mut out, &space(*id)).unwrap();
         }
-        // No pairs mix, every namespace syncs, none signs, none has apps,
+        // No pairs mix, every space syncs, none signs, none has apps,
         // anyone writes each, every call may use the default allowance, no
         // app calls out, none is searchable, no app is granted keys outside its
-        // space or spent anything, no node serves Redis clients, none runs
+        // area or spent anything, no node serves Redis clients, none runs
         // a judge, and none keeps pieces, nor ever did.
         out.extend_from_slice(&[0; 78]);
         out
     }
 
     #[test]
-    fn misnamed_or_twice_numbered_namespaces_are_rejected() {
-        let payments: NamespaceName = "payments".parse().unwrap();
-        let ledger: NamespaceName = "ledger".parse().unwrap();
+    fn misnamed_or_twice_numbered_spaces_are_rejected() {
+        let payments: SpaceName = "payments".parse().unwrap();
+        let ledger: SpaceName = "ledger".parse().unwrap();
         let mut misnamed = KvState::default();
-        record(&mut misnamed, 1, b"namespace/Bad".to_vec(), namespace(1));
+        record(&mut misnamed, 1, b"space/Bad".to_vec(), space(1));
         assert_eq!(
             Registry::read(&misnamed),
             Err(Unread::Record(DecodeError::Invalid)),
             "misnamed"
         );
         let mut twice = KvState::default();
-        record(&mut twice, 1, namespace_key(&payments), namespace(1));
-        record(&mut twice, 2, namespace_key(&ledger), namespace(1));
+        record(&mut twice, 1, space_key(&payments), space(1));
+        record(&mut twice, 2, space_key(&ledger), space(1));
         assert_eq!(
             Registry::read(&twice),
             Err(Unread::Record(DecodeError::Invalid)),
             "an id twice"
         );
         let mut default_id = KvState::default();
-        record(&mut default_id, 1, namespace_key(&ledger), namespace(0));
+        record(&mut default_id, 1, space_key(&ledger), space(0));
         assert_eq!(
             Registry::read(&default_id),
             Err(Unread::Record(DecodeError::Invalid)),
             "the default's id"
         );
         let mut default_name = KvState::default();
-        let default = NamespaceName::default_name();
-        record(&mut default_name, 1, namespace_key(&default), namespace(3));
+        let default = SpaceName::default_name();
+        record(&mut default_name, 1, space_key(&default), space(3));
         assert_eq!(
             Registry::read(&default_name),
             Err(Unread::Record(DecodeError::Invalid)),
             "the default's name"
         );
-        let decode =
-            |namespaces: &[(&str, u32)]| Registry::decode(&mut Reader::new(&wire(namespaces)));
+        let decode = |spaces: &[(&str, u32)]| Registry::decode(&mut Reader::new(&wire(spaces)));
         assert!(
             decode(&[("ledger", 2), ("payments", 1)]).is_ok(),
             "in order"
@@ -1285,19 +1259,11 @@ mod tests {
     }
 
     #[test]
-    fn next_namespace_ids_follow_the_default() {
-        assert_eq!(next_namespace(None), Ok(NamespaceId::new(1)), "first");
+    fn next_space_ids_follow_the_default() {
+        assert_eq!(next_space(None), Ok(SpaceId::new(1)), "first");
         let stored = 5_u32.to_le_bytes();
-        assert_eq!(
-            next_namespace(Some(&stored)),
-            Ok(NamespaceId::new(5)),
-            "stored"
-        );
-        assert_eq!(
-            next_namespace(Some(&[1])),
-            Err(DecodeError::Invalid),
-            "short"
-        );
+        assert_eq!(next_space(Some(&stored)), Ok(SpaceId::new(5)), "stored");
+        assert_eq!(next_space(Some(&[1])), Err(DecodeError::Invalid), "short");
     }
 
     #[test]

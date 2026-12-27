@@ -5,7 +5,7 @@
 use std::io;
 use std::path::Path;
 
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Taken};
+use oleaph_shard::{Shard, ShardId, ShardState, ShardStateOn, SpaceId, Taken};
 use oleaph_storage::{AnyMedium, Budget, HistoryLimit, KvState, Layering, Paged, Restrata, Spans};
 use parking_lot::Mutex;
 
@@ -41,7 +41,7 @@ pub(crate) fn restrata(
 /// The whole of `shard`, empty: the state a replica starts from when it
 /// holds none, before any entry.
 pub(crate) fn empty(shard: ShardId) -> ShardState {
-    founded(Shard::whole(NamespaceId::DEFAULT, shard))
+    founded(Shard::whole(SpaceId::DEFAULT, shard))
 }
 
 /// `shard` as it is founded, empty: what every replica of it, and a rewind

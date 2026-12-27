@@ -24,7 +24,7 @@ _SUMS = Width.signed(8).holds
 
 
 class Batch:
-    """Writes applied all or none by ``Namespace.write``, in the order given.
+    """Writes applied all or none by ``Space.write``, in the order given.
 
     ::
 

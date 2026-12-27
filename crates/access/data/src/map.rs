@@ -9,7 +9,7 @@ use crate::error::Malformed;
 use crate::key::{Key, put_escaped};
 use crate::value::Value;
 
-/// The first byte of the keys of a plot, within an app's space: the
+/// The first byte of the keys of a plot, within an app's area: the
 /// storage keeps every key from there through the plot key's end on one
 /// shard (`oleaph_storage::group::PLOT`).
 const PLOT: u8 = 0xFF;
@@ -64,7 +64,7 @@ impl<K: Key, V: Value> Map<K, V> {
     }
 
     /// The part of the map in the plot `plot`: its keys lie next to the
-    /// other keys of the plot, which a namespace never splits between
+    /// other keys of the plot, which a space never splits between
     /// shards. A call that reaches one plot runs on one shard, however far
     /// the app's keys spread.
     #[must_use]

@@ -1,4 +1,4 @@
-//! A procedure reaches the catalog of objects as its namespace grants,
+//! A procedure reaches the catalog of objects as its space grants,
 //! and a bucket its app makes is its own.
 
 use oleaph_crypto::Principal;
@@ -85,7 +85,7 @@ fn an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket() {
     assert_eq!(apply(&mut state, 11, gone), called(10, b"fault: NoSuchKey"));
     assert!(
         state.get(b"objects/attached/k/b.txt").unwrap().is_some(),
-        "the catalog lies among the namespace's keys"
+        "the catalog lies among the space's keys"
     );
 }
 
@@ -145,7 +145,7 @@ fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
     assert_eq!(
         apply(&mut state, 9, by_digest),
         called(5, b"fault: Undeclared"),
-        "a call by digest reaches no key outside a space"
+        "a call by digest reaches no key outside an area"
     );
     let most = vec![b'x'; 16 * 1024];
     let fits = of(&notes, "attach", &[b"attached", b"most", &most]);

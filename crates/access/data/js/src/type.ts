@@ -52,7 +52,7 @@ export const i32: DataType<number> = { key: keys.i32, value: values.i32 };
 export const i64: DataType<bigint> = { key: keys.i64, value: values.i64 };
 export const i128: DataType<bigint> = { key: keys.i128, value: values.i128 };
 
-/** A node of the namespace's graph, as a key: what a program keeps about it. */
+/** A node of the space's graph, as a key: what a program keeps about it. */
 export const nodeId: KeyPartType<NodeId> = { key: keys.nodeId };
 
 /** Several values as one key, which sorts by the first, then the second, and on. */

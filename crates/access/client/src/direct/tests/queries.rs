@@ -2,7 +2,7 @@
 
 use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Stamp, Version};
 
 use super::super::Direct;
@@ -24,7 +24,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
             ..Scripted::new([begun(), reply])
         };
         let ran = Direct::new(&shards)
-            .run_call(NamespaceId::DEFAULT, made)
+            .run_call(SpaceId::DEFAULT, made)
             .now_or_never()
             .expect("ready");
         let calls = shards.calls.lock().clone();
@@ -83,7 +83,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
             applied: Some((shard(), Version::new(9))),
             ..Scripted::new(replies)
         };
-        let ran = Direct::new(&shards).run_call(NamespaceId::DEFAULT, &call);
+        let ran = Direct::new(&shards).run_call(SpaceId::DEFAULT, &call);
         let ran = ran.now_or_never().expect("ready");
         assert_eq!(ran, Ok(Interpreted::Replied(b"ok".to_vec())));
         shards.calls.lock().clone()
@@ -95,7 +95,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
         applied: Some((shard(), Version::new(9))),
         ..Scripted::new([])
     };
-    let ran = Direct::new(&behind).run_call(NamespaceId::DEFAULT, &call);
+    let ran = Direct::new(&behind).run_call(SpaceId::DEFAULT, &call);
     let _unanswered = ran.now_or_never().expect("ready").unwrap_err();
     let calls = behind.calls.lock().clone();
     assert_eq!(calls, [query(9), Call::Begin], "then as with none beside");

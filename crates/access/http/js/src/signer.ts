@@ -152,7 +152,7 @@ export class Signer {
   /**
    * The request `fetch(input, init)` sends, signed: its method, host, path,
    * query and body, and each header a script can set, which are those an app
-   * on a Byzantine fault tolerant namespace is shown.
+   * on a Byzantine fault tolerant space is shown.
    *
    * It is taken once, within a few minutes. One that may change something
    * gets an `idempotency-key` unless it has one: two requests alike, signed

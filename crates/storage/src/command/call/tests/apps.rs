@@ -33,7 +33,7 @@ fn of_shop() -> Call {
     )
 }
 
-/// The key of the name `name` in the space of `shop`.
+/// The key of the name `name` in the area of `shop`.
 fn in_shop(name: &[u8]) -> Vec<u8> {
     [b"app/shop/".as_slice(), &group::key(name, b"")].concat()
 }
@@ -95,7 +95,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
     assert_eq!(
         state.get(&in_shop(b"n")).unwrap().as_deref(),
         Some(b"v".as_slice()),
-        "in the app's space"
+        "in the app's area"
     );
     let _gone = install(&mut state, 6, Install::Removal(shop()));
     assert_eq!(
@@ -272,7 +272,7 @@ fn only_apps_write_a_guarded_shard_and_anyone_reads_it() {
     assert_eq!(
         state.get(&in_shop(b"n")).unwrap().as_deref(),
         Some(b"v".as_slice()),
-        "the app wrote its space"
+        "the app wrote its area"
     );
     let _open = install(&mut state, 12, Install::Writers(Writers::Anyone));
     assert!(matches!(
@@ -321,7 +321,7 @@ fn apps_and_writers_outlive_encoding_reopening_and_splits() {
 }
 
 #[test]
-fn only_its_app_writes_an_apps_space_while_it_is_installed() {
+fn only_its_app_writes_an_apps_area_while_it_is_installed() {
     interpreting();
     let mut state = KvState::default();
     let _installed = install(&mut state, 1, version("set n v"));
@@ -353,17 +353,13 @@ fn only_its_app_writes_an_apps_space_while_it_is_installed() {
     for (at, open) in (5..).zip(writing(&beside)) {
         assert!(
             !matches!(command(&mut state, at, open), Outcome::Aborted(_)),
-            "another app's space, which no app installed keeps"
+            "another app's area, which no app installed keeps"
         );
     }
     let whole = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
-    assert_eq!(whole.space(), Some(b"app/shop/".to_vec()));
+    assert_eq!(whole.area(), Some(b"app/shop/".to_vec()));
     assert!(whole.declares(&key) && !whole.declares(&beside));
-    assert_eq!(
-        apply(&mut state, 8, whole),
-        called(8, ""),
-        "the whole space"
-    );
+    assert_eq!(apply(&mut state, 8, whole), called(8, ""), "the whole area");
     assert_eq!(state.get(&key).unwrap().as_deref(), Some(b"v".as_slice()));
     let _gone = install(&mut state, 9, Install::Removal(shop()));
     for (at, open) in (10..).zip(writing(&key)) {
@@ -375,7 +371,7 @@ fn only_its_app_writes_an_apps_space_while_it_is_installed() {
 }
 
 #[test]
-fn an_app_reaches_keys_outside_its_space_only_as_granted() {
+fn an_app_reaches_keys_outside_its_area_only_as_granted() {
     use crate::command::install::Grants;
     interpreting();
     let mut state = KvState::default();
@@ -450,16 +446,16 @@ pub(super) fn prepare(
 ) -> Outcome {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::two_phase::{Part, Prepare};
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
 
     let first = writes.ops().first().map(|op| op.key().to_vec()).unwrap();
     let transaction = Transaction::new(Version::new(2), ReadSet::default(), writes);
-    let part = Part::new(NamespaceId::DEFAULT, transaction);
+    let part = Part::new(SpaceId::DEFAULT, transaction);
     let part = match by {
         Some(digest) => part.by(shop(), digest),
         None => part,
     };
-    let primary = Primary::new(NamespaceId::DEFAULT, first);
+    let primary = Primary::new(SpaceId::DEFAULT, first);
     let txn = TxnId::new(u128::from(version));
     let prepared = Prepare::alone(txn, primary, Deadline::from_millis(100), part).unwrap();
     command(state, version, Command::Prepare(prepared))
@@ -482,7 +478,7 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
     assert_eq!(
         prepare(&mut state, 4, own(b"b"), Some(digest)),
         Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
-        "the app's own space"
+        "the app's own area"
     );
     let outside = WriteBatch::new().put(b"elsewhere".to_vec(), b"x".to_vec());
     assert_eq!(
@@ -514,7 +510,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     use crate::across::{Primary, TxnId};
     use crate::command::outcall::{OutcallId, Outcalled, Response};
     use crate::command::two_phase::Decide;
-    use crate::span::NamespaceId;
+    use crate::span::SpaceId;
 
     interpreting();
     let mut state = KvState::default();
@@ -543,7 +539,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     assert_eq!(state.outbox().count(), 1, "awaited still");
     let decided = Decide::new(
         TxnId::new(3),
-        Primary::new(NamespaceId::DEFAULT, in_shop(b"n")),
+        Primary::new(SpaceId::DEFAULT, in_shop(b"n")),
         Deadline::from_millis(100),
         Decision::Abort,
     );

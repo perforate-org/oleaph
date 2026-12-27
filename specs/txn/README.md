@@ -39,7 +39,7 @@ part. Those are then two transactions, and `atomic` does not compare them.
 | `mixed` | a `cft` and a `bft` shard |
 | `expiry` | values that expire |
 
-`mixed` does not check `safety`. A `bft` shard that agreed to work with a `cft` namespace believes
+`mixed` does not check `safety`. A `bft` shard that agreed to work with a `cft` space believes
 the coordinator, because a `cft` shard can prove nothing. The scenario `onWordTest` shows what the
 operators accept with that agreement: a lie gets through.
 

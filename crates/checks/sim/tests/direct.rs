@@ -4,7 +4,7 @@
 //! half by a script the shard runs as it applies it. Whatever happens, no increment applies twice or
 //! is lost once a client was told it applied, and every replica ends
 //! with the same state. A batch that spans both shards applies whole,
-//! and pages read every key once. Redis commands on the namespace do the
+//! and pages read every key once. Redis commands on the space do the
 //! same through `oleaph-resp`. Messages an app on one shard sends an
 //! app on the other run once each, however often they are delivered,
 //! and their sender hears each reply once, however many are lost.
@@ -27,8 +27,8 @@ use futures_util::future::join;
 use oleaph_client::{Direct, Error, Next, Shards as _};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_resp::frame::Request;
-use oleaph_resp::{Connection, Keyspace as _, Namespaced, Protocol, Server};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_resp::{Connection, Keyspace as _, OneSpace, Protocol, Server};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Interpret, Interpreted, Language, Library, Message, Outcall,
@@ -67,10 +67,10 @@ async fn increment(cluster: &Cluster, index: u64) -> Result<(), Error> {
     let direct = Direct::new(cluster);
     if index % 2 == 1 {
         let script = Script::new().add(counter(index), 1);
-        return direct.run(NamespaceId::DEFAULT, script).await.map(drop);
+        return direct.run(SpaceId::DEFAULT, script).await.map(drop);
     }
     direct
-        .change(NamespaceId::DEFAULT, &counter(index), |held| {
+        .change(SpaceId::DEFAULT, &counter(index), |held| {
             let next = held.map_or(0, count).checked_add(1).unwrap();
             (Next::Put(next.to_string().into_bytes()), ())
         })
@@ -172,20 +172,20 @@ fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
         let batch = keys.iter().fold(WriteBatch::new(), |batch, key| {
             batch.put(key.clone(), key.clone())
         });
-        let _version = direct.write(NamespaceId::DEFAULT, batch).await.unwrap();
-        let read = direct.get_all(NamespaceId::DEFAULT, &keys).await.unwrap();
+        let _version = direct.write(SpaceId::DEFAULT, batch).await.unwrap();
+        let read = direct.get_all(SpaceId::DEFAULT, &keys).await.unwrap();
         assert_eq!(
             read,
             keys.iter().cloned().map(Some).collect::<Vec<_>>(),
             "every key"
         );
-        let one = direct.get(NamespaceId::DEFAULT, &keys[3]).await.unwrap();
+        let one = direct.get(SpaceId::DEFAULT, &keys[3]).await.unwrap();
         assert_eq!(one, Some(keys[3].clone()), "one key");
         let mut paged = Vec::new();
         let mut start = Vec::new();
         for _ in 0..16 {
             let (entries, next) = direct
-                .page(NamespaceId::DEFAULT, &start)
+                .page(SpaceId::DEFAULT, &start)
                 .await
                 .unwrap()
                 .into_parts();
@@ -197,13 +197,10 @@ fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
         }
         assert_eq!(paged, keys, "each key once, in order");
         let removed = direct
-            .write(
-                NamespaceId::DEFAULT,
-                WriteBatch::new().delete(keys[0].clone()),
-            )
+            .write(SpaceId::DEFAULT, WriteBatch::new().delete(keys[0].clone()))
             .await;
         assert!(removed.is_ok(), "removed: {removed:?}");
-        let gone = direct.get(NamespaceId::DEFAULT, &keys[0]).await.unwrap();
+        let gone = direct.get(SpaceId::DEFAULT, &keys[0]).await.unwrap();
         assert_eq!(gone, None, "gone");
         cluster.shutdown().unwrap();
     });
@@ -211,7 +208,7 @@ fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
 
 /// Runs `line` on `connection`, and shows its reply as RESP2.
 async fn redis<S: oleaph_client::Shards>(
-    connection: &mut Connection<'_, Namespaced<S>>,
+    connection: &mut Connection<'_, OneSpace<S>>,
     line: &str,
 ) -> String {
     let words = line
@@ -233,7 +230,7 @@ fn redis_hashes_stay_whole_on_either_shard() {
         let split = cluster.split(&group::prefix(&counter(SPLIT_AT))).await;
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
-        let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
+        let keyspace = OneSpace::new(cluster, SpaceId::DEFAULT);
         let server = Server::default();
         let mut connection = Connection::new(&keyspace, &server, 1);
         let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
@@ -280,7 +277,7 @@ fn redis_commands_reach_keys_on_both_shards() {
         let split = cluster.split(&group::prefix(&counter(SPLIT_AT))).await;
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
-        let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
+        let keyspace = OneSpace::new(cluster, SpaceId::DEFAULT);
         // Commands of a pipeline go to the shard of their keys at once.
         let left = keyspace.shard(&group::prefix(&counter(0)));
         let right = keyspace.shard(&group::prefix(&counter(SPLIT_AT)));
@@ -388,10 +385,10 @@ impl Interpret for Messaging {
                 session.call_out(heard.with_context(name.clone()));
                 Ok(())
             }
-            b"take" => Self::count(session, in_space(TAKER, b"taken/", name)),
+            b"take" => Self::count(session, in_area(TAKER, b"taken/", name)),
             b"heard" => HEARD
                 .into_iter()
-                .try_for_each(|at| Self::count(session, in_space(SENDER, at, name))),
+                .try_for_each(|at| Self::count(session, in_area(SENDER, at, name))),
             _ => return Interpreted::Failed(b"unknown".to_vec()),
         };
         match counted {
@@ -409,8 +406,8 @@ fn app(name: &str) -> AppName {
     name.parse().unwrap()
 }
 
-/// The key `what` `name` in the space of the app `name`d.
-fn in_space(app: &str, what: &[u8], name: &[u8]) -> Vec<u8> {
+/// The key `what` `name` in the area of the app `name`d.
+fn in_area(app: &str, what: &[u8], name: &[u8]) -> Vec<u8> {
     [format!("app/{app}/").as_bytes(), what, name].concat()
 }
 
@@ -452,10 +449,7 @@ async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answ
     for (id, sent) in awaited(cluster, shard).await {
         let call = Call::delivered(&sent).expect("stamped");
         for _ in 0..=rng.below(2) {
-            let Ok(reply) = Direct::new(cluster)
-                .run_call(NamespaceId::DEFAULT, &call)
-                .await
-            else {
+            let Ok(reply) = Direct::new(cluster).run_call(SpaceId::DEFAULT, &call).await else {
                 // Delivered again on a later round, as a node's chore does.
                 continue;
             };
@@ -466,7 +460,7 @@ async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answ
             let handler = Call::answering(&outcalled, sent.clone());
             // One that came to nothing runs again on a later round.
             let _ran = Direct::new(cluster)
-                .run_call(NamespaceId::DEFAULT, &handler)
+                .run_call(SpaceId::DEFAULT, &handler)
                 .await;
         }
     }
@@ -494,11 +488,11 @@ fn send_messages(seed: u64) -> u64 {
         let at = if seed.is_multiple_of(2) {
             theirs.clone()
         } else {
-            in_space(SENDER, b"later", b"")
+            in_area(SENDER, b"later", b"")
         };
         assert_eq!(cluster.split(&at).await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
-        let second = cluster.locate(NamespaceId::DEFAULT, &theirs).unwrap();
+        let second = cluster.locate(SpaceId::DEFAULT, &theirs).unwrap();
         assert_ne!(second, ShardId::FIRST, "the taker has a shard of its own");
         let mut sent = 0;
         let mut told = 0;
@@ -509,7 +503,7 @@ fn send_messages(seed: u64) -> u64 {
                     sent += 1;
                     let sending = Call::app(app(SENDER), b"send".to_vec(), Vec::new(), vec![name]);
                     let ran = Direct::new(&cluster)
-                        .run_call(NamespaceId::DEFAULT, &sending)
+                        .run_call(SpaceId::DEFAULT, &sending)
                         .await;
                     told += u64::from(ran.is_ok());
                 }
@@ -547,8 +541,8 @@ fn send_messages(seed: u64) -> u64 {
         }
         let mut heard = 0;
         for name in (0..sent).map(|name| name.to_string().into_bytes()) {
-            let taken = counted(first, &in_space(TAKER, b"taken/", &name));
-            let [answered, too] = HEARD.map(|key| counted(first, &in_space(SENDER, key, &name)));
+            let taken = counted(first, &in_area(TAKER, b"taken/", &name));
+            let [answered, too] = HEARD.map(|key| counted(first, &in_area(SENDER, key, &name)));
             assert_eq!(
                 answered, too,
                 "seed {seed}: heard on both shards, or on none"

@@ -89,7 +89,7 @@ impl Copied {
 }
 
 /// The copying of the buckets of a [`Catalog`], whoever owns them: whoever
-/// runs the namespace does it, not an app.
+/// runs the space does it, not an app.
 #[derive(Debug)]
 pub struct Copying<'c, S> {
     catalog: &'c Catalog<S>,

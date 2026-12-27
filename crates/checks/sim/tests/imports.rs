@@ -1,4 +1,4 @@
-//! Imports: a crash fault tolerant namespace's operator carries a span
+//! Imports: a crash fault tolerant space's operator carries a span
 //! of its keys into a Byzantine fault tolerant shard, which takes it only
 //! once a feed of its terms lets the operator in, lands it whole at one
 //! version, and lands it fresh only into an empty span. The keys leave
@@ -8,7 +8,7 @@
 use oleaph_bft::{Landing, Unimported};
 use oleaph_client::{Call, Carriage, Client, Reply, Shards as _, Uncarried};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Carrier, Cluster, Committee, Faults, Outcome, SimClock};
 use oleaph_storage::{Abort, End, Span, Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
@@ -29,7 +29,7 @@ fn a_client_reads_the_committee_s_shard() {
         let client = committee.carrier(&cluster, 40);
         assert!(client.learn().await, "the client learns");
         assert_eq!(
-            scan(&client, committee.namespace(), (Version::ZERO, Span::FULL)).await,
+            scan(&client, committee.space(), (Version::ZERO, Span::FULL)).await,
             Some(Reply::Entries(Vec::new())),
             "it answers, holding nothing yet"
         );
@@ -51,8 +51,8 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         assert!(client.learn().await, "the client learns");
         let span = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
         let carriage = Carriage::new(
-            NamespaceId::DEFAULT,
-            committee.namespace(),
+            SpaceId::DEFAULT,
+            committee.space(),
             span.clone(),
             Landing::Fresh,
         );
@@ -63,10 +63,10 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         );
         // The import it did not take left the span where it was, unlocked.
         write(&cluster, &WRITTEN).await;
-        let _serial = committee.feed(NamespaceId::DEFAULT).await.expect("fed");
+        let _serial = committee.feed(SpaceId::DEFAULT).await.expect("fed");
         let carried = client.carry(&carriage).await.expect("carried");
         let shard = client
-            .locate(committee.namespace(), b"apple")
+            .locate(committee.space(), b"apple")
             .expect("the shard");
         let landed = Call::Scan {
             at: carried.at(),
@@ -82,7 +82,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
             "the span landed whole, and nothing after it"
         );
         let source = client
-            .locate(NamespaceId::DEFAULT, b"apple")
+            .locate(SpaceId::DEFAULT, b"apple")
             .expect("the shard it came from");
         let left = |at| Call::Scan {
             at,
@@ -106,12 +106,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
             Err(Uncarried::Refused(Unimported::Occupied)),
             "a fresh import lands only in an empty span"
         );
-        let replace = Carriage::new(
-            NamespaceId::DEFAULT,
-            committee.namespace(),
-            span,
-            Landing::Replace,
-        );
+        let replace = Carriage::new(SpaceId::DEFAULT, committee.space(), span, Landing::Replace);
         let again = client.carry(&replace).await.expect("replaced");
         assert!(again.at() > carried.at(), "at a later version");
         one_at_a_time(&cluster, &committee, &client, &replace).await;
@@ -130,7 +125,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         let occupied = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
         split_ahead(&client, &committee, (occupied, empty.clone())).await;
         Box::pin(refused(&client, &committee, empty)).await;
-        let _unfed = committee.unfeed(NamespaceId::DEFAULT).await.expect("unfed");
+        let _unfed = committee.unfeed(SpaceId::DEFAULT).await.expect("unfed");
         write(&cluster, &WRITTEN).await;
         assert_eq!(
             client.carry(&replace).await,
@@ -141,7 +136,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
     });
 }
 
-/// Writes each of `entries` to the default namespace of `cluster`.
+/// Writes each of `entries` to the default space of `cluster`.
 async fn write(cluster: &Cluster, entries: &[(&[u8], &[u8])]) {
     for (key, value) in entries {
         let batch = WriteBatch::new().put(*key, *value);
@@ -186,8 +181,8 @@ async fn in_pieces(
     let entries: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (*key, large.as_slice())).collect();
     write(cluster, &entries).await;
     let carriage = Carriage::new(
-        NamespaceId::DEFAULT,
-        committee.namespace(),
+        SpaceId::DEFAULT,
+        committee.space(),
         span.clone(),
         Landing::Fresh,
     )
@@ -209,14 +204,14 @@ async fn in_pieces(
         .collect();
     let at = carried.at();
     assert_eq!(
-        scan(client, committee.namespace(), (at, span.clone())).await,
+        scan(client, committee.space(), (at, span.clone())).await,
         Some(Reply::Entries(expected)),
         "every piece landed"
     );
     assert!(carried.cleared().is_some(), "cleared");
     if let Some(cleared) = carried.cleared() {
         assert_eq!(
-            scan(client, NamespaceId::DEFAULT, (cleared, span)).await,
+            scan(client, SpaceId::DEFAULT, (cleared, span)).await,
             Some(Reply::Entries(Vec::new())),
             "and left"
         );
@@ -237,8 +232,8 @@ async fn copies_and_patches(
     let entries: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (*key, old.as_slice())).collect();
     write(cluster, &entries).await;
     let copy = Carriage::new(
-        NamespaceId::DEFAULT,
-        committee.namespace(),
+        SpaceId::DEFAULT,
+        committee.space(),
         span.clone(),
         Landing::Patch,
     )
@@ -262,12 +257,12 @@ async fn copies_and_patches(
         .map(|(key, value)| (key.to_vec(), value.clone()))
         .collect();
     assert_eq!(
-        scan(client, committee.namespace(), (second.at(), span.clone())).await,
+        scan(client, committee.space(), (second.at(), span.clone())).await,
         Some(Reply::Entries(expected.clone())),
         "the span as it is now"
     );
     assert_eq!(
-        scan(client, NamespaceId::DEFAULT, (second.read_at(), span)).await,
+        scan(client, SpaceId::DEFAULT, (second.read_at(), span)).await,
         Some(Reply::Entries(expected)),
         "and still where it came from"
     );
@@ -288,21 +283,15 @@ async fn stops_where_occupied(
     write(cluster, &entries).await;
     let last = Span::new("t3", End::Before(b"t4".to_vec()));
     let copy = last.map(|last| {
-        Carriage::new(
-            NamespaceId::DEFAULT,
-            committee.namespace(),
-            last,
-            Landing::Fresh,
-        )
-        .keeping()
+        Carriage::new(SpaceId::DEFAULT, committee.space(), last, Landing::Fresh).keeping()
     });
     let Some(copy) = copy else {
         return;
     };
     assert!(client.carry(&copy).await.is_ok(), "the last key copied");
     let carriage = Carriage::new(
-        NamespaceId::DEFAULT,
-        committee.namespace(),
+        SpaceId::DEFAULT,
+        committee.space(),
         span.clone(),
         Landing::Fresh,
     )
@@ -312,7 +301,7 @@ async fn stops_where_occupied(
         Err(Uncarried::Refused(Unimported::Occupied)),
         "the last piece lands over a key"
     );
-    let begun = match client.locate(NamespaceId::DEFAULT, b"t1") {
+    let begun = match client.locate(SpaceId::DEFAULT, b"t1") {
         Some(source) => client.call(source, Call::Begin).await,
         None => None,
     };
@@ -321,20 +310,20 @@ async fn stops_where_occupied(
         return;
     };
     assert_eq!(
-        scan(client, NamespaceId::DEFAULT, (at, span)).await,
+        scan(client, SpaceId::DEFAULT, (at, span)).await,
         Some(Reply::Entries(vec![(b"t3".to_vec(), large)])),
         "the pieces before it left"
     );
 }
 
-/// What `client` reads of `span` at `at` in the shard of `namespace` that
+/// What `client` reads of `span` at `at` in the shard of `space` that
 /// holds its start.
 async fn scan(
     client: &Client<Carrier<'_>, SimClock>,
-    namespace: NamespaceId,
+    space: SpaceId,
     (at, span): (Version, Span),
 ) -> Option<Reply> {
-    let shard = client.locate(namespace, span.start())?;
+    let shard = client.locate(space, span.start())?;
     let window = span.into();
     client.call(shard, Call::Scan { at, window }).await
 }
@@ -347,14 +336,7 @@ async fn split_ahead(
     committee: &Committee,
     (landed, empty): (Span, Span),
 ) {
-    let into = |span| {
-        Carriage::new(
-            NamespaceId::DEFAULT,
-            committee.namespace(),
-            span,
-            Landing::Fresh,
-        )
-    };
+    let into = |span| Carriage::new(SpaceId::DEFAULT, committee.space(), span, Landing::Fresh);
     assert_eq!(
         client.divide(&into(landed), b"b").await,
         Err(Uncarried::Refused(Unimported::Occupied)),
@@ -394,44 +376,39 @@ async fn endorsed(committee: &Committee, at: &[u8]) {
 /// `empty` holds no key.
 async fn refused(client: &Client<Carrier<'_>, SimClock>, committee: &Committee, empty: Span) {
     let across = Carriage::new(
-        NamespaceId::DEFAULT,
-        NamespaceId::new(99),
+        SpaceId::DEFAULT,
+        SpaceId::new(99),
         Span::FULL,
         Landing::Fresh,
     );
     assert_eq!(
         client.carry(&across).await,
-        Err(Uncarried::Unknown(NamespaceId::new(99))),
-        "a namespace the client does not know"
+        Err(Uncarried::Unknown(SpaceId::new(99))),
+        "a space the client does not know"
     );
     let unvouched = Carriage::new(
-        NamespaceId::DEFAULT,
-        NamespaceId::DEFAULT,
+        SpaceId::DEFAULT,
+        SpaceId::DEFAULT,
         Span::FULL,
         Landing::Fresh,
     );
     assert_eq!(
         client.carry(&unvouched).await,
-        Err(Uncarried::Unvouched(NamespaceId::DEFAULT)),
-        "a namespace no committee keeps"
+        Err(Uncarried::Unvouched(SpaceId::DEFAULT)),
+        "a space no committee keeps"
     );
     let backwards = Carriage::new(
-        committee.namespace(),
-        NamespaceId::DEFAULT,
+        committee.space(),
+        SpaceId::DEFAULT,
         Span::FULL,
         Landing::Fresh,
     );
     assert_eq!(
         client.carry(&backwards).await,
-        Err(Uncarried::Unmovable(committee.namespace())),
+        Err(Uncarried::Unmovable(committee.space())),
         "a committee's keys are not the operator's to move"
     );
-    let nothing = Carriage::new(
-        NamespaceId::DEFAULT,
-        committee.namespace(),
-        empty,
-        Landing::Fresh,
-    );
+    let nothing = Carriage::new(SpaceId::DEFAULT, committee.space(), empty, Landing::Fresh);
     assert_eq!(
         client.carry(&nothing).await,
         Err(Uncarried::Empty),

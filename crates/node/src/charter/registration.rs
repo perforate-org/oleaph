@@ -7,15 +7,15 @@
 //! registry <id>
 //! shard <id> | operator <key>
 //!   | node <id> <enrolment key> <operator> <region> <data center> <cores> <memory GiB> <Mbit/s>
-//!   | namespace <id> <name> <operator> | region <operator> <serial>
+//!   | space <id> <name> <operator> | region <operator> <serial>
 //!   | requirements <serial> <cores> <memory GiB> <Mbit/s> <region share>
 //!     <data center share> <margin %> <least turns> <stop turns>
 //!     [<ceiling> [<term>]]
 //!   | listen <node> <serial> <addr> <transport key> <operator>
-//! namespace <id> <name>
-//! leave <namespace id> <operator>
-//! feed <importer> <namespace id> <start>..[<end>]
-//! unfeed <importer> <namespace id>
+//! space <id> <name>
+//! leave <space id> <operator>
+//! feed <importer> <space id> <start>..[<end>]
+//! unfeed <importer> <space id>
 //! entry <id> <addr> <transport key>
 //! epoch 0
 //! member <id> <addr> <transport key> <vote key> <operator>
@@ -51,35 +51,35 @@
 //!   committee endorses it in the shard's domain, by the key it is
 //!   enrolled under, and a quorum of the registry's
 //!   committee vouches for it in the registry's. A charter with a
-//!   `namespace <id> <name>` line, as the shard's own charter has, keeps
-//!   that Byzantine fault tolerant namespace, so that clients find it by
+//!   `space <id> <name>` line, as the shard's own charter has, keeps
+//!   that Byzantine fault tolerant space, so that clients find it by
 //!   its name. The members of the registry record the committees after the
 //!   first by themselves, on the word of the shard's members that an epoch
 //!   ended ([`attend`](crate::chores::committees::attend)).
-//! - **A namespace**, `namespace <id> <name> <operator>`: the operator
-//!   claims the crash fault tolerant namespace as its own with a
+//! - **A space**, `space <id> <name> <operator>`: the operator
+//!   claims the crash fault tolerant space as its own with a
 //!   `signature`. The registry hands out each id and name once, to a
-//!   namespace of either kind.
-//! - **A leave**, `shard <id>` with `leave <namespace id> <operator>` and
-//!   no `member` lines: the shard takes the namespace's word in
+//!   space of either kind.
+//! - **A leave**, `shard <id>` with `leave <space id> <operator>` and
+//!   no `member` lines: the shard takes the space's word in
 //!   transactions that span both, with a quorum of the shard's committee
 //!   of today, whose `endorsement` lines sign it, and the `signature` of
-//!   the namespace's operator, which the line names.
-//! - **A feed**, `shard <id>` with `feed <importer> <namespace id>
+//!   the space's operator, which the line names.
+//! - **A feed**, `shard <id>` with `feed <importer> <space id>
 //!   <start>..[<end>]` and no `member` lines: the importer, a node's
 //!   caller as `oleaph key <dir> --caller` prints its principal, may
-//!   import the crash fault tolerant namespace's keys into the span of
-//!   the shard, in place of the span it fed from the namespace before.
+//!   import the crash fault tolerant space's keys into the span of
+//!   the shard, in place of the span it fed from the space before.
 //!   The shard takes the keys on the importer's word, so a quorum of its
 //!   committee of today signs it with `endorsement` lines, and the
-//!   namespace's operator with a `signature`, in the shard's domain.
-//!   `unfeed <importer> <namespace id>` in its place takes the feed away
+//!   space's operator with a `signature`, in the shard's domain.
+//!   `unfeed <importer> <space id>` in its place takes the feed away
 //!   on the committee's signatures alone: imports it let open before
 //!   still seal or drop.
 //! - **A region**, `region <operator> <serial>` with one to sixteen
 //!   `entry` lines: the members of the operator's region meta, and where
 //!   each listens, so that a client finds where the operator's crash
-//!   fault tolerant namespaces are placed. The operator says it with a
+//!   fault tolerant spaces are placed. The operator says it with a
 //!   `signature`; each says more than the one before it, by a greater
 //!   serial, and stands in its place.
 //! - **Where a node listens**, `listen <node> <serial> <addr> <transport
@@ -122,7 +122,7 @@ use oleaph_meta::global::{
 };
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use crate::args::{addr, key, span};
 use crate::charter::votes::Credentials;
@@ -156,12 +156,12 @@ enum Entry {
         node: Node,
         signature: Option<DualSignature>,
     },
-    /// A namespace, which its operator claims.
+    /// A space, which its operator claims.
     Claim {
         claim: Claim,
         signature: Option<DualSignature>,
     },
-    /// A shard's leave to take the word of a namespace, which `operator`
+    /// A shard's leave to take the word of a space, which `operator`
     /// runs.
     Leave {
         leave: Leave,
@@ -169,7 +169,7 @@ enum Entry {
         signature: Option<DualSignature>,
     },
     /// A shard's leave to take the imports of a caller, which the
-    /// namespace's operator signs for when it grants a span.
+    /// space's operator signs for when it grants a span.
     Feed {
         feeding: Feeding,
         signature: Option<DualSignature>,
@@ -224,13 +224,13 @@ pub enum RegistrationError {
     /// No line names what it records.
     #[error(
         "no `shard <id>`, `operator <key>`, `node <id> <key> <operator> ...`, \
-         `namespace <id> <name> <operator>`, `region <operator> <serial>`, \
+         `space <id> <name> <operator>`, `region <operator> <serial>`, \
          `listen <node> <serial> ...` or `requirements <serial> ...` line"
     )]
     NoSubject,
     /// Lines that name more than one thing to record.
     #[error(
-        "a registration records one shard, operator, node, namespace, region, node's \
+        "a registration records one shard, operator, node, space, region, node's \
          address or set of requirements"
     )]
     Subjects,
@@ -247,16 +247,16 @@ pub enum RegistrationError {
     Later(Epoch),
     /// A `leave` or `feed` line without a `shard` line, with `member` or
     /// `epoch` lines, or with each other; a `feed` with a `signature`; a
-    /// `namespace <id> <name>` line on anything but a charter; or an
+    /// `space <id> <name>` line on anything but a charter; or an
     /// `entry` line on anything but a region.
     #[error(
         "a `leave` or `feed` line goes with a `shard` line, and no `member` or `epoch` \
          lines, and a `feed` with no `signature`; \
-         a `namespace <id> <name>` line goes with a charter; \
+         a `space <id> <name>` line goes with a charter; \
          an `entry` line goes with a region"
     )]
     Stray,
-    /// An operator, a node, a namespace, a leave or a region without its
+    /// An operator, a node, a space, a leave or a region without its
     /// operator's `signature` line.
     #[error("no `signature <signature>` line of its operator")]
     Unsigned,
@@ -275,7 +275,7 @@ struct Draft {
     node: Option<Node>,
     claim: Option<Claim>,
     keeps: Option<Named>,
-    leave: Option<(NamespaceId, Principal)>,
+    leave: Option<(SpaceId, Principal)>,
     feed: Option<Feed>,
     region: Option<(Principal, u64)>,
     requirements: Option<Requirements>,
@@ -318,18 +318,18 @@ impl Draft {
                     .ok_or(Problem::Unreadable)?;
                 once(&mut self.node, Node::new(id, key, operator, declared))
             }
-            ["namespace", id, name, operator] => {
-                let (namespace, operator) = namespace_of(id, operator)?;
-                let named = Named::new(namespace, name.parse().map_err(|_| Problem::Unreadable)?);
+            ["space", id, name, operator] => {
+                let (space, operator) = space_of(id, operator)?;
+                let named = Named::new(space, name.parse().map_err(|_| Problem::Unreadable)?);
                 once(&mut self.claim, Claim::new(named, operator))
             }
-            ["namespace", id, name] => {
+            ["space", id, name] => {
                 let (Ok(id), Ok(name)) = (id.parse(), name.parse()) else {
                     return Err(Problem::Unreadable);
                 };
-                once(&mut self.keeps, Named::new(NamespaceId::new(id), name))
+                once(&mut self.keeps, Named::new(SpaceId::new(id), name))
             }
-            ["leave", id, operator] => once(&mut self.leave, namespace_of(id, operator)?),
+            ["leave", id, operator] => once(&mut self.leave, space_of(id, operator)?),
             ["feed", operator, id, keys] => once(&mut self.feed, fed(operator, id, Some(keys))?),
             ["unfeed", operator, id] => once(&mut self.feed, fed(operator, id, None)?),
             ["region", operator, serial] => {
@@ -423,7 +423,7 @@ impl Draft {
                     signature,
                 },
                 // Only a grant needs the operator's word: a withdrawal
-                // takes nothing from the namespace.
+                // takes nothing from the space.
                 (None, Some(feed))
                     if bare && (matches!(feed.grant(), Grant::Into(_)) || signature.is_none()) =>
                 {
@@ -479,7 +479,7 @@ impl Draft {
 
 /// The charter the lines record of `shard`, decided by the `seats` from
 /// its first epoch on, which `epoch` may say: the registry's committee
-/// `vouches` for it, and it keeps the namespace it `keeps`, if any.
+/// `vouches` for it, and it keeps the space it `keeps`, if any.
 fn committee_entry(
     shard: ShardId,
     epoch: Option<Epoch>,
@@ -494,27 +494,27 @@ fn committee_entry(
         Change::new(epoch, committee, peers).ok_or(RegistrationError::Committee(Unfit::Empty))?;
     let charter = Charter::new(shard, first).ok_or(RegistrationError::Later(epoch))?;
     let charter = match keeps {
-        Some(namespace) => charter.keeping(namespace),
+        Some(space) => charter.keeping(space),
         None => charter,
     };
     Ok(Entry::Charter { charter, vouches })
 }
 
-/// The namespace `id` and the operator `operator` of a line.
-fn namespace_of(id: &str, operator: &str) -> Result<(NamespaceId, Principal), Problem> {
+/// The space `id` and the operator `operator` of a line.
+fn space_of(id: &str, operator: &str) -> Result<(SpaceId, Principal), Problem> {
     let (Ok(id), Ok(operator)) = (id.parse(), operator.parse::<Principal>()) else {
         return Err(Problem::Unreadable);
     };
-    Ok((NamespaceId::new(id), operator))
+    Ok((SpaceId::new(id), operator))
 }
 
-/// The feed of `operator` from namespace `id` into `keys`, or withdrawn
+/// The feed of `operator` from space `id` into `keys`, or withdrawn
 /// if there are none.
 fn fed(operator: &str, id: &str, keys: Option<&str>) -> Result<Feed, Problem> {
-    let (namespace, operator) = namespace_of(id, operator)?;
+    let (space, operator) = space_of(id, operator)?;
     Ok(match keys {
-        Some(keys) => Feed::new(operator, namespace, span(keys).ok_or(Problem::Unreadable)?),
-        None => Feed::withdrawn(operator, namespace),
+        Some(keys) => Feed::new(operator, space, span(keys).ok_or(Problem::Unreadable)?),
+        None => Feed::withdrawn(operator, space),
     })
 }
 
@@ -658,7 +658,7 @@ impl Registration {
     /// # Errors
     ///
     /// [`RegistrationError::Unsigned`] when it names an operator, a node,
-    /// a namespace, a leave or a region without the operator's signature.
+    /// a space, a leave or a region without the operator's signature.
     pub fn mutation(self) -> Result<Mutation, RegistrationError> {
         let endorsements = self.endorsements;
         Ok(match self.entry {
@@ -894,17 +894,17 @@ mod tests {
             ),
             "epoch 0 is the charter's"
         );
-        assert_eq!(certificate.charter().namespace(), None, "no namespace");
-        let keeping = text.replace("shard 40\n", "shard 40\nnamespace 7 ledger\n");
+        assert_eq!(certificate.charter().space(), None, "no space");
+        let keeping = text.replace("shard 40\n", "shard 40\nspace 7 ledger\n");
         let Mutation::Charter(kept) = Registration::parse(&keeping).unwrap().mutation().unwrap()
         else {
             panic!("a charter")
         };
-        let namespace = kept.charter().namespace().unwrap();
+        let space = kept.charter().space().unwrap();
         assert_eq!(
-            (namespace.id().get(), namespace.name().as_str()),
+            (space.id().get(), space.name().as_str()),
             (7, "ledger"),
-            "the namespace it keeps"
+            "the space it keeps"
         );
     }
 
@@ -1243,11 +1243,11 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_claims_a_namespace_or_leaves_a_shard_its_word() {
+    fn a_registration_claims_a_space_or_leaves_a_shard_its_word() {
         let operator = operator_key();
         let principal = operator.principal();
         let signature = operator_signature();
-        let claim = format!("registry 90\nnamespace 3 logs {principal}\nsignature {signature}\n");
+        let claim = format!("registry 90\nspace 3 logs {principal}\nsignature {signature}\n");
         let registration = Registration::parse(&claim).unwrap();
         assert_eq!(registration.shard(), None, "no shard");
         let Mutation::Claim(claimed) = registration.mutation().unwrap() else {
@@ -1255,12 +1255,12 @@ mod tests {
         };
         assert_eq!(
             (
-                claimed.claim().namespace().id(),
-                claimed.claim().namespace().name().as_str(),
+                claimed.claim().space().id(),
+                claimed.claim().space().name().as_str(),
                 claimed.claim().operator()
             ),
-            (oleaph_shard::NamespaceId::new(3), "logs", principal),
-            "its namespace and operator"
+            (oleaph_shard::SpaceId::new(3), "logs", principal),
+            "its space and operator"
         );
 
         let leave = format!(
@@ -1273,9 +1273,9 @@ mod tests {
             panic!("a leave")
         };
         assert_eq!(
-            (left.leave().shard(), left.leave().namespace()),
-            (ShardId::new(40), oleaph_shard::NamespaceId::new(3)),
-            "its shard and namespace"
+            (left.leave().shard(), left.leave().space()),
+            (ShardId::new(40), oleaph_shard::SpaceId::new(3)),
+            "its shard and space"
         );
         let unsigned = format!("registry 90\nshard 40\nleave 3 {principal}\n");
         assert_eq!(
@@ -1306,12 +1306,9 @@ mod tests {
                 RegistrationError::Stray,
             ),
             (format!("{claim}shard 40\n"), RegistrationError::Subjects),
+            (format!("{claim}space 4 sink\n"), RegistrationError::Stray),
             (
-                format!("{claim}namespace 4 sink\n"),
-                RegistrationError::Stray,
-            ),
-            (
-                "registry 90\nnamespace x someone\n".to_owned(),
+                "registry 90\nspace x someone\n".to_owned(),
                 RegistrationError::Line {
                     line: 2,
                     problem: Problem::Unreadable,
@@ -1341,7 +1338,7 @@ mod tests {
         assert_eq!(
             Registration::parse(&feed).unwrap().mutation(),
             Err(RegistrationError::Unsigned),
-            "without the operator of the namespace"
+            "without the operator of the space"
         );
         let feed = format!("{feed}signature {signature}\n");
         let feeding = Registration::parse(&feed).unwrap();
@@ -1354,7 +1351,7 @@ mod tests {
             (certificate.shard(), certificate.feed()),
             (
                 ShardId::new(40),
-                &oleaph_bft::Feed::new(principal, oleaph_shard::NamespaceId::new(3), keys.unwrap())
+                &oleaph_bft::Feed::new(principal, oleaph_shard::SpaceId::new(3), keys.unwrap())
             ),
             "its shard and feed"
         );
@@ -1368,7 +1365,7 @@ mod tests {
         };
         assert_eq!(
             withdrawal.feed(),
-            &oleaph_bft::Feed::withdrawn(principal, oleaph_shard::NamespaceId::new(3)),
+            &oleaph_bft::Feed::withdrawn(principal, oleaph_shard::SpaceId::new(3)),
             "withdrawn"
         );
         let leave = format!("leave 3 {principal}\n");
@@ -1499,10 +1496,7 @@ mod tests {
                 RegistrationError::Vouched,
             ),
             (format!("{region}shard 40\n"), RegistrationError::Subjects),
-            (
-                format!("{region}namespace 4 sink\n"),
-                RegistrationError::Stray,
-            ),
+            (format!("{region}space 4 sink\n"), RegistrationError::Stray),
             (
                 format!(
                     "registry 90\nshard 40\n{}\n{}\n",

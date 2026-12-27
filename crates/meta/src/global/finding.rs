@@ -1,10 +1,10 @@
-//! How a client finds where a namespace lives from its name, one key of
-//! the registry at a time: the name gives the namespace's id, the id who
-//! holds it, and the holder where to go next. A BFT namespace's first
+//! How a client finds where a space lives from its name, one key of
+//! the registry at a time: the name gives the space's id, the id who
+//! holds it, and the holder where to go next. A BFT space's first
 //! shard stands with its committee and where its members listen, and each
 //! turn of a shard's span, in the order the registry recorded them, says
 //! what the shard holds since, and a split makes
-//! another shard that stands likewise; a crash fault tolerant namespace's
+//! another shard that stands likewise; a crash fault tolerant space's
 //! operator says where its region meta listens.
 //!
 //! The client reads each key as the meta shard's committee proves it, all
@@ -19,42 +19,42 @@ use oleaph_codec::DecodeError;
 
 use crate::{alone, whole};
 use oleaph_crypto::Principal;
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Deadline, Span};
 
 use super::conveying::Turn;
-use super::namespace::Holder;
 use super::region::Region;
 use super::registry::{
-    Refusal, name_key, namespace_key, read_id, region_key, shard_key, span_key, split_key,
+    Refusal, name_key, read_id, region_key, shard_key, space_key, span_key, split_key,
 };
-use crate::NamespaceName;
+use super::space::Holder;
+use crate::SpaceName;
 use crate::nodes::standing::Standing;
 
-/// Where a namespace lives, as the registry says.
+/// Where a space lives, as the registry says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Found {
-    /// A BFT namespace, which its shards keep.
+    /// A BFT space, which its shards keep.
     Shards {
-        /// The namespace.
-        namespace: NamespaceId,
+        /// The space.
+        space: SpaceId,
         /// The shards that keep it, each a span of its keys.
         map: ShardMap,
         /// Where each shard stands: its committee and where they listen.
         standings: BTreeMap<ShardId, Standing>,
     },
-    /// A crash fault tolerant namespace, which an operator runs.
+    /// A crash fault tolerant space, which an operator runs.
     Region {
-        /// The namespace.
-        namespace: NamespaceId,
+        /// The space.
+        space: SpaceId,
         /// The operator that runs it.
         operator: Principal,
         /// Where the operator's region meta listens, unless the operator
         /// has not said.
         region: Option<Region>,
     },
-    /// No namespace goes by the name.
+    /// No space goes by the name.
     Unnamed,
 }
 
@@ -103,30 +103,30 @@ impl Between {
     }
 }
 
-/// The next key to read to find a namespace.
+/// The next key to read to find a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding(Stage);
 
 /// What a finding reads next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage {
-    /// The namespace a name names.
-    Name(NamespaceName),
-    /// Who holds a namespace.
-    Holder(NamespaceId),
-    /// Where the shard that keeps a namespace stands.
-    Shard(NamespaceId, ShardId),
-    /// Where the region meta of a namespace's operator listens.
-    Region(NamespaceId, Principal),
-    /// The turns of a namespace's shards, and where each shard they
+    /// The space a name names.
+    Name(SpaceName),
+    /// Who holds a space.
+    Holder(SpaceId),
+    /// Where the shard that keeps a space stands.
+    Shard(SpaceId, ShardId),
+    /// Where the region meta of a space's operator listens.
+    Region(SpaceId, Principal),
+    /// The turns of a space's shards, and where each shard they
     /// make stands.
     Tiles(Box<Tiling>),
 }
 
-/// A BFT namespace's shards as far as a finding read them.
+/// A BFT space's shards as far as a finding read them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Tiling {
-    namespace: NamespaceId,
+    space: SpaceId,
     /// Each shard whose every turn it read.
     read: Vec<Shard>,
     standings: BTreeMap<ShardId, Standing>,
@@ -151,9 +151,9 @@ impl Tiling {
             (Next::Turn(shard), None) => {
                 self.read.push(shard);
                 let Some(next) = self.unread.pop() else {
-                    let map = ShardMap::from_shards(self.namespace, self.read);
+                    let map = ShardMap::from_shards(self.space, self.read);
                     return Ok(Step::Found(Found::Shards {
-                        namespace: self.namespace,
+                        space: self.space,
                         map: map.ok_or(DecodeError::Invalid)?,
                         standings: self.standings,
                     }));
@@ -188,20 +188,20 @@ impl Tiling {
 pub enum Step {
     /// Another key to read.
     Read(Finding),
-    /// Where the namespace lives.
+    /// Where the space lives.
     Found(Found),
 }
 
 impl Finding {
-    /// A finding of the namespace named `name`.
+    /// A finding of the space named `name`.
     #[must_use]
-    pub const fn new(name: NamespaceName) -> Self {
+    pub const fn new(name: SpaceName) -> Self {
         Self(Stage::Name(name))
     }
 
-    /// A finding of the namespace `id`.
+    /// A finding of the space `id`.
     #[must_use]
-    pub const fn of(id: NamespaceId) -> Self {
+    pub const fn of(id: SpaceId) -> Self {
         Self(Stage::Holder(id))
     }
 
@@ -210,7 +210,7 @@ impl Finding {
     pub fn key(&self) -> Vec<u8> {
         match &self.0 {
             Stage::Name(name) => name_key(name),
-            Stage::Holder(namespace) => namespace_key(*namespace),
+            Stage::Holder(space) => space_key(*space),
             Stage::Shard(_, shard) => shard_key(*shard),
             Stage::Region(_, operator) => region_key(*operator),
             Stage::Tiles(tiling) => match &tiling.next {
@@ -225,39 +225,39 @@ impl Finding {
     /// # Errors
     ///
     /// When the value does not read, or the registry misses what it
-    /// always holds: who holds a named namespace, and where a shard that
+    /// always holds: who holds a named space, and where a shard that
     /// keeps one stands.
     pub fn read(self, value: Option<&[u8]>) -> Result<Step, DecodeError> {
         let stage = match (self.0, value) {
             (Stage::Name(_), None) => return Ok(Step::Found(Found::Unnamed)),
-            (Stage::Region(namespace, operator), None) => {
+            (Stage::Region(space, operator), None) => {
                 return Ok(Step::Found(Found::Region {
-                    namespace,
+                    space,
                     operator,
                     region: None,
                 }));
             }
             (Stage::Holder(_) | Stage::Shard(..), None) => return Err(DecodeError::Invalid),
             (Stage::Name(_), Some(bytes)) => Stage::Holder(whole(bytes, read_id)?),
-            (Stage::Holder(namespace), Some(bytes)) => match whole(bytes, Holder::decode)? {
-                Holder::Shard(shard) => Stage::Shard(namespace, shard),
-                Holder::Operator(operator) => Stage::Region(namespace, operator),
+            (Stage::Holder(space), Some(bytes)) => match whole(bytes, Holder::decode)? {
+                Holder::Shard(shard) => Stage::Shard(space, shard),
+                Holder::Operator(operator) => Stage::Region(space, operator),
             },
-            (Stage::Shard(namespace, shard), Some(bytes)) => Stage::Tiles(Box::new(Tiling {
-                namespace,
+            (Stage::Shard(space, shard), Some(bytes)) => Stage::Tiles(Box::new(Tiling {
+                space,
                 read: Vec::new(),
                 standings: BTreeMap::from([(shard, Standing::from_bytes(bytes)?)]),
                 unread: Vec::new(),
-                next: Next::Turn(Shard::whole(namespace, shard)),
+                next: Next::Turn(Shard::whole(space, shard)),
             })),
             (Stage::Tiles(tiling), value) => return tiling.read(value),
-            (Stage::Region(namespace, operator), Some(bytes)) => {
+            (Stage::Region(space, operator), Some(bytes)) => {
                 let region = whole(bytes, Region::decode)?;
                 if region.operator() != operator {
                     return Err(DecodeError::Invalid);
                 }
                 return Ok(Step::Found(Found::Region {
-                    namespace,
+                    space,
                     operator,
                     region: Some(region),
                 }));
@@ -276,7 +276,7 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
-    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, Split};
+    use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId, Split};
 
     use super::{Finding, Found, Stage, Step};
     use crate::global::conveying::Turn;
@@ -296,10 +296,10 @@ mod tests {
         )
     }
 
-    /// Where namespace 3, which shard 7 keeps, lives, as a finding reads
+    /// Where space 3, which shard 7 keeps, lives, as a finding reads
     /// it from `keys`.
     fn found(keys: &BTreeMap<Vec<u8>, Vec<u8>>) -> Result<Found, DecodeError> {
-        let mut finding = Finding(Stage::Shard(NamespaceId::new(3), ShardId::new(7)));
+        let mut finding = Finding(Stage::Shard(SpaceId::new(3), ShardId::new(7)));
         loop {
             match finding
                 .clone()
@@ -319,21 +319,21 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_follows_each_split_of_a_namespace_s_shards() {
-        let ns = NamespaceId::new(3);
+    fn a_finding_follows_each_split_of_a_space_s_shards() {
+        let sp = SpaceId::new(3);
         let (first, then) = (oleaph_shard::Epoch::ZERO, oleaph_shard::Epoch::new(1));
         let (at_m, at_f) = (
             Split::new("m", ShardId::new(9), first),
             Split::new("f", ShardId::new(10), then),
         );
         let mut keys = BTreeMap::from([(shard_key(ShardId::new(7)), standing(7).to_bytes())]);
-        let whole = Shard::whole(ns, ShardId::new(7));
-        let alone = ShardMap::from_shards(ns, [whole.clone()]).unwrap();
+        let whole = Shard::whole(sp, ShardId::new(7));
+        let alone = ShardMap::from_shards(sp, [whole.clone()]).unwrap();
         let standings = BTreeMap::from([(ShardId::new(7), standing(7))]);
         assert_eq!(
             found(&keys),
             Ok(Found::Shards {
-                namespace: ns,
+                space: sp,
                 map: alone,
                 standings: standings.clone(),
             }),
@@ -344,7 +344,7 @@ mod tests {
         let _nine = keys.insert(shard_key(ShardId::new(9)), standing(9).to_bytes());
         let _f = keys.insert(split_key(ShardId::new(7), then), kept(&at_f));
         let _ten = keys.insert(shard_key(ShardId::new(10)), standing(10).to_bytes());
-        let mut map = ShardMap::from_shards(ns, [whole.clone()]).unwrap();
+        let mut map = ShardMap::from_shards(sp, [whole.clone()]).unwrap();
         let halves = whole.split(&at_m).unwrap();
         map.split(&halves).unwrap();
         map.split(&halves.left().split(&at_f).unwrap()).unwrap();
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(
             found(&keys),
             Ok(Found::Shards {
-                namespace: ns,
+                space: sp,
                 map,
                 standings: all,
             }),
@@ -381,13 +381,13 @@ mod tests {
         let region = Region::new(principal(2), 1, entries).unwrap();
         let mut bytes = Vec::new();
         region.encode(&mut bytes).unwrap();
-        let theirs = Finding(Stage::Region(NamespaceId::new(4), principal(3)));
+        let theirs = Finding(Stage::Region(SpaceId::new(4), principal(3)));
         assert_eq!(
             theirs.read(Some(&bytes)),
             Err(DecodeError::Invalid),
             "another operator's"
         );
-        let own = Finding(Stage::Region(NamespaceId::new(4), principal(2)));
+        let own = Finding(Stage::Region(SpaceId::new(4), principal(2)));
         assert!(own.read(Some(&bytes)).is_ok(), "its own");
     }
 }

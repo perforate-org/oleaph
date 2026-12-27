@@ -8,7 +8,7 @@ use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_meta::Assurance;
 use oleaph_query::{Named, Queries, Reads, Text, Unanswered, Unfit, Ungranted, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
 use oleaph_storage::{Deadline, TxnId, Unsettled};
 use openraft_rt_sim::SimRuntime;
@@ -82,12 +82,12 @@ struct Slow<'cluster> {
 }
 
 impl Shards for Slow<'_> {
-    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        self.cluster.locate(namespace, key)
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        self.cluster.locate(space, key)
     }
 
-    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-        self.cluster.assurance(namespace)
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        self.cluster.assurance(space)
     }
 
     async fn refresh(&self) -> Vec<Shard> {

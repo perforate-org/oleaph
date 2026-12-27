@@ -60,7 +60,7 @@ npx oleaph-js build app.ts app.wasm
   a period skips to the next moment due.
 - `sockets(handlers)` answers the events of WebSockets opened to the
   handler (see below).
-- `db.gql` asks the namespace's graph in GQL, `db.sql` in SQL, and `db.graph` reads and
+- `db.gql` asks the space's graph in GQL, `db.sql` in SQL, and `db.graph` reads and
   changes it without (see below).
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
@@ -94,7 +94,7 @@ calls it.
 
 ## The graph, in GQL and SQL
 
-`db.gql` asks the graph the namespace keeps, as `@oleaph/client` does, and
+`db.gql` asks the graph the space keeps, as `@oleaph/client` does, and
 answers within the call: the rows, each an object by the names of its
 columns.
 
@@ -108,12 +108,12 @@ app.get("/following/:name", (c) => {
 });
 ```
 
-- The namespace grants the app its graph with `read-graph`, and with
+- The space grants the app its graph with `read-graph`, and with
   `write-graph` if it changes it.
 - Give what comes from outside as a parameter (`$name`), never as a part of
   the query.
 - A query reads, whichever shards hold what it reads, and finds what it can
-  by the namespace's indexes. In a handler that writes it may change the
+  by the space's indexes. In a handler that writes it may change the
   graph too (`INSERT`, `SET`, `DELETE`, `MERGE`): the next query sees the
   change, and all of it applies with the call's other writes or not at all.
 - A query that has no answer throws a `GraphError`, whose `code` says how it
@@ -142,7 +142,7 @@ app.get("/following/:name", (c) => {
   One who proved nothing sees what is granted to `PUBLIC`, and so does a page
   that is `cached`: it is drawn for nobody, and a `REVOKE` does not have it drawn
   again until its tags are invalidated. All of the graph is seen while the
-  namespace never granted anything, and `db.gql` sees all of it for the app.
+  space never granted anything, and `db.gql` sees all of it for the app.
 
 - `db.graph` does one thing at a time without a query, to the same graph by the
   same names, with the methods that `@oleaph/client`'s graph has:
@@ -163,7 +163,7 @@ app.get("/following/:name", (c) => {
 
 ## Search
 
-Where an operator made the namespace searchable (`searchable <namespace>
+Where an operator made the space searchable (`searchable <space>
 text`), a `GET` handler or a query searches the values of the app's maps, by
 their words, and by their meaning on a node that has a model:
 
@@ -180,13 +180,13 @@ anything of the others. The index follows the map a moment behind (about half
 a second), so `db.get` a key before showing what must be so now.
 
 A call that may write is refused with `writing`, and one that finds no index
-with `unindexed`: the namespace is not searchable, or its shards are
+with `unindexed`: the space is not searchable, or its shards are
 Byzantine fault tolerant, or the call reaches for more than one shard.
 
 ## Objects
 
-`db.bucket` names a bucket of the namespace's objects (Oleaph Storage),
-where pictures and other files lie. The namespace grants an app its
+`db.bucket` names a bucket of the space's objects (Oleaph Storage),
+where pictures and other files lie. The space grants an app its
 objects with `write:objects/`, and a bucket the app makes is its own.
 
 ```ts
@@ -216,7 +216,7 @@ await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT
 - `pictures.open(key, until)` lets anyone read an object at
   `/_objects/pictures/<key>`, until then or until `close`.
 - `head` and `get` answer nothing for an object that is not there; what else
-  the namespace refuses is thrown as a `Refused`, whose `refusal` names it.
+  the space refuses is thrown as a `Refused`, whose `refusal` names it.
 - A holder of a voucher to write may put any type and size its node takes, and
   put again while it lasts. Look at `head` before showing an object to others.
 
@@ -313,7 +313,7 @@ app.post("/notes/:id", async (c) => {
 
 The messages go out once the update applies, none if it fails, in the
 order the updates of a shard apply. On a Byzantine fault tolerant
-namespace, publish this way from a socket's handler too: a message of
+space, publish this way from a socket's handler too: a message of
 `socket.publish` reaches only the connections at the same node there, as
 no other node takes one node's word for what an app said. Messages are
 kept nowhere: one can be lost as a shard changes its leader, so a client
@@ -323,7 +323,7 @@ A client that signs each message it sends, as a web page does with
 `@oleaph/signer` (`crates/access/http/js`; the subprotocol is
 `oleaph.signed`, which `oleaph-http`'s documentation gives the form of), is
 who `db.caller()` names in `open`, `message` and `close`, and `socket.id`
-begins with their principal: on a Byzantine fault tolerant namespace too,
+begins with their principal: on a Byzantine fault tolerant space too,
 where the shard's members check each signature themselves. `close` runs
 with no caller when the connection drops, or closes without a signed
 message. There, anyone who knows a connection's name can say that it
@@ -362,7 +362,7 @@ where an app needs more or less:
 - `crypto`: `createHash` and `createHmac` (MD5, SHA-1, SHA-2) from
   `@noble/hashes`, random bytes from the call's seed.
 - `fs` and `fs/promises`: the files `--files` bundled, and what the app
-  writes in its space (below).
+  writes in its area (below).
 - `zlib`: none, so a compressed request body is refused.
 - `stream` and `events`: `readable-stream` and `events`, Node's own.
 - `iconv-lite`: the encodings `TextDecoder` knows (UTF-8, UTF-16LE,
@@ -387,14 +387,14 @@ the packages that asked for one. A package that falls back to JavaScript
 when its addon fails to load works as it is;
 one that does not fails when it loads. Use a package written in
 JavaScript in its place, such as `bcryptjs` for `bcrypt` or
-`@noble/hashes` for `argon2` and `scrypt`, keep data in the app's space
+`@noble/hashes` for `argon2` and `scrypt`, keep data in the app's area
 instead of a database driver, and write a part that needs native speed as
 an app in Rust.
 
 ### Files
 
 An app has no disk: the files it reads are bundled into it, and what it
-writes lies in its space.
+writes lies in its area.
 
 ```sh
 oleaph-js build app.ts app.wasm --files public --files views
@@ -407,11 +407,11 @@ directory the build runs in, which is the app's working directory `/`:
 
 What the app writes (`writeFile`, `appendFile`, `mkdir`, `rm`, `rename`,
 `copyFile`, `createWriteStream`, ...) is kept in the map `oleaph.fs` of its
-space, a record by path, over what was bundled: a bundled file can be
+area, a record by path, over what was bundled: a bundled file can be
 written over or removed. It is written by the call as its other writes
 are, so a call that only reads (a `GET`, a query) fails to write with
 `EROFS`. Each call reads and writes these records through `oleaph:db`;
 a file is one value, read whole. `fs` answers in callback, promise and
 `Sync` forms; there are no descriptors (`open`, `read`), links or `cp`.
-A response is at most 4 MiB unless the namespace says otherwise, and so is a
+A response is at most 4 MiB unless the space says otherwise, and so is a
 file served whole.

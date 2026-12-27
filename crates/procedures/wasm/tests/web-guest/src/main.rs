@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_procedure::{Call, Card, Every, Failed, Fired, Map, Procedures, Raw, Timer, handling};
 
-/// The count, under the key `count` of the app's space.
+/// The count, under the key `count` of the app's area.
 fn counts() -> Map<Raw, i64> {
     Map::whole()
 }

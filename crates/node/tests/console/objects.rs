@@ -16,7 +16,7 @@ use super::{
 
 /// The access key the node takes, and its secret.
 pub(super) const KEY: &str = "NODETESTKEY";
-/// Another it may take, for another namespace, with the same secret.
+/// Another it may take, for another space, with the same secret.
 const LEDGER_KEY: &str = "LEDGERTESTKEY";
 pub(super) const SECRET: &str = "0123456789abcdef0123";
 
@@ -154,7 +154,7 @@ pub(super) fn making(console: &mut Console, addr: &str) {
 }
 
 #[test]
-fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
+fn a_node_keeps_objects_in_a_space_s3_clients_reach() {
     let dir = tempfile::tempdir().unwrap();
     let (mut console, addr) = keeping(dir.path(), &[]);
     let addr = addr.as_str();
@@ -177,7 +177,7 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
         forged.starts_with("HTTP/1.1 403 ") && forged.contains("SignatureDoesNotMatch"),
         "{forged}"
     );
-    // What the bucket holds lies in the namespace's keys.
+    // What the bucket holds lies in the space's keys.
     let kept = console.ask("get objects/notes/k/plan.typ", 1);
     assert!(
         kept.contains("= Plan") && !kept.starts_with("error"),
@@ -423,15 +423,15 @@ pub(super) fn sealing(dir: &Path) -> String {
 }
 
 /// The node that keeps its keys in `dir`, seated by `charter`, started with
-/// `args` too, and where it answers the S3 requests of `namespace`.
+/// `args` too, and where it answers the S3 requests of `space`.
 pub(super) fn seated(
     dir: &Path,
     (listen, charter): &(String, String),
-    namespace: &str,
+    space: &str,
     args: &[&str],
 ) -> (Console, String) {
     let keys = dir.join("s3.keys");
-    std::fs::write(&keys, format!("{KEY} {namespace} {SECRET}\n")).unwrap();
+    std::fs::write(&keys, format!("{KEY} {space} {SECRET}\n")).unwrap();
     let own = ["--id", "1", "--listen", listen, "--bft", charter, "--found"];
     let s3 = ["--s3", "127.0.0.1:0", "--s3-keys", keys.to_str().unwrap()];
     let console = Console::start(&[&own[..], &s3, args].concat(), dir);
@@ -442,7 +442,7 @@ pub(super) fn seated(
 }
 
 #[test]
-fn a_bft_namespace_starts_again_with_its_large_objects() {
+fn a_bft_space_starts_again_with_its_large_objects() {
     let (old, new, states) = (
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
@@ -452,7 +452,7 @@ fn a_bft_namespace_starts_again_with_its_large_objects() {
     let seal = sealing(states.path());
     let archive = [archive.to_str().unwrap(), "--archive-seal", &seal];
     let ledger = states.path().join("ledger");
-    let ledger = chartered(old.path(), &ledger, "shard 40\nnamespace 7 ledger\n");
+    let ledger = chartered(old.path(), &ledger, "shard 40\nspace 7 ledger\n");
     let (mut first, addr) = seated(
         old.path(),
         &ledger,
@@ -480,7 +480,7 @@ fn a_bft_namespace_starts_again_with_its_large_objects() {
 
     let restored = rewound(&archive, &ledger.1, &then, states.path());
     assert!(!restored.contains("lacks"), "{restored}");
-    let lines = format!("shard 41\nnamespace 8 again\n{restored}");
+    let lines = format!("shard 41\nspace 8 again\n{restored}");
     let again = chartered(new.path(), &states.path().join("again"), &lines);
     let (mut second, anew) = seated(new.path(), &again, "again", &[]);
     let mut got = String::new();
@@ -515,10 +515,10 @@ fn a_bft_namespace_starts_again_with_its_large_objects() {
 }
 
 #[test]
-fn large_objects_move_into_a_bft_namespace_with_their_keys() {
+fn large_objects_move_into_a_bft_space_with_their_keys() {
     let (dir, states) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let ledger = states.path().join("ledger");
-    let ledger = chartered(dir.path(), &ledger, "shard 40\nnamespace 7 ledger\n");
+    let ledger = chartered(dir.path(), &ledger, "shard 40\nspace 7 ledger\n");
     let keys = states.path().join("s3.keys");
     let both = format!("{KEY} default {SECRET}\n{LEDGER_KEY} ledger {SECRET}\n");
     std::fs::write(&keys, both).unwrap();
@@ -542,8 +542,8 @@ fn large_objects_move_into_a_bft_namespace_with_their_keys() {
             "{path}: {put}"
         );
     }
-    let kept = |namespace: &str| dir.path().join("chunks").join(namespace).is_dir();
-    assert!(kept("0") && !kept("7"), "in the default namespace alone");
+    let kept = |space: &str| dir.path().join("chunks").join(space).is_dir();
+    assert!(kept("0") && !kept("7"), "in the default space alone");
     drop(ask_for(&mut console, "operator", 1, "ok: "));
     let operator = principal_of(dir.path());
     console.after("record");
