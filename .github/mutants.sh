@@ -5,7 +5,7 @@
 # them in a few seconds, and the second the whole workspace's, for those
 # the first left. A mutant its own crate's tests catch, the whole
 # workspace's catch too, as long as each crate's tests pass on their own:
-# the nightly run checks that.
+# .github/crates-alone.sh checks that.
 #
 # Usage: .github/mutants.sh [OPTIONS OF `cargo mutants` THAT SELECT MUTANTS]
 set -euo pipefail
@@ -17,7 +17,11 @@ all=target/mutants/all
 rm -rf "$own" "$all"
 mkdir -p "$own" "$all/mutants.out"
 
-common=(--workspace -j 2)
+# Without a baseline, as crates-alone.sh ran the same tests unmutated. Each
+# shard's baseline ran the tests of every crate with a mutant in it, under the
+# timeout of one mutant: a change to most crates ran out of it in all of its
+# shards, with no mutant tested.
+common=(--workspace -j 2 --baseline skip)
 
 # The first test a mutant fails may be among the last to run, so a timeout
 # near the length of the tests calls such mutants hung. The whole
@@ -25,6 +29,17 @@ common=(--workspace -j 2)
 # (December 2026), and more beside another mutant's.
 own_timeout=(--timeout 600)
 all_timeout=(--timeout 1800)
+
+# Kache (mutants.yml) compiles a crate whole when it is not in its cache, and
+# incrementally only once it saw it change a few times: a mutant then took a
+# minute or two to build, not some seconds. Told of the crates that have the
+# mutants, it leaves them to rustc's incremental compilation from the start.
+packages="$(.github/mutated-crates.sh "$@" | jq -nR '[inputs]')"
+KACHE_INCREMENTAL_CRATES="$(cargo metadata --no-deps --format-version 1 \
+  | jq -r --argjson packages "$packages" '
+      [.packages[] | select(.name | IN($packages[])) | .targets[].name | gsub("-"; "_")]
+      | unique | join(",")')"
+export KACHE_INCREMENTAL_CRATES
 
 echo "== the tests of each mutant's own crate"
 status=0
@@ -55,7 +70,4 @@ if [ "$count" -eq 0 ] || [ "$selected" -ne "$count" ]; then
 fi
 
 echo "== the whole workspace's tests, for the $count left"
-# The first pass ran these crates' tests unmutated, or in the nightly run
-# another job did (mutants.yml), all a baseline would do;
-# ci.yml runs the whole workspace's.
-cargo mutants "${common[@]}" "${all_timeout[@]}" --baseline skip --iterate --output "$all"
+cargo mutants "${common[@]}" "${all_timeout[@]}" --iterate --output "$all"

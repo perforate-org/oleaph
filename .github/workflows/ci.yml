@@ -571,6 +571,8 @@ jobs:
     outputs:
       # The shards to test the change's mutants in, as a JSON list.
       mutants: ${{ steps.mutants.outputs.shards }}
+      # The parts to run its crates' own tests in, likewise.
+      crates: ${{ steps.mutants.outputs.crates }}
       verus: ${{ steps.paths.outputs.verus }}
       specs: ${{ steps.paths.outputs.specs }}
       lattices: ${{ steps.paths.outputs.lattices }}
@@ -608,16 +610,21 @@ jobs:
           RUST: ${{ steps.paths.outputs.rust }}
         run: |
           count=0
+          crates=0
           if [ "$RUST" = true ]; then
             git diff "origin/$BASE_REF..." > "$RUNNER_TEMP/pr.diff"
             cargo mutants --workspace --list --json --in-diff "$RUNNER_TEMP/pr.diff" > "$RUNNER_TEMP/mutants.json"
             # It lists nothing at all, not an empty list, where the diff has
             # no Rust source.
             count="$(jq -s 'map(length) | add // 0' "$RUNNER_TEMP/mutants.json")"
+            crates="$(jq -s 'map(.[].package) | unique | length' "$RUNNER_TEMP/mutants.json")"
           fi
           shards="$(jq -nc --argjson count "$count" '[range([($count / 30 | ceil), 10] | min)]')"
           echo "$count mutants, in shards $shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          parts="$(jq -nc --argjson count "$crates" '[range([($count / 10 | ceil), 4] | min)]')"
+          echo "$crates crates, in parts $parts"
+          echo "crates=$parts" >> "$GITHUB_OUTPUT"
 
   # Members run on different processors, for which the crates that check
   # signatures have different code: each has to give the same verdicts.
@@ -657,6 +664,7 @@ jobs:
     uses: ./.github/workflows/mutants.yml
     with:
       shards: ${{ needs.changes.outputs.mutants }}
+      crates: ${{ needs.changes.outputs.crates }}
 
   verus:
     name: verus
