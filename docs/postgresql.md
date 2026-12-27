@@ -1,0 +1,87 @@
+# PostgreSQL clients
+
+With `--postgres <addr>` a node answers `psql` and PostgreSQL drivers in SQL. The name of the
+database is the name of the namespace, `default` unless given. [Tables](tables.md) describes the
+declarations.
+
+## Try it alone
+
+On a network that only you reach, `--postgres-anyone` lets anyone in, by any name, to read and
+change everything:
+
+```sh
+oleaph run … --postgres 127.0.0.1:5432 --postgres-anyone
+psql 'host=127.0.0.1 user=me dbname=default'
+```
+
+## Say who may connect
+
+```sh
+# Your principal. This makes a key if there is none.
+oleaph key ~/me --caller
+# You read and write everything. Others only read notes.
+oleaph run … --postgres 0.0.0.0:5432 \
+  --postgres-writer <principal> --postgres-open notes \
+  --postgres-cert cert.pem --postgres-key key.pem
+
+export PGPASSWORD="$(oleaph pass ~/me notes --for 1h)"
+psql 'host=db.example user=<principal> dbname=notes sslmode=verify-full sslrootcert=system'
+psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=system'
+```
+
+- The password is a **pass**: a text that your key signed, for one database and for a time (an hour
+  unless given, seven days at most). The node checks the signature, so there is no table of
+  passwords. A connection stays open after its pass expires. Only post-quantum keys are taken.
+- The user name is your principal. `public` shows no pass, and reads what `PUBLIC` was granted.
+- A `--postgres-writer` reads and writes every namespace, hidden parts included. Others read the
+  namespaces that `--postgres-open` names, and see what [`GRANT`](queries.md#permissions) lets
+  them, or everything if nobody ever granted anything. Hidden tables and columns are missing from
+  `pg_catalog` too.
+- Passes are taken over TLS or from the same machine only. Use `sslmode=verify-full`: with
+  `require` the client hands its pass to whoever answers.
+- The node looks at the certificate files every ten seconds, so a renewed one needs no restart. The
+  key exchange is post-quantum if the client speaks X25519MLKEM768.
+
+## Transactions
+
+- Every transaction is serializable, whatever `SET TRANSACTION` asks for. One that lost to another
+  fails with `40001`: run it again from the start.
+- A `READ ONLY` transaction reads one moment, and does not fail because of other writes. If
+  permissions change while someone who may only read has one open, it fails with `40001`.
+- A single statement takes no more round trips than it does through the other clients. `SAVEPOINT`
+  works.
+- Inside a transaction, a duplicate key (`23505`) is reported at `COMMIT`.
+- `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back
+  with it. On a table with about 60,000 rows or more, send them alone.
+- `ALTER TABLE` takes several changes separated by commas, all or none. `ALTER COLUMN` changes a
+  type, `NOT NULL` or `DEFAULT`; there is no `USING` yet. Changing a type, or several things in one
+  statement, does not work from about 60,000 rows on.
+
+## Types and functions
+
+- Types: integers, `real`, `double precision`, `numeric`, `text`, `boolean`, `bytea`, `uuid`,
+  `jsonb`, dates and times, `interval`, and arrays of these.
+- `json` and `jsonb` are one type: the order of keys and extra spaces are lost. The operators
+  (`->`, `->>`, `#>`, `@>`, `?` and others) and functions such as `jsonb_set`, `jsonb_agg`,
+  `jsonb_each` and `row_to_json` are there. `jsonpath` is not, and such a column cannot be
+  `UNIQUE`. In GQL the type is `JSON`, and `n.doc.title` reads inside.
+- The common functions on numbers, texts, dates and arrays answer as PostgreSQL does. Missing are
+  `random` and the `EEEE`, `RN` and `V` patterns of `to_char`.
+- Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
+  aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
+- `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers.
+
+## Time
+
+- `now()` and `current_date` answer the time the transaction began, and can be a `DEFAULT`.
+- `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`. What is
+  stored stays in UTC. A `CHECK`, and a time written as text in a `DEFAULT`, are always read in
+  UTC.
+- `AT TIME ZONE`, `timezone(…)` and the third argument of `date_trunc` convert between zones. The
+  rules are built in, so all nodes agree.
+- An interval does not tell a day from 24 hours. Adding whole days to a `timestamptz` keeps the
+  time of day across a change to summer time, as `interval '1 day'` does in PostgreSQL.
+
+## Not supported yet
+
+`COPY`, `LISTEN` and `DECLARE CURSOR`.

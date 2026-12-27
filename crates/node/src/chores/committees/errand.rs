@@ -8,7 +8,8 @@
 //! is to hold it takes what the other gave on proofs too, a chunk at a time.
 //! It has one erased, too, on a proof that its shard was not paid for it for
 //! too long, which the shard finds when it is told to look ([`Overdue`]).
-//! Anyone may bring any of these: a client that opens a namespace does
+//! It tells whoever asks where each shard stands, which the successions of the
+//! shard's committees carry on. Anyone may bring any of these: a client that opens a namespace does
 //! not wait for this. The members of each committee bring what no one did,
 //! from the other's proofs ([`carry`]). A namespace that moves, which nobody
 //! writes to meanwhile, a member of the directory brings all the way
@@ -30,13 +31,14 @@ use oleaph_bft::{
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
-use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable};
+use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable, standings};
 use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
 
 pub use self::moving::{EVERY as MOVES_EVERY, Movers};
 use super::endorse::prove;
+use super::record::went_on;
 use crate::charter::Committees;
 use crate::charter::directory::taken;
 use crate::{Net, client};
@@ -164,7 +166,8 @@ fn alone(key: &[u8], shard: ShardId) -> Result<Window, Unbrought> {
 /// What a shard of a directory says of the namespaces it holds.
 struct Seen {
     shard: ShardId,
-    /// What it carries, as of late.
+    /// What it carries, as of late, unless it is reserved for one namespace:
+    /// then others neither open there nor are moved for it.
     burden: Option<Burden>,
     /// Those that ended there.
     ended: BTreeSet<Tenant>,
@@ -188,14 +191,35 @@ struct Bringing<'node> {
 impl Bringing<'_> {
     /// Brings the directory all that it goes by, in its turn at `now`.
     async fn placing(&self, now: Deadline) -> Result<usize, Unbrought> {
+        let succeeded = self.succeeded().await?;
         let learnt = self.learnt().await?;
         let seen = self.seen().await?;
         let lapsed = self.lapsed(&seen).await?;
         let weighed = self.weighed(&seen).await?;
         let relieved = self.relief(&seen).await?;
         let unloaded = self.unloading(&seen, now).await?;
-        let brought = [learnt, lapsed, weighed, relieved, unloaded];
+        let brought = [succeeded, learnt, lapsed, weighed, relieved, unloaded];
         Ok(brought.into_iter().fold(0, usize::saturating_add))
+    }
+
+    /// Tells the directory of the committees its shards went on to since those
+    /// it tells of: how many.
+    async fn succeeded(&self) -> Result<usize, Unbrought> {
+        let read = self.replica.read(|state| standings::all(state.kv()));
+        let mut next = Vec::new();
+        for (shard, standing) in read.await?? {
+            let went = went_on(self.committees, &self.client, (shard, &standing)).await;
+            next.extend(went.into_iter().map(|succession| (shard, succession)));
+        }
+        let mut brought: usize = 0;
+        for (shard, succession) in next {
+            let ask = Ask::Succeed(shard, Box::new(succession)).to_bytes()?;
+            // Another may have told it.
+            if self.bring(ask, &Grounds::default()).await.is_ok() {
+                brought = brought.saturating_add(1);
+            }
+        }
+        Ok(brought)
     }
 
     /// Brings the shard its next errands, as `directory` asks them, until
@@ -297,7 +321,7 @@ impl Bringing<'_> {
         let now = Time::of(SystemTime::now());
         let read = self.replica.read(|state| Tenants::sharers(state.kv()));
         let mut seen = Vec::new();
-        for shard in read.await??.into_iter().take(MOST) {
+        for (shard, only) in read.await??.into_iter().take(MOST) {
             let windows = [alone(Burden::KEY, shard)?, alone(Roll::ENDED.key(), shard)?];
             let Ok((_, held)) = self.proven(shard, &windows, Deadline::ZERO).await else {
                 continue;
@@ -308,7 +332,7 @@ impl Bringing<'_> {
             };
             seen.push(Seen {
                 shard,
-                burden: Burden::read(value(Burden::KEY), now),
+                burden: Burden::read(value(Burden::KEY), now).filter(|_| only.is_none()),
                 ended: Roll::read(value(Roll::ENDED.key())).unwrap_or_default(),
             });
         }

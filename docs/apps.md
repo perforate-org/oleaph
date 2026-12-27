@@ -1,0 +1,107 @@
+# Oleaph Apps
+
+An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md) or in Rust
+with [`oleaph-procedure`](../crates/procedures/guest), that a namespace holds. Its procedures run
+inside the database, next to the data. A call that writes runs on every replica alike, as part of
+applying the write.
+
+## Install an app
+
+In a `cft` namespace the operator installs apps from the console:
+
+```text
+install default shop shop.wasm    # install, or replace with another version
+uninstall default shop
+apps                              # what every namespace has installed, with its limits
+```
+
+Clients whose keys the console's `controllers <name> <key>…` lists can do the same from elsewhere,
+with `oleaph apps`. In a `bft` namespace, those are the ones that the `controller <principal>`
+lines of its [charter](bft.md) name:
+
+```sh
+oleaph apps --dir me --charter ledger.charter --namespace ledger install shop shop.wasm
+```
+
+Every member of the committee compiles the new version ahead of time, and all switch at the same
+height. The old version answers until then.
+
+## Limits
+
+| Console command | What it limits | Default | Most |
+| --- | --- | --- | --- |
+| `fuel <name> <n>` | instructions of a call that may write | 1 billion | 10 billion |
+| `read-fuel <name> <n>` | instructions of a call that only reads | 5 billion | 10 billion |
+| `memory <name> <n>MiB` | memory of a call | 128 MiB | 512 MiB |
+| `http <name> <n>MiB <m>MiB` | bodies of an HTTP request and of its response | 2 and 4 MiB | 32 MiB each |
+| `sizes <name> body <bytes> …` | the size of an app | 64 MiB | 100 MiB |
+| `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
+| `writers <name> apps` | who writes the namespace: its apps alone, or `anyone` | `anyone` | |
+| `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+
+Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
+writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
+the next height.
+
+## Call an app over HTTP
+
+Start a node with `--http <addr>`. An app with an HTTP handler, such as one written with Hono,
+answers everything under `/<namespace>/<app>/`. A procedure is called by its name:
+
+```sh
+curl 'http://127.0.0.1:8080/default/shop/stock?key=item%2F&arg=sword'
+curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'sword'
+```
+
+- `key` is a prefix of the keys that the call may touch, and `arg` an argument. Both may repeat. A
+  body is the last argument.
+- `GET` only reads, and is answered by the leader without a round of consensus. `POST`, `PUT`,
+  `PATCH` and `DELETE` may write.
+- The answer is the body: `200` when the procedure succeeds, and `422` when it fails, in which case
+  nothing is written.
+- A call over prefixes on several shards runs as a transaction across them, which takes more
+  rounds. It cannot call out or publish yet.
+- `--http-apps <origin>` serves each app at an origin of its own, `<app>.<namespace>.<base>`, so
+  that apps do not share cookies and storage in the browser. `--http-domains` adds domains of your
+  own. See [HTTPS](https.md) and [`oleaph-http`](../crates/access/http/src/lib.rs).
+
+## Who calls
+
+A request may carry a signature, and the app then sees who made it. Without one, the caller is
+nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests and WebSocket
+messages in a web page.
+
+In a `bft` namespace the signed request itself goes to the committee. Every member checks the
+signature and derives the call from the request, so the node in between can change neither the
+caller nor what was asked. The app sees only the headers that the signature covers. For messages of
+a WebSocket, the node in between can still delay them, for five minutes at most, drop them, or
+reorder them; the `connection-message` header numbers them, so an app can tell. The notice that a
+connection closed is not signed: treat it as a hint.
+
+## Byzantine fault tolerant namespaces
+
+- A call that may write goes through consensus, and every member runs it at the same height. One
+  that only reads does not: it is answered once `f + 1` members give the same answer at the same
+  version.
+- Timers, and messages between apps of one shard, run at the start and the end of a height, at its
+  time.
+- A call that spans shards may read 2 MiB in all. Each committee checks the values that are its own
+  and runs the call again, so no node in between is trusted.
+- A message to an app on another shard carries a proof that the sending committee sent it, and the
+  receiving shard runs it once.
+
+## Call out over HTTP
+
+A procedure that writes can ask for an HTTP request to be sent. The request is stored together with
+what the call writes, sent afterwards, and its response is handed to a procedure that the request
+names. All replicas see the same response.
+
+- Requests go only to the places that `outcalls` lists. A name that resolves to a private address
+  is refused; to call one, list the address itself.
+- Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
+  sent, so the receiver should drop repeats by that key.
+- A response has 10 seconds, and as many bytes as the request allows.
+- In a `bft` namespace no single member is believed. `f + 1` members send the same request and the
+  app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
+  status, the body and `content-type` are compared, so a response that holds the time or a random
+  number never agrees. It may have 1 MiB. Every member sees the request: put no secret in it.
