@@ -744,8 +744,8 @@ fn a_message_taken_across_shards_is_answered_by_the_first_key_s() {
 /// call on another shard asks for nothing there, and may run across them.
 #[test]
 fn a_call_asks_only_for_what_its_shard_is_to_handle() {
-    let space = b"app/notes/".to_vec();
-    let mut two = Two::split_at([space.as_slice(), b"m"].concat(), "write-graph");
+    let area = b"app/notes/".to_vec();
+    let mut two = Two::split_at([area.as_slice(), b"m"].concat(), "write-graph");
     let asking = |handled: &'static [u8]| {
         let name = procedure(move |session| {
             let timer = Outcall::to(Recipient::Later(EXPIRES), b"rang");
@@ -766,8 +766,8 @@ fn a_call_asks_only_for_what_its_shard_is_to_handle() {
 /// dropped: never on the keys of one.
 #[test]
 fn an_answer_never_runs_a_handler_that_reaches_other_shards_on_one() {
-    let space = b"app/notes/".to_vec();
-    let mut two = Two::split_at([space.as_slice(), b"m"].concat(), "write-graph");
+    let area = b"app/notes/".to_vec();
+    let mut two = Two::split_at([area.as_slice(), b"m"].concat(), "write-graph");
     let handler = procedure(|_| panic!("on one shard"));
     let asks = procedure(move |session| {
         let timer = Outcall::to(Recipient::Later(Deadline::ZERO), &handler);

@@ -12,7 +12,7 @@
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
-//! grants/<id u32 BE><name> the keys outside its space the app may
+//! grants/<id u32 BE><name> the keys outside its area the app may
 //!                         reach, and the graph, as text, such as
 //!                         `read:users/ write:orders/ read-graph`
 //! limits/<id u32 BE><name> what the app may spend, as text, such as
@@ -28,7 +28,7 @@
 //! without a `readfuel` record each that only reads [`ReadFuel::DEFAULT`], one
 //! without an `outcalls` record lets its apps call nowhere, and one
 //! without a `searchable` record is not indexed for search, and an app
-//! without a `grants` record reaches nothing outside its space, one
+//! without a `grants` record reaches nothing outside its area, one
 //! without a `limits` record may spend without limit. Each node
 //! has the shards it leads install what their space's records say,
 //! one [`Install`] command at a time: the records are what the operator
@@ -175,7 +175,7 @@ impl Apps {
         self.searchable.get(&space).copied().unwrap_or_default()
     }
 
-    /// What each app of `space` granted any keys outside its space
+    /// What each app of `space` granted any keys outside its area
     /// may reach, by name.
     pub(crate) fn grants(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.grants.get(&space).into_iter().flatten()

@@ -4,8 +4,8 @@
 //! An app is a name the shard maps to the digest of a component it keeps.
 //! Installing a new version under the name is one command in the log, so
 //! every replica runs the calls before it with the old version and those
-//! after with the new one. Each app keeps the keys of its space
-//! ([`AppName::space`]): while it is installed, only its own calls write
+//! after with the new one. Each app keeps the keys of its area
+//! ([`AppName::area`]): while it is installed, only its own calls write
 //! them. A shard whose keys only apps may write refuses every other
 //! write, and still serves every read.
 
@@ -47,8 +47,8 @@ pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
 
-/// What the keys of every app's space begin with: [`AppName::space`].
-const SPACE: &[u8] = crate::group::APPS;
+/// What the keys of every app's area begin with: [`AppName::area`].
+const AREA: &[u8] = crate::group::APPS;
 
 /// Whether `bytes` spell a DNS label.
 ///
@@ -93,21 +93,21 @@ impl AppName {
     /// `app/<name>/`. A call of the app names its keys from there, and
     /// nothing but the app's calls writes them while it is installed.
     #[must_use]
-    pub fn space(&self) -> Vec<u8> {
-        [SPACE, self.0.as_bytes(), b"/"].concat()
+    pub fn area(&self) -> Vec<u8> {
+        [AREA, self.0.as_bytes(), b"/"].concat()
     }
 
-    /// What follows the app's [space](AppName::space) in `key`, if it lies
+    /// What follows the app's [area](AppName::area) in `key`, if it lies
     /// there.
     pub(crate) fn within<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
-        key.strip_prefix(SPACE)?
+        key.strip_prefix(AREA)?
             .strip_prefix(self.0.as_bytes())?
             .strip_prefix(b"/")
     }
 
-    /// The name of the app whose space `key` lies in, if it lies in one.
+    /// The name of the app whose area `key` lies in, if it lies in one.
     pub(crate) fn owning(key: &[u8]) -> Option<&str> {
-        let name = key.get(SPACE.len()..crate::group::space_end(key)?.checked_sub(1)?)?;
+        let name = key.get(AREA.len()..crate::group::area_end(key)?.checked_sub(1)?)?;
         std::str::from_utf8(name).ok()
     }
 
@@ -140,7 +140,7 @@ impl FromStr for AppName {
 }
 
 /// An app's name orders as its text does, so a map of apps finds one by
-/// the text of a key of its space.
+/// the text of a key of its area.
 impl Borrow<str> for AppName {
     fn borrow(&self) -> &str {
         &self.0
@@ -395,7 +395,7 @@ pub enum Install {
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
-    /// The keys outside its space the app may reach from now on, in place
+    /// The keys outside its area the app may reach from now on, in place
     /// of those it was granted before.
     Grants {
         /// The app.
@@ -523,7 +523,7 @@ impl Install {
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
     /// `5 | searchable` for whether replicas index values, or
-    /// `6 | name | grants` for what an app may reach outside its space,
+    /// `6 | name | grants` for what an app may reach outside its area,
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body, packed,
