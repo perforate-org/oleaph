@@ -1572,7 +1572,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
 }
 /// What a shard keeps that a call runs with: the body of the version
 /// it runs, if the shard has it, and what it may use.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     body: Option<Arc<[u8]>>,
     allowance: Allowance,

@@ -76,6 +76,20 @@ impl Searched {
     }
 }
 
+/// Two are the same when they are the one index, not when both would find
+/// the same.
+impl PartialEq for Searched {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
+}
+
+impl Eq for Searched {}
+
 impl<S: Seeking + 'static> From<Arc<S>> for Searched {
     fn from(index: Arc<S>) -> Self {
         Self(Some(index))
@@ -129,5 +143,59 @@ impl Hit {
     #[must_use]
     pub const fn score(&self) -> u64 {
         self.score
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::Arc;
+
+    use super::{Hit, MOST_HITS, Searched, Seek, Seeking};
+    use crate::span::{End, Span};
+
+    /// An index that finds one passage, which tells what it was asked.
+    #[derive(Debug)]
+    struct Echo;
+
+    impl Seeking for Echo {
+        fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
+            let key = seek.span().start().to_vec();
+            Some(vec![Hit::new(key, seek.most(), seek.query().into(), 7)])
+        }
+    }
+
+    /// An index that finds one passage: that the start of the span it is
+    /// asked for is the key of, the query the text, and the most hits it is
+    /// to find the place.
+    pub(crate) fn echo() -> Searched {
+        Arc::new(Echo).into()
+    }
+
+    /// `most` hits for `tea` from the keys that start with `a`.
+    pub(crate) fn tea(most: u16) -> Seek {
+        let span = Span::new(*b"a", End::past_prefix(b"a")).unwrap();
+        Seek::new("tea", span, most)
+    }
+
+    #[test]
+    fn an_index_is_asked_what_a_call_seeks() {
+        let hits = echo().seek(&tea(3)).unwrap();
+        let [hit] = hits.as_slice() else {
+            panic!("one hit: {hits:?}");
+        };
+        let told = (hit.key(), hit.passage(), hit.text(), hit.score());
+        assert_eq!(told, (b"a".as_slice(), 3, "tea", 7));
+        assert_eq!(tea(MOST_HITS + 1).most(), MOST_HITS);
+        assert_eq!(Searched::NONE.seek(&tea(3)), None);
+    }
+
+    #[test]
+    fn only_the_one_index_is_the_same() {
+        let one = echo();
+        assert_eq!(one, one.clone());
+        assert_ne!(one, echo());
+        assert_ne!(one, Searched::NONE);
+        assert_ne!(Searched::NONE, one);
+        assert_eq!(Searched::NONE, Searched::default());
     }
 }

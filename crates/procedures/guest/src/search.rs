@@ -57,15 +57,18 @@ pub(crate) fn find<K: Key, V: Value>(
     limit: u32,
 ) -> Result<Vec<Hit<K>>, Error> {
     let hits = search::find(query, start, end, limit).map_err(Refusal::from)?;
-    let read = hits.into_iter().map(|hit| {
-        Ok::<_, Malformed>(Hit {
-            key: map.read_key(&hit.key)?,
-            passage: hit.passage,
-            text: hit.text,
-            score: hit.score,
-        })
-    });
+    let read = hits.into_iter().map(|hit| read(map, hit));
     Ok(read.collect::<Result<_, _>>()?)
+}
+
+/// `hit`, of a value of `map`.
+fn read<K: Key, V: Value>(map: &Map<K, V>, hit: search::Hit) -> Result<Hit<K>, Malformed> {
+    Ok(Hit {
+        key: map.read_key(&hit.key)?,
+        passage: hit.passage,
+        text: hit.text,
+        score: hit.score,
+    })
 }
 
 impl From<search::Refusal> for Refusal {
@@ -75,5 +78,30 @@ impl From<search::Refusal> for Refusal {
             search::Refusal::Writing => Self::Writing,
             search::Refusal::Unindexed => Self::Unindexed,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_data::Map;
+
+    use super::{read, search};
+
+    #[test]
+    fn a_hit_says_what_was_found_and_where() {
+        let notes = Map::<u64, String>::named("notes");
+        let found = |key| search::Hit {
+            key,
+            passage: 2,
+            text: "green tea".into(),
+            score: 7,
+        };
+        let hit = read(&notes, found(notes.key(&5))).unwrap();
+        assert_eq!(
+            (*hit.key(), hit.passage(), hit.text(), hit.score()),
+            (5, 2, "green tea", 7)
+        );
+        assert_eq!(hit.into_key(), 5);
+        assert!(read(&notes, found(b"elsewhere".to_vec())).is_err());
     }
 }
