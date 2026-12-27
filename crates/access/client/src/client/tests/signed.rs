@@ -6,7 +6,9 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
 use super::{Client, Node, Nodes, Stopped, Time as _, agreed, committee, ledger, ready, write};
+use crate::client::carry::Carries;
 use crate::client::hand::handed_on;
+use crate::client::tenant::Lodges;
 use crate::remote::{Call, Reply, Request};
 use crate::shards::Shards as _;
 
@@ -97,6 +99,20 @@ fn a_client_in_a_node_signs_what_it_writes_to_the_shards_that_node_does_not_keep
     let _reply = agreed(&home, write());
     assert!(handed(&home).is_empty(), "the node writes it");
     assert_eq!(home.reach.calls(), [1], "that node alone");
+}
+
+#[test]
+fn only_a_client_that_signs_all_it_writes_carries_an_import_in_its_name() {
+    let signer = || crate::Signer::key(SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]));
+    let names = |client: &Client<Nodes, Stopped>| {
+        let carries = Carries::signer(client).map(crate::Signer::sender);
+        assert_eq!(carries, Lodges::writer(client), "opens spaces as the same");
+        carries
+    };
+    let client = || committee(&[]);
+    assert_eq!(names(&client()), None, "signs nothing");
+    assert_eq!(names(&client().signing_abroad(signer())), None, "its node");
+    assert_eq!(names(&client().signing(signer())), Some(signer().sender()));
 }
 
 #[test]
