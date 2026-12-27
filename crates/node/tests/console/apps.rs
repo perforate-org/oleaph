@@ -30,7 +30,12 @@ pub(super) fn http(addr: &str, method: &str, target: &str, body: &str) -> String
 
 /// Sends `method` to `target` at `addr`, for `host`, with `body`: the
 /// whole response.
-fn http_to(addr: &str, host: &str, (method, target): (&str, &str), body: &str) -> String {
+pub(super) fn http_to(
+    addr: &str,
+    host: &str,
+    (method, target): (&str, &str),
+    body: &str,
+) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(

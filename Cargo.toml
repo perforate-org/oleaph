@@ -5,6 +5,7 @@ members = [
     "crates/access/*",
     "crates/access/doors/postgres",
     "crates/access/doors/resp",
+    "crates/access/doors/search",
     "crates/access/gql/grants",
     "crates/codec",
     "crates/consensus",
@@ -58,6 +59,7 @@ oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/doors/resp" }
+oleaph-search = { path = "crates/access/doors/search" }
 oleaph-postgres = { path = "crates/access/doors/postgres" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-driver = { path = "crates/access/driver" }

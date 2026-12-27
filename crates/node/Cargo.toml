@@ -49,6 +49,7 @@ oleaph-infer.workspace = true
 oleaph-judge.workspace = true
 oleaph-route.workspace = true
 oleaph-seal.workspace = true
+oleaph-search.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-vault.workspace = true

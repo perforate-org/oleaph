@@ -3519,6 +3519,7 @@ dependencies = [
  "oleaph-resp",
  "oleaph-route",
  "oleaph-seal",
+ "oleaph-search",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-vault",
@@ -3765,6 +3766,22 @@ dependencies = [
  "thiserror",
  "x-wing",
  "zeroize",
+]
+
+[[package]]
+name = "oleaph-search"
+version = "0.0.1"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "oleaph-doors",
+ "oleaph-storage",
+ "oleaph-web",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

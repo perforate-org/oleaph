@@ -57,6 +57,9 @@ pub struct Indexes {
     /// Where each index is saved, by namespace and shard.
     dir: PathBuf,
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
+    /// By shard, what is held while its index takes what its replica
+    /// changed: the changes come once each, and in order.
+    turns: Arc<Mutex<BTreeMap<ShardId, Arc<Mutex<()>>>>>,
 }
 
 /// One shard's index, and the namespace the shard is of.
@@ -80,6 +83,7 @@ impl Indexes {
             reader: None,
             dir,
             held: Arc::default(),
+            turns: Arc::default(),
         }
     }
 
@@ -114,14 +118,36 @@ impl Indexes {
                 self.drop_index(&replica);
                 continue;
             }
-            if self.keep_one(&replica).is_ok() {
+            if self.catch_up(&replica, Version::new(u64::MAX)).is_ok() {
                 indexed = indexed.saturating_add(1);
-            } else {
-                // Starts over on the next round, from every key.
-                replica.unfollow_changes();
             }
         }
         indexed
+    }
+
+    /// Has the index of `replica`'s shard, which is searchable, hold what the
+    /// replica held at `until`, or holds now if that is less. It may read
+    /// every key: run it off the node's event loop.
+    ///
+    /// # Errors
+    ///
+    /// When the replica's state could not be read or the index could not take
+    /// it: the next call starts over, from every key.
+    pub fn catch_up(&self, replica: &Replica, until: Version) -> Result<(), Unkept> {
+        let turn = Arc::clone(
+            self.turns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(replica.shard_id())
+                .or_default(),
+        );
+        let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = self.of(replica.shard_id());
+        if index.is_some_and(|index| index.watermark() >= until) {
+            return Ok(());
+        }
+        self.keep_one(replica)
+            .inspect_err(|_| replica.unfollow_changes())
     }
 
     /// Merges the parts that rounds left in the indexes. Slow on a large
@@ -420,8 +446,10 @@ impl Round {
 
 /// A round left a shard's index as it was: the replica's state could not
 /// be read, or the index could not take the changes.
-#[derive(Debug)]
-struct Unkept;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the index stays as it was")]
+#[non_exhaustive]
+pub struct Unkept;
 
 /// What a round takes from a replica's state, given what changed: every
 /// key, or the changed keys with their values now. A key the shard does not

@@ -30,18 +30,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{Directory as _, Listed};
+use oleaph_client::Quality;
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
+use crate::client::standalone::{Engine, Indexed};
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Window};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines, Stdin};
 use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::args::seating::Seating;
@@ -253,12 +257,17 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
 }
 
 /// Tells the console the node is ready, and where it serves its
-/// metrics, if it does.
+/// metrics, if it does; or where it searches, if that is all it is for.
 async fn announce(
     out: &mut tokio::io::Stdout,
     scrapes: &metrics::Endpoint,
     serving: &Serving,
+    engine: Option<&TcpListener>,
 ) -> io::Result<()> {
+    if let Some(engine) = engine {
+        let addr = engine.local_addr()?;
+        return say(out, &format!("searching at http://{addr}")).await;
+    }
     out.write_all(b"ready; type a command, or anything else for help\n")
         .await?;
     if let Some(addr) = serving.redis() {
@@ -370,7 +379,7 @@ impl oleaph_storage::Modules for FromMeta {
 /// left as it was is kept on the next round.
 async fn keep_namespaces(store: &Store) {
     drop(namespace::keep(store));
-    let _applied = install::install(store).await;
+    let _applied = install::install(&store.inbox()).await;
 }
 
 /// What embeds passages and queries for search, and what routes
@@ -447,11 +456,18 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
-    announce(&mut out, &scrapes, &server).await?;
+    let engine = match settings.searches() {
+        Some(addr) => Some(TcpListener::bind(addr).await?),
+        None => None,
+    };
+    let mut commands = match engine {
+        Some(_) => Commands::none()?,
+        None => Commands::console(),
+    };
+    announce(&mut out, &scrapes, &server, engine.as_ref()).await?;
     for line in restored {
         say(&mut out, &line).await?;
     }
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = rounds(report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
     let mut sweeps = rounds(sweep::EVERY);
@@ -500,11 +516,26 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexings = rounds(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
+    let engine = engine
+        .map(|listener| {
+            let client = within(&settings, me.clone(), (&store, &server), &anchors)?;
+            let quality = settings
+                .reranker()
+                .map_or(Quality::Fast, |_| Quality::Reranked);
+            let shelf = Indexed::new(
+                client,
+                (store.inbox(), quic.clone()),
+                credentials.caller().clone(),
+                (indexes.clone(), quality),
+            );
+            Ok::<_, NodeError>(Engine::start(listener, shelf)?)
+        })
+        .transpose()?;
     // The console reads no line while it waits for a chore's round.
     let mut awaited = Awaited::Nothing;
     loop {
         let line = tokio::select! {
-            line = lines.next_line(), if awaited == Awaited::Nothing => line?,
+            line = commands.next(), if awaited == Awaited::Nothing => line?,
             _ = beats.tick() => {
                 // A beat that failed is made again on the next one.
                 drop(report::heartbeat(&store, &quic, &mut told).await);
@@ -649,7 +680,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Reply::Quit => break,
         }
     }
-    drop((sends, movers, reaping));
+    drop((engine, sends, movers, reaping));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
@@ -667,6 +698,68 @@ fn rounds(every: Duration) -> tokio::time::Interval {
 async fn say(out: &mut tokio::io::Stdout, text: &str) -> io::Result<()> {
     out.write_all(text.as_bytes()).await?;
     out.write_all(b"\n").await
+}
+
+/// Where what a node is told comes from.
+#[derive(Debug)]
+enum Commands {
+    /// Its console, a command a line: it ends as the console closes.
+    Console(Lines<BufReader<Stdin>>),
+    /// The system, which only tells it to end.
+    #[cfg(unix)]
+    System { ended: Signal, broken_off: Signal },
+    /// As above.
+    #[cfg(not(unix))]
+    System,
+}
+
+impl Commands {
+    /// Those typed at the node's standard input.
+    fn console() -> Self {
+        Self::Console(BufReader::new(tokio::io::stdin()).lines())
+    }
+
+    /// None but to end.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot tell the node so.
+    #[cfg(unix)]
+    fn none() -> io::Result<Self> {
+        Ok(Self::System {
+            ended: signal(SignalKind::terminate())?,
+            broken_off: signal(SignalKind::interrupt())?,
+        })
+    }
+
+    /// None but to end.
+    #[cfg(not(unix))]
+    #[expect(clippy::unnecessary_wraps, reason = "as where the system may refuse")]
+    fn none() -> io::Result<Self> {
+        Ok(Self::System)
+    }
+
+    /// The next command, or `None` once the node is to end. A call dropped
+    /// before it answers takes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the console cannot be read.
+    async fn next(&mut self) -> io::Result<Option<String>> {
+        match self {
+            Self::Console(lines) => lines.next_line().await,
+            #[cfg(unix)]
+            Self::System { ended, broken_off } => {
+                let _told = tokio::select! {
+                    told = ended.recv() => told,
+                    told = broken_off.recv() => told,
+                };
+                Ok(None)
+            }
+            #[cfg(not(unix))]
+            Self::System => tokio::signal::ctrl_c().await.map(|()| None),
+        }
+    }
 }
 
 /// What the console waits for before it reads its next line.

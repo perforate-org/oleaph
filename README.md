@@ -10,7 +10,7 @@ Oleaph DB はそのデータベース本体を指す。
 
 ## サービス
 
-土台は Oleaph DB で、ほかの 4 つはその上で動き、状態を名前空間に置く。
+土台は Oleaph DB で、ほかの 5 つはその上で動き、状態を名前空間に置く。
 
 | サービス | 役割 | 状態 |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Oleaph DB はそのデータベース本体を指す。
 | **Oleaph Apps** | 呼ばれたときに動くバックエンド。JavaScript か Rust で書き、HTTP と WebSocket で呼ぶ([使い方](#アプリを-http-で呼ぶ)) | 動く |
 | **Oleaph Daemons** | 動き続けるプログラム。書き換えていない Discord・Telegram・Twitch の bot と Slack アプリを動かし、機械が落ちても続ける([使い方](#常駐プログラムを動かす)) | 動く。CFT だけ |
 | **Oleaph Storage** | S3 互換のファイル置き場(`oleaph run --s3`) | 動く。失われた複製の修復は作業中 |
+| **Oleaph Search** | 日本語と英語の全文検索。1 台で起動し、JSON の文書を入れて HTTP で探す([使い方](#検索だけを単独で使う)) | 動く。絞り込みと鍵は作業中。Oleaph DB の表やグラフにつなぐのはこれから |
 | **Oleaph Front** | Web サイトを配る(ISR) | 設計中。動くものはまだない |
 
 だれをどこまで信頼するかを名前空間ごとに選ぶ([名前空間](#名前空間))。Daemons は、今は CFT の
@@ -125,6 +126,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。索引があれば、アプリからの問い合わせも索引で探す。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
 | `crates/procedures/engine` | GQL の実行器を 1 つの Wasm コンポーネントにしたもの(`oleaph-engine`)。実行器を自分の中に組み込めない言語のアプリが、自分のコンポーネントのカスタムセクション `oleaph:gql` に入れて持ち歩く。`build.sh` で作る |
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
+| `crates/access/doors/search` | 単独で動く検索エンジンの HTTP の入口(`oleaph-search`)。文書を入れる・読む・消す・探す要求を読み、置き場(`Shelf`)に渡す。ブラウザのページからの要求は断る |
 | `crates/access/system` | PostgreSQL のシステム表に答える(`oleaph-system`)。`pg_catalog` と `information_schema` の行を、カタログと接続の設定から、聞かれたときに作る。psql・ORM・移行の道具は、これで表の形を知る。シャードには何も聞かない |
 | `crates/host/fetch` | ほかのサーバーに HTTP(S) で聞く部品(`oleaph-fetch`)。S3 互換の置き場、Filecoin の事業者、アプリの outcall が使う |
 | `crates/access/doors/postgres` | PostgreSQL 互換の入口(`oleaph-postgres`): プロトコル 3 の読み書き、値と型の変換(テキストと 2 進)、取引。TLS と、署名した期限つきの通行証(`Pass`)で、だれが何をしてよいかを確かめる。SQL は `oleaph-query` に渡す。1 文だけのときは取引を開かずに送る |
@@ -502,6 +504,46 @@ HTTP(outcall)と publish はまだできない。
 質問(`POST /<名前空間>/_ask`)に HTTP で答える。`--http-search` は名前空間ごとに 1 回ずつ書く。
 検索はどの文章も見せうるし、だれが聞いたかは確かめないので、書かなければ 403 で断る。
 グラフの頂点と辺のプロパティは検索の対象にならない。
+
+### 検索だけを単独で使う
+
+`oleaph search` は、1 台で動く検索エンジンを起動する。設定は要らず、文書は JSON のまま入れる。
+
+```sh
+cargo run --release -p oleaph-node -- search --dir /tmp/search
+# searching at http://127.0.0.1:7700
+
+# 文書を入れる。索引がなければ作る。答えが返った時には、もう探せる。
+curl http://127.0.0.1:7700/indexes/goods/documents \
+  --data '[{"id": 1, "name": "麻のシャツ", "price": 9800}, {"id": 2, "name": "red cap", "price": 3200}]'
+# {"stored":2}
+
+curl http://127.0.0.1:7700/indexes/goods/search --data '{"q": "シャツ"}'
+# {"hits":[{"id":"1","score":1.0,"text":"麻のシャツ","document":{"id": 1, "name": "麻のシャツ", "price": 9800}}]}
+```
+
+文書には `id`(512 バイトまでの文字列か整数)が要る。同じ `id` の文書は、後から入れたものに置き換わる。
+文書は配列でも、1 行に 1 つずつ並べても(NDJSON)よく、1 回の要求は 32 MiB まで。
+
+| 要求 | すること |
+| --- | --- |
+| `GET /indexes` | 索引の一覧 |
+| `DELETE /indexes/<索引>` | 索引を文書ごと消す |
+| `POST /indexes/<索引>/documents` | 文書を入れる |
+| `GET /indexes/<索引>/documents/<id>` | 文書を 1 つ読む |
+| `DELETE /indexes/<索引>/documents/<id>` | 文書を 1 つ消す |
+| `POST /indexes/<索引>/documents/delete` | `{"ids": [1, 2]}` の文書を消す |
+| `POST /indexes/<索引>/search` | `{"q": "…", "limit": 20}` で探す。`limit` は 100 まで |
+| `GET /health` | 動いているか |
+
+文書を入れた答えが 200 なら、もう探せる。202 なら、文書は残ったが索引に入るのはこれから。
+失敗は [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) の形で返る。
+
+意味でも探すには `--embedder <ダイジェスト>=<モデル>`、見つけたものをモデルに読ませて並べ直すには
+`--reranker <ダイジェスト>=<モデル>` を付ける。どちらもなければ、語だけで探す。
+
+だれが聞いたかはまだ確かめないので、この機械からの要求にだけ答える。`--listen` にほかの機械から届く
+アドレスを書くと起動しない。中身は 1 台だけの Oleaph DB で、索引 1 つが CFT の名前空間 1 つになる。
 
 ### グラフに GQL と SQL で問い合わせる
 

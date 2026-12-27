@@ -503,7 +503,7 @@ pub async fn execute(
         Command::Shards => shards(store, ask).await,
         Command::Namespace(name, assurance) => {
             meta_elected(store).await;
-            match Box::pin(namespace::create(store, ask, &name, assurance)).await {
+            match Box::pin(namespace::create(&store.inbox(), ask, &name, assurance)).await {
                 Ok(shard) => format!("ok: {name} starts as {shard}"),
                 Err(error) => format!("error: {error}"),
             }
