@@ -383,7 +383,7 @@ impl Operands for Operand<'_> {
         Ok(value)
     }
 
-    fn fraction(&self) -> Result<Value, Fault> {
+    fn second(&self) -> Result<Value, Fault> {
         self.eval(self.fold.fraction.as_ref())
     }
 
