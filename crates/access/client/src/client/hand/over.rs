@@ -19,13 +19,13 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, watch};
 /// What a write is handed in through.
 pub(in crate::client) trait Hands: Asks {
     /// Those of `committee` that may be handed a write to `shard`, or be
-    /// asked after one, in the order to, and where each is reached: from the
-    /// one at position `first` on, around, and those that went away last.
+    /// asked after one, in the order to in the `turn`-th turn, and where
+    /// each is reached: those that went away last.
     fn by_turn(
         &self,
         shard: ShardId,
         committee: &BTreeSet<NodeId>,
-        first: usize,
+        turn: usize,
     ) -> Vec<(NodeId, Peer)>;
 
     /// As [`Asks::answer`], for what is asked about a write: a member that
@@ -38,6 +38,16 @@ pub(in crate::client) trait Hands: Asks {
         peer: Peer,
         request: &Request,
     ) -> impl Future<Output = Result<Reply, Missed>> + Send;
+
+    /// What `member` of `shard`, with where it is reached, answers to
+    /// `request`, a write, unless it does not take it. It counts as missing
+    /// from when it is asked until it answers, however long that takes.
+    fn takes(
+        &self,
+        shard: ShardId,
+        member: (NodeId, Peer),
+        request: &Request,
+    ) -> impl Future<Output = Option<Reply>> + Send;
 
     /// How often it may hand a write on.
     fn budget(&self) -> &Budget;
@@ -142,8 +152,8 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     }
 
     /// One round, the `round`-th, of asking after the write once it was
-    /// handed in: as many members as must agree, from the one after the
-    /// first by `round`, watch for the ingresses that `hearing` lacks; in
+    /// handed in: as many members as must agree, in the turn `round`
+    /// after its own, watch for the ingresses that `hearing` lacks; in
     /// some rounds ([`handed_on`]) one more member is handed the write too.
     /// It waits for none of them once enough agree.
     async fn ask_round(&self, hearing: &mut Hearing, round: u128) {
@@ -155,7 +165,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
         );
         let steps = usize::try_from(round).unwrap_or_default();
         let watchers = self
-            .by_turn(self.write.first().saturating_add(steps))
+            .by_turn(self.write.turn().saturating_add(steps))
             .take(self.write.wanted());
         let mut asked: FuturesUnordered<_> = watching
             .map(|watching| {
@@ -173,7 +183,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
         // client's writes settle.
         let again = handed_on(round)
             .and_then(|more| {
-                let from = self.write.first().saturating_add(more);
+                let from = self.write.turn().saturating_add(more);
                 self.by_turn(from).next()
             })
             .filter(|_| self.through.budget().spend());
@@ -217,7 +227,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
             return;
         };
         let request = Request::Shard(self.write.shard(), ask.clone());
-        let beside = self.by_turn(self.write.first()).skip(self.write.wanted());
+        let beside = self.by_turn(self.write.turn()).skip(self.write.wanted());
         let beside: Vec<_> = beside.collect();
         let probed = self.through.probed(&beside);
         let asked = beside
@@ -229,7 +239,7 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
 
     /// As [`Handing::hand_in`], but asks no member whether it is back.
     async fn hand_over(&self, hearing: &mut Hearing) {
-        let mut members = self.by_turn(self.write.first()).peekable();
+        let mut members = self.by_turn(self.write.turn()).peekable();
         let handing = Request::Shard(self.write.shard(), self.write.submit().clone());
         let mut asked = FuturesUnordered::new();
         let mut waits = Waits::default();
@@ -311,11 +321,11 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
     }
 
     /// The members in the order to hand the write to them, or to ask after
-    /// it, from the one at position `first` on, and where each is reached.
-    fn by_turn(&self, first: usize) -> impl Iterator<Item = (NodeId, Peer)> + use<C, T> {
+    /// it, in the `turn`-th turn, and where each is reached.
+    fn by_turn(&self, turn: usize) -> impl Iterator<Item = (NodeId, Peer)> + use<C, T> {
         let members = self
             .through
-            .by_turn(self.write.shard(), self.committee, first);
+            .by_turn(self.write.shard(), self.committee, turn);
         members.into_iter()
     }
 }

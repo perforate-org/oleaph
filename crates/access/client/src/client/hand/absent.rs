@@ -83,20 +83,30 @@ impl Absent {
         unanswered.away(now).then_some(unanswered.since)
     }
 
-    /// The members of `committee` in the order to hand a write to them, or
-    /// to ask after one: from the one at position `first` on, around, and
-    /// those that count as away at `now` after all the others, the one that
-    /// has been for longest last.
+    /// The members of `committee` in the order to hand the `turn`-th write
+    /// to them, or to ask after it, those that count as away at `now` after
+    /// all the others, the one that has been for longest last.
+    ///
+    /// Each of the others is the first of as many turns, and each of the
+    /// rest the second of as many of those: what one does not take is
+    /// shared out among all the rest, and is not left to the one after it.
     pub(crate) fn by_turn(
         &self,
         committee: &BTreeSet<NodeId>,
-        first: usize,
+        turn: usize,
         now: Deadline,
     ) -> impl Iterator<Item = NodeId> + use<> {
-        let turns = committee.iter().copied().cycle().skip(first);
-        let mut members: Vec<NodeId> = turns.take(committee.len()).collect();
-        members.sort_by_key(|id| self.since(*id, now).map(Reverse));
-        members.into_iter()
+        let mut here = Vec::new();
+        let mut away = BTreeMap::new();
+        for id in committee {
+            match self.since(*id, now) {
+                Some(since) => drop(away.insert(*id, since)),
+                None => here.push(*id),
+            }
+        }
+        let mut last = shared_out(away.keys().copied().collect(), turn);
+        last.sort_by_key(|id| away.get(id).copied().map(Reverse));
+        shared_out(here, turn).into_iter().chain(last)
     }
 
     /// The members of `committee` to ask for a proof at `now`: all but
@@ -146,6 +156,19 @@ impl Unanswered {
     }
 }
 
+/// `members` from the one whose `turn` it is on, around, and those after it
+/// from another on each time its turn comes.
+fn shared_out(mut members: Vec<NodeId>, turn: usize) -> Vec<NodeId> {
+    let around = turn.checked_div(members.len()).unwrap_or_default();
+    let first = turn.checked_rem(members.len()).unwrap_or_default();
+    members.rotate_left(first);
+    if let Some((_first, rest)) = members.split_first_mut() {
+        let second = around.checked_rem(rest.len()).unwrap_or_default();
+        rest.rotate_left(second);
+    }
+    members
+}
+
 /// Whether `length` passed from `from` to `now`.
 fn passed(from: Deadline, length: Duration, now: Deadline) -> bool {
     now.since(from) >= length
@@ -153,6 +176,8 @@ fn passed(from: Deadline, length: Duration, now: Deadline) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use super::{AMONG, Absent, GRACE, PROBE};
     use oleaph_consensus::NodeId;
     use oleaph_storage::Deadline;
@@ -196,5 +221,46 @@ mod tests {
         assert_eq!(probed(grace * 11 + probe), [one].into(), "and later");
         absent.answered(one);
         assert_eq!(probed(grace * 10), [].into());
+    }
+
+    /// How many of `turns` turns of a committee of four each of its members
+    /// is at `position`, with the members `away`.
+    fn shares(away: &[u64], position: usize, turns: usize) -> Vec<(u64, usize)> {
+        let absent = Absent::default();
+        for id in away {
+            absent.missed(NodeId::new(*id), at(0));
+        }
+        let now = at(GRACE.as_millis());
+        let committee = (1..=4).map(NodeId::new).collect();
+        let mut shares = BTreeMap::new();
+        for turn in 0..turns {
+            let order: Vec<_> = absent.by_turn(&committee, turn, now).collect();
+            let all: BTreeSet<_> = order.iter().copied().collect();
+            assert_eq!(all, committee, "turn {turn}");
+            let count: &mut usize = shares.entry(order[position].get()).or_default();
+            *count = count.saturating_add(1);
+        }
+        shares.into_iter().collect()
+    }
+
+    #[test]
+    fn the_writes_a_member_does_not_take_are_shared_out_among_all_the_rest() {
+        assert_eq!(shares(&[], 0, 12), [(1, 3), (2, 3), (3, 3), (4, 3)]);
+        assert_eq!(shares(&[1], 0, 12), [(2, 4), (3, 4), (4, 4)], "away");
+        assert_eq!(shares(&[1], 3, 12), [(1, 12)], "the last");
+        assert_eq!(shares(&[1, 3], 0, 12), [(2, 6), (4, 6)], "two away");
+        // Those handed what the first refuses, before it counts as away.
+        let absent = Absent::default();
+        let committee = (1..=4).map(NodeId::new).collect();
+        let order = |turn| -> Vec<u64> {
+            let order = absent.by_turn(&committee, turn, at(0));
+            order.map(NodeId::get).collect()
+        };
+        assert_eq!(order(0), [1, 2, 3, 4]);
+        assert_eq!(order(4), [1, 3, 4, 2]);
+        assert_eq!(order(8), [1, 4, 2, 3]);
+        assert_eq!(order(12), order(0));
+        assert_eq!(order(7), [4, 2, 3, 1]);
+        assert_eq!(absent.by_turn(&BTreeSet::new(), 3, at(0)).count(), 0);
     }
 }

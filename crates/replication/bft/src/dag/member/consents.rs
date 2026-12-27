@@ -12,14 +12,12 @@ use std::io;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
-use oleaph_shard::{Epoch as SpanEpoch, Shard};
+use oleaph_shard::{Epoch as SpanEpoch, Shard, ShardId};
 
-use crate::committee::{
-    Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, Reshaping,
-    Tenure,
-};
+use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Tenure};
 use crate::dag::{Config, Event, Given};
 use crate::order::Order;
+use crate::order::{Consented, Division, Founding, Reshaping};
 use crate::rejection::Rejection;
 use crate::replica::Annals;
 use crate::replica::{AmendmentCertificate, Ledger, Snapshot, annals};
@@ -93,6 +91,10 @@ impl Consents {
     /// of the member of `config`, for it to give its own to its consensus
     /// as a client would, if it was not told to yet: for the epoch after,
     /// and for the shard that a split of the span as it is in `span` makes.
+    ///
+    /// Not for a shard to found: a member posts a key for that only once it
+    /// read itself that the directory asks for the shard, and its operator
+    /// lets it found one.
     pub(super) fn renew(&mut self, config: &Config, span: SpanEpoch) -> Vec<Tenure> {
         let mut lacking = Vec::new();
         for tenure in [Tenure::Next, Tenure::Heir(span)] {
@@ -184,19 +186,22 @@ impl Consent<'_> {
         self.annals.next(self.config.node(), tenure).is_some()
     }
 
-    /// The member's consent to `reshaping`, a change of the shard's span.
+    /// The member's consent to `reshaping`: a change of the shard's span, or
+    /// a shard founded beside it.
     ///
     /// # Errors
     ///
-    /// Of a split, as [`Division::seats`], and [`Rejection::Unposted`] when
+    /// Of a split or a founding, as [`Division::seats`], and [`Rejection::Unposted`] when
     /// it names a key for a member that it neither votes with nor posted in
     /// the heights for the new shard.
     /// [`Rejection::Stranger`] when the committee does not hold the
     /// member.
     pub fn reshape(&self, reshaping: &Reshaping) -> Result<Endorsement, Rejection> {
         let endorsement = self.sign(|domain| reshaping.statement(domain))?;
-        if let Reshaping::Split(division) = reshaping {
-            self.seats(division)?;
+        match reshaping {
+            Reshaping::Split(division) => self.seats(division)?,
+            Reshaping::Convey(_) => {}
+            Reshaping::Found(founding) => self.founds(founding)?,
         }
         Ok(endorsement)
     }
@@ -259,9 +264,10 @@ impl Consent<'_> {
         self.annals.reshapes(self.config.node(), reshaping)
     }
 
-    /// The split of `shard`, as it is, and the handover of its keys that
-    /// a quorum of the committee endorsed in the heights, if any, each
-    /// with their signatures: what the registry takes to record it.
+    /// The split of `shard`, as it is, the handover of its keys and the
+    /// shard to found beside it that a quorum of the committee endorsed in
+    /// the heights, if any, each with their signatures: what the registry,
+    /// or the directory, takes to record it.
     #[must_use]
     pub fn reshaped(&self, shard: &Shard) -> Vec<Consented> {
         let committee = self.config.vouchers().committee();
@@ -289,6 +295,32 @@ impl Consent<'_> {
     fn seats(&self, division: &Division) -> Result<(), Rejection> {
         division.seats(self.config.vouchers().committee())?;
         self.posted(division.heirs(), Tenure::Heir(division.epoch()))
+    }
+
+    /// The founding of `shard` beside `beside`, which the member's shard is,
+    /// as asked in `round`, that the most members endorse in the heights, or
+    /// else one with the keys the members posted for it: as
+    /// [`Consent::division`] tells of a split.
+    #[must_use]
+    pub fn founding(&self, (shard, beside): (ShardId, ShardId), round: u64) -> Option<Founding> {
+        let committee = self.config.vouchers().committee();
+        let ours = || {
+            let heirs = self.renews(committee, Tenure::Founder(round))?;
+            Some(Founding::new((shard, beside), round, heirs))
+        };
+        let sound = |founding: &Founding| {
+            let asked = (founding.shard(), founding.beside(), founding.round());
+            asked == (shard, beside, round) && self.founds(founding).is_ok()
+        };
+        let theirs = self.annals.founding(sound);
+        theirs.or_else(|| ours().filter(sound))
+    }
+
+    /// Checks that `founding` hands the new shard to the members of the
+    /// committee, as [`Consent::seats`] does of a split.
+    fn founds(&self, founding: &Founding) -> Result<(), Rejection> {
+        founding.seats(self.config.vouchers().committee())?;
+        self.posted(founding.heirs(), Tenure::Founder(founding.round()))
     }
 }
 

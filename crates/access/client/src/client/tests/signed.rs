@@ -181,7 +181,7 @@ fn a_write_that_takes_long_goes_to_one_member_more_and_the_silent_one_is_passed_
     }
     assert_eq!(
         handed(&client),
-        [2, 4, 3, 4, 1, 3],
+        [2, 4, 4, 1, 3, 4],
         "to another beside it, and then to it no more"
     );
 }
@@ -249,7 +249,7 @@ fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then(
     for _ in 0..8 {
         assert!(agreed(&client, write()).is_some(), "applied");
     }
-    assert_eq!(handed(&client), [2, 2, 3, 4, 2, 2, 3, 4], "passed over");
+    assert_eq!(handed(&client), [3, 4, 2, 3, 4, 2, 3, 4], "passed over");
     let probes = |of: &Client<Nodes, Stopped>| {
         let asked = of.reach.asked.lock();
         asked

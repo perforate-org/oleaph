@@ -9,17 +9,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Broken, Chain, Derived, Principal, Signature, SigningKey, Trust};
 
-use crate::committee::{Change, ChangeCertificate, Endorsement, NextKey, Reshaping};
+use crate::committee::{Change, ChangeCertificate, Endorsement, NextKey};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 mod addressee;
 pub(crate) mod callers;
+mod conveyance;
+mod division;
 mod docket;
+mod founding;
+mod reshaping;
 
 pub use addressee::{Addressee, LINGER};
+pub use conveyance::Conveyance;
+pub(crate) use conveyance::Passing;
+pub use division::Division;
 pub use docket::Docket;
 pub(crate) use docket::{Asked, Gist, Illegible};
+pub use founding::Founding;
+pub use reshaping::{Consented, Reshaping};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,

@@ -171,10 +171,10 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
         &self,
         shard: ShardId,
         committee: &BTreeSet<NodeId>,
-        first: usize,
+        turn: usize,
     ) -> Vec<(NodeId, Peer)> {
         self.absent
-            .by_turn(committee, first, self.time.now())
+            .by_turn(committee, turn, self.time.now())
             .filter_map(|id| self.keeper(shard, id))
             .collect()
     }
@@ -186,6 +186,20 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
         };
         self.note(id, &answer);
         answer
+    }
+
+    async fn takes(
+        &self,
+        shard: ShardId,
+        (id, peer): (NodeId, Peer),
+        request: &Request,
+    ) -> Option<Reply> {
+        self.absent.missed(id, self.time.now());
+        let reply = self.ask(shard, id, &peer, request).await.ok()?;
+        if !matches!(reply, Reply::Discarded(_)) {
+            self.absent.answered(id);
+        }
+        Some(reply)
     }
 
     fn budget(&self) -> &Budget {
