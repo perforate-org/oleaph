@@ -78,6 +78,7 @@ oleaph-query = { path = "crates/access/query" }
 oleaph-system = { path = "crates/access/system" }
 oleaph-objects = { path = "crates/access/objects" }
 oleaph-follow = { path = "crates/search/follow" }
+oleaph-publish = { path = "crates/host/publish" }
 oleaph-fetch = { path = "crates/host/fetch" }
 oleaph-filecoin = { path = "crates/disk/filecoin" }
 oleaph-lua = { path = "crates/procedures/lua" }

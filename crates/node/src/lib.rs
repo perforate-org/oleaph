@@ -179,8 +179,8 @@ pub enum NodeError {
          prints for the shard"
     )]
     Unseated(ShardId),
-    /// A split made a shard of one this node runs no replica of.
-    #[error("{0} split from {1}, which this node runs no replica of")]
+    /// A shard came of one this node runs no replica of.
+    #[error("{0} came of {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),
     /// The engine that runs Wasm procedures could not be made.
     #[cfg(feature = "wasm")]
@@ -475,7 +475,6 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut lineage,
         mut born,
         mut unrecorded,
-        shared,
         anchors,
         chunks,
         views,
@@ -561,8 +560,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         })
         .transpose()?;
     let turns = Turns::default();
-    // Charters of no shared shard bring nothing.
-    if shared.is_empty() {
+    // Charters of no shared shard bring nothing, and none is founded beside.
+    if lineage.shared().is_empty() {
         turns.over(Chore::Errand);
     }
     if unrecorded.is_empty() {
@@ -573,6 +572,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     }
     let chores = async {
         loop {
+            // A shard founded since the last round is among them.
+            let shared = lineage.shared();
             tokio::select! {
                 _ = beats.tick() => {
                     turns.begin(Chore::Beat);
@@ -658,6 +659,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     let kept = replicas.all();
                     let divided = divisible(kept.keys(), &shared);
                     committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
+                    let room = settings.founding().saturating_sub(lineage.founded());
+                    committees::found::attend((&store, &quic, &anchors), &kept, &shared, room).await;
                     turns.end(Chore::Endorse);
                 }
                 _ = errands.tick(), if !shared.is_empty() => {
@@ -1038,7 +1041,7 @@ fn nearby(
 async fn http(
     settings: &Settings,
     (me, anchors): (Peer, &Anchors),
-    server: &Server,
+    (server, records): (&Server, client::publishing::Records),
     broadcasting: Arc<client::Broadcasting>,
 ) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
     let views = Arc::<Views>::default();
@@ -1051,7 +1054,7 @@ async fn http(
         http.trust().clone(),
         (http.apps().cloned(), http.domains()),
         http.open().clone(),
-        Arc::clone(&views),
+        (records, Arc::clone(&views)),
     )?;
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
@@ -1123,7 +1126,7 @@ async fn desk(
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
-/// should hold a replica of that splits made and it missed.
+/// should hold a replica of that came of those and it missed.
 async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
@@ -1156,21 +1159,11 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
     }
 }
 
-/// The shards of `charters` that many spaces share, and those that keep
-/// their directories.
-fn shared(charters: &[Charter]) -> BTreeMap<ShardId, Keeps> {
-    charters
-        .iter()
-        .filter(|charter| matches!(charter.keeps(), Keeps::Shared(_) | Keeps::Directory(_)))
-        .map(|charter| (charter.shard(), charter.keeps().clone()))
-        .collect()
-}
-
-/// Tells on stderr why a replica of a shard a split made did not start,
+/// Tells on stderr why a replica of a shard that came of another did not start,
 /// if it did not: it starts as the node starts again.
 async fn tell(started: Result<oleaph_net::Taken, NodeError>) -> io::Result<()> {
     if let Err(error) = started {
-        let told = format!("oleaph: a shard a split made did not start: {error}\n");
+        let told = format!("oleaph: a new shard did not start: {error}\n");
         tokio::io::stderr().write_all(told.as_bytes()).await?;
     }
     Ok(())
@@ -1215,15 +1208,13 @@ struct Opened {
     server: Serving,
     /// Its replicas of BFT shards.
     replicas: Replicas,
-    /// What starts the replicas of the shards their splits make.
+    /// What starts the replicas of the shards that come of them.
     lineage: Lineage,
     /// Where the node hears of those shards.
     born: mpsc::UnboundedReceiver<Birth>,
     /// The spaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
-    /// Those of its shards many spaces share, and their directories.
-    shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
@@ -1316,7 +1307,9 @@ async fn open(
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
-    let (http, views) = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
+    let records = client::publishing::Records::new(store.inbox(), quic.clone());
+    let entering = (&server, records);
+    let (http, views) = http(settings, (me.clone(), &anchors), entering, broadcasting).await?;
     let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me.clone())?;
@@ -1340,7 +1333,6 @@ async fn open(
         lineage,
         born,
         unrecorded: chartered,
-        shared: shared(&kept),
         anchors,
         chunks,
         views,

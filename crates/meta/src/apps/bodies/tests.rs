@@ -1,5 +1,4 @@
 use futures_util::FutureExt as _;
-use oleaph_codec::Reader;
 use oleaph_consensus::{Replicated as _, Transaction as _};
 use oleaph_storage::{Debut, Digest, Lacked, Manifest, Packed, Unadmitted, Unpacked};
 use parking_lot::Mutex;
@@ -47,9 +46,14 @@ pub(crate) fn consignments() -> impl Strategy<Value = Consignment> {
 
 /// That of the shop's `body` with the parts `sent`.
 fn consignment(body: &[u8], sent: &[&[u8]]) -> Consignment {
+    of_shop(body, Debut::Live, sent)
+}
+
+/// That of the shop's `body`, as `debut` says, with the parts `sent`.
+pub(crate) fn of_shop(body: &[u8], debut: Debut, sent: &[&[u8]]) -> Consignment {
     Consignment {
         app: "shop".parse().unwrap(),
-        debut: Debut::Live,
+        debut,
         manifest: Manifest::of(body).0,
         parts: sent.iter().map(|part| Packed::new(part)).collect(),
     }
@@ -292,10 +296,9 @@ fn a_body_that_the_records_do_not_make_is_none() {
 proptest! {
     #[test]
     fn a_consignment_survives_its_encoding(sent in consignments()) {
-        let mut bytes = Vec::new();
-        sent.encode(&mut bytes).unwrap();
-        let mut reader = Reader::new(&bytes);
-        prop_assert_eq!(Consignment::decode(&mut reader), Ok(sent));
-        prop_assert_eq!(reader.finish(), Ok(()));
+        let mut bytes = sent.to_bytes().unwrap();
+        prop_assert_eq!(Consignment::from_bytes(&bytes), Ok(sent));
+        bytes.push(0);
+        prop_assert!(Consignment::from_bytes(&bytes).is_err());
     }
 }

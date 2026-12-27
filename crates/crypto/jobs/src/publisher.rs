@@ -2,7 +2,9 @@
 //!
 //! `specs/publish/publish.qnt` is of what is done with the answer.
 
-use crate::{Issuer, Job, Protection, Trigger};
+use std::future::Future;
+
+use crate::{Issuer, Job, Protection, ServiceKey, Token, Trigger, Untrusted, Vouched};
 
 mod text;
 
@@ -143,6 +145,34 @@ const fn of_another(job: &Job, right: Right) -> bool {
     }
 }
 
+/// Where the keys of services are found.
+pub trait Keyring: Sync {
+    /// Why a service's keys are not to be had.
+    type Error: Send;
+
+    /// The key that `issuer` calls `id`, if it has one.
+    fn key(
+        &self,
+        issuer: &Issuer,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<ServiceKey>, Self::Error>> + Send;
+}
+
+/// Why no service vouches for a job by its token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unvouched<E> {
+    /// The keys of the service are not to be had.
+    #[error("{0}")]
+    Unlisted(E),
+    /// The service has no such key.
+    #[error("its CI service has no key of that name")]
+    Unnamed,
+    /// The token is not believed.
+    #[error(transparent)]
+    Untrusted(#[from] Untrusted),
+}
+
 impl Publisher {
     /// The jobs that the file `workflow` tells what to do, in the repository
     /// with the number `repository` while the account or group with the
@@ -174,28 +204,40 @@ impl Publisher {
         })
     }
 
-    /// The service that vouches for its jobs.
-    #[must_use]
-    pub const fn issuer(&self) -> &Issuer {
-        &self.issuer
-    }
-
     /// What its jobs may do.
     #[must_use]
     pub const fn grant(&self) -> &Grant {
         &self.grant
     }
 
-    /// Whether `job`, which `issuer` vouches for, may do what `right` says.
+    /// What the service that vouches for its jobs says by `token`, if it signed
+    /// that with one of `keys`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys are not to be had, or the token is not believed.
+    pub async fn vouched<K: Keyring>(
+        &self,
+        token: &Token,
+        keys: &K,
+    ) -> Result<Vouched, Unvouched<K::Error>> {
+        let key = keys.key(&self.issuer, token.key_id()).await;
+        let key = key.map_err(Unvouched::Unlisted)?;
+        let key = key.ok_or(Unvouched::Unnamed)?;
+        Ok(token.check(&self.issuer, &key)?)
+    }
+
+    /// Whether the job that `vouched` tells of may do what `right` says.
     ///
     /// # Errors
     ///
     /// When it may not, with the first reason why.
-    pub fn admits(&self, issuer: &Issuer, job: &Job, right: Right) -> Result<(), Refused> {
+    pub fn admits(&self, vouched: &Vouched, right: Right) -> Result<(), Refused> {
+        let job = vouched.job();
         let repository = job.repository();
         let open = job.protection() == Protection::Open;
         let checks = [
-            (*issuer == self.issuer, Refused::Issuer),
+            (*vouched.issuer() == self.issuer, Refused::Issuer),
             (
                 (repository.id(), repository.owner()) == (self.repository, self.owner),
                 Refused::Repository,

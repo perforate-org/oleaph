@@ -74,6 +74,13 @@ impl Errand {
         counted(&proofs.value(shard, ERRANDS_RAN)?)
     }
 
+    /// Whether `proofs` show that `shard` runs: a state of its own that its
+    /// committee certified, whatever errands it ran by then.
+    #[must_use]
+    pub fn shows_running(proofs: &Proofs<'_>, shard: ShardId) -> bool {
+        proofs.held(shard, ERRANDS_RAN).is_some()
+    }
+
     /// The key the directory holds the errand of `shard` at `place` under,
     /// counted from zero.
     #[must_use]
