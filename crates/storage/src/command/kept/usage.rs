@@ -1,8 +1,8 @@
 //! What each app spent on a shard: the fuel its calls burned, and the
-//! bytes its space holds.
+//! bytes its area holds.
 //!
 //! A shard counts as its commands apply, so every replica counts alike.
-//! The bytes of an app are those of each key in its space and its newest
+//! The bytes of an app are those of each key in its area and its newest
 //! value, whoever wrote it; older versions a read may still see are not
 //! counted. The fuel is what the app's calls that came to a reply burned,
 //! failed or not. A split recounts the bytes each half holds, and leaves
@@ -48,7 +48,7 @@ impl Spent {
         self.fuel
     }
 
-    /// The bytes the app's space holds: each key and its newest value.
+    /// The bytes the app's area holds: each key and its newest value.
     #[must_use]
     pub const fn stored(self) -> u64 {
         self.stored
@@ -73,7 +73,7 @@ impl Usage {
     }
 
     /// Counts a write of `key`, whose newest value was `before`, or none,
-    /// and now is `after`: a change to the bytes of the app whose space
+    /// and now is `after`: a change to the bytes of the app whose area
     /// holds it, if one does, or of the app a value charges.
     pub(crate) fn wrote(&mut self, key: &[u8], before: Option<&[u8]>, after: Option<&[u8]>) {
         let (before, after) = (
@@ -164,7 +164,7 @@ impl Usage {
 
 /// The app `key` and `value`, as the state stores it ([`Stored`]), count
 /// against, and how many bytes: those of the key and the stored value in
-/// an app's space, or those an entry of the catalog of objects charges
+/// an app's area, or those an entry of the catalog of objects charges
 /// ([`Charge`]).
 fn weight(key: &[u8], value: &[u8]) -> Option<(AppName, u64)> {
     if let Some(app) = AppName::owning(key).and_then(|name| name.parse().ok()) {

@@ -8,7 +8,7 @@ export type { Method };
 export type Handling = {
   /** The procedure of the same app the reply is given to. */
   handler: string;
-  /** The key prefixes that procedure declares: none, its whole space. */
+  /** The key prefixes that procedure declares: none, its whole area. */
   prefixes?: Uint8Array[];
   /** What it is given along with the reply. */
   context?: Uint8Array;
@@ -28,7 +28,7 @@ export type Request = Handling & {
 export type Message = Handling & {
   app: string;
   procedure: string;
-  /** The key prefixes of its app's space that procedure declares. */
+  /** The key prefixes of its app's area that procedure declares. */
   keys?: Uint8Array[];
   args?: Uint8Array[];
 };

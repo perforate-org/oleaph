@@ -7,7 +7,7 @@ use crate::caller::Principal;
 
 /// A bucket of the space's objects, by name.
 ///
-/// Its records lie among the space's keys, outside the app's space:
+/// Its records lie among the space's keys, outside the app's area:
 /// the bucket's at `objects/_/<bucket>`, and its objects' under
 /// `objects/<bucket>/k/`. A call declares them among its prefixes, and
 /// the space grants them to the app, as it does for a

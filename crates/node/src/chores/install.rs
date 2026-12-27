@@ -3,7 +3,7 @@
 //! The operator records the apps of a space, who may write it, the
 //! fuel a call in it may burn, where its apps may call out to, whether
 //! its replicas index its values for search, what its apps may reach
-//! outside their spaces and what they may spend, in the meta shard,
+//! outside their areas and what they may spend, in the meta shard,
 //! which judges by the latter what curbs each app. The leader of each
 //! shard compares what its shard has installed with those records every
 //! [`KEPT_EVERY`], and proposes an [`Install`] for each difference: every
@@ -197,7 +197,7 @@ struct Shape {
     destinations: Destinations,
     /// Whether its replicas index its values for search.
     searchable: Searchable,
-    /// What each app granted any keys outside its space may reach.
+    /// What each app granted any keys outside its area may reach.
     grants: BTreeMap<AppName, Grants>,
     /// What curbs each app that spent more than its limits let it.
     curbs: BTreeMap<AppName, Curb>,

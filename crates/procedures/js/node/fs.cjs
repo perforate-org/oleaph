@@ -1,7 +1,7 @@
 // node:fs for an Oleaph app. The app has no disk of its own: it reads the
 // files `oleaph-js build --files` bundled, the same on every replica, at
 // the paths they had under the directory the build ran in, as the working
-// directory is the root; what it writes lies in its space (node/space.mjs),
+// directory is the root; what it writes lies in its area (node/area.mjs),
 // over what was bundled, and is written by the call as its other writes
 // are. A call that only reads (a GET, a query) may not write: that fails
 // as on a read-only file system.
@@ -13,7 +13,7 @@ const { Readable, Writable } = require("stream");
 
 /** What `oleaph-js build` bundled: [path, modified (ms), base64] each. */
 const BUNDLED = require("./files.cjs");
-const space = require("./space.mjs");
+const area = require("./area.mjs");
 
 const constants = Object.freeze({
   F_OK: 0,
@@ -78,7 +78,7 @@ for (const [at, modified, base64] of BUNDLED) {
   }
 }
 
-/** What a record in the space holds: a file, a directory, or a removal. */
+/** What a record in the area holds: a file, a directory, or a removal. */
 const KIND = Object.freeze({ FILE: 0, DIRECTORY: 1, GONE: 2 });
 
 /** A record's head: its kind, then when it was written (ms, f64). */
@@ -150,7 +150,7 @@ function failure(code, syscall, at) {
 /** The entry at the absolute path `at`: what was written there, else bundled. */
 function entryAt(at) {
   if (at === "/") return bundled.get("/");
-  const raw = space.read(at);
+  const raw = area.read(at);
   if (raw === undefined) return bundled.get(at);
   const held = unpacked(raw);
   if (held === undefined) throw failure("EIO", "read", at);
@@ -194,7 +194,7 @@ function namesIn(at) {
   const names = new Set(bundled.get(at)?.names);
   const prefix = at === "/" ? "/" : `${at}/`;
   const gone = [];
-  for (const [under, raw] of space.under(prefix)) {
+  for (const [under, raw] of area.under(prefix)) {
     const rest = under.slice(prefix.length);
     const slash = rest.indexOf("/");
     if (slash === -1 && unpacked(raw)?.kind === KIND.GONE) {
@@ -212,23 +212,23 @@ function writing(syscall, at, write) {
   try {
     return write();
   } catch (error) {
-    if (space.readOnly(error)) throw failure("EROFS", syscall, at);
+    if (area.readOnly(error)) throw failure("EROFS", syscall, at);
     throw error;
   }
 }
 
 /** Writes `bytes` as the file at `at`, written now. */
 function put(syscall, at, bytes) {
-  writing(syscall, at, () => space.write(at, record(KIND.FILE, Date.now(), bytes)));
+  writing(syscall, at, () => area.write(at, record(KIND.FILE, Date.now(), bytes)));
 }
 
 /** Removes what lies at `at`, leaving a removal over what was bundled. */
 function erase(syscall, at) {
   writing(syscall, at, () => {
     if (bundled.has(at)) {
-      space.write(at, record(KIND.GONE, Date.now()));
+      area.write(at, record(KIND.GONE, Date.now()));
     } else {
-      space.remove(at);
+      area.remove(at);
     }
   });
 }
@@ -411,7 +411,7 @@ function utimesSync(name, accessed, modified) {
   const when = modified instanceof Date ? modified.getTime() : Number(modified) * 1000;
   const kind = entry instanceof Directory ? KIND.DIRECTORY : KIND.FILE;
   const bytes = entry instanceof Directory ? undefined : entry.bytes;
-  writing("utime", at, () => space.write(at, record(kind, when, bytes)));
+  writing("utime", at, () => area.write(at, record(kind, when, bytes)));
 }
 
 function mkdirSync(name, options) {
@@ -424,7 +424,7 @@ function mkdirSync(name, options) {
   }
   if (!recursive) {
     parentOf(at, "mkdir");
-    writing("mkdir", at, () => space.write(at, record(KIND.DIRECTORY, Date.now())));
+    writing("mkdir", at, () => area.write(at, record(KIND.DIRECTORY, Date.now())));
     return undefined;
   }
   const made = [];
@@ -433,7 +433,7 @@ function mkdirSync(name, options) {
   }
   if (entryAt(path.posix.dirname(made[0])) instanceof File) throw failure("ENOTDIR", "mkdir", at);
   for (const directory of made) {
-    writing("mkdir", directory, () => space.write(directory, record(KIND.DIRECTORY, Date.now())));
+    writing("mkdir", directory, () => area.write(directory, record(KIND.DIRECTORY, Date.now())));
   }
   return made[0];
 }
@@ -493,13 +493,13 @@ function rmSync(name, options) {
 /** Puts what lies at `from` at `to`, for a directory all it holds. */
 function moved(from, entry, to) {
   if (entry instanceof Directory) {
-    writing("rename", to, () => space.write(to, record(KIND.DIRECTORY, entry.modified)));
+    writing("rename", to, () => area.write(to, record(KIND.DIRECTORY, entry.modified)));
     for (const child of namesIn(from)) {
       const under = path.posix.join(from, child);
       moved(under, entryAt(under), path.posix.join(to, child));
     }
   } else {
-    writing("rename", to, () => space.write(to, record(KIND.FILE, entry.modified, entry.bytes)));
+    writing("rename", to, () => area.write(to, record(KIND.FILE, entry.modified, entry.bytes)));
   }
   erase("rename", from);
 }

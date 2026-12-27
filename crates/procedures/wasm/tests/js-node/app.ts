@@ -8,10 +8,10 @@ import native from "./native.cjs";
 import { db, defineMap, procedures, t } from "@oleaph/app";
 import { warm } from "@oleaph/app/node";
 
-/** The count, under the key `count` of the app's space. */
+/** The count, under the key `count` of the app's area. */
 const counts = defineMap("counts", t.text, t.i64);
 
-/** What a file says while the app is built, whose space no call is there to read. */
+/** What a file says while the app is built, whose area no call is there to read. */
 const built = readFileSync("public/hello.txt", "utf8");
 
 const app = express();
