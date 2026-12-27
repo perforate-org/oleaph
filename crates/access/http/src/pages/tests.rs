@@ -780,32 +780,29 @@ async fn on_disk(dir: &TempDir, memory: usize, disk: usize) -> Arc<Pages> {
     pages
 }
 
-/// The files of pages below `dir`, once there are `count`: within some ten
-/// seconds.
-async fn files(dir: &TempDir, count: usize) -> Vec<PathBuf> {
-    for _ in 0..10_000 {
-        let below = |parent: PathBuf| {
-            let entries = std::fs::read_dir(parent).into_iter().flatten();
-            entries.map(|entry| entry.unwrap().path())
-        };
-        let apps = below(dir.path().join("pages")).filter(|app| app.is_dir());
-        let files: Vec<PathBuf> = apps.flat_map(below).collect();
-        if files.len() == count {
-            return files;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("there are not {count} files")
+/// The files of pages below `dir`.
+fn files(dir: &TempDir) -> Vec<PathBuf> {
+    let below = |parent: PathBuf| {
+        let entries = std::fs::read_dir(parent).into_iter().flatten();
+        entries.map(|entry| entry.unwrap().path())
+    };
+    let apps = below(dir.path().join("pages")).filter(|app| app.is_dir());
+    apps.flat_map(below).collect()
 }
+
+/// The clock, once paused, goes on by itself only when nothing else does, on
+/// other threads too: any time at all is enough for them to be done.
+const DONE: Duration = Duration::from_millis(1);
 
 const ROOMY: usize = 1 << 20;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_on_disk_outlasts_the_server() {
     let (dir, shop) = (TempDir::new().unwrap(), Shop::new());
     let first = on_disk(&dir, ROOMY, ROOMY).await;
     assert_eq!(get(&first, &shop, &[]).await.1, OWN);
-    let _file = files(&dir, 1).await;
+    tokio::time::sleep(DONE).await;
+    assert_eq!(files(&dir).len(), 1);
     let second = on_disk(&dir, ROOMY, ROOMY).await;
     assert_eq!(get(&second, &shop, &[]).await, got(HIT, "5 by 1 for all"));
     assert_eq!(shop.counts(), (2, 1));
@@ -818,15 +815,17 @@ async fn a_page_on_disk_outlasts_the_server() {
     shop.say(&[]);
     shop.install(2);
     assert_eq!(get(&third, &shop, &[]).await.1, "");
-    assert_eq!(files(&dir, 0).await, [""; 0].map(PathBuf::from));
+    tokio::time::sleep(DONE).await;
+    assert_eq!(files(&dir), [""; 0].map(PathBuf::from));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_there_is_no_room_for_in_memory_is_served_from_disk() {
     let (dir, shop) = (TempDir::new().unwrap(), Shop::new());
     let pages = on_disk(&dir, 0, ROOMY).await;
     assert_eq!(get(&pages, &shop, &[]).await.1, OWN);
-    let _file = files(&dir, 1).await;
+    tokio::time::sleep(DONE).await;
+    assert_eq!(files(&dir).len(), 1);
     for _ in 0..2 {
         assert_eq!(get(&pages, &shop, &[]).await, got(HIT, "5 by 1 for all"));
         assert_eq!(pages.shelf.size(), 0);
@@ -834,16 +833,18 @@ async fn a_page_there_is_no_room_for_in_memory_is_served_from_disk() {
     assert_eq!(shop.counts(), (2, 2));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_file_that_is_damaged_is_drawn_again() {
     let (dir, shop) = (TempDir::new().unwrap(), Shop::new());
     let pages = on_disk(&dir, 0, ROOMY).await;
     assert_eq!(get(&pages, &shop, &[]).await.1, OWN);
-    let file = files(&dir, 1).await.remove(0);
+    tokio::time::sleep(DONE).await;
+    let file = files(&dir).remove(0);
     let whole = std::fs::read(&file).unwrap();
     std::fs::write(&file, &whole[..whole.len() - 1]).unwrap();
     assert_eq!(get(&pages, &shop, &[]).await.1, FIRST);
-    let _file = files(&dir, 1).await;
+    tokio::time::sleep(DONE).await;
+    assert_eq!(files(&dir).len(), 1);
     assert_eq!(get(&pages, &shop, &[]).await.1, HIT);
 }
 
@@ -926,11 +927,11 @@ async fn files_take_no_more_than_there_is_room_for() {
         there.collect::<Vec<_>>()
     };
     assert_eq!(there(&folder), [2, 3, 4]);
-    assert_eq!((folder.size(), files(&dir, 3).await.len()), (3 * 4096, 3));
+    assert_eq!((folder.size(), files(&dir).len()), (3 * 4096, 3));
     folder.forget(&name(3));
     assert_eq!((there(&folder), folder.size()), (vec![2, 4], 2 * 4096));
     // What is not a page's is left alone, and takes no room.
-    let app = files(&dir, 2).await[0].parent().unwrap().to_owned();
+    let app = files(&dir)[0].parent().unwrap().to_owned();
     for other in ["notes", &"F".repeat(32), "+0000000000000000000000000000001"] {
         std::fs::write(app.join(other), "mine").unwrap();
     }
@@ -947,7 +948,8 @@ async fn files_take_no_more_than_there_is_room_for() {
     assert!(!smaller.find(&name(2)), "not before it is looked through");
     smaller.look();
     assert_eq!((there(&smaller), smaller.size()), (vec![2], 4096));
-    let _left = files(&dir, 4).await;
+    tokio::time::sleep(DONE).await;
+    assert_eq!(files(&dir).len(), 4);
     // Where nothing can be written, nothing is kept.
     let nowhere = Folder::new(app.join("notes"), ROOMY);
     nowhere.write(&name(0), &page);

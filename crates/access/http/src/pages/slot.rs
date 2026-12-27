@@ -168,8 +168,7 @@ impl Slot {
     /// `page`, which was drawn once, is kept again, unless another is: the
     /// bytes of the one kept now.
     pub(super) fn recall(&self, page: Page) -> usize {
-        let mut state = self.0.lock();
-        state.page.get_or_insert_with(|| Arc::new(page)).size()
+        self.0.lock().recall(page)
     }
 
     /// The drawing that was on came to `drawn`: a page is kept, and answers
@@ -226,6 +225,10 @@ impl State {
         let turn = self.begin();
         let drawn = self.drawing.as_mut()?.wait(came);
         Some((drawn, turn))
+    }
+
+    fn recall(&mut self, page: Page) -> usize {
+        self.page.get_or_insert_with(|| Arc::new(page)).size()
     }
 
     /// The drawing that was on came to `drawn`: it, what answers those who

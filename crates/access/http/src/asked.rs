@@ -4,6 +4,8 @@
 mod domains;
 mod hosted;
 
+use std::hash::{Hash as _, Hasher};
+
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_query::json::Request;
@@ -263,9 +265,9 @@ impl Visit {
         self.mounted.target()
     }
 
-    /// The app it visits.
-    pub(crate) const fn app(&self) -> &AppName {
-        &self.app
+    /// Tells `hasher` which app of its namespace it visits.
+    pub(crate) fn hash_app(&self, hasher: &mut impl Hasher) {
+        self.app.hash(hasher);
     }
 
     /// What kind of thing of the app it asks for.

@@ -101,17 +101,12 @@ impl<V> Room<V> {
 
     /// What is kept of the page `name`, now used once more.
     pub(super) fn find(&mut self, name: &Name) -> Option<&V> {
-        let part = self.apps.get_mut(&name.app())?;
-        let place = part.pages.get_mut(&name.page())?;
-        part.asked = Instant::now();
-        place.uses = place.uses.saturating_add(1).min(USES);
-        Some(&place.kept)
+        self.apps.get_mut(&name.app())?.find(name.page())
     }
 
     /// What is kept of the page `name`, which is not used by this.
     pub(super) fn peek(&self, name: &Name) -> Option<&V> {
-        let place = self.apps.get(&name.app())?.pages.get(&name.page())?;
-        Some(&place.kept)
+        self.apps.get(&name.app())?.peek(name.page())
     }
 
     /// Keeps `kept`, which takes `size` bytes, of the page `name`. If
@@ -132,16 +127,23 @@ impl<V> Room<V> {
     /// Takes away what there is no room for: the names of the pages.
     pub(super) fn shrink(&mut self) -> Vec<Name> {
         let mut gone = Vec::new();
-        while self.size() > self.most
-            && let Some(app) = self.yields()
-        {
-            let Some(page) = self.apps.get_mut(&app).and_then(Part::shrink) else {
+        // Each time takes one of them.
+        let pages = self.apps.values().map(Part::len).sum();
+        for _ in 0..pages {
+            if self.size() <= self.most {
                 break;
-            };
-            gone.push(Name::new(app, page));
-            self.drop_empty(app);
+            }
+            gone.extend(self.shrink_once());
         }
         gone
+    }
+
+    /// Takes one page away, if there is one: its name.
+    fn shrink_once(&mut self) -> Option<Name> {
+        let app = self.yields()?;
+        let page = self.apps.get_mut(&app)?.shrink()?;
+        self.drop_empty(app);
+        Some(Name::new(app, page))
     }
 
     /// The bytes that all of it takes.
@@ -153,20 +155,15 @@ impl<V> Room<V> {
     /// The app that makes room: the one asked for longest ago if that is
     /// long, or else the one that takes most.
     fn yields(&self) -> Option<u128> {
-        let first = self.apps.iter().max_by_key(|(_, part)| {
-            let quiet = part.asked.elapsed();
-            let idle = (quiet >= self.idle).then_some(quiet);
-            (idle, part.size())
-        });
+        let first = self
+            .apps
+            .iter()
+            .max_by_key(|(_, part)| (part.quiet(self.idle), part.size()));
         first.map(|(app, _)| *app)
     }
 
     fn drop_empty(&mut self, app: u128) {
-        if self
-            .apps
-            .get(&app)
-            .is_some_and(|part| part.pages.is_empty())
-        {
+        if self.apps.get(&app).is_some_and(Part::is_empty) {
             let _part = self.apps.remove(&app);
         }
     }
@@ -182,6 +179,32 @@ impl<V> Part<V> {
             left: Left::default(),
             asked: Instant::now(),
         }
+    }
+
+    fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+
+    /// How long nobody asked for one of them, if that is `long` at least.
+    fn quiet(&self, long: Duration) -> Option<Duration> {
+        let quiet = self.asked.elapsed();
+        (quiet >= long).then_some(quiet)
+    }
+
+    /// What is kept of `page`, now used once more.
+    fn find(&mut self, page: u128) -> Option<&V> {
+        let place = self.pages.get_mut(&page)?;
+        self.asked = Instant::now();
+        place.uses = place.uses.saturating_add(1).min(USES);
+        Some(&place.kept)
+    }
+
+    fn peek(&self, page: u128) -> Option<&V> {
+        Some(&self.pages.get(&page)?.kept)
     }
 
     const fn size(&self) -> usize {
@@ -265,9 +288,11 @@ impl<V> Part<V> {
             }
         };
         Some(Place {
+            kept: place.kept,
+            size: place.size,
             stage: Stage::Main,
+            number: place.number,
             uses,
-            ..place
         })
     }
 }

@@ -47,9 +47,10 @@ impl Name {
 struct Naming(blake3::Hasher);
 
 impl Naming {
-    fn of(named: &impl Hash) -> u128 {
+    /// The name of what `tell` tells.
+    fn of(tell: impl FnOnce(&mut Self)) -> u128 {
         let mut naming = Self(blake3::Hasher::new_derive_key(NAMING));
-        named.hash(&mut naming);
+        tell(&mut naming);
         let hash = naming.0.finalize();
         let first = hash.as_bytes().first_chunk().copied();
         u128::from_le_bytes(first.unwrap_or_default())
@@ -113,8 +114,11 @@ impl Address {
     /// What the page is kept under.
     pub(super) fn name(&self) -> Name {
         Name {
-            app: Naming::of(&(self.namespace, self.visit.app())),
-            page: Naming::of(self),
+            app: Naming::of(|naming| {
+                self.namespace.hash(naming);
+                self.visit.hash_app(naming);
+            }),
+            page: Naming::of(|naming| self.hash(naming)),
         }
     }
 
@@ -154,13 +158,13 @@ impl Address {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hasher, Naming};
+    use super::{Hasher as _, Naming};
 
     #[test]
     fn what_a_hasher_comes_to_is_the_first_of_the_name() {
         let mut naming = Naming(blake3::Hasher::new_derive_key(super::NAMING));
         naming.write_u8(7);
-        let name = Naming::of(&7_u8).to_le_bytes();
+        let name = Naming::of(|told| told.write_u8(7)).to_le_bytes();
         assert_eq!(naming.finish().to_le_bytes(), name[..8]);
     }
 }
