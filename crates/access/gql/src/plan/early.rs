@@ -5,10 +5,10 @@
 //! by a [`Step::Project`] that each row goes through by itself, so it is
 //! done wherever the row is, and little is carried from there.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::expr::{Expr, Fold};
-use super::{Repeats, Slot, Step};
+use super::{Around, Beside, Repeats, Slot, Step};
 
 /// `steps`, after which `columns` are read, with what those that look at
 /// many rows want worked out before them, and what is read of several
@@ -60,6 +60,9 @@ impl Lifted {
         let mut ahead = VecDeque::from(steps);
         let mut out: Vec<Step> = Vec::with_capacity(ahead.len());
         while let Some(mut step) = ahead.pop_front() {
+            if let Step::Beside(beside) = &mut step {
+                self.sides(&mut out, beside, &mut ahead);
+            }
             if !out.last().is_some_and(Step::is_by_row) {
                 out.push(step);
                 continue;
@@ -92,6 +95,41 @@ impl Lifted {
         out
     }
 
+    /// Has `out`, the steps before `beside`, and those within it read what the steps
+    /// `ahead` want of each vertex that is read there anyway for the two to be
+    /// joined.
+    fn sides(&mut self, out: &mut Vec<Step>, beside: &mut Beside, ahead: &mut VecDeque<Step>) {
+        let is_key = |step: &&mut Step| {
+            let here = |slot: &Slot| beside.on.iter().any(|[here, _]| here == slot);
+            matches!(step, Step::Let(slot, _) if here(slot))
+        };
+        let mut read = BTreeSet::new();
+        for expr in out.iter_mut().filter(is_key).flat_map(Step::exprs) {
+            reads(expr, &mut read);
+        }
+        out.extend(self.later(ahead, &read));
+        if !beside.then.is_empty() {
+            return;
+        }
+        let mut found = BTreeSet::new();
+        for expr in beside.steps.iter_mut().flat_map(Step::exprs) {
+            reads(expr, &mut found);
+        }
+        found.retain(|slot| beside.fills.contains(slot));
+        let later = self.later(ahead, &found);
+        beside.fills.extend(later.iter().flat_map(Step::places));
+        beside.steps.extend(later);
+    }
+
+    /// The steps that read each property of what `there` is that those `ahead`
+    /// want, which have it from there then.
+    fn later(&mut self, ahead: &mut VecDeque<Step>, there: &BTreeSet<Slot>) -> Vec<Step> {
+        let known = std::mem::take(&mut self.values);
+        self.lift_later(ahead, there);
+        let later = std::mem::replace(&mut self.values, known).into_iter();
+        later.map(|(slot, value)| Step::Let(slot, value)).collect()
+    }
+
     /// `steps`, each of which reads the properties of one vertex of a row
     /// at most where the row is on its way: two may be far apart, and no
     /// one place has both.
@@ -114,6 +152,8 @@ impl Lifted {
             } = &mut step
             {
                 self.within(inner, fills, &vertices);
+            } else if let Step::Beside(beside) = &mut step {
+                self.found(beside, &vertices);
             } else if let Step::Combine { with, columns, .. } = &mut step {
                 let there: Vec<_> = columns.iter().map(|(_, there)| *there).collect();
                 self.within(with, &there, began);
@@ -134,6 +174,43 @@ impl Lifted {
             out.push(step);
         }
         out
+    }
+
+    /// [`Self::within`] of the steps of `beside`, for rows that have vertices in
+    /// `vertices`.
+    fn found(&mut self, beside: &mut Beside, vertices: &BTreeSet<Slot>) {
+        let nothing = BTreeSet::new();
+        let began = match beside.around {
+            Around::Nothing => &nothing,
+            Around::Marked(_) => vertices,
+        };
+        let keys: Vec<_> = beside.on.iter().map(|[_, there]| *there).collect();
+        if beside.then.is_empty() {
+            let wanted: Vec<_> = beside.fills.iter().copied().chain(keys).collect();
+            self.within(&mut beside.steps, &wanted, began);
+            return;
+        }
+        // What the steps for the rows of one key want is worked out before that, for
+        // all at once.
+        let mut steps = std::mem::take(&mut beside.steps);
+        steps.append(&mut beside.then);
+        self.within(&mut steps, &beside.fills, began);
+        let is_key = |step: &Step| matches!(step, Step::Let(slot, _) if keys.contains(slot));
+        let mut after = steps
+            .iter()
+            .enumerate()
+            .skip(steps.iter().rposition(is_key).unwrap_or(0));
+        let apart = after.find(|(_, step)| !step.is_by_row() && !matches!(step, Step::Beside(_)));
+        let apart = apart.map_or(steps.len(), |(at, _)| at);
+        beside.then = steps.split_off(apart);
+        beside.steps = steps;
+        if let Some(Step::Project(columns, _)) = beside.steps.last_mut() {
+            let mut kept: BTreeMap<_, _> = std::mem::take(columns).into_iter().collect();
+            for key in keys {
+                let _value = kept.entry(key).or_insert(Expr::Bound(key));
+            }
+            columns.extend(kept);
+        }
     }
 
     /// The steps that read each property which `step` wants of `vertices`,
@@ -263,7 +340,9 @@ fn read_after(ahead: &mut VecDeque<Step>) -> Vec<&mut Expr> {
     let mut exprs = Vec::new();
     for step in ahead {
         let is_last = matches!(step, Step::Project(..) | Step::Fold { .. });
-        let is_of_these = is_last || step.sorts() || matches!(step, Step::Filter(_));
+        let is_of_these = is_last
+            || step.sorts()
+            || matches!(step, Step::Filter(_) | Step::Let(..) | Step::Beside(_));
         if is_of_these {
             exprs.extend(step.exprs());
         }
