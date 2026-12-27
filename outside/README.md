@@ -3,7 +3,7 @@
 The tests in `crates/` check Oleaph DB from within: its own simulator, its own
 models, its own judges. This one takes the `oleaph` binary as a user gets it,
 runs a few nodes, breaks them while clients work, and asks whether what the
-clients were told can be true. It knows nothing but the README's promises, and
+clients were told can be true. It knows nothing but what `docs` promises, and
 the judges are other people's: [Porcupine] for single keys, and the Go port of
 [Elle] that PingCAP wrote for TiDB.
 
