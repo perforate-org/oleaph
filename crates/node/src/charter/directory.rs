@@ -1,4 +1,4 @@
-//! What an operator asks, on the console, of a directory of the namespaces
+//! What an operator asks, on the console, of a directory of the spaces
 //! that share shards, which this node keeps a replica of.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use oleaph_storage::Outcome;
 use super::Committees;
 use crate::{Net, client};
 
-/// The most namespaces shown at once.
+/// The most spaces shown at once.
 const SHOWN: usize = 1000;
 
 /// Why the directory did not do what it was asked.
@@ -43,14 +43,14 @@ enum Unasked {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Asking {
-    /// To show the namespaces it lists.
+    /// To show the spaces it lists.
     Show(ShardId),
-    /// To show the shards it places namespaces on, or tells of.
+    /// To show the shards it places spaces on, or tells of.
     Shards(ShardId),
     /// To tell whoever asks where the second stands.
     Stand(ShardId, ShardId),
     /// To do this, and to tell first where the shard stands that is to take
-    /// namespaces by it, unless it does already.
+    /// spaces by it, unless it does already.
     Do(ShardId, Ask),
 }
 
@@ -101,7 +101,7 @@ impl Asking {
 }
 
 /// Has `directory` do `ask`, once it tells where the shard stands that is to
-/// take namespaces by it, if one is.
+/// take spaces by it, if one is.
 async fn place(
     net: Net<'_>,
     committees: &Committees,
@@ -161,7 +161,7 @@ pub(crate) fn taken(settled: &Settled) -> Result<(), String> {
     })
 }
 
-/// A line for each of the first namespaces that the directory in the shard
+/// A line for each of the first spaces that the directory in the shard
 /// `directory` lists: its number, name, shard, stage and owner.
 async fn show(committees: &Committees, directory: ShardId) -> Result<String, Unasked> {
     let replica = committees
@@ -170,12 +170,12 @@ async fn show(committees: &Committees, directory: ShardId) -> Result<String, Una
     let listed = replica.read(|state| Tenants::first(state.kv(), SHOWN));
     let lines: Vec<_> = listed.await??.iter().map(line).collect();
     if lines.is_empty() {
-        return Ok("no namespace".to_owned());
+        return Ok("no space".to_owned());
     }
     Ok(lines.join("\n"))
 }
 
-/// A line for each shard that `directory` places namespaces on, or tells of:
+/// A line for each shard that `directory` places spaces on, or tells of:
 /// the epoch it stands in, and whom it is reserved for.
 async fn shards(committees: &Committees, directory: ShardId) -> Result<String, Unasked> {
     let replica = committees
@@ -204,7 +204,7 @@ async fn shards(committees: &Committees, directory: ShardId) -> Result<String, U
     Ok(lines.join("\n"))
 }
 
-/// The line of one namespace.
+/// The line of one space.
 fn line((tenant, listed): &(Tenant, Listed)) -> String {
     let stage = match listed.phase() {
         Phase::Erasing(_) => "erasing",

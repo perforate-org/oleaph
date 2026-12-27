@@ -45,7 +45,7 @@
 //!
 //! # The graph
 //!
-//! A procedure reads and changes the namespace's graph through
+//! A procedure reads and changes the space's graph through
 //! [`Query::graph`] and [`Update::graph`], under the names a client's
 //! typed graph has, once an operator grants its app `read-graph` or
 //! `write-graph`:
@@ -75,7 +75,7 @@
 //! shard, and write nothing once they reach for a node of another.
 //!
 //! With the feature `gql`, a procedure also asks the graph a query of the
-//! language GQL, by the names the namespace gave its labels and properties:
+//! language GQL, by the names the space gave its labels and properties:
 //!
 //! ```ignore
 //! let answer = call.query().gql(
@@ -105,7 +105,7 @@
 //!
 //! # Search
 //!
-//! Where an operator made the namespace searchable, a procedure or a handler
+//! Where an operator made the space searchable, a procedure or a handler
 //! that only reads searches the values of its app's maps with
 //! [`Query::search`]: by their words, and by their meaning on a node that has
 //! a model. It is answered as if the map had no keys but those asked for, so
@@ -121,9 +121,9 @@
 //!
 //! An app may answer HTTP requests instead, with any framework that
 //! exports `wasi:http/incoming-handler`. The database gives it every
-//! request under `/<namespace>/<app>/` and asks for the rest of the path;
+//! request under `/<space>/<app>/` and asks for the rest of the path;
 //! the header `x-forwarded-prefix` says where it is mounted,
-//! `/<namespace>/<app>`, for the links of a page it serves.
+//! `/<space>/<app>`, for the links of a page it serves.
 //! The handler reads and writes the same maps through [`handling`]. A
 //! `GET` or `HEAD` only reads. With axum, through `wstd-axum`:
 //!

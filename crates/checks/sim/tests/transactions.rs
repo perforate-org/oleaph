@@ -24,7 +24,7 @@ use futures_util::future::join;
 use oleaph_client::{Across, Collected, Collector, Coordinator, Error, Transacted};
 use oleaph_consensus::Transaction as _;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimTxn, each_seed};
 use oleaph_storage::{
     Abort, Allowance, Body, Call, Calling, Digest, Interpret, Interpreted, Kept, Language, Library,
@@ -123,7 +123,7 @@ async fn transfer(cluster: &Cluster, client: Client, from: u64, to: u64, sum: u6
                 .await
         }
         Client::Across => {
-            let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
+            let mut txn = Coordinator::new(cluster).begin(SpaceId::DEFAULT);
             match transfer_across(&mut txn, from, to, sum).await {
                 Ok(()) => txn.commit().await,
                 Err(_) => Transacted::Rejected,
@@ -338,15 +338,15 @@ fn a_call_across_two_shards_reads_each_and_writes_both_at_once() {
         cluster.settle().await.unwrap();
         let kept = Kept::new(None, Allowance::DEFAULT);
 
-        let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         let reply = txn
-            .run_in(NamespaceId::DEFAULT, &adding(), &kept)
+            .run_in(SpaceId::DEFAULT, &adding(), &kept)
             .await
             .unwrap();
         assert_eq!(reply, Ok(Interpreted::Replied(b"10 after ".to_vec())));
         assert!(matches!(txn.commit().await, Transacted::Committed(_)));
 
-        let mut read = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut read = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         assert_eq!(read.get(b"count/sum").await.unwrap(), Some(b"10".to_vec()));
         assert_eq!(
             read.get(b"count/a/copy").await.unwrap(),
@@ -354,9 +354,9 @@ fn a_call_across_two_shards_reads_each_and_writes_both_at_once() {
         );
 
         // Run again, it reads its own sums too.
-        let mut again = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut again = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         let added = again
-            .run_in(NamespaceId::DEFAULT, &adding(), &kept)
+            .run_in(SpaceId::DEFAULT, &adding(), &kept)
             .await
             .unwrap();
         assert_eq!(added, Ok(Interpreted::Replied(b"30 after 10".to_vec())));
@@ -364,16 +364,16 @@ fn a_call_across_two_shards_reads_each_and_writes_both_at_once() {
         assert!(cluster.shards().len() >= 2, "{:?}", cluster.shards());
 
         // A count written between the run and its commit aborts it.
-        let mut raced = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut raced = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         let raced_reply = raced
-            .run_in(NamespaceId::DEFAULT, &adding(), &kept)
+            .run_in(SpaceId::DEFAULT, &adding(), &kept)
             .await
             .unwrap();
         assert!(raced_reply.is_ok(), "{raced_reply:?}");
         let late = WriteBatch::new().put(b"count/x".to_vec(), b"6".to_vec());
         assert_eq!(cluster.write(late).await, Outcome::Acked);
         assert!(matches!(raced.commit().await, Transacted::Aborted));
-        let mut after = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut after = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         assert_eq!(after.get(b"count/sum").await.unwrap(), Some(b"30".to_vec()));
     });
 }
@@ -391,12 +391,9 @@ fn a_call_that_touches_a_key_it_does_not_declare_writes_nothing() {
         )
         .with_body(b"adding".to_vec());
         let _given = interpret_with(Language::Wasm, Arc::new(Adding));
-        let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let mut txn = Coordinator::new(&cluster).begin(SpaceId::DEFAULT);
         let kept = Kept::new(None, Allowance::DEFAULT);
-        let reply = txn
-            .run_in(NamespaceId::DEFAULT, &narrow, &kept)
-            .await
-            .unwrap();
+        let reply = txn.run_in(SpaceId::DEFAULT, &narrow, &kept).await.unwrap();
         assert!(matches!(reply, Err(Abort::Undeclared(_))), "{reply:?}");
     });
 }

@@ -1,6 +1,6 @@
 //! The chunks a node keeps on its disk, and the pieces of chunks: a file
 //! each, named by the chunk's hash, and by which piece it is, under its
-//! namespace's directory ([`Filed`]). One is written once, to a file of its
+//! space's directory ([`Filed`]). One is written once, to a file of its
 //! own that is then renamed into place, so a crash leaves it whole or
 //! absent.
 //!
@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use oleaph_client::{Chunk, ChunkName, Part, Share};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 
 use self::filed::{Filed, Read};
 use super::marking::Marks;
@@ -32,7 +32,7 @@ mod filed;
 /// renamed into place.
 const PARTIAL: &str = ".partial";
 
-/// The chunks and pieces under one directory: `<namespace>/<first byte of the
+/// The chunks and pieces under one directory: `<space>/<first byte of the
 /// chunk's name>/<file name>`.
 #[derive(Debug)]
 pub struct Depot {
@@ -43,12 +43,12 @@ pub struct Depot {
     /// Locked while a hold finds a file kept already and makes it new, or
     /// while a sweep looks at a file and removes it, so that neither comes
     /// between the other's look and what it does.
-    looking: Mutex<BTreeSet<(NamespaceId, Filed)>>,
+    looking: Mutex<BTreeSet<(SpaceId, Filed)>>,
     /// The chunks held lately, or pieces of them, once someone asked for
     /// them.
-    fresh: Mutex<Option<BTreeSet<(NamespaceId, ChunkName)>>>,
+    fresh: Mutex<Option<BTreeSet<(SpaceId, ChunkName)>>>,
     /// The files that the disk did not read back when they were read last.
-    unread: Mutex<BTreeSet<(NamespaceId, Filed)>>,
+    unread: Mutex<BTreeSet<(SpaceId, Filed)>>,
     /// How many files it found bad, and removed.
     rotted: AtomicU64,
 }
@@ -72,20 +72,20 @@ impl Depot {
         })
     }
 
-    /// Keeps `share` of a chunk of `namespace` durably: once it returns, a
+    /// Keeps `share` of a chunk of `space` durably: once it returns, a
     /// crash does not lose it. What it keeps already, whole, is not written
     /// again, but made new, as if held now.
     ///
     /// # Errors
     ///
     /// When it could not write it.
-    pub fn hold(&self, namespace: NamespaceId, share: &Share) -> io::Result<()> {
+    pub fn hold(&self, space: SpaceId, share: &Share) -> io::Result<()> {
         let filed = Filed::of(share);
-        self.keep(namespace, filed, share)?;
-        let _was = self.unread().remove(&(namespace, filed));
+        self.keep(space, filed, share)?;
+        let _was = self.unread().remove(&(space, filed));
         let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(fresh) = fresh.as_mut() {
-            let _new = fresh.insert((namespace, filed.chunk()));
+            let _new = fresh.insert((space, filed.chunk()));
         }
         drop(fresh);
         Ok(())
@@ -93,20 +93,20 @@ impl Depot {
 
     /// The chunks held, or pieces of them, since this was asked last: none
     /// the first time, as it notes them from then on.
-    pub fn fresh(&self) -> BTreeSet<(NamespaceId, ChunkName)> {
+    pub fn fresh(&self) -> BTreeSet<(SpaceId, ChunkName)> {
         let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
         fresh.replace(BTreeSet::new()).unwrap_or_default()
     }
 
     /// Has [`Depot::fresh`] give `chunks` once more.
-    pub fn renew(&self, chunks: BTreeSet<(NamespaceId, ChunkName)>) {
+    pub fn renew(&self, chunks: BTreeSet<(SpaceId, ChunkName)>) {
         let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
         fresh.get_or_insert_default().extend(chunks);
     }
 
-    fn keep(&self, namespace: NamespaceId, filed: Filed, share: &Share) -> io::Result<()> {
-        let path = self.path(namespace, filed);
-        self.renewed(namespace, filed)?;
+    fn keep(&self, space: SpaceId, filed: Filed, share: &Share) -> io::Result<()> {
+        let path = self.path(space, filed);
+        self.renewed(space, filed)?;
         if matches!(filed.read(&path), Ok(Read::Good(kept)) if kept == *share) {
             return Ok(());
         }
@@ -125,17 +125,15 @@ impl Depot {
         written
     }
 
-    /// Makes the file `filed` of `namespace` new, as one held now, if there
+    /// Makes the file `filed` of `space` new, as one held now, if there
     /// is one, so that no sweep begun removes it, and nothing lets go of it.
-    fn renewed(&self, namespace: NamespaceId, filed: Filed) -> io::Result<()> {
+    fn renewed(&self, space: SpaceId, filed: Filed) -> io::Result<()> {
         let mut leaving = self
             .looking
             .lock()
             .map_err(|_| io::Error::other("a sweep panicked"))?;
-        let _was = leaving.remove(&(namespace, filed));
-        let file = File::options()
-            .append(true)
-            .open(self.path(namespace, filed));
+        let _was = leaving.remove(&(space, filed));
+        let file = File::options().append(true).open(self.path(space, filed));
         let renewed = match file {
             Ok(file) => file.set_modified(SystemTime::now()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -145,7 +143,7 @@ impl Depot {
         renewed
     }
 
-    /// `name`, if it keeps `part` of the chunk of `namespace` named so, once
+    /// `name`, if it keeps `part` of the chunk of `space` named so, once
     /// it read it whole: from then on it keeps it as one held now. If it
     /// keeps the chunk whole instead, it cuts the part from it first.
     ///
@@ -154,23 +152,23 @@ impl Depot {
     /// When it could not read it.
     pub fn affirm(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         name: ChunkName,
         part: Part,
     ) -> io::Result<Option<ChunkName>> {
         // Made new before it is read: nothing removes it in between.
-        self.renewed(namespace, Filed::new(name, part))?;
-        if self.share(namespace, name, part)?.is_some() {
+        self.renewed(space, Filed::new(name, part))?;
+        if self.share(space, name, part)?.is_some() {
             return Ok(Some(name));
         }
-        let Some(cut) = self.give(namespace, name, part)? else {
+        let Some(cut) = self.give(space, name, part)? else {
             return Ok(None);
         };
-        self.hold(namespace, &cut)?;
+        self.hold(space, &cut)?;
         Ok(Some(name))
     }
 
-    /// Begins to let go of `part` of the chunk of `namespace` named `name`,
+    /// Begins to let go of `part` of the chunk of `space` named `name`,
     /// which it then removes with [`Leaving::go`], unless it is held in
     /// between: `None` when it keeps none.
     ///
@@ -179,7 +177,7 @@ impl Depot {
     /// When a hold panicked.
     pub fn leave(
         &self,
-        namespace: NamespaceId,
+        space: SpaceId,
         name: ChunkName,
         part: Part,
     ) -> io::Result<Option<Leaving<'_>>> {
@@ -188,31 +186,31 @@ impl Depot {
             .looking
             .lock()
             .map_err(|_| io::Error::other("a hold panicked"))?;
-        let kept = self.path(namespace, filed).exists();
+        let kept = self.path(space, filed).exists();
         if kept {
-            let _new = leaving.insert((namespace, filed));
+            let _new = leaving.insert((space, filed));
         }
         drop(leaving);
         Ok(kept.then_some(Leaving {
             depot: self,
-            at: (namespace, filed),
+            at: (space, filed),
         }))
     }
 
-    /// The chunk of `namespace` named `name`, if it keeps it whole; see
+    /// The chunk of `space` named `name`, if it keeps it whole; see
     /// [`Depot::share`].
     ///
     /// # Errors
     ///
     /// When it could not read it.
-    pub fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Option<Chunk>> {
-        Ok(match self.share(namespace, name, Part::Whole)? {
+    pub fn chunk(&self, space: SpaceId, name: ChunkName) -> io::Result<Option<Chunk>> {
+        Ok(match self.share(space, name, Part::Whole)? {
             Some(Share::Whole(chunk)) => Some(chunk),
             Some(_) | None => None,
         })
     }
 
-    /// `part` of the chunk of `namespace` named `name`, if it keeps it and
+    /// `part` of the chunk of `space` named `name`, if it keeps it and
     /// its file still holds it. A file that does not is as good as gone, and
     /// is removed, so that holding the same again writes it anew. One that the
     /// disk cannot read back is not kept either until it can, but stays: all
@@ -222,19 +220,14 @@ impl Depot {
     /// # Errors
     ///
     /// When it could not read it.
-    pub fn share(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> io::Result<Option<Share>> {
+    pub fn share(&self, space: SpaceId, name: ChunkName, part: Part) -> io::Result<Option<Share>> {
         let filed = Filed::new(name, part);
-        let path = self.path(namespace, filed);
+        let path = self.path(space, filed);
         let read = filed.read(&path)?;
         let _was = if matches!(read, Read::Unread) {
-            self.unread().insert((namespace, filed))
+            self.unread().insert((space, filed))
         } else {
-            self.unread().remove(&(namespace, filed))
+            self.unread().remove(&(space, filed))
         };
         match read {
             Read::Good(share) => return Ok(Some(share)),
@@ -263,43 +256,38 @@ impl Depot {
     }
 
     /// The files that the disk did not read back.
-    fn unread(&self) -> MutexGuard<'_, BTreeSet<(NamespaceId, Filed)>> {
+    fn unread(&self) -> MutexGuard<'_, BTreeSet<(SpaceId, Filed)>> {
         self.unread.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `part` of the chunk of `namespace` named `name`, if it keeps it, or
+    /// `part` of the chunk of `space` named `name`, if it keeps it, or
     /// keeps the chunk whole, to cut it from.
     ///
     /// # Errors
     ///
     /// When it could not read it.
-    pub fn give(
-        &self,
-        namespace: NamespaceId,
-        name: ChunkName,
-        part: Part,
-    ) -> io::Result<Option<Share>> {
-        if let Some(share) = self.share(namespace, name, part)? {
+    pub fn give(&self, space: SpaceId, name: ChunkName, part: Part) -> io::Result<Option<Share>> {
+        if let Some(share) = self.share(space, name, part)? {
             return Ok(Some(share));
         }
-        let whole = self.chunk(namespace, name)?;
+        let whole = self.chunk(space, name)?;
         Ok(whole.and_then(|chunk| Share::of(&chunk, [part]).pop()))
     }
 
-    /// Whatever it keeps of the chunk of `namespace` named `name`: the chunk
+    /// Whatever it keeps of the chunk of `space` named `name`: the chunk
     /// alone, or else every piece.
     ///
     /// # Errors
     ///
     /// When it could not read a directory or a file.
-    pub fn shares(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Vec<Share>> {
-        if let Some(whole) = self.share(namespace, name, Part::Whole)? {
+    pub fn shares(&self, space: SpaceId, name: ChunkName) -> io::Result<Vec<Share>> {
+        if let Some(whole) = self.share(space, name, Part::Whole)? {
             return Ok(vec![whole]);
         }
-        let near = filed::files_in(&self.shelf(namespace, name))?;
+        let near = filed::files_in(&self.shelf(space, name))?;
         let mut shares = Vec::new();
         for filed in near.into_iter().filter(|filed| filed.chunk() == name) {
-            shares.extend(self.share(namespace, name, filed.part())?);
+            shares.extend(self.share(space, name, filed.part())?);
         }
         Ok(shares)
     }
@@ -314,10 +302,10 @@ impl Depot {
     /// When it could not read a directory or a file.
     pub fn scrub(&self, first: u8) -> io::Result<u64> {
         let mut read = 0_u64;
-        for namespace in self.namespaces()? {
-            for filed in filed::files_in(&self.under(namespace).join(format!("{first:02x}")))? {
+        for space in self.spaces()? {
+            for filed in filed::files_in(&self.under(space).join(format!("{first:02x}")))? {
                 let began = Instant::now();
-                let _share = self.share(namespace, filed.chunk(), filed.part())?;
+                let _share = self.share(space, filed.chunk(), filed.part())?;
                 read = read.saturating_add(1);
                 std::thread::sleep(began.elapsed());
             }
@@ -331,13 +319,13 @@ impl Depot {
         self.rotted.load(Ordering::Relaxed)
     }
 
-    /// The namespaces it keeps chunks of.
+    /// The spaces it keeps chunks of.
     ///
     /// # Errors
     ///
     /// When it could not read its directory.
-    pub fn namespaces(&self) -> io::Result<Vec<NamespaceId>> {
-        let mut namespaces = Vec::new();
+    pub fn spaces(&self) -> io::Result<Vec<SpaceId>> {
+        let mut spaces = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let named = entry
@@ -345,23 +333,23 @@ impl Depot {
                 .to_str()
                 .and_then(|name| name.parse().ok());
             if let Some(id) = named.filter(|_| entry.path().is_dir()) {
-                namespaces.push(NamespaceId::new(id));
+                spaces.push(SpaceId::new(id));
             }
         }
-        namespaces.sort_unstable();
-        Ok(namespaces)
+        spaces.sort_unstable();
+        Ok(spaces)
     }
 
-    /// The chunks of `namespace` it keeps a part of, with each part, but for
+    /// The chunks of `space` it keeps a part of, with each part, but for
     /// those that the disk did not read back when they were read last.
     ///
     /// # Errors
     ///
     /// When it could not read a directory.
-    pub fn kept(&self, namespace: NamespaceId) -> io::Result<BTreeMap<ChunkName, BTreeSet<Part>>> {
+    pub fn kept(&self, space: SpaceId) -> io::Result<BTreeMap<ChunkName, BTreeSet<Part>>> {
         let unread = self.unread().clone();
         let mut kept = BTreeMap::<ChunkName, BTreeSet<Part>>::new();
-        let firsts = match fs::read_dir(self.under(namespace)) {
+        let firsts = match fs::read_dir(self.under(space)) {
             Ok(firsts) => firsts,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(kept),
             Err(error) => return Err(error),
@@ -372,27 +360,22 @@ impl Depot {
                 continue;
             }
             let files = filed::files_in(&first)?.into_iter();
-            for filed in files.filter(|filed| !unread.contains(&(namespace, *filed))) {
+            for filed in files.filter(|filed| !unread.contains(&(space, *filed))) {
                 let _new = kept.entry(filed.chunk()).or_default().insert(filed.part());
             }
         }
         Ok(kept)
     }
 
-    /// Removes what it keeps of the chunks of `namespace` that `marks` does
+    /// Removes what it keeps of the chunks of `space` that `marks` does
     /// not name, where it was last held before `before`, and the files left
     /// from writes begun before it: how many files it removed.
     ///
     /// # Errors
     ///
     /// When it could not read a directory or remove a file.
-    pub fn sweep(
-        &self,
-        namespace: NamespaceId,
-        marks: &Marks,
-        before: SystemTime,
-    ) -> io::Result<u64> {
-        let under = self.under(namespace);
+    pub fn sweep(&self, space: SpaceId, marks: &Marks, before: SystemTime) -> io::Result<u64> {
+        let under = self.under(space);
         let mut removed = 0_u64;
         let firsts = match fs::read_dir(&under) {
             Ok(firsts) => firsts,
@@ -444,21 +427,21 @@ impl Depot {
         Ok(Swept::Removed)
     }
 
-    /// Where the chunks of `namespace` lie.
-    fn under(&self, namespace: NamespaceId) -> PathBuf {
-        self.dir.join(namespace.get().to_string())
+    /// Where the chunks of `space` lie.
+    fn under(&self, space: SpaceId) -> PathBuf {
+        self.dir.join(space.get().to_string())
     }
 
-    /// Where what is kept of the chunk of `namespace` named `name` lies,
+    /// Where what is kept of the chunk of `space` named `name` lies,
     /// among what is of others.
-    fn shelf(&self, namespace: NamespaceId, name: ChunkName) -> PathBuf {
+    fn shelf(&self, space: SpaceId, name: ChunkName) -> PathBuf {
         let [first, ..] = name.as_bytes();
-        self.under(namespace).join(format!("{first:02x}"))
+        self.under(space).join(format!("{first:02x}"))
     }
 
-    /// Where the file `filed` of `namespace` lies.
-    fn path(&self, namespace: NamespaceId, filed: Filed) -> PathBuf {
-        let dir = self.shelf(namespace, filed.chunk());
+    /// Where the file `filed` of `space` lies.
+    fn path(&self, space: SpaceId, filed: Filed) -> PathBuf {
+        let dir = self.shelf(space, filed.chunk());
         dir.join(filed.to_string())
     }
 }
@@ -467,7 +450,7 @@ impl Depot {
 #[derive(Debug)]
 pub struct Leaving<'depot> {
     depot: &'depot Depot,
-    at: (NamespaceId, Filed),
+    at: (SpaceId, Filed),
 }
 
 impl Leaving<'_> {
@@ -478,7 +461,7 @@ impl Leaving<'_> {
     ///
     /// When it could not remove the file.
     pub fn go(self) -> io::Result<bool> {
-        let (namespace, filed) = self.at;
+        let (space, filed) = self.at;
         let mut leaving = self
             .depot
             .looking
@@ -486,7 +469,7 @@ impl Leaving<'_> {
             .map_err(|_| io::Error::other("a hold panicked"))?;
         let goes = leaving.remove(&self.at);
         let gone = if goes {
-            fs::remove_file(self.depot.path(namespace, filed))
+            fs::remove_file(self.depot.path(space, filed))
         } else {
             Ok(())
         };
@@ -544,7 +527,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use oleaph_client::{Chunk, ChunkName, Part, Share};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::SpaceId;
 
     use super::super::marking::Marks;
     use super::Depot;
@@ -554,20 +537,20 @@ mod tests {
     }
 
     /// Has `depot` keep `chunk` whole.
-    fn hold(depot: &Depot, namespace: NamespaceId, chunk: &Chunk) -> io::Result<()> {
-        depot.hold(namespace, &Share::Whole(chunk.clone()))
+    fn hold(depot: &Depot, space: SpaceId, chunk: &Chunk) -> io::Result<()> {
+        depot.hold(space, &Share::Whole(chunk.clone()))
     }
 
-    /// The chunks of `namespace` that `depot` keeps a part of.
-    fn names(depot: &Depot, namespace: NamespaceId) -> Vec<ChunkName> {
-        depot.kept(namespace).unwrap().into_keys().collect()
+    /// The chunks of `space` that `depot` keeps a part of.
+    fn names(depot: &Depot, space: SpaceId) -> Vec<ChunkName> {
+        depot.kept(space).unwrap().into_keys().collect()
     }
 
     #[test]
     fn a_depot_tells_which_chunks_were_held_lately() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let (notes, mail) = (NamespaceId::new(7), NamespaceId::new(8));
+        let (notes, mail) = (SpaceId::new(7), SpaceId::new(8));
         let (one, other) = (chunk(b"one"), chunk(b"other"));
         hold(&depot, notes, &one).unwrap();
         assert_eq!(depot.fresh(), BTreeSet::new(), "from now on");
@@ -583,22 +566,22 @@ mod tests {
         let mut both = [one.name(), other.name()];
         both.sort_unstable();
         assert_eq!(names(&depot, notes), both);
-        assert_eq!(names(&depot, NamespaceId::new(9)), []);
+        assert_eq!(names(&depot, SpaceId::new(9)), []);
     }
 
     #[test]
     fn a_held_chunk_is_read_back_by_its_name() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"a chunk of a long note");
         hold(&depot, notes, &held).unwrap();
         hold(&depot, notes, &held).unwrap();
         assert_eq!(depot.chunk(notes, held.name()).unwrap(), Some(held.clone()));
         assert_eq!(
-            depot.chunk(NamespaceId::new(8), held.name()).unwrap(),
+            depot.chunk(SpaceId::new(8), held.name()).unwrap(),
             None,
-            "another namespace keeps its own"
+            "another space keeps its own"
         );
         assert_eq!(depot.chunk(notes, ChunkName::of(b"other")).unwrap(), None);
         let again = Depot::open(dir.path()).unwrap();
@@ -613,7 +596,7 @@ mod tests {
     fn a_chunk_whose_bytes_changed_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"what was held");
         hold(&depot, notes, &held).unwrap();
         let hex = held.name().to_string();
@@ -626,7 +609,7 @@ mod tests {
         assert_eq!(depot.chunk(notes, held.name()).unwrap(), None);
     }
 
-    /// Where `depot`'s chunk of namespace 7 named `name` lies, under `dir`.
+    /// Where `depot`'s chunk of space 7 named `name` lies, under `dir`.
     fn path_of(dir: &std::path::Path, name: ChunkName) -> std::path::PathBuf {
         let hex = name.to_string();
         dir.join("7")
@@ -654,7 +637,7 @@ mod tests {
     fn a_sweep_removes_only_old_chunks_no_catalog_names() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let named = chunk(b"named");
         let old = chunk(b"old and unnamed");
         let young = chunk(b"young and unnamed");
@@ -692,20 +675,18 @@ mod tests {
         assert!(!partial.exists());
         assert!(stray.exists(), "a file not named as a chunk is left");
         assert_eq!(
-            depot
-                .sweep(NamespaceId::new(9), &marks, hour_before)
-                .unwrap(),
+            depot.sweep(SpaceId::new(9), &marks, hour_before).unwrap(),
             0,
-            "a namespace it keeps nothing of"
+            "a space it keeps nothing of"
         );
-        assert_eq!(depot.namespaces().unwrap(), vec![notes]);
+        assert_eq!(depot.spaces().unwrap(), vec![notes]);
     }
 
     #[test]
     fn a_chunk_gone_bad_is_written_anew_when_held_again() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"what was held");
         hold(&depot, notes, &held).unwrap();
         fs::write(path_of(dir.path(), held.name()), b"rot").unwrap();
@@ -719,7 +700,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
         let held = chunk(b"whole");
-        hold(&depot, NamespaceId::new(1), &held).unwrap();
+        hold(&depot, SpaceId::new(1), &held).unwrap();
         let hex = held.name().to_string();
         let names: Vec<_> =
             fs::read_dir(dir.path().join("1").join(hex.get(..2).unwrap_or_default()))
@@ -733,7 +714,7 @@ mod tests {
     fn a_hold_mends_a_chunk_gone_bad_that_nothing_read() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"what was held");
         hold(&depot, notes, &held).unwrap();
         fs::write(path_of(dir.path(), held.name()), b"rot").unwrap();
@@ -746,7 +727,7 @@ mod tests {
     fn a_chunk_is_affirmed_once_read_whole_and_is_then_new() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"what was held");
         let name = held.name();
         assert_eq!(
@@ -774,7 +755,7 @@ mod tests {
     fn a_chunk_let_go_of_stays_if_it_is_held_first() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"leaves");
         let name = held.name();
         assert!(
@@ -804,7 +785,7 @@ mod tests {
     fn a_file_the_disk_cannot_read_back_is_not_kept_until_it_can() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let held = chunk(b"a chunk");
         hold(&depot, notes, &held).unwrap();
         let path = path_of(dir.path(), held.name());
@@ -835,7 +816,7 @@ mod tests {
     fn what_fails_a_read_but_the_disk_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let (notes, name) = (NamespaceId::new(7), ChunkName::of(b"a chunk"));
+        let (notes, name) = (SpaceId::new(7), ChunkName::of(b"a chunk"));
         // A directory is there and cannot be read as a file.
         fs::create_dir_all(path_of(dir.path(), name)).unwrap();
         assert!(depot.chunk(notes, name).is_err());
@@ -846,7 +827,7 @@ mod tests {
     fn a_scrub_removes_the_bad_chunks_of_its_share() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let (good, bad) = (chunk(b"good"), chunk(b"bad"));
         let [mine, ..] = *bad.name().as_bytes();
         for held in [&good, &bad] {
@@ -870,7 +851,7 @@ mod tests {
     fn a_piece_is_kept_beside_others_and_the_whole() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let whole = chunk(b"in pieces");
         let (name, pieces) = (whole.name(), pieces(&whole));
         for piece in &pieces[1..3] {
@@ -905,7 +886,7 @@ mod tests {
     fn a_piece_whose_file_changed_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let whole = chunk(b"in pieces");
         let (name, pieces) = (whole.name(), pieces(&whole));
         let path = path_of(dir.path(), name).with_file_name(format!("{name}.4+2.0"));
@@ -930,7 +911,7 @@ mod tests {
     fn pieces_of_chunks_nothing_names_are_swept() {
         let dir = tempfile::tempdir().unwrap();
         let depot = Depot::open(dir.path()).unwrap();
-        let notes = NamespaceId::new(7);
+        let notes = SpaceId::new(7);
         let whole = chunk(b"in pieces");
         for piece in pieces(&whole) {
             depot.hold(notes, &piece).unwrap();

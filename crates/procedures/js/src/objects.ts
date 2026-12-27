@@ -1,6 +1,6 @@
 /// <reference path="./host.d.ts" />
 
-/** The buckets and objects of the namespace (Oleaph Storage), as an app reaches them. */
+/** The buckets and objects of the space (Oleaph Storage), as an app reaches them. */
 
 import * as objectsHost from "oleaph:db/objects@0.1.0";
 import type { Object as Told } from "oleaph:db/objects@0.1.0";
@@ -61,7 +61,7 @@ function stored({ size, contentType, etag, metadata, created }: Told): StoredObj
   return { size, contentType, etag, metadata: Object.fromEntries(metadata), created };
 }
 
-/** A bucket of the namespace's objects: `db.bucket` names one. */
+/** A bucket of the space's objects: `db.bucket` names one. */
 export class Bucket {
   readonly name: string;
 
@@ -149,7 +149,7 @@ function held<T>(ask: () => T): T | undefined {
 }
 
 /**
- * The bucket called `name`. Its namespace grants the app its objects with
+ * The bucket called `name`. Its space grants the app its objects with
  * `write:objects/`, or `read:objects/` if it only reads them.
  */
 export function bucket(name: string): Bucket {

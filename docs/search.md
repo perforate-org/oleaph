@@ -1,10 +1,10 @@
 # Search
 
-A namespace can index the text of its values and answer searches by words, in Japanese and English,
+A space can index the text of its values and answer searches by words, in Japanese and English,
 and by meaning.
 
 ```text
-searchable default text           # index the namespace; `none` stops it
+searchable default text           # index the space; `none` stops it
 search default red apples         # the passages that match best
 ```
 
@@ -23,6 +23,6 @@ oleaph run … --http 127.0.0.1:8080 --http-search default
 curl 'http://127.0.0.1:8080/default/_search?q=red+apples'
 ```
 
-`GET /<namespace>/_search?q=…` answers searches and `POST /<namespace>/_ask` questions. Both can
-show any passage of the namespace to anyone who asks, so a node answers only for the namespaces
+`GET /<space>/_search?q=…` answers searches and `POST /<space>/_ask` questions. Both can
+show any passage of the space to anyone who asks, so a node answers only for the spaces
 that a `--http-search` names, and `403` for others.

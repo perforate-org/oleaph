@@ -4,7 +4,7 @@
 use std::ops::Bound;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{NamespaceName, Registry};
+use oleaph_meta::{Registry, SpaceName};
 use oleaph_metrics::{Exposition, Label, Values};
 use oleaph_net::{Replica, Store};
 use oleaph_objects::{BucketName, PlaceName, Standing, standings};
@@ -34,9 +34,9 @@ pub fn metrics(store: &Store) -> String {
         if replica.duty() != Duty::Mine {
             continue;
         }
-        let namespace = replica.read_local(|state| state.shard().namespace());
-        let mut named = registry.iter().flat_map(Registry::namespaces);
-        let name = named.find(|(_, known)| known.id() == namespace);
+        let space = replica.read_local(|state| state.shard().space());
+        let mut named = registry.iter().flat_map(Registry::spaces);
+        let name = named.find(|(_, known)| known.id() == space);
         if let Some((name, _)) = name {
             told.extend(known(&replica).into_iter().map(|copy| (name.clone(), copy)));
         }
@@ -59,11 +59,11 @@ fn known(replica: &Replica) -> Vec<(BucketName, PlaceName, Standing)> {
 }
 
 /// The page that says what is `told`.
-fn page(told: &[(NamespaceName, (BucketName, PlaceName, Standing))]) -> String {
+fn page(told: &[(SpaceName, (BucketName, PlaceName, Standing))]) -> String {
     let mut out = Exposition::default();
-    for (namespace, (bucket, place, standing)) in told {
+    for (space, (bucket, place, standing)) in told {
         let labels = [
-            Label::new("namespace", namespace),
+            Label::new("space", space),
             Label::new("bucket", bucket),
             Label::new("place", place),
         ];

@@ -179,7 +179,7 @@ async fn a_request_without_a_voucher_that_lets_it_reads_nothing() {
         (
             format!("/other/_objects/attached/a/x.txt?voucher={text}"),
             "404",
-            "no namespace",
+            "no space",
         ),
     ] {
         let got = exchange(&apps, &request("GET", &target, "")).await;
@@ -289,7 +289,7 @@ async fn a_voucher_issued_to_a_principal_is_redeemed_only_by_its_signature() {
 }
 
 #[tokio::test]
-async fn an_apps_origin_fetches_its_namespaces_objects() {
+async fn an_apps_origin_fetches_its_spaces_objects() {
     let apps = vouched(bearer(Access::Read)).await;
     apps.hosting
         .set("https://apps.example".parse().unwrap())

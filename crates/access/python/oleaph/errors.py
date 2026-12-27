@@ -50,14 +50,14 @@ class UnavailableError(OleaphError):
     code = "unavailable"
 
 
-class NamespaceNotFoundError(OleaphError):
-    """The cluster has no such namespace."""
+class SpaceNotFoundError(OleaphError):
+    """The cluster has no such space."""
 
-    code = "namespace-not-found"
+    code = "space-not-found"
 
 
 class MissingCharterError(OleaphError):
-    """The namespace is Byzantine fault tolerant, and no charter given leads to it."""
+    """The space is Byzantine fault tolerant, and no charter given leads to it."""
 
     code = "missing-charter"
 
@@ -115,7 +115,7 @@ class ConstraintViolationError(OleaphError):
 
 
 class LimitExceededError(OleaphError):
-    """The part of the graph a node lies in, the node, or the namespace is full."""
+    """The part of the graph a node lies in, the node, or the space is full."""
 
     code = "limit-exceeded"
 

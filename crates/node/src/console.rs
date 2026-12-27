@@ -2,33 +2,33 @@
 //!
 //! Reads and writes go to the node's replica of the shard that holds the
 //! key; membership changes go to every shard the node holds, the meta
-//! shard among them. A split, `shards`, the namespace commands and
-//! `in <namespace>` ask the meta shard's leader, found through this node's
+//! shard among them. A split, `shards`, the space commands and
+//! `in <space>` ask the meta shard's leader, found through this node's
 //! replica of the meta shard, wherever it is.
 //!
-//! A key is a key of the default namespace, or of the one `in` names.
+//! A key is a key of the default space, or of the one `in` names.
 //!
 //! ```text
-//! put <key> <value> [in <namespace>]   write through this node, which must lead the key's shard
-//! del <key> [in <namespace>]
-//! get <key> [in <namespace>]           a linearizable read through the leader
-//! split <key> [in <namespace>]         split the shard that holds <key> there, under an id the meta shard allocates
-//! split slot <n>           split the default namespace's shard where Redis Cluster's slot <n> begins
-//! shards                   every shard the meta shard records, with its span, epoch, namespace and replicas
-//! namespace <name> cft     make a namespace whose shards are crash fault tolerant, on the meta shard's voters;
+//! put <key> <value> [in <space>]   write through this node, which must lead the key's shard
+//! del <key> [in <space>]
+//! get <key> [in <space>]           a linearizable read through the leader
+//! split <key> [in <space>]         split the shard that holds <key> there, under an id the meta shard allocates
+//! split slot <n>           split the default space's shard where Redis Cluster's slot <n> begins
+//! shards                   every shard the meta shard records, with its span, epoch, space and replicas
+//! space <name> cft     make a space whose shards are crash fault tolerant, on the meta shard's voters;
 //!                          a bft one is made by its committee's charter
-//! namespaces               every namespace by name, with its id, assurance, durability and protection, then each pair that may mix
-//! mix <name> <name>        let one transaction span a cft and a bft namespace: only as safe as the cft side
-//! durability <name> sync   have the namespace's replicas sync each write before they acknowledge it (the default)
+//! spaces               every space by name, with its id, assurance, durability and protection, then each pair that may mix
+//! mix <name> <name>        let one transaction span a cft and a bft space: only as safe as the cft side
+//! durability <name> sync   have the space's replicas sync each write before they acknowledge it (the default)
 //! durability <name> interval <ms>
-//!                          have a cft namespace's replicas sync acknowledged writes at most <ms> after:
+//!                          have a cft space's replicas sync acknowledged writes at most <ms> after:
 //!                          a crash or a power loss of a quorum within it loses them
 //! durability <name> leader <ms>
 //!                          as interval, and the leader answers a write once its own log holds it
 //! durability <name> fast   as sync, and a write that only sets or removes keys, none for a while,
 //!                          takes one round trip: a superquorum of voters records it as the leader appends it
 //! install <name> <app> <file>
-//!                          install in a cft namespace the app <app> as the Wasm component <file> holds, or its new version;
+//!                          install in a cft space the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
 //! try <name> <app> <file>  keep the Wasm component <file> holds beside the version the app runs, to be tried: a node
 //!                          that serves apps at origins of their own shows it at `0<version>-<app>.<name>.<base>`,
@@ -37,45 +37,45 @@
 //!                          have the app run a version of it that is kept, by the 12 digits `try` and `apps` tell
 //! rollback <name> <app>    have the app run the version it ran before; again, the one before that, of the last three.
 //!                          The version goes back, and what the app wrote stays as it is
-//! uninstall <name> <app>   remove the app from the namespace, and every version kept of it
+//! uninstall <name> <app>   remove the app from the space, and every version kept of it
 //! controllers <name> [<key>…|none]
-//!                          let the clients of these keys, and no others, install a cft namespace's apps from afar with
-//!                          `oleaph apps`, remove them, and say their grants and who writes the namespace; `none` for no one
-//!                          (the default). A bft namespace's are those its charter names. Without a key, who they are
+//!                          let the clients of these keys, and no others, install a cft space's apps from afar with
+//!                          `oleaph apps`, remove them, and say their grants and who writes the space; `none` for no one
+//!                          (the default). A bft space's are those its charter names. Without a key, who they are
 //! writers <name> apps|anyone
-//!                          have only the namespace's apps write its keys, or anyone (the default)
-//! fuel <name> <n>          let each call of a script or an app in the namespace that may write run at most <n> instructions
+//!                          have only the space's apps write its keys, or anyone (the default)
+//! fuel <name> <n>          let each call of a script or an app in the space that may write run at most <n> instructions
 //!                          (a billion by default, ten at most); a call that runs out fails and writes nothing
 //! read-fuel <name> <n>     let each that only reads run at most <n> instructions (five billion by default, ten at most)
-//! memory <name> <n>MiB     let each call of an app in the namespace hold at most <n> MiB of memory, 1 to 512
+//! memory <name> <n>MiB     let each call of an app in the space hold at most <n> MiB of memory, 1 to 512
 //!                          (128 by default); a call that asks for more is refused it, and most then fail
 //! http <name> <n>MiB <m>MiB
-//!                          let the body of an HTTP request to an app in the namespace hold at most <n> MiB (2 by default),
+//!                          let the body of an HTTP request to an app in the space hold at most <n> MiB (2 by default),
 //!                          and that of its response at most <m> (4 by default), each 1 to 32
-//! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
+//! outcalls <name> <place>… let the space's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! grant <name> <app> <grant>…
 //!                          let the app reach keys outside its space: read:<prefix> to read those that begin
-//!                          with <prefix>, write:<prefix> to write them too; read-graph to read the namespace's
+//!                          with <prefix>, write:<prefix> to write them too; read-graph to read the space's
 //!                          graph, write-graph to change it too. `none` for nothing (the default).
 //!                          A procedure declares the keys it reaches; the app's HTTP handler reaches them all
 //! limit <name> <app> stores <bytes> burns <fuel>
-//!                          let the app's space store at most <bytes> on all the namespace's shards together, and its
+//!                          let the app's space store at most <bytes> on all the space's shards together, and its
 //!                          calls burn at most <fuel> a day (UTC), either `none` for no limit; an app that stores more
 //!                          has its calls that write refused, one that burned more all its calls until the next day.
 //!                          `limit <name> <app> none` for no limits (the default)
 //! sizes <name> body <bytes> code <bytes> functions <n> globals <n>
-//!                          let an app's version in the namespace hold at most <bytes> in all, and each module it holds
+//!                          let an app's version in the space hold at most <bytes> in all, and each module it holds
 //!                          at most <bytes> of code, <n> functions and <n> globals, up to
 //!                          body 104857600 code 104857600 functions 1000000 globals 20000. `sizes <name> default`
 //!                          for body 67108864 code 12582912 functions 50000 globals 1000 (the default)
 //! searchable <name> text|reranked|judged|none
-//!                          have the namespace's replicas index the text of its values for search, or not (the default);
+//!                          have the space's replicas index the text of its values for search, or not (the default);
 //!                          `reranked` and `judged` also say how a search ranks unless it says so itself
-//! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
-//! gql <name> <statement…>  what the namespace's graph answers to the statement, in JSON: this is how an operator makes the
+//! search <name> <query…>  the passages of the space that best match the query, as this node indexed them
+//! gql <name> <statement…>  what the space's graph answers to the statement, in JSON: this is how an operator makes the
 //!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
-//! apps                     every namespace with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
+//! apps                     every space with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, those they ran `before` and those `tried`, their grants,
 //!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
@@ -85,16 +85,16 @@
 //! pages <name> <app>       of the requests this node had for pages of the app that one kept may answer, how many were; and how
 //!                          long the app took to draw each kind of page, as its handler names it in `oleaph-route`
 //! protection <name> checksummed
-//!                          have a cft namespace's replicas checksum each entry of their logs (the default)
+//!                          have a cft space's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
 //!                          so that a change to a log on disk is found when it is opened
 //! operator [<key>]         hand the region to <key>, or claim it for this node's caller key
 //! move <name> <start>..[<end>] to memory|pages
-//!                          keep a cft namespace's span of keys in that medium; the operator's node signs it
+//!                          keep a cft space's span of keys in that medium; the operator's node signs it
 //! move <name> <start>..[<end>] into <name>
-//!                          move a cft namespace's span of keys into a bft namespace
+//!                          move a cft space's span of keys into a bft space
 //! move <name> <start>..[<end>] flush <name> [whole] [carry|evict] [every <ms>|above <bytes>]
-//!                          write a cft namespace's span of keys into another cft namespace, now and then
+//!                          write a cft space's span of keys into another cft space, now and then
 //! flush <serial>           run a round of a flush now
 //! stop <serial>            stop a flush, or a move only ordered
 //! moves                    the region's operator, and every move with how far it got
@@ -128,23 +128,23 @@
 //!                          follow opens
 //! convey <id> <id> slots <n>..<n> until <ms>|within <ms>
 //!                          the same for the keys and partitions of the slots from the first to before the last
-//! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a namespace, as this
+//! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a space, as this
 //!                          node's caller
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
-//! tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
+//! tenants <id>             the spaces that share shards, as the directory shard <id> keeps lists them, each with its
 //!                          number, name, shard, stage and owner
-//! tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
+//! tenant <id> share <id>   have that directory place spaces on the second shard from now on; a steward's to ask
 //!                          it tells clients where that stands, as the charter this node was given of it says
-//! tenant <id> stand <id>   have it tell only that, of a shard that holds no namespace yet or that it told nothing of
+//! tenant <id> stand <id>   have it tell only that, of a shard that holds no space yet or that it told nothing of
 //! tenant <id> shards       the shards that directory tells of, each with the epoch it stands in, and whose it is alone
 //! tenant <id> open <name> [<principal>]
-//!                          open a namespace there, which is then this node's caller's, or that principal's
+//!                          open a space there, which is then this node's caller's, or that principal's
 //! tenant <id> move <n> <id>
-//!                          move the namespace of that number to the second shard, where it is written to again once all
+//!                          move the space of that number to the second shard, where it is written to again once all
 //!                          of it came; a steward's to ask
 //! tenant <id> reserve <n> <id>
 //!                          the same, to a shard that holds no other, and from then on holds that one alone
-//! tenant <id> erase <n>    erase the namespace of that number for good; its owner's to ask
+//! tenant <id> erase <n>    erase the space of that number for good; its owner's to ask
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
 //! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
@@ -152,7 +152,7 @@
 //! quit
 //! ```
 //!
-//! See [`crate::namespace`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
+//! See [`crate::space`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
 //! changes, [`crate::charter::amendment`] for how its terms do, and
 //! [`crate::charter::registration`] for how the global registry learns of both.
 //!
@@ -175,14 +175,14 @@ use oleaph_http::Views;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
     Announcement, Assurance, Controllers, Controlling, Durability, Keeping, Meta, MetaError, Mix,
-    Mixing, Namespace, NamespaceName, Protecting, Protection, Reported,
+    Mixing, Protecting, Protection, Reported, Space, SpaceName,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_objects::Depot;
 use oleaph_raft::Backup;
 use oleaph_raft::Busy;
 use oleaph_shard::Applied;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
 
@@ -204,35 +204,35 @@ use crate::chores::install::asked;
 use crate::chores::report;
 use crate::client::gql;
 use crate::client::watch::Watch;
-use crate::namespace::{self, Region};
+use crate::space::{self, Region};
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 
 pub use crate::charter::Committees;
 
-/// A key the console names: the key, and the namespace it is a key of.
+/// A key the console names: the key, and the space it is a key of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
-    namespace: NamespaceName,
+    space: SpaceName,
     key: String,
 }
 
 impl Key {
-    /// `key` of the namespace called `namespace`.
+    /// `key` of the space called `space`.
     #[must_use]
-    pub const fn new(namespace: NamespaceName, key: String) -> Self {
-        Self { namespace, key }
+    pub const fn new(space: SpaceName, key: String) -> Self {
+        Self { space, key }
     }
 
-    /// Reads `key`, then `in <namespace>` or nothing for the default
-    /// namespace.
+    /// Reads `key`, then `in <space>` or nothing for the default
+    /// space.
     fn parse(key: &str, rest: &[&str]) -> Option<Self> {
-        let namespace = match rest {
-            [] => NamespaceName::default_name(),
+        let space = match rest {
+            [] => SpaceName::default_name(),
             ["in", name] => name.parse().ok()?,
             _ => return None,
         };
-        Some(Self::new(namespace, key.to_owned()))
+        Some(Self::new(space, key.to_owned()))
     }
 }
 
@@ -253,15 +253,15 @@ pub enum Command {
     Get(Key),
     /// Splits the shard that holds a key there.
     Split(Key),
-    /// Splits the default namespace's shard where a slot of Redis
+    /// Splits the default space's shard where a slot of Redis
     /// Cluster's begins.
     SplitSlot(Slot),
     /// Lists the shards the registry records.
     Shards,
-    /// Makes a namespace.
-    Namespace(NamespaceName, Assurance),
-    /// Lists the namespaces the registry records.
-    Namespaces,
+    /// Makes a space.
+    Space(SpaceName, Assurance),
+    /// Lists the spaces the registry records.
+    Spaces,
     /// Lists where each node serves Redis clients, as the meta shard
     /// records it.
     Gateways,
@@ -269,27 +269,27 @@ pub enum Command {
     Rooms,
     /// Have a node keep no pieces of chunks any more.
     Dismiss(NodeId),
-    /// Lets one transaction span two namespaces of different assurances.
-    Mix(NamespaceName, NamespaceName),
-    /// Has a namespace's replicas keep its writes as durably as this.
-    Durability(NamespaceName, Durability),
-    /// Has a namespace's replicas protect their logs as this says.
-    Protection(NamespaceName, Protection),
-    /// Installs an app in a namespace, removes one, or says who may write
-    /// the namespace.
-    Install(NamespaceName, Installation),
-    /// Has these control a namespace.
-    Control(NamespaceName, Controllers),
-    /// Shows who controls a namespace.
-    Controllers(NamespaceName),
-    /// Lists the apps of each namespace, and who may write it.
+    /// Lets one transaction span two spaces of different assurances.
+    Mix(SpaceName, SpaceName),
+    /// Has a space's replicas keep its writes as durably as this.
+    Durability(SpaceName, Durability),
+    /// Has a space's replicas protect their logs as this says.
+    Protection(SpaceName, Protection),
+    /// Installs an app in a space, removes one, or says who may write
+    /// the space.
+    Install(SpaceName, Installation),
+    /// Has these control a space.
+    Control(SpaceName, Controllers),
+    /// Shows who controls a space.
+    Controllers(SpaceName),
+    /// Lists the apps of each space, and who may write it.
     Apps,
     /// Shows how an app answered requests on this node.
-    Watch(Watch, NamespaceName, AppName),
-    /// Searches the passages this node indexed in a namespace.
-    Search(NamespaceName, String),
-    /// Asks a statement in GQL of a namespace's graph.
-    Gql(NamespaceName, String),
+    Watch(Watch, SpaceName, AppName),
+    /// Searches the passages this node indexed in a space.
+    Search(SpaceName, String),
+    /// Asks a statement in GQL of a space's graph.
+    Gql(SpaceName, String),
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
@@ -328,8 +328,8 @@ pub enum Command {
     /// member of, to a handover of keys between two of them.
     Convey(Wanted),
     /// Carries the keys of the handover a registry holds open for a BFT
-    /// shard of the namespace of a name.
-    Carry(NamespaceName, ShardId),
+    /// shard of the space of a name.
+    Carry(SpaceName, ShardId),
     /// Has the members of a BFT shard's committee post the keys they vote
     /// with in the epoch after, and shows a proposal under them.
     Renew(ShardId),
@@ -356,11 +356,11 @@ pub enum Command {
     Register(PathBuf),
     /// Shows every shard a registry records.
     Registry(ShardId),
-    /// Asks a directory of the namespaces that share shards.
+    /// Asks a directory of the spaces that share shards.
     Tenants(Asking),
-    /// Finds where the namespace of a name lives, in the registry a
+    /// Finds where the space of a name lives, in the registry a
     /// charter file charters, as a client does.
-    Find(PathBuf, NamespaceName),
+    Find(PathBuf, SpaceName),
     /// Forgets old decisions on transactions across shards.
     Collect,
     /// Removes the expired values among the first keys of each shard this
@@ -387,8 +387,8 @@ pub enum Reply {
     Quit,
 }
 
-const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] | split slot <n> \
-                    | shards | namespace <name> cft | namespaces | gateways | rooms | dismiss <id> | mix <name> <name> \
+const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <space>] | split slot <n> \
+                    | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
@@ -420,10 +420,8 @@ impl Command {
             ["split", "slot", number] => Self::SplitSlot(Slot::new(number.parse().ok()?)?),
             ["split", at, rest @ ..] => Self::Split(Key::parse(at, rest)?),
             ["shards"] => Self::Shards,
-            ["namespace", name, assurance] => {
-                Self::Namespace(name.parse().ok()?, assurance.parse().ok()?)
-            }
-            ["namespaces"] => Self::Namespaces,
+            ["space", name, assurance] => Self::Space(name.parse().ok()?, assurance.parse().ok()?),
+            ["spaces"] => Self::Spaces,
             ["gateways"] => Self::Gateways,
             ["rooms"] => Self::Rooms,
             ["dismiss", id] => Self::Dismiss(id.parse().ok()?),
@@ -528,14 +526,14 @@ pub async fn execute(
         Command::Split(at) => split(store, ask, &at).await,
         Command::SplitSlot(slot) => split_slot(store, ask, slot).await,
         Command::Shards => shards(store, ask).await,
-        Command::Namespace(name, assurance) => {
+        Command::Space(name, assurance) => {
             meta_elected(store).await;
-            match Box::pin(namespace::create(store, ask, &name, assurance)).await {
+            match Box::pin(space::create(store, ask, &name, assurance)).await {
                 Ok(shard) => format!("ok: {name} starts as {shard}"),
                 Err(error) => format!("error: {error}"),
             }
         }
-        Command::Namespaces => namespaces(store, ask).await,
+        Command::Spaces => spaces(store, ask).await,
         Command::Gateways => gateways(store, ask).await,
         Command::Rooms => keepers(store, ask).await,
         Command::Dismiss(id) => dismiss(store, ask, id).await,
@@ -584,7 +582,7 @@ pub async fn execute(
             format!("{shard} terms {}", replica.terms())
         }),
         Command::Vouchers => each_committee(committees, |shard, replica| {
-            peer_lines((shard, replica.shard().namespace()), &replica.vouchers())
+            peer_lines((shard, replica.shard().space()), &replica.vouchers())
         }),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
@@ -670,7 +668,7 @@ async fn written(
     let writing = backup.writing(dir)?;
     let depot = Depot::open(writing.path().join(CHUNKS))?;
     let gathered = bodies::gathered(&backup, source, &depot).await;
-    let lost = gathered.map_err(|(namespace, error)| Unrestored::Bodies(namespace, error))?;
+    let lost = gathered.map_err(|(space, error)| Unrestored::Bodies(space, error))?;
     writing.finish()?;
     let written = format!("{} shards in {}", backup.shards().count(), dir.display());
     Ok(match lost {
@@ -975,10 +973,10 @@ fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
         .join(" ")
 }
 
-/// Where the namespace `name` lives, as a client that starts from the
+/// Where the space `name` lives, as a client that starts from the
 /// registry the charter in `file` charters finds it, asking through
 /// `net` the nodes it knows of and the registry's members.
-async fn find(net: Net<'_>, file: &Path, name: &NamespaceName) -> String {
+async fn find(net: Net<'_>, file: &Path, name: &SpaceName) -> String {
     let charter = match Charter::read(file) {
         Ok(charter) => charter,
         Err(error) => return format!("error: {error}"),
@@ -986,9 +984,9 @@ async fn find(net: Net<'_>, file: &Path, name: &NamespaceName) -> String {
     let client = crate::client(net).finding(charter.shard(), charter.standing());
     match client.find(name).await {
         None => format!("error: no member of {} answered", charter.shard()),
-        Some(Found::Unnamed) => format!("no namespace is named {name}"),
+        Some(Found::Unnamed) => format!("no space is named {name}"),
         Some(Found::Shards {
-            namespace,
+            space,
             map,
             standings,
         }) => {
@@ -1005,22 +1003,22 @@ async fn find(net: Net<'_>, file: &Path, name: &NamespaceName) -> String {
                     )
                 })
                 .collect();
-            format!("{name} is {namespace}, kept by {}", kept.join("; "))
+            format!("{name} is {space}, kept by {}", kept.join("; "))
         }
         Some(Found::Region {
-            namespace,
+            space,
             operator,
             region: Some(region),
         }) => format!(
-            "{name} is {namespace}, run by {operator} with region meta {}",
+            "{name} is {space}, run by {operator} with region meta {}",
             listening(region.entries())
         ),
         Some(Found::Region {
-            namespace,
+            space,
             operator,
             region: None,
         }) => format!(
-            "{name} is {namespace}, run by {operator}, who has not said where its region meta listens"
+            "{name} is {space}, run by {operator}, who has not said where its region meta listens"
         ),
         Some(_) => format!("error: {name} lives where this node does not know"),
     }
@@ -1075,7 +1073,7 @@ async fn convey(net: Net<'_>, committees: &Committees, wanted: &Wanted) -> Strin
 async fn carry(
     held: (Net<'_>, &Committees),
     caller: &SigningKey,
-    of: (&NamespaceName, ShardId),
+    of: (&SpaceName, ShardId),
 ) -> String {
     let carried = crate::chores::committees::convey::carry(held, caller, of);
     match Box::pin(carried).await {
@@ -1121,10 +1119,10 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     meta_elected(store).await;
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
-    let namespace = Box::pin(namespace::resolve(store, ask, &key.namespace))
+    let space = Box::pin(space::resolve(store, ask, &key.space))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    let replica = held_in(store, namespace, key.key.as_bytes()).ok_or_else(unheld)?;
+    let replica = held_in(store, space, key.key.as_bytes()).ok_or_else(unheld)?;
     elected(&replica).await;
     Ok(replica)
 }
@@ -1146,14 +1144,12 @@ async fn meta_elected(store: &Store) {
     drop(meta(store).await);
 }
 
-/// The replica of the shard of `namespace` that holds `key`, if this node
+/// The replica of the shard of `space` that holds `key`, if this node
 /// holds one.
-fn held_in(store: &Store, namespace: NamespaceId, key: &[u8]) -> Option<Arc<Replica>> {
+fn held_in(store: &Store, space: SpaceId, key: &[u8]) -> Option<Arc<Replica>> {
     held(store).find(|replica| {
         let shard = replica.shard();
-        replica.shard_id() != ShardId::META
-            && shard.namespace() == namespace
-            && shard.keys().contains(key)
+        replica.shard_id() != ShardId::META && shard.space() == space && shard.keys().contains(key)
     })
 }
 
@@ -1223,16 +1219,16 @@ async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
     }
 }
 
-/// Splits the default namespace's shard where `slot` begins.
+/// Splits the default space's shard where `slot` begins.
 async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
-    let name = NamespaceName::default_name();
+    let name = SpaceName::default_name();
     meta_elected(store).await;
-    let namespace = match Box::pin(namespace::resolve(store, ask, &name)).await {
-        Ok(namespace) => namespace,
+    let space = match Box::pin(space::resolve(store, ask, &name)).await {
+        Ok(space) => space,
         Err(error) => return format!("error: {error}"),
     };
     let at = slot.start();
-    let Some(replica) = held_in(store, namespace, &at) else {
+    let Some(replica) = held_in(store, space, &at) else {
         return unheld();
     };
     elected(&replica).await;
@@ -1315,17 +1311,17 @@ async fn dismiss(store: &Store, ask: &Quic, id: NodeId) -> String {
     }
 }
 
-/// Lists the namespaces the meta shard records, one a line.
-async fn namespaces(store: &Store, ask: &Quic) -> String {
+/// Lists the spaces the meta shard records, one a line.
+async fn spaces(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Meta::new(&meta, ask).registry().await {
         Ok(registry) => {
-            let named = registry.namespaces().map(|(name, namespace)| {
-                let durability = registry.durability(namespace.id());
-                let protection = registry.protection(namespace.id());
-                format!("{name} {namespace} {durability} {protection}")
+            let named = registry.spaces().map(|(name, space)| {
+                let durability = registry.durability(space.id());
+                let protection = registry.protection(space.id());
+                format!("{name} {space} {durability} {protection}")
             });
             let mixed = registry.mixed().map(|mix| format!("mix {mix}"));
             named.chain(mixed).collect::<Vec<String>>().join("\n")
@@ -1334,62 +1330,57 @@ async fn namespaces(store: &Store, ask: &Quic) -> String {
     }
 }
 
-/// Has `controllers`, and no one else, control the namespace `name`.
-async fn control(
-    store: &Store,
-    ask: &Quic,
-    name: NamespaceName,
-    controllers: Controllers,
-) -> String {
+/// Has `controllers`, and no one else, control the space `name`.
+async fn control(store: &Store, ask: &Quic, name: SpaceName, controllers: Controllers) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
     controlling(Box::pin(Meta::new(&meta, ask).control(name, controllers)).await)
 }
 
-/// Who controls the namespace `name`.
-async fn controllers(store: &Store, ask: &Quic, name: NamespaceName) -> String {
+/// Who controls the space `name`.
+async fn controllers(store: &Store, ask: &Quic, name: SpaceName) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
     controlling(Box::pin(Meta::new(&meta, ask).controllers(name)).await)
 }
 
-/// Who controls a namespace, as the meta shard found, on one line.
+/// Who controls a space, as the meta shard found, on one line.
 fn controlling(found: Result<Controlling, MetaError>) -> String {
     match found {
-        Ok(Controlling::Controlled(namespace, controllers)) => {
-            format!("ok: {namespace}'s controllers are {controllers}")
+        Ok(Controlling::Controlled(space, controllers)) => {
+            format!("ok: {space}'s controllers are {controllers}")
         }
-        Ok(Controlling::Chartered(namespace)) => {
-            format!("error: {namespace}'s controllers are those its charter names")
+        Ok(Controlling::Chartered(space)) => {
+            format!("error: {space}'s controllers are those its charter names")
         }
-        Ok(Controlling::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(Controlling::Unknown(name)) => format!("error: there is no space {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
 }
 
-/// Every namespace's apps, each with the digest of its version, who may
-/// write the namespace, what a call in it may use, and where its
+/// Every space's apps, each with the digest of its version, who may
+/// write the space, what a call in it may use, and where its
 /// apps may call out to.
-/// The passages of the namespace `name` this node indexed that best match
+/// The passages of the space `name` this node indexed that best match
 /// `query`, one a line: the document's key, the passage's number and its
 /// text on one line.
 async fn search(
     store: &Store,
     ask: &Quic,
     indexes: &Indexes,
-    name: &NamespaceName,
+    name: &SpaceName,
     query: &str,
 ) -> String {
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
-    let namespace = match Box::pin(namespace::resolve(store, ask, name)).await {
-        Ok(namespace) => namespace,
+    let space = match Box::pin(space::resolve(store, ask, name)).await {
+        Ok(space) => space,
         Err(error) => return format!("error: {error}"),
     };
-    match indexes.search_here(namespace, query, SEARCHED) {
+    match indexes.search_here(space, query, SEARCHED) {
         Ok(hits) if hits.is_empty() => format!("no passage of {name} matches"),
         Ok(hits) => hits
             .iter()
@@ -1403,50 +1394,48 @@ async fn search(
 /// How many passages `search` shows.
 const SEARCHED: usize = 10;
 
-/// Has the replicas of the namespace `name` keep its writes as
+/// Has the replicas of the space `name` keep its writes as
 /// `durability` says.
-async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durability) -> String {
+async fn keep(store: &Store, ask: &Quic, name: SpaceName, durability: Durability) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Box::pin(Meta::new(&meta, ask).keep(name, durability)).await {
-        Ok(Keeping::Kept(namespace, durability)) => format!(
-            "ok: {namespace} keeps writes {durability}, on each node within {}s",
-            namespace::KEPT_EVERY.as_secs()
+        Ok(Keeping::Kept(space, durability)) => format!(
+            "ok: {space} keeps writes {durability}, on each node within {}s",
+            space::KEPT_EVERY.as_secs()
         ),
-        Ok(Keeping::Unkept(namespace)) => {
-            format!(
-                "error: {namespace} syncs each write: its members answer for what they acknowledge"
-            )
+        Ok(Keeping::Unkept(space)) => {
+            format!("error: {space} syncs each write: its members answer for what they acknowledge")
         }
-        Ok(Keeping::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(Keeping::Unknown(name)) => format!("error: there is no space {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
 }
 
-/// Has the replicas of the namespace `name` protect their logs as
+/// Has the replicas of the space `name` protect their logs as
 /// `protection` says.
-async fn protect(store: &Store, ask: &Quic, name: NamespaceName, protection: Protection) -> String {
+async fn protect(store: &Store, ask: &Quic, name: SpaceName, protection: Protection) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Box::pin(Meta::new(&meta, ask).protect(name, protection)).await {
-        Ok(Protecting::Protected(namespace, protection)) => format!(
-            "ok: {namespace} keeps its logs {protection}, on each node within {}s",
-            namespace::KEPT_EVERY.as_secs()
+        Ok(Protecting::Protected(space, protection)) => format!(
+            "ok: {space} keeps its logs {protection}, on each node within {}s",
+            space::KEPT_EVERY.as_secs()
         ),
-        Ok(Protecting::Unprotected(namespace)) => {
-            format!("error: {namespace} is signed: its members sign what they vote for")
+        Ok(Protecting::Unprotected(space)) => {
+            format!("error: {space} is signed: its members sign what they vote for")
         }
-        Ok(Protecting::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(Protecting::Unknown(name)) => format!("error: there is no space {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
 }
 
-/// Gives one transaction leave to span the namespaces `one` and `other`.
-async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName) -> String {
+/// Gives one transaction leave to span the spaces `one` and `other`.
+async fn mix(store: &Store, ask: &Quic, one: SpaceName, other: SpaceName) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
@@ -1459,9 +1448,9 @@ async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName
             // The BFT side decides on proven grounds until its committee
             // amends its terms to take the CFT side's word.
             let registry = client.registry().await.ok();
-            match registry.and_then(|registry| {
-                crash_side(registry.namespaces().map(|(_, namespace)| namespace), mix)
-            }) {
+            match registry
+                .and_then(|registry| crash_side(registry.spaces().map(|(_, space)| space), mix))
+            {
                 Some(cft) => format!(
                     "{allowed}; amend the bft side's terms with `mix {}`",
                     cft.get()
@@ -1469,7 +1458,7 @@ async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName
                 None => allowed,
             }
         }
-        Ok(Mixing::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(Mixing::Unknown(name)) => format!("error: there is no space {name}"),
         Ok(Mixing::Alike | _) => {
             format!("ok: {shown_one} and {shown_other} share a transaction without leave")
         }
@@ -1477,16 +1466,13 @@ async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName
     }
 }
 
-/// The crash fault tolerant one of the namespaces `mix` lets share a
-/// transaction, among `namespaces`.
-fn crash_side<'a>(
-    mut namespaces: impl Iterator<Item = &'a Namespace>,
-    mix: Mix,
-) -> Option<NamespaceId> {
-    let pair: [NamespaceId; 2] = mix.namespaces().into();
-    namespaces
-        .find(|namespace| pair.contains(&namespace.id()) && namespace.assurance() == Assurance::Cft)
-        .map(Namespace::id)
+/// The crash fault tolerant one of the spaces `mix` lets share a
+/// transaction, among `spaces`.
+fn crash_side<'a>(mut spaces: impl Iterator<Item = &'a Space>, mix: Mix) -> Option<SpaceId> {
+    let pair: [SpaceId; 2] = mix.spaces().into();
+    spaces
+        .find(|space| pair.contains(&space.id()) && space.assurance() == Assurance::Cft)
+        .map(Space::id)
 }
 
 /// One block per shard: the shard, then what `show` says of its replica.
@@ -1555,14 +1541,14 @@ mod tests {
     use crate::args::installation::Installation;
     use oleaph_consensus::{Members, NodeId, Peer};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
-    use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};
-    use oleaph_shard::NamespaceId;
+    use oleaph_meta::{Assurance, Mix, Space, SpaceName};
+    use oleaph_shard::SpaceId;
 
     use super::{Command, Key, Region, Slot, members, replacing};
 
-    /// `key` of the default namespace.
+    /// `key` of the default space.
     fn default(key: &str) -> Key {
-        Key::new(NamespaceName::default_name(), key.to_owned())
+        Key::new(SpaceName::default_name(), key.to_owned())
     }
 
     fn peer(id: u8) -> Peer {
@@ -1597,29 +1583,21 @@ mod tests {
 
     #[test]
     fn the_crash_fault_tolerant_side_of_a_mix_takes_the_word() {
-        let (cft, bft, other) = (
-            NamespaceId::DEFAULT,
-            NamespaceId::new(7),
-            NamespaceId::new(8),
-        );
-        let namespaces = [
-            Namespace::new(bft, Assurance::Bft),
-            Namespace::new(other, Assurance::Cft),
-            Namespace::new(cft, Assurance::Cft),
+        let (cft, bft, other) = (SpaceId::DEFAULT, SpaceId::new(7), SpaceId::new(8));
+        let spaces = [
+            Space::new(bft, Assurance::Bft),
+            Space::new(other, Assurance::Cft),
+            Space::new(cft, Assurance::Cft),
         ];
         let mix = Mix::new(cft, bft).unwrap();
-        assert_eq!(super::crash_side(namespaces.iter(), mix), Some(cft), "cft");
-        assert_eq!(
-            super::crash_side(namespaces[..2].iter(), mix),
-            None,
-            "unknown"
-        );
+        assert_eq!(super::crash_side(spaces.iter(), mix), Some(cft), "cft");
+        assert_eq!(super::crash_side(spaces[..2].iter(), mix), None, "unknown");
     }
 
     #[test]
     fn a_line_grants_an_app_keys_outside_its_space() {
         let shop = || "shop".parse().unwrap();
-        let name = || "games".parse::<NamespaceName>().unwrap();
+        let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
             Command::parse("grant games shop read:users/ write:orders/"),
             Some(Command::Install(
@@ -1648,7 +1626,7 @@ mod tests {
     #[test]
     fn a_line_limits_what_an_app_spends() {
         let shop = || "shop".parse().unwrap();
-        let name = || "games".parse::<NamespaceName>().unwrap();
+        let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
             Command::parse("limit games shop stores 1000 burns none"),
             Some(Command::Install(
@@ -1668,8 +1646,8 @@ mod tests {
     }
 
     #[test]
-    fn a_line_sizes_the_apps_of_a_namespace() {
-        let name = || "games".parse::<NamespaceName>().unwrap();
+    fn a_line_sizes_the_apps_of_a_space() {
+        let name = || "games".parse::<SpaceName>().unwrap();
         let sizes = "body 1 code 2 functions 3 globals 4";
         assert_eq!(
             Command::parse(&format!("sizes games {sizes}")),
@@ -1692,7 +1670,7 @@ mod tests {
     #[test]
     fn a_line_installs_removes_and_guards_apps() {
         let shop = || "shop".parse().unwrap();
-        let name = || "games".parse::<NamespaceName>().unwrap();
+        let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
             Command::parse("install games shop shop.wasm"),
             Some(Command::Install(
@@ -1821,7 +1799,7 @@ mod tests {
     #[test]
     fn lines_parse_into_commands() {
         let key = peer(4).key().to_string();
-        let payments: NamespaceName = "payments".parse().unwrap();
+        let payments: SpaceName = "payments".parse().unwrap();
         for (line, command) in [
             (
                 "put k v",
@@ -1848,15 +1826,15 @@ mod tests {
             ("get k in", None),
             ("shards", Some(Command::Shards)),
             (
-                "namespace payments cft",
-                Some(Command::Namespace(payments.clone(), Assurance::Cft)),
+                "space payments cft",
+                Some(Command::Space(payments.clone(), Assurance::Cft)),
             ),
-            ("namespace payments raft", None),
-            ("namespace payments", None),
-            ("namespaces", Some(Command::Namespaces)),
+            ("space payments raft", None),
+            ("space payments", None),
+            ("spaces", Some(Command::Spaces)),
             (
                 "mix default payments",
-                Some(Command::Mix(NamespaceName::default_name(), payments)),
+                Some(Command::Mix(SpaceName::default_name(), payments)),
             ),
             ("turns", Some(Command::Turns)),
             (

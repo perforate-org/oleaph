@@ -9,7 +9,7 @@ use oleaph_client::Client;
 use oleaph_net::{Near, Wall};
 use oleaph_postgres::{Databases, Guard, Guests};
 use oleaph_query::Known;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_tls::Spoken;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use super::Certified;
 use crate::args::Certificate;
 
-/// Answers SQL over the namespaces a node's client reaches, as
+/// Answers SQL over the spaces a node's client reaches, as
 /// [`oleaph_postgres`] says: what the node's own replicas answer goes no
 /// further. It stops when dropped.
 #[derive(Debug)]
@@ -46,12 +46,12 @@ impl Sql {
         let tls = certified.as_ref().map(|certified| certified.tls().clone());
         let guard = Guard::new(guests, tls);
         let known = Arc::new(Known::nothing());
-        let namespaces = Arc::new(Namespaces { client, known });
-        let looks = Arc::clone(&namespaces);
+        let spaces = Arc::new(Spaces { client, known });
+        let looks = Arc::clone(&spaces);
         let mut task = JoinSet::new();
         let _handle = task.spawn(async move {
             tokio::select! {
-                () = oleaph_postgres::serve(listener, namespaces, guard) => {}
+                () = oleaph_postgres::serve(listener, spaces, guard) => {}
                 Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
                 () = super::look(&looks.client, |_| {}) => {}
             }
@@ -66,14 +66,14 @@ impl Sql {
     }
 }
 
-/// The namespaces a node's client reaches, each a database.
-struct Namespaces {
+/// The spaces a node's client reaches, each a database.
+struct Spaces {
     client: Client<Near, Wall>,
     /// The catalogs its queries have read.
     known: Arc<Known>,
 }
 
-impl Databases for Namespaces {
+impl Databases for Spaces {
     type Shards = Client<Near, Wall>;
 
     fn shards(&self) -> &Self::Shards {
@@ -84,7 +84,7 @@ impl Databases for Namespaces {
         &self.known
     }
 
-    async fn namespace(&self, name: &str) -> Option<NamespaceId> {
+    async fn space(&self, name: &str) -> Option<SpaceId> {
         super::named(&self.client, name).await
     }
 }

@@ -346,7 +346,7 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// The same state, as that of `shard`, which holds the same keys: of
-    /// another namespace, say, that starts from this one's.
+    /// another space, say, that starts from this one's.
     #[must_use]
     pub fn renamed(self, shard: Shard) -> Option<Self> {
         (self.shard.keys() == shard.keys()).then_some(Self { shard, ..self })
@@ -493,7 +493,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         let version = stamp.0;
-        if !command.fits(self.shard.namespace(), self.shard.keys()) {
+        if !command.fits(self.shard.space(), self.shard.keys()) {
             return Ok(self.misrouted(&command));
         }
         // A call of an app's HTTP handler reaches what its grants open here.
@@ -658,7 +658,7 @@ impl<M: Keys> ShardStateOn<M> {
         let mut applied = Vec::with_capacity(commands.len());
         let mut own = Vec::with_capacity(commands.len());
         for (version, command) in commands {
-            if command.fits(self.shard.namespace(), self.shard.keys()) {
+            if command.fits(self.shard.space(), self.shard.keys()) {
                 applied.push(None);
                 own.push((version, command));
             } else {
@@ -718,7 +718,7 @@ impl<M: Keys> ShardStateOn<M> {
     /// command is not the shard's.
     #[must_use]
     pub fn now_after(&self, moment: Deadline, command: &Command) -> Deadline {
-        if command.fits(self.shard.namespace(), self.shard.keys()) {
+        if command.fits(self.shard.space(), self.shard.keys()) {
             self.kv.now_after(moment, command)
         } else {
             self.kv.now()

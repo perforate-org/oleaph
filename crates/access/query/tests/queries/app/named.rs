@@ -45,7 +45,7 @@ fn record(name: &str, value: Value) -> Vec<u8> {
     Value::Record(fields).to_binary_bytes().unwrap()
 }
 
-/// What the namespace itself answers to the statement of `frame`.
+/// What the space itself answers to the statement of `frame`.
 async fn answered(cluster: &Cluster, frame: &[u8]) -> Interpreted {
     let statement = Statement::decode(frame).unwrap();
     let (text, parameters) = statement.query();

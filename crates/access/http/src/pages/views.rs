@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::AppName;
 use parking_lot::Mutex;
 
@@ -12,29 +12,29 @@ use super::slot::Served;
 /// process began: only those that a page kept may answer count, `GET`s that
 /// do not say who asks.
 #[derive(Debug, Default)]
-pub struct Views(Mutex<BTreeMap<(NamespaceId, AppName), Viewed>>);
+pub struct Views(Mutex<BTreeMap<(SpaceId, AppName), Viewed>>);
 
 impl Views {
-    /// Notes that a request for a page of `app` on `namespace` was `served`
+    /// Notes that a request for a page of `app` on `space` was `served`
     /// so, or had what the app answered pass by.
-    pub(super) fn note(&self, (namespace, app): (NamespaceId, &AppName), served: Option<Served>) {
-        let of = (namespace, app.clone());
+    pub(super) fn note(&self, (space, app): (SpaceId, &AppName), served: Option<Served>) {
+        let of = (space, app.clone());
         self.0.lock().entry(of).or_default().note(served);
     }
 
-    /// How those for the pages of every app were, by namespace.
+    /// How those for the pages of every app were, by space.
     #[must_use]
-    pub fn all(&self) -> Vec<(NamespaceId, AppName, Viewed)> {
+    pub fn all(&self) -> Vec<(SpaceId, AppName, Viewed)> {
         let views = self.0.lock().clone().into_iter();
         views
-            .map(|((namespace, app), viewed)| (namespace, app, viewed))
+            .map(|((space, app), viewed)| (space, app, viewed))
             .collect()
     }
 
-    /// How those for the pages of `app` on `namespace` were.
+    /// How those for the pages of `app` on `space` were.
     #[must_use]
-    pub fn of(&self, namespace: NamespaceId, app: &AppName) -> Viewed {
-        let of = (namespace, app.clone());
+    pub fn of(&self, space: SpaceId, app: &AppName) -> Viewed {
+        let of = (space, app.clone());
         self.0.lock().get(&of).copied().unwrap_or_default()
     }
 }
@@ -79,13 +79,13 @@ impl Viewed {
 
 #[cfg(test)]
 mod tests {
-    use super::{NamespaceId, Served, Viewed, Views};
+    use super::{Served, SpaceId, Viewed, Views};
 
     #[test]
     fn requests_count_for_their_app_by_how_they_were_answered() {
         let views = Views::default();
         let (shop, cart) = ("shop".parse().unwrap(), "cart".parse().unwrap());
-        let one = NamespaceId::new(1);
+        let one = SpaceId::new(1);
         for served in [
             Some(Served::Hit),
             Some(Served::Hit),
@@ -114,7 +114,7 @@ mod tests {
             [(&cart, 1), (&shop, 4)],
             "of all"
         );
-        let two = NamespaceId::new(2);
+        let two = SpaceId::new(2);
         assert_eq!(views.of(two, &shop), Viewed::default(), "of another");
     }
 }

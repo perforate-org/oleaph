@@ -22,7 +22,7 @@
 ///   its own log only as far as its disk holds it (`durable`). An entry is
 ///   committed once a quorum's disks hold it.
 /// - A replica may keep its log loose (`loosen`, `tighten`), as a
-///   namespace kept in memory does: it syncs only now and then, a follower
+///   space kept in memory does: it syncs only now and then, a follower
 ///   acknowledges what its log holds in memory, and a leader counts its
 ///   whole log. An entry is then committed once a quorum's memories hold
 ///   it. A loose replica that crashes may have lost entries it

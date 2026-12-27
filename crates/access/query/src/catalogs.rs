@@ -1,16 +1,16 @@
-//! Where a namespace keeps its catalog.
+//! Where a space keeps its catalog.
 
 use oleaph_client::{Direct, Next, Shards};
 use oleaph_codec::DecodeError;
 use oleaph_gql::{Catalog, Named, Undeclared, Unindexed, Unnamed};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_storage::group;
 
-/// The catalogs of the namespaces on some shards.
+/// The catalogs of the spaces on some shards.
 ///
-/// A namespace keeps its catalog under one key of its own, so the catalog
+/// A space keeps its catalog under one key of its own, so the catalog
 /// is agreed on, proved, copied and restored as the data it names is, and a
-/// Byzantine fault tolerant namespace trusts no one else for it.
+/// Byzantine fault tolerant space trusts no one else for it.
 #[derive(Debug)]
 pub struct Catalogs<'shards, S> {
     shards: &'shards S,
@@ -23,7 +23,7 @@ pub enum Error {
     /// What the client said.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
-    /// What the namespace keeps is no catalog.
+    /// What the space keeps is no catalog.
     #[error("the catalog does not decode: {0}")]
     Malformed(#[from] DecodeError),
     /// The catalog does not encode.
@@ -49,25 +49,25 @@ impl<S> Clone for Catalogs<'_, S> {
 impl<S> Copy for Catalogs<'_, S> {}
 
 impl<'shards, S: Shards> Catalogs<'shards, S> {
-    /// Those of the namespaces on `shards`.
+    /// Those of the spaces on `shards`.
     #[must_use]
     pub const fn new(shards: &'shards S) -> Self {
         Self { shards }
     }
 
-    /// The catalog of `namespace`: one round trip.
+    /// The catalog of `space`: one round trip.
     ///
     /// # Errors
     ///
     /// [`Error::Client`] as [`Direct::get`], and [`Error::Malformed`].
-    pub async fn read(self, namespace: NamespaceId) -> Result<Catalog, Error> {
+    pub async fn read(self, space: SpaceId) -> Result<Catalog, Error> {
         let held = Direct::new(self.shards)
-            .get(namespace, &group::catalog())
+            .get(space, &group::catalog())
             .await?;
         Ok(kept(held.as_deref())?)
     }
 
-    /// Gives each of `names` a number in `namespace` that has none, and
+    /// Gives each of `names` a number in `space` that has none, and
     /// the catalog that has them all: one round trip when it had them,
     /// two otherwise, and again when another change came between.
     ///
@@ -75,27 +75,22 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
     ///
     /// [`Error::Client`] as [`Direct::change`], [`Error::Malformed`], and
     /// [`Error::Unnamed`] as [`Catalog::learn`].
-    pub async fn learn(self, namespace: NamespaceId, names: &[Named]) -> Result<Catalog, Error> {
-        self.change(namespace, |catalog| catalog.learn(names)).await
+    pub async fn learn(self, space: SpaceId, names: &[Named]) -> Result<Catalog, Error> {
+        self.change(space, |catalog| catalog.learn(names)).await
     }
 
-    /// Calls `number` of `namespace`, one that a program chose, what
+    /// Calls `number` of `space`, one that a program chose, what
     /// `named` says: as [`Self::learn`].
     ///
     /// # Errors
     ///
     /// As [`Self::learn`], and [`Error::Unnamed`] as [`Catalog::call`].
-    pub async fn call(
-        self,
-        namespace: NamespaceId,
-        number: u16,
-        named: &Named,
-    ) -> Result<Catalog, Error> {
-        self.change(namespace, |catalog| catalog.call(number, named))
+    pub async fn call(self, space: SpaceId, number: u16, named: &Named) -> Result<Catalog, Error> {
+        self.change(space, |catalog| catalog.call(number, named))
             .await
     }
 
-    /// Makes `change` to the catalog of `namespace`: the catalog that has it,
+    /// Makes `change` to the catalog of `space`: the catalog that has it,
     /// as [`Self::learn`].
     ///
     /// # Errors
@@ -103,7 +98,7 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
     /// As [`Self::learn`], and why `change` was not made.
     pub(crate) async fn change<E>(
         self,
-        namespace: NamespaceId,
+        space: SpaceId,
         change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
     ) -> Result<Catalog, Error>
     where
@@ -120,7 +115,7 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
             Ok((write, next))
         };
         Direct::new(self.shards)
-            .change(namespace, &group::catalog(), |held| match next(held) {
+            .change(space, &group::catalog(), |held| match next(held) {
                 Ok((write, next)) => (write, Ok(next)),
                 Err(error) => (Next::Keep, Err(error)),
             })
@@ -128,7 +123,7 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
     }
 }
 
-/// The catalog `held` keeps; the empty one when a namespace keeps none.
+/// The catalog `held` keeps; the empty one when a space keeps none.
 pub(crate) fn kept(held: Option<&[u8]>) -> Result<Catalog, DecodeError> {
     held.map_or_else(|| Ok(Catalog::default()), Catalog::decode)
 }

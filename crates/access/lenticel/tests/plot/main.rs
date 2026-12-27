@@ -24,7 +24,7 @@ use lenticel_core::{
 use oleaph_client::{Call, Reply, Shards};
 use oleaph_lenticel::{DaemonName, OleaphBoard, OleaphLease, OleaphPlot};
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Command, Cut, Deadline, Export, KvState, Op, Outcome, Retention, Script, TxnId, Version, When,
 };
@@ -100,16 +100,16 @@ impl OneShard {
 }
 
 impl Shards for OneShard {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+    fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
     }
 
-    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+    fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
         Some(Assurance::Cft)
     }
 
     async fn refresh(&self) -> Vec<Shard> {
-        vec![Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST)]
+        vec![Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)]
     }
 
     #[expect(
@@ -147,7 +147,7 @@ impl Shards for OneShard {
                 Some(Reply::Slice(slice))
             }
             Call::Begin => {
-                let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
+                let shard = Shard::whole(SpaceId::DEFAULT, ShardId::FIRST);
                 let at = self.state.lock().0.version();
                 Some(Reply::Begun { shard, at })
             }
@@ -200,7 +200,7 @@ impl Cluster {
     fn plot(&self, daemon: &str) -> OleaphPlot<OneShard> {
         OleaphPlot::new(
             Arc::clone(&self.shard),
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             &daemon.parse::<DaemonName>().unwrap(),
             self.runtime.handle().clone(),
         )
@@ -209,7 +209,7 @@ impl Cluster {
     fn lease(&self, daemon: &str) -> OleaphLease<OneShard> {
         OleaphLease::new(
             Arc::clone(&self.shard),
-            NamespaceId::DEFAULT,
+            SpaceId::DEFAULT,
             &daemon.parse::<DaemonName>().unwrap(),
             self.runtime.handle().clone(),
         )
@@ -428,7 +428,7 @@ fn a_board_passes_events_to_the_owner() {
     let daemon = "bot".parse::<DaemonName>().unwrap();
     let runtime = cluster.runtime.handle().clone();
     let shard = Arc::clone(&cluster.shard);
-    let mut board = OleaphBoard::new(shard, NamespaceId::DEFAULT, &daemon, runtime);
+    let mut board = OleaphBoard::new(shard, SpaceId::DEFAULT, &daemon, runtime);
     passes_on_offers(&mut board, |_, arrival| {
         claim_and_keep(&mut cluster.plot("bot"), arrival);
     });

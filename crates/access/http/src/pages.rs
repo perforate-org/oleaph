@@ -136,7 +136,7 @@ impl Pages {
         };
         let noted = |served| {
             if let Some(views) = apps.views() {
-                views.note((address.namespace(), address.app()), served);
+                views.note((address.space(), address.app()), served);
             }
         };
         let expected = self.habits.expected(&address.kind());
@@ -302,8 +302,8 @@ impl<A: Apps> View<A> {
     async fn draw(self) {
         let answer = match self.address.call() {
             Ok(call) => {
-                let namespace = self.address.namespace();
-                Answer::visited(self.apps.call(namespace, call).await)
+                let space = self.address.space();
+                Answer::visited(self.apps.call(space, call).await)
             }
             Err(unasked) => Answer::unasked(unasked),
         };

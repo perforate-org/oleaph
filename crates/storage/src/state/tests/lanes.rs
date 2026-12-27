@@ -15,7 +15,7 @@ use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
 use crate::draft::Draft;
 use crate::lifetime::Lifetime;
 use crate::outcome::Outcome;
-use crate::span::NamespaceId;
+use crate::span::SpaceId;
 use crate::state::medium::{Fielded, Gathers as _, Housing as _, Keys as _, Lanes, Memory};
 use crate::state::{KvState, KvStateOn, Noted, Notes, Versions};
 use crate::version::{HistoryLimit, Version};
@@ -166,8 +166,8 @@ impl Draw {
                 let mut draft = Draft::new(Version::new(version.saturating_sub(1)));
                 draft.put([wrote], "prepared");
                 draft.put([read], "too");
-                let part = draft.into_part(NamespaceId::DEFAULT);
-                let primary = Primary::new(NamespaceId::DEFAULT, PRIMARY);
+                let part = draft.into_part(SpaceId::DEFAULT);
+                let primary = Primary::new(SpaceId::DEFAULT, PRIMARY);
                 let outline = Outline::alone(&part).unwrap();
                 Command::Prepare(Prepare::new(
                     TxnId::new(1),
@@ -178,7 +178,7 @@ impl Draw {
                 ))
             }
             Self::Decide => {
-                let primary = Primary::new(NamespaceId::DEFAULT, PRIMARY);
+                let primary = Primary::new(SpaceId::DEFAULT, PRIMARY);
                 Command::Decide(Decide::new(
                     TxnId::new(1),
                     primary,

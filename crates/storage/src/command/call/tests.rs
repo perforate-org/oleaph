@@ -804,7 +804,7 @@ mod tried;
 mod web;
 
 #[test]
-fn a_body_of_up_to_its_namespaces_size_is_admitted() {
+fn a_body_of_up_to_its_spaces_size_is_admitted() {
     interpreting();
     let most = 64 << 20;
     let sizes = Sizes::DEFAULT;

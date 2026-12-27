@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use oleaph_crypto::KeyPurpose;
 use oleaph_join::{Entry, peer, resolve, secret};
-use oleaph_meta::NamespaceName;
+use oleaph_meta::SpaceName;
 
 use crate::failure::{Code, Failure};
 use crate::link::Link;
-use crate::namespace::Namespace;
+use crate::space::Space;
 
 /// The public key a node lets the client whose secret is in `dir` in by.
 ///
@@ -53,22 +53,22 @@ impl Cluster {
         })
     }
 
-    /// The namespace named `name`.
+    /// The space named `name`.
     ///
     /// # Errors
     ///
     /// When the cluster has none, or no charter given leads to it.
-    pub fn namespace(
+    pub fn space(
         &self,
         name: String,
-    ) -> impl Future<Output = Result<Namespace, Failure>> + Send + use<> {
+    ) -> impl Future<Output = Result<Space, Failure>> + Send + use<> {
         let (link, joined) = (self.link.clone(), self.link.joined());
         async move {
-            let name: NamespaceName = name
+            let name: SpaceName = name
                 .parse()
                 .map_err(|error| Failure::new(Code::InvalidArgument, &error))?;
             let id = resolve(joined?.client(), &name).await?;
-            Ok(Namespace::new(link, id))
+            Ok(Space::new(link, id))
         }
     }
 

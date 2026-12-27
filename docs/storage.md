@@ -1,7 +1,7 @@
 # Oleaph Storage
 
 Oleaph Storage keeps files in buckets and speaks the S3 protocol. The list of objects is kept in a
-namespace, so it is as fault tolerant as the namespace is, and an app can change it in the same
+space, so it is as fault tolerant as the space is, and an app can change it in the same
 transaction as the rest of its data.
 
 ```sh
@@ -9,14 +9,14 @@ echo 'my-id default a-secret-of-16-bytes-or-more' > s3.keys
 oleaph run … --s3 127.0.0.1:9000 --s3-keys s3.keys
 ```
 
-Each line of the file is an access key: its id, the namespace whose buckets it reaches, and the
+Each line of the file is an access key: its id, the space whose buckets it reaches, and the
 secret. The node reads the file when it starts.
 
-Objects of up to 16 KiB are kept in the namespace itself. The bodies of larger ones are cut into
+Objects of up to 16 KiB are kept in the space itself. The bodies of larger ones are cut into
 chunks of 1 MiB, which are stored separately, as described below. To copy buckets elsewhere, see
 [Copies outside the cluster](copies.md).
 
-## Where chunks are stored in a `cft` namespace
+## Where chunks are stored in a `cft` space
 
 Offer disk space with `--room <GiB>`, and say where the node stands with
 `--place <region>/<data center>`. The leader picks a code by the number of such nodes, and seats
@@ -39,7 +39,7 @@ the pieces of a chunk so that no more of them share a region or a data center th
   good.
 - If you use [`--archive`](backup.md), pass it to every node with `--room`.
 
-## Where chunks are stored in a `bft` namespace
+## Where chunks are stored in a `bft` space
 
 The committee of the shard keeps the pieces, with nothing to configure. A write returns once a
 quorum received the whole chunk and checked its hash. Each member then cuts its own piece, and

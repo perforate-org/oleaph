@@ -1,7 +1,7 @@
 //! Indexes: which vertices or edges of a label have which values under some
 //! properties.
 //!
-//! The entries of an index are keys of the namespace, in the order of their
+//! The entries of an index are keys of the space, in the order of their
 //! values, wherever that is: not beside the vertices they tell of, so that
 //! one look finds all that have a value. They change in the transaction
 //! that changes the vertex. An edge is changed where the vertex is that it

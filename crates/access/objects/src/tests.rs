@@ -1016,7 +1016,7 @@ async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let depot = crate::Depot::open(dir.path()).unwrap();
-    let notes = oleaph_shard::NamespaceId::new(3);
+    let notes = oleaph_shard::SpaceId::new(3);
     for body in [&kept, &gone] {
         depot
             .hold(notes, &Share::Whole(Chunk::new(body.clone()).unwrap()))

@@ -62,7 +62,7 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>> {
     let at = Deadline::from_millis(until.millis());
     let serving = archive.serving(at)?;
     let serves = |shard| serving.iter().any(|base| base.shard == shard);
-    // One without a base of before may be of a namespace made since, which
+    // One without a base of before may be of a space made since, which
     // no other shard's entries give.
     let founding = [ShardId::META, ShardId::FIRST];
     if !marks.shards().chain(founding).all(serves) {

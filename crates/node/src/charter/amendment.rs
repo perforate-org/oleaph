@@ -6,10 +6,10 @@
 //! # a comment
 //! shard <id>
 //! serial <n>
-//! prove | mix <namespace id> | peer <shard id> <namespace id> <epoch> <domain>
+//! prove | mix <space id> | peer <shard id> <space id> <epoch> <domain>
 //!   | follow <registry id>
-//!   | feed <operator> <namespace id> <start>..[<end>]
-//!   | unfeed <operator> <namespace id>
+//!   | feed <operator> <space id> <start>..[<end>]
+//!   | unfeed <operator> <space id>
 //!   | control <principal> | relinquish <principal>
 //! voter <id> <vote key>
 //! endorsement <id> <signature>
@@ -20,12 +20,12 @@
 //!
 //! - `prove`: decide the shard's parts of transactions across shards on
 //!   proven grounds alone. A charter starts the shard so.
-//! - `mix <namespace id>`: take the coordinator's word for transactions
-//!   decided in that namespace, a crash fault tolerant one that `mix` on
-//!   the console let the shard's namespace share transactions with. Its
+//! - `mix <space id>`: take the coordinator's word for transactions
+//!   decided in that space, a crash fault tolerant one that `mix` on
+//!   the console let the shard's space share transactions with. Its
 //!   shards prove nothing, so the shard is only as safe as they are there.
-//! - `peer <shard id> <namespace id> <epoch> <domain>`: believe the proofs
-//!   of that shard, which holds keys of that namespace, signed in that domain
+//! - `peer <shard id> <space id> <epoch> <domain>`: believe the proofs
+//!   of that shard, which holds keys of that space, signed in that domain
 //!   by the committee the `voter` lines name, which decides that epoch, in
 //!   place of any it believed of it.
 //!   `vouchers` on a console of one of its members prints these lines; take
@@ -34,11 +34,11 @@
 //!   whom the registry that shard keeps lists, at the latest version its
 //!   proofs show: `list <shard>` on the console offers them. The terms
 //!   must believe the registry's committee already, by a `peer` line.
-//! - `feed <operator> <namespace id> <start>..[<end>]`: let that operator
-//!   import the keys of that crash fault tolerant namespace into the span,
-//!   in place of any span it fed from the namespace. The shard takes the
+//! - `feed <operator> <space id> <start>..[<end>]`: let that operator
+//!   import the keys of that crash fault tolerant space into the span,
+//!   in place of any span it fed from the space. The shard takes the
 //!   keys on the operator's word.
-//! - `unfeed <operator> <namespace id>`: take that feed away. Imports it
+//! - `unfeed <operator> <space id>`: take that feed away. Imports it
 //!   let open before still seal or drop.
 //! - `control <principal>`: let that principal control the shard's apps:
 //!   change what is installed, and who may write besides them.
@@ -58,7 +58,7 @@ use oleaph_bft::{
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{ShardId, SpaceId};
 
 use super::{endorsement, endorsement_line};
 use crate::args::{key, span};
@@ -105,8 +105,8 @@ pub enum AmendmentError {
 #[derive(Debug, Clone)]
 enum Named {
     Prove,
-    Mix(NamespaceId),
-    Peer(ShardId, NamespaceId, Epoch, Domain),
+    Mix(SpaceId),
+    Peer(ShardId, SpaceId, Epoch, Domain),
     Follow(ShardId),
     Feed(Feed),
     Control(Principal),
@@ -138,16 +138,16 @@ impl Draft {
             ["prove"] => self.set(Named::Prove),
             ["mix", id] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
-                self.set(Named::Mix(NamespaceId::new(id)))
+                self.set(Named::Mix(SpaceId::new(id)))
             }
-            ["peer", id, namespace, epoch, domain] => {
+            ["peer", id, space, epoch, domain] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
-                let namespace = namespace.parse().map_err(|_| Problem::Unreadable)?;
+                let space = space.parse().map_err(|_| Problem::Unreadable)?;
                 let epoch = epoch.parse().map_err(|_| Problem::Unreadable)?;
                 let domain = Domain::parse(domain).map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Peer(
                     ShardId::new(id),
-                    NamespaceId::new(namespace),
+                    SpaceId::new(space),
                     Epoch::new(epoch),
                     domain,
                 ))
@@ -162,13 +162,13 @@ impl Draft {
                 else {
                     return Err(Problem::Unreadable);
                 };
-                self.set(Named::Feed(Feed::new(operator, NamespaceId::new(id), keys)))
+                self.set(Named::Feed(Feed::new(operator, SpaceId::new(id), keys)))
             }
             ["unfeed", operator, id] => {
                 let (Ok(operator), Ok(id)) = (operator.parse::<Principal>(), id.parse()) else {
                     return Err(Problem::Unreadable);
                 };
-                self.set(Named::Feed(Feed::withdrawn(operator, NamespaceId::new(id))))
+                self.set(Named::Feed(Feed::withdrawn(operator, SpaceId::new(id))))
             }
             ["control", principal] => {
                 let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
@@ -207,9 +207,9 @@ impl Draft {
         let shard = self.shard.ok_or(AmendmentError::NoShard)?;
         let serial = self.serial.ok_or(AmendmentError::NoSerial)?;
         let setting = match self.setting.ok_or(AmendmentError::NoSetting)? {
-            Named::Peer(peer, namespace, epoch, domain) => Setting::Peer(
+            Named::Peer(peer, space, epoch, domain) => Setting::Peer(
                 peer,
-                namespace,
+                space,
                 Vouchers::new(epoch, Committee::new(self.voters)?, domain),
             ),
             Named::Prove
@@ -223,7 +223,7 @@ impl Draft {
                 return Err(AmendmentError::Voters);
             }
             Named::Prove => Setting::Prove,
-            Named::Mix(namespace) => Setting::Mix(namespace),
+            Named::Mix(space) => Setting::Mix(space),
             Named::Follow(registry) => Setting::Follow(registry),
             Named::Feed(feed) => Setting::Feed(feed),
             Named::Control(principal) => Setting::Control(principal),
@@ -276,11 +276,11 @@ impl AmendmentFile {
     }
 }
 
-/// The lines that make `shard`, which holds keys of `namespace` and whose
+/// The lines that make `shard`, which holds keys of `space` and whose
 /// committee and domain are `vouchers`, a peer in an amendment to another
 /// shard's terms.
 #[must_use]
-pub fn peer_lines((shard, namespace): (ShardId, NamespaceId), vouchers: &Vouchers) -> String {
+pub fn peer_lines((shard, space): (ShardId, SpaceId), vouchers: &Vouchers) -> String {
     let committee = vouchers.committee();
     let voters = committee.members().filter_map(|node| {
         committee
@@ -290,7 +290,7 @@ pub fn peer_lines((shard, namespace): (ShardId, NamespaceId), vouchers: &Voucher
     let peer = format!(
         "peer {} {} {} {}",
         shard.get(),
-        namespace.get(),
+        space.get(),
         vouchers.epoch().get(),
         vouchers.domain()
     );
@@ -306,7 +306,7 @@ mod tests {
     };
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_raft::NodeId;
-    use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::{End, Span};
 
     use super::super::endorsement;
@@ -330,10 +330,10 @@ mod tests {
 
     #[test]
     fn an_amendment_carries_its_endorsements_into_a_certificate() {
-        let base = "# take the default namespace's word\nshard 40\nserial 1\nmix 0\n";
+        let base = "# take the default space's word\nshard 40\nserial 1\nmix 0\n";
         let file = AmendmentFile::parse(base).unwrap();
         assert_eq!(file.shard(), ShardId::new(40), "shard");
-        let amendment = Amendment::new(1, Setting::Mix(NamespaceId::DEFAULT));
+        let amendment = Amendment::new(1, Setting::Mix(SpaceId::DEFAULT));
         assert_eq!(
             file.certificate(),
             AmendmentCertificate::new(amendment.clone(), []),
@@ -364,14 +364,14 @@ mod tests {
         let operator = Principal::of(&secret(3).public_key(KeyPurpose::Caller));
         let parsed = AmendmentFile::parse(&format!("shard 40\nserial 3\nfeed {operator} 5 a..m"));
         let keys = Span::new("a", End::Before(b"m".to_vec())).unwrap();
-        let expected = Feed::new(operator, NamespaceId::new(5), keys);
+        let expected = Feed::new(operator, SpaceId::new(5), keys);
         assert_eq!(
             parsed.unwrap().certificate(),
             AmendmentCertificate::new(Amendment::new(3, Setting::Feed(expected)), []),
             "feed"
         );
         let unfeed = AmendmentFile::parse(&format!("shard 40\nserial 4\nunfeed {operator} 5"));
-        let withdrawn = Feed::withdrawn(operator, NamespaceId::new(5));
+        let withdrawn = Feed::withdrawn(operator, SpaceId::new(5));
         assert_eq!(
             unfeed.unwrap().certificate(),
             AmendmentCertificate::new(Amendment::new(4, Setting::Feed(withdrawn)), []),
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_peer_reads_as_its_member_prints_it() {
-        let lines = peer_lines((ShardId::new(41), NamespaceId::new(8)), &vouchers());
+        let lines = peer_lines((ShardId::new(41), SpaceId::new(8)), &vouchers());
         assert_eq!(lines.lines().count(), 3, "the peer and each voter");
         let file = AmendmentFile::parse(&format!("shard 40\nserial 2\n{lines}")).unwrap();
         assert_eq!(
@@ -401,7 +401,7 @@ mod tests {
             AmendmentCertificate::new(
                 Amendment::new(
                     2,
-                    Setting::Peer(ShardId::new(41), NamespaceId::new(8), vouchers())
+                    Setting::Peer(ShardId::new(41), SpaceId::new(8), vouchers())
                 ),
                 []
             ),
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn a_bad_amendment_says_what_is_wrong() {
         let line = |line, problem| Err(AmendmentError::Line { line, problem });
-        let peer = peer_lines((ShardId::new(41), NamespaceId::new(8)), &vouchers());
+        let peer = peer_lines((ShardId::new(41), SpaceId::new(8)), &vouchers());
         let voter = peer.lines().nth(1).unwrap().to_owned();
         let domain = "09".repeat(32);
         let operator = Principal::of(&secret(3).public_key(KeyPurpose::Caller));

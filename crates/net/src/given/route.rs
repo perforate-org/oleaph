@@ -1,5 +1,5 @@
 //! Routing of the questions clients ask in words, among the procedures
-//! the apps of a shard's namespace say they have.
+//! the apps of a shard's space say they have.
 
 use std::fmt;
 

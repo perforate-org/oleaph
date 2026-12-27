@@ -1,4 +1,4 @@
-//! The typed graph (`oleaph-sdk`) on a simulated cluster whose namespace
+//! The typed graph (`oleaph-sdk`) on a simulated cluster whose space
 //! is split in two: nodes and edges on both shards, read back from each
 //! end, and reads of many nodes as of one moment.
 
@@ -17,7 +17,7 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{
     Batch, Db, Direction, EdgeLabel, Error, Graph, Map, NodeId, NodeLabel, Property, Snapshot, Step,
 };
-use oleaph_shard::NamespaceId;
+use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::group::{self, Slot};
 use openraft_rt_sim::SimRuntime;
@@ -308,7 +308,7 @@ async fn removals(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
 
 /// What a program keeps about its nodes, as a map of them.
 async fn records(db: Db<'_, Cluster>, nodes: [NodeId; 3]) {
-    let names: Map<NodeId, String> = Map::named(NamespaceId::DEFAULT, "names");
+    let names: Map<NodeId, String> = Map::named(SpaceId::DEFAULT, "names");
     let batch = nodes
         .iter()
         .zip(["alice", "bob", "carol"])
@@ -411,7 +411,7 @@ fn a_graph_reads_and_changes_across_a_split() {
         assert_eq!(cluster.split(&middle).await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let db = Db::new(&cluster);
-        let graph = db.graph(NamespaceId::DEFAULT);
+        let graph = db.graph(SpaceId::DEFAULT);
         let nodes = three(graph).await;
         let [alice, _, carol] = nodes;
         edges(graph, nodes).await;
@@ -498,11 +498,11 @@ fn a_node_removed_by_its_number_takes_what_goes_by_names_with_it() {
     SimRuntime::with_seed(8).block_on(async {
         let mut cluster = Cluster::start(8, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
-        let graph = Db::new(&cluster).graph(NamespaceId::DEFAULT);
+        let graph = Db::new(&cluster).graph(SpaceId::DEFAULT);
         let queries = Queries::new(&cluster);
         let gql = async |text: &str| {
             let nothing = BTreeMap::new();
-            let answer = queries.gql(NamespaceId::DEFAULT, text, &nothing).await;
+            let answer = queries.gql(SpaceId::DEFAULT, text, &nothing).await;
             answer.unwrap().rows().to_vec()
         };
         let plain = graph.add_node().await.unwrap();
@@ -522,7 +522,7 @@ fn a_node_removed_by_its_number_takes_what_goes_by_names_with_it() {
         let record = Beside::<Record>::records().key(robot);
         let kept = async || {
             let direct = oleaph_client::Direct::new(&cluster);
-            direct.get(NamespaceId::DEFAULT, &record).await.unwrap()
+            direct.get(SpaceId::DEFAULT, &record).await.unwrap()
         };
         assert!(kept().await.is_some(), "what a query gave it");
         meddling(graph, robot).await;
