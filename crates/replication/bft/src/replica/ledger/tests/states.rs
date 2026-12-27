@@ -189,8 +189,9 @@ mod handed {
         Version, Way, WriteBatch,
     };
 
-    use crate::committee::{Conveyance, Domain, Vouchers};
+    use crate::committee::{Domain, Vouchers};
     use crate::fixture::{Tick, caller, certificate, committee, ingress, vouchers};
+    use crate::order::Conveyance;
     use crate::order::{Order, SignedIngress};
     use crate::replica::feeds::Feeds;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};

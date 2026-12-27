@@ -19,6 +19,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::founding::{self, Purpose};
 use oleaph_meta::tenants::{Ask, Phase, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
@@ -978,6 +979,22 @@ fn a_steward_reserves_a_shard_for_a_namespace_at_once() {
     });
     assert_eq!(homes, [WEST, EAST, EAST], "no other is there");
     assert_eq!(reserved(&steward, "game", WEST), Err(Unopened::Refused));
+}
+
+#[test]
+fn a_steward_has_a_shard_founded_for_a_namespace() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    let new = ShardId::new(93);
+    let found = |by: &Client<_, _>, called| ready(by.found_for(&name(called), (new, EAST)));
+    assert_eq!(found(&ann, "shop"), Err(Unopened::Refused), "hers");
+    let steward = steward(&town);
+    assert_eq!(found(&steward, "game"), Err(Unopened::Unnamed));
+    assert_eq!(found(&steward, "shop"), Ok(()));
+    let wanted = founding::of(town.ledgers.lock()[&DIRECTORY].kv(), EAST).unwrap();
+    let wanted = wanted.map(|wanted| (wanted.shard(), wanted.purpose()));
+    assert_eq!(wanted, Some((new, Purpose::Only(SHOP))));
 }
 
 #[test]

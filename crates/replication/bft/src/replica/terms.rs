@@ -41,8 +41,9 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Deadline, NamespaceId, Span};
 
 use super::feeds::{Feed, Feeds};
-use crate::committee::{Conveyance, Domain, Passing, Signatures, Vouchers};
+use crate::committee::{Domain, Signatures, Vouchers};
 use crate::order::Order;
+use crate::order::{Conveyance, Passing};
 use crate::rejection::Rejection;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
@@ -800,8 +801,9 @@ mod tests {
     use super::{
         Amendment, AmendmentCertificate, Following, Granted, Peers, Proving, Setting, Taking, Terms,
     };
-    use crate::committee::{Conveyance, Domain, Vouchers};
+    use crate::committee::{Domain, Vouchers};
     use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
+    use crate::order::Conveyance;
     use crate::order::Order;
     use crate::rejection::Rejection;
     use crate::replica::Annals;

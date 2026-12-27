@@ -239,19 +239,28 @@ pub fn ledger(charter: &Charter, founding: Option<Parted>) -> io::Result<Ledger>
             let registry = Registry::new(charter.shard(), charter.first());
             ledger.ruled(Arc::new(registry))
         }
-        Keeps::Shared(rules) => ledger
-            .ruled(Arc::new(*rules))
-            .listed(Arc::new(Listings::new())),
-        Keeps::Directory(tenants) => ledger
-            .ruled(Arc::new(tenants.clone()))
-            .listed(Arc::new(Listings::new())),
-        Keeps::Data | _ => ledger.listed(Arc::new(Listings::new())),
+        keeps @ (Keeps::Data | Keeps::Shared(_) | Keeps::Directory(_) | _) => {
+            following(ledger, keeps)
+        }
     })
 }
 
-/// The ledger of the shard `shard`, which splits of the shard of `charter`
-/// made, before its first height, from `born`, what the split handed it; or
-/// one that takes a state its shard kept.
+/// `ledger`, of a shard that keeps what `keeps` says, which is not the
+/// registry: it follows that, or a directory of namespaces.
+pub(crate) fn following(ledger: Ledger, keeps: &Keeps) -> Ledger {
+    let ledger = ledger.listed(Arc::new(Listings::new()));
+    match keeps {
+        Keeps::Shared(rules) => ledger.ruled(Arc::new(*rules)),
+        Keeps::Directory(tenants) => ledger.ruled(Arc::new(tenants.clone())),
+        Keeps::Data | Keeps::Registry | _ => ledger,
+    }
+}
+
+/// The ledger of the shard `shard` before its first height, which came of the
+/// shard of `charter`.
+///
+/// A split made it, or it was founded beside that. It starts from `born`, what
+/// that handed it, or takes a state its shard kept.
 ///
 /// # Errors
 ///
@@ -261,7 +270,7 @@ pub fn descendant(charter: &Charter, shard: ShardId, born: Option<Parted>) -> io
         Some(born) => Ledger::born(born)?,
         None => Ledger::awaiting(shard),
     };
-    Ok(governed(ledger, charter).listed(Arc::new(Listings::new())))
+    Ok(following(governed(ledger, charter), charter.keeps()))
 }
 
 /// `ledger`, which those write whom `charter` lets, and so on, as it does for

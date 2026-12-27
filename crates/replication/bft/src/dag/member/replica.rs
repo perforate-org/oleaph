@@ -18,7 +18,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
-use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
+use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, ShardId};
 use oleaph_storage::{
     Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
     OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version, Window,
@@ -33,14 +33,12 @@ pub use self::listeners::Parting;
 use self::usher::Usher;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
-use crate::committee::{
-    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
-    Vouchers,
-};
+use crate::committee::{Change, ChangeCertificate, Domain, Endorsement, Tenure, Vouchers};
 use crate::dag::{
     Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Supply, Trailed,
     Wait, Weight, Words,
 };
+use crate::order::{Consented, Division, Founding, Reshaping};
 use crate::order::{Docket, Gist, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
@@ -80,7 +78,7 @@ pub trait Host: Send + Sync {
     /// in its committee. Every member learns of the same at the same
     /// height, and again of those the heights hold that it applies
     /// anew when it starts again; of one a state it took is past, the
-    /// node learns by [`Replica::splits`].
+    /// node learns by [`Replica::issue_of`].
     ///
     /// It learns of the shard before anyone sees by the replica that the
     /// height ran. Whatever applies the height calls it, so it must not
@@ -559,14 +557,15 @@ impl<H: Host> Replica<H> {
 
     /// Whether the heights this replica applied in its epoch hold its
     /// own endorsement of `reshaping`, through [`Replica::reshape`], as
-    /// its latest of a split, or of a handover, whichever it is.
+    /// its latest of a split, of a handover, or of a founding, whichever
+    /// it is.
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
-    /// The split and the handover a quorum of the committee endorsed
-    /// through [`Replica::reshape`], if any, in the heights this replica
+    /// The split, the handover and the founding a quorum of the committee
+    /// endorsed through [`Replica::reshape`], if any, in the heights this replica
     /// applied in its epoch, each with their signatures: what the registry
     /// takes to record it.
     #[must_use]
@@ -594,6 +593,17 @@ impl<H: Host> Replica<H> {
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
         let (at, shard) = self.holding.split_point(ceiling).ok()??;
         self.holding.consent(|consent| consent.division(&shard, at))
+    }
+
+    /// The shard to found beside this one, `shard`, that this replica is to
+    /// endorse, as the directory asked it in `round`: the one the most members
+    /// endorse already, if any does, or else one with the keys they posted for
+    /// it. `None` until enough members posted those ([`Replica::renew`]).
+    #[must_use]
+    pub fn founding(&self, shard: ShardId, round: u64) -> Option<Founding> {
+        let beside = self.shard().id();
+        self.holding
+            .consent(|consent| consent.founding((shard, beside), round))
     }
 
     /// The members that seem to have stopped, whose turns come last.
@@ -998,15 +1008,16 @@ impl<H: Host> Replica<H> {
         self.holding.listing(listed)
     }
 
-    /// The splits of the shard's span that `listed` proves its registry
-    /// records, earliest first: its node replicates the shards they
-    /// made, though it took the state past a split rather than make it.
+    /// The shards that `listed` proves its registry records splits of this
+    /// one to have made, or founded beside it, earliest first of each: its
+    /// node replicates them, though it took the state past the height that
+    /// made one rather than make it.
     ///
     /// # Errors
     ///
     /// Why the proofs prove nothing of the registry.
-    pub fn splits(&self, listed: &Listed) -> std::result::Result<Vec<Split>, Unlisted> {
-        self.holding.splits(listed)
+    pub fn issue_of(&self, listed: &Listed) -> std::result::Result<Vec<ShardId>, Unlisted> {
+        self.holding.issue_of(listed)
     }
 
     /// Submits `listed`, proofs of what the registry the shard's terms

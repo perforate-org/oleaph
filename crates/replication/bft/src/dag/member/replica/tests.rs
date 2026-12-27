@@ -31,8 +31,7 @@ use super::{Host, LONGEST_WAIT, Replica};
 use crate::Docket;
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Tenure,
-    Vouchers,
+    Change, ChangeCertificate, Committee, Domain, Endorsement, Tenure, Vouchers,
 };
 use crate::dag::member::tests::When;
 use crate::dag::{
@@ -45,6 +44,7 @@ use crate::fixture::{
 use crate::order::Gist;
 use crate::order::callers::Callers;
 use crate::order::{Asked, Forgery, Order, SignedBatch, SignedIngress};
+use crate::order::{Division, Reshaping};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed, Granted, Keys,

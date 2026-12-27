@@ -161,8 +161,8 @@ pub enum NodeError {
          prints for the shard"
     )]
     Unseated(ShardId),
-    /// A split made a shard of one this node runs no replica of.
-    #[error("{0} split from {1}, which this node runs no replica of")]
+    /// A shard came of one this node runs no replica of.
+    #[error("{0} came of {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),
     /// The engine that runs Wasm procedures could not be made.
     #[cfg(feature = "wasm")]
@@ -441,7 +441,6 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut lineage,
         mut born,
         mut unrecorded,
-        shared,
         anchors,
         chunks,
         me,
@@ -505,6 +504,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     // The console reads no line while it waits for a chore's round.
     let mut awaited = Awaited::Nothing;
     loop {
+        // A shard founded since the last round is among them.
+        let shared = lineage.shared();
         let line = tokio::select! {
             line = lines.next_line(), if awaited == Awaited::Nothing => line?,
             _ = beats.tick() => {
@@ -592,6 +593,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 let kept = replicas.all();
                 let divided = divisible(kept.keys(), &shared);
                 committees::attend((&store, &quic, &anchors), &kept, &divided, &credentials).await;
+                let room = settings.founding().saturating_sub(lineage.founded());
+                committees::found::attend((&store, &quic, &anchors), &kept, &shared, room).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
                 continue;
             }
@@ -999,7 +1002,7 @@ async fn s3(
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
-/// should hold a replica of that splits made and it missed.
+/// should hold a replica of that came of those and it missed.
 async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
@@ -1032,21 +1035,11 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
     }
 }
 
-/// The shards of `charters` that many namespaces share, and those that keep
-/// their directories.
-fn shared(charters: &[Charter]) -> BTreeMap<ShardId, Keeps> {
-    charters
-        .iter()
-        .filter(|charter| matches!(charter.keeps(), Keeps::Shared(_) | Keeps::Directory(_)))
-        .map(|charter| (charter.shard(), charter.keeps().clone()))
-        .collect()
-}
-
-/// Tells on stderr why a replica of a shard a split made did not start,
+/// Tells on stderr why a replica of a shard that came of another did not start,
 /// if it did not: it starts as the node starts again.
 async fn tell(started: Result<oleaph_net::Taken, NodeError>) -> io::Result<()> {
     if let Err(error) = started {
-        let told = format!("oleaph: a shard a split made did not start: {error}\n");
+        let told = format!("oleaph: a new shard did not start: {error}\n");
         tokio::io::stderr().write_all(told.as_bytes()).await?;
     }
     Ok(())
@@ -1091,15 +1084,13 @@ struct Opened {
     server: Serving,
     /// Its replicas of BFT shards.
     replicas: Replicas,
-    /// What starts the replicas of the shards their splits make.
+    /// What starts the replicas of the shards that come of them.
     lineage: Lineage,
     /// Where the node hears of those shards.
     born: mpsc::UnboundedReceiver<Birth>,
     /// The namespaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
-    /// Those of its shards many namespaces share, and their directories.
-    shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::chunks::Chunks>,
@@ -1206,7 +1197,6 @@ async fn open(
         lineage,
         born,
         unrecorded: chartered,
-        shared: shared(&kept),
         anchors,
         chunks,
         me,

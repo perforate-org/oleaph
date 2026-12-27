@@ -74,11 +74,19 @@ fn letting(
 }
 
 /// The same, where the directory's charter has the lines `rules`.
-fn chartering(
+fn chartering(dir: &Path, clients: &[String], lines: (&str, &str)) -> (Console, [String; 3]) {
+    let (console, charters, _args) = hosting(dir, clients, lines, &[]);
+    (console, charters)
+}
+
+/// The same, started with `more` arguments: all it was started with comes
+/// with it.
+fn hosting(
     dir: &Path,
     clients: &[String],
     (rules, quota): (&str, &str),
-) -> (Console, [String; 3]) {
+    more: &[&str],
+) -> (Console, [String; 3], Vec<String>) {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
     let charter = |name: &str, shard: u64, lines: &str| {
@@ -98,6 +106,7 @@ fn chartering(
     if clients.is_empty() {
         args.extend(["--guests", "100"]);
     }
+    args.extend(more);
     // Held until now, so that no test beside this one takes the port.
     drop(socket);
     let mut console = Console::start(&args, dir);
@@ -107,7 +116,8 @@ fn chartering(
     for shard in [91, 92] {
         believe(&mut console, dir, (shard, 0), &peer.join("\n"));
     }
-    (console, [directory, east, west])
+    let args = args.into_iter().map(str::to_owned).collect();
+    (console, [directory, east, west], args)
 }
 
 #[test]
@@ -480,10 +490,72 @@ fn a_steward_gives_a_namespace_a_shard_to_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_node_founds_a_shard_for_a_namespace_and_brings_it_there() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let keys = [key_of(ann.path())];
+    let (mut console, charters, args) = hosting(
+        node.path(),
+        &keys,
+        ("steward OWN", "100 0"),
+        &["--founding", "1"],
+    );
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert_eq!(console.ask("tenant 90 stand 92", 1), "ok", "told of");
+    // The directory leads whoever opens it to the shards that come later.
+    let directory = &charters[..1];
+    assert!(lodge(ann.path(), directory, &["open", "shop"]).0, "opened");
+    let ask = |ops: &[&str]| ask(ann.path(), directory, ("shop", ops)).1;
+    let put = ask(&["put", "a", "apple"]);
+    assert!(put.starts_with("committed at"), "{put}");
+
+    let taken = console.ask("tenant 90 reserve 1 92 like 91", 1);
+    assert_eq!(taken, "error: s92 is there already, or is to be");
+    let found = console.ask("tenant 90 reserve 1 93 like 91", 1);
+    assert_eq!(found, "ok", "asked");
+    let owner = principal_of(ann.path());
+    let there = format!("t1 shop s93 open {owner}");
+    let mut shown = String::new();
+    // The key, the consent, the committee, the start and the move take a round
+    // each at worst.
+    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+        shown = console.ask("tenants 90", 1);
+        shown == there
+    });
+    assert!(is_there, "{shown}\n{}", console.ask("tenant 90 shards", 3));
+    let told = "s91 epoch 0 shared\ns92 epoch 0\ns93 epoch 0 only t1";
+    comes_to(&mut console, ("tenant 90 shards", 3), told);
+    let read = |by: &dyn Fn(&[&str]) -> String| by(&["get", "a"]).lines().next().map(str::to_owned);
+    assert_eq!(read(&ask).as_deref(), Some("a = apple"));
+    let changed = ask(&["put", "a", "pear"]);
+    assert!(changed.starts_with("committed at"), "{changed}");
+
+    // It founds one only, however many it is asked for.
+    assert_eq!(console.ask("tenant 90 share 94 like 91", 1), "ok", "asked");
+    drop(console.ask("after errand", 1));
+    drop(console.ask("after errand", 1));
+    let more = format!("{told}\ns94 wanted beside s91");
+    assert_eq!(console.ask("tenant 90 shards", 4), more);
+    assert!(console.quit().is_empty(), "nothing more");
+
+    // It holds the new shard when it starts again, as those of its charters.
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut again = Console::start(&args, node.path());
+    assert_eq!(read(&ask).as_deref(), Some("a = pear"));
+    let last = ask(&["put", "a", "plum"]);
+    assert!(last.starts_with("committed at"), "{last}");
+    assert_eq!(again.ask("tenants 90", 1), there);
+    drop(again.quit());
+}
+
 /// How many of a node's shortest rounds, of a second, it may take to bring a
 /// namespace to where it goes: less than there is between two rounds of
 /// errands.
 const BRINGS: usize = 8;
+
+/// How many rounds of errands, of ten seconds, a node may take to found a shard
+/// and bring a namespace there.
+const FOUNDS: usize = 12;
 
 /// How many rounds of errands, of ten seconds, a node may take to see that a
 /// shard is busy, which it counts a minute at a time: one that never does fails

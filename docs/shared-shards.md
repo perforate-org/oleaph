@@ -110,6 +110,23 @@ oleaph namespace --dir steward --charter directory reserve shop 93
 - In the console, `tenant 90 reserve 3 93` does the same.
 - To undo it, `move` the namespace to a shared shard, and then run `tenant 90 share 93`.
 
+You do not have to set up shard 93 yourself. With `like`, a new shard starts on the same nodes as a
+shared shard you already have, and the namespace moves there:
+
+```sh
+oleaph namespace --dir steward --charter directory reserve shop 93 like 91
+```
+
+- Choose an id that no shard has. It usually takes a minute or two, and the namespace is read-only
+  only while it moves. `tenant 90 shards` shows how far it came.
+- The new shard has the limits and prices of shard 91.
+- To add a shared shard instead, run `tenant 90 share 93 like 91` in the console.
+- A new shard costs the operators of shard 91. So a node agrees only if it was started with
+  `--founding <n>`, and to at most `<n>` shards. When enough nodes agree, a quorum, the others hold
+  the shard too: with fewer nodes it would survive fewer failures.
+- The new shard has no charter file. Its nodes remember it in their data directories. You cannot yet
+  take it back to an earlier time with `--restore … --at`, or remove it.
+
 ## Charge for it
 
 With a line `prepaid <principal> <price> <price> <days>` in the shared shard's charter, namespaces

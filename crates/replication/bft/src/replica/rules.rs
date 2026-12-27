@@ -23,7 +23,7 @@ pub use self::proofs::Proofs;
 pub use self::reaps::Reaps;
 use self::shared::Quota;
 use super::terms::Terms;
-use crate::committee::Passing;
+use crate::order::Passing;
 use crate::order::{Asked, Ingress};
 use grounds::Grounds;
 

@@ -9,7 +9,9 @@
 //! It has one erased, too, on a proof that its shard was not paid for it for
 //! too long, which the shard finds when it is told to look ([`Overdue`]).
 //! It tells whoever asks where each shard stands, which the successions of the
-//! shard's committees carry on. Anyone may bring any of these: a client that opens a namespace does
+//! shard's committees carry on. It has the committee of a shard found another
+//! ([`found`](super::found)), and tells of that on their consent, and places
+//! namespaces there on a proof that it runs. Anyone may bring any of these: a client that opens a namespace does
 //! not wait for this. The members of each committee bring what no one did,
 //! from the other's proofs ([`carry`]). A namespace that moves, which nobody
 //! writes to meanwhile, a member of the directory brings all the way
@@ -26,11 +28,13 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use oleaph_bft::{
-    Awaited, Burden, Entries, Errand, Grounds, Overdue, Residence, Roll, Shared, Tenant, Time,
+    Awaited, Burden, Consented, Entries, Errand, Grounds, Overdue, Reshaping, Residence, Roll,
+    Shared, Tenant, Time,
 };
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
+use oleaph_meta::tenants::founding::{self, Stage, Wanted};
 use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable, standings};
 use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
@@ -38,7 +42,7 @@ use oleaph_storage::{Deadline, End, Span, Window};
 
 pub use self::moving::{EVERY as MOVES_EVERY, Movers};
 use super::endorse::prove;
-use super::record::went_on;
+use super::record::{reshaped, went_on};
 use crate::charter::Committees;
 use crate::charter::directory::taken;
 use crate::{Net, client};
@@ -46,6 +50,10 @@ use crate::{Net, client};
 /// How often a node looks for errands to bring, and how long a member's
 /// turn is.
 pub const EVERY: Duration = Duration::from_secs(10);
+
+/// The least a shard's clock shows once it made a height: one that made none
+/// yet, for nobody writes to it, makes one to prove what it held by then.
+const STARTED: Deadline = Deadline::from_nanos(1);
 
 /// The most steps of errands, chunks of a namespace, or proofs for the
 /// directory that a member brings in one round: the node's other chores wait for it.
@@ -192,13 +200,16 @@ impl Bringing<'_> {
     /// Brings the directory all that it goes by, in its turn at `now`.
     async fn placing(&self, now: Deadline) -> Result<usize, Unbrought> {
         let succeeded = self.succeeded().await?;
+        let founded = self.founded().await?;
         let learnt = self.learnt().await?;
         let seen = self.seen().await?;
         let lapsed = self.lapsed(&seen).await?;
         let weighed = self.weighed(&seen).await?;
         let relieved = self.relief(&seen).await?;
         let unloaded = self.unloading(&seen, now).await?;
-        let brought = [succeeded, learnt, lapsed, weighed, relieved, unloaded];
+        let brought = [
+            succeeded, founded, learnt, lapsed, weighed, relieved, unloaded,
+        ];
         Ok(brought.into_iter().fold(0, usize::saturating_add))
     }
 
@@ -221,6 +232,48 @@ impl Bringing<'_> {
             }
         }
         Ok(brought)
+    }
+
+    /// Tells the directory of the shards it asked for that their committees
+    /// consented to since, or that run by now: how many.
+    async fn founded(&self) -> Result<usize, Unbrought> {
+        let read = self.replica.read(|state| founding::all(state.kv()));
+        let mut brought: usize = 0;
+        for (beside, wanted) in read.await?? {
+            // Another may have told it.
+            let told = self.tell_of(beside, wanted).await;
+            brought = brought.saturating_add(told.unwrap_or(0));
+        }
+        Ok(brought)
+    }
+
+    /// Tells the directory how far the shard is that it `wanted` beside
+    /// `beside`, if it came further: how much it told.
+    async fn tell_of(&self, beside: ShardId, wanted: Wanted) -> Result<usize, Unbrought> {
+        let (ask, grounds) = if wanted.stage() == Stage::Wanted {
+            let read = self
+                .replica
+                .read(move |state| standings::of(state.kv(), beside));
+            let Some(standing) = read.await?? else {
+                return Ok(0);
+            };
+            let at = (beside, &standing);
+            let reshaped = reshaped(self.committees, &self.client, at).await;
+            let answers = |(reshaping, _): &(Reshaping, _)| matches!(reshaping, Reshaping::Found(founding) if founding.round() == wanted.round());
+            let Some((found, signatures)) = reshaped.into_iter().find(answers) else {
+                return Ok(0);
+            };
+            let consented = Consented::new(found, signatures);
+            let ask = Ask::Bear(beside, Box::new(consented));
+            (ask, Grounds::default())
+        } else {
+            let runs = [alone(Errand::COUNT, wanted.shard())?];
+            let proven = self.proven(wanted.shard(), &runs, STARTED);
+            let (grounds, _entries) = proven.await?;
+            (Ask::Start(beside), grounds)
+        };
+        self.bring(ask.to_bytes()?, &grounds).await?;
+        Ok(1)
     }
 
     /// Brings the shard its next errands, as `directory` asks them, until

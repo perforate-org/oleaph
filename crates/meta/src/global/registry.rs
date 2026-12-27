@@ -69,7 +69,7 @@ use super::region::{Region, RegionCertificate};
 use super::requirement::{Requirements, RequirementsCertificate, Shortfall};
 
 use crate::NamespaceName;
-use crate::namespace::tenants::standings;
+use crate::namespace::tenants::listing;
 use crate::nodes::standing::Standing;
 
 /// The key of the count of mutations recorded.
@@ -1493,13 +1493,13 @@ impl Directory for Listings {
             under(&conveyance_key(here)),
         ];
         own.into_iter()
-            .chain(standings::spans())
+            .chain(listing::spans(here))
             .flatten()
             .collect()
     }
 
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
-        if let Some(listing) = standings::listing(entries).map_err(Disallowed::new)? {
+        if let Some(listing) = listing::read(entries).map_err(Disallowed::new)? {
             return Ok(listing);
         }
         let mut version = 0;

@@ -109,6 +109,7 @@ fn a_node_answers_s3_requests_with_the_keys_of_a_file() {
     let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
         panic!("parses");
     };
+    assert_eq!(without.founding(), 0, "none unless told");
     assert_eq!(without.s3(), None, "none unless asked");
     assert_eq!(
         parse(args(
@@ -278,7 +279,7 @@ fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -295,6 +296,7 @@ fn a_run_line_parses() {
     assert_eq!(peer.key(), &peer_key, "peer key");
     assert_eq!(settings.clients(), [client_key], "client");
     assert_eq!(settings.guests().map(NonZeroU32::get), Some(100), "guests");
+    assert_eq!(settings.founding(), 3, "founding");
     assert_eq!(
         settings.charters(),
         [PathBuf::from("s40"), PathBuf::from("s41")],
@@ -515,6 +517,11 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
         ),
         ("move", " 92", there),
         ("reserve", " 93", Lodges::Reserve(ShardId::new(93))),
+        (
+            "reserve",
+            " 93 like 91",
+            Lodges::Found(ShardId::new(93), ShardId::new(91)),
+        ),
         ("pay", " 70", Lodges::Pay(Credits::new(70))),
         ("balance", "", Lodges::Balance),
         ("erase", "", Lodges::Erase),
@@ -551,6 +558,18 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
         ("move shop", UsageError::Missing("move <name>")),
         ("reserve", UsageError::Missing("reserve")),
         ("reserve shop", UsageError::Missing("reserve <name>")),
+        ("reserve shop 93 like", UsageError::Missing("like")),
+        (
+            "reserve shop 93 like west",
+            UsageError::Value {
+                option: "like",
+                value: "west".to_owned(),
+            },
+        ),
+        (
+            "move shop 93 like 91",
+            UsageError::Option("like".to_owned()),
+        ),
         (
             "reserve shop west",
             UsageError::Value {

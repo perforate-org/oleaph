@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_bft::{Settled, Tenant};
 use oleaph_consensus::Replicated as _;
+use oleaph_meta::tenants::founding::{self, Purpose};
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, Unlistable, standings};
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::Outcome;
@@ -40,6 +41,29 @@ enum Unasked {
 }
 
 /// What a line of the console asks of the directory in a shard.
+///
+/// ```text
+/// tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
+///                          number, name, shard, stage and owner
+/// tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
+///                          it tells clients where that stands, as the charter this node was given of it says
+/// tenant <id> stand <id>   have it tell only that, of a shard that holds no namespace yet or that it told nothing of
+/// tenant <id> shards       the shards that directory tells of, each with the epoch it stands in, and whose it is alone
+/// tenant <id> open <name> [<principal>]
+///                          open a namespace there, which is then this node's caller's, or that principal's
+/// tenant <id> move <n> <id>
+///                          move the namespace of that number to the second shard, where it is written to again once all
+///                          of it came; a steward's to ask
+/// tenant <id> reserve <n> <id>
+///                          the same, to a shard that holds no other, and from then on holds that one alone
+/// tenant <id> share <id> like <id>
+///                          have the committee of the third shard found the second, which is not there yet, on its own
+///                          nodes, and place namespaces there once it runs; a steward's to ask, and up to each node
+///                          (`run --founding`)
+/// tenant <id> reserve <n> <id> like <id>
+///                          the same, for the namespace of that number alone, which then moves there
+/// tenant <id> erase <n>    erase the namespace of that number for good; its owner's to ask
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Asking {
@@ -58,11 +82,15 @@ impl Asking {
     /// What `verb` and the console's `words` after it ask: `tenants <id>`,
     /// or `tenant <id>` and `shards`, `share <shard id>`, `stand <shard id>`, `open <name>
     /// [<owner>]`, `erase <number>`, `move <number> <shard id>` or `reserve
-    /// <number> <shard id>`.
+    /// <number> <shard id>`. A shard to share or to reserve that is not there
+    /// yet is founded beside another by `like <shard id>` after it.
     #[must_use]
     pub fn read(verb: &str, words: &[&str]) -> Option<Self> {
         let shard = |id: &str| Some(ShardId::new(id.parse().ok()?));
         let tenant = |number: &str| Some(Tenant::new(number.parse().ok()?));
+        let found = |beside: &str, new: &str, purpose| {
+            Some(Ask::Found(shard(beside)?, shard(new)?, purpose))
+        };
         let (directory, ask) = match (verb, words) {
             ("tenants", [id]) => return shard(id).map(Self::Show),
             ("tenant", [id, "shards"]) => return shard(id).map(Self::Shards),
@@ -70,6 +98,12 @@ impl Asking {
                 return Some(Self::Stand(shard(id)?, shard(taker)?));
             }
             ("tenant", [id, "share", taker]) => (id, Ask::Share(shard(taker)?)),
+            ("tenant", [id, "share", new, "like", beside]) => {
+                (id, found(beside, new, Purpose::Shared)?)
+            }
+            ("tenant", [id, "reserve", number, new, "like", beside]) => {
+                (id, found(beside, new, Purpose::Only(tenant(number)?))?)
+            }
             ("tenant", [id, "open", name]) => (id, Ask::Open(name.parse().ok()?)),
             ("tenant", [id, "open", name, owner]) => {
                 (id, Ask::OpenFor(name.parse().ok()?, owner.parse().ok()?))
@@ -176,14 +210,22 @@ async fn show(committees: &Committees, directory: ShardId) -> Result<String, Una
 }
 
 /// A line for each shard that `directory` places namespaces on, or tells of:
-/// the epoch it stands in, and whom it is reserved for.
+/// the epoch it stands in, whom it is reserved for, and beside which it is
+/// founded until it runs.
 async fn shards(committees: &Committees, directory: ShardId) -> Result<String, Unasked> {
     let replica = committees
         .get(&directory)
         .ok_or(Unasked::NoReplica(directory))?;
-    let read =
-        replica.read(|state| Ok((Tenants::sharers(state.kv())?, standings::all(state.kv())?)));
-    let (sharers, standings): (Vec<_>, Vec<_>) = read.await?.map_err(Unasked::Unlistable)?;
+    let read = replica.read(|state| {
+        let kv = state.kv();
+        Ok((
+            Tenants::sharers(kv)?,
+            standings::all(kv)?,
+            founding::all(kv)?,
+        ))
+    });
+    let (sharers, standings, wanted): (Vec<_>, Vec<_>, Vec<_>) =
+        read.await?.map_err(Unasked::Unlistable)?;
     let mut lines: BTreeMap<_, _> = standings
         .iter()
         .map(|(shard, standing)| (*shard, format!("epoch {}", standing.epoch().get())))
@@ -193,6 +235,13 @@ async fn shards(committees: &Committees, directory: ShardId) -> Result<String, U
             .entry(shard)
             .or_insert_with(|| "nowhere told".to_owned());
         line.push_str(&only.map_or_else(|| " shared".to_owned(), |only| format!(" only {only}")));
+    }
+    for (beside, one) in wanted {
+        let line = lines
+            .entry(one.shard())
+            .or_insert_with(|| "wanted".to_owned());
+        line.push_str(" beside ");
+        line.push_str(&beside.to_string());
     }
     if lines.is_empty() {
         return Ok("no shard".to_owned());
@@ -219,6 +268,7 @@ fn line((tenant, listed): &(Tenant, Listed)) -> String {
 mod tests {
     use oleaph_bft::Tenant;
     use oleaph_meta::tenants::Ask;
+    use oleaph_meta::tenants::founding::Purpose;
     use oleaph_shard::ShardId;
 
     use super::Asking;
@@ -257,6 +307,23 @@ mod tests {
                 "tenant 90 reserve 1 92",
                 asks(Ask::Reserve(Tenant::new(1), ShardId::new(92))),
             ),
+            (
+                "tenant 90 reserve 1 93 like 91",
+                asks(Ask::Found(
+                    ShardId::new(91),
+                    ShardId::new(93),
+                    Purpose::Only(Tenant::new(1)),
+                )),
+            ),
+            (
+                "tenant 90 share 93 like 91",
+                asks(Ask::Found(
+                    ShardId::new(91),
+                    ShardId::new(93),
+                    Purpose::Shared,
+                )),
+            ),
+            ("tenant 90 share 93 like", None),
             ("tenant 90 reserve 1", None),
             ("tenant 90 move 1", None),
             ("tenant 90 move shop 92", None),

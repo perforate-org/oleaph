@@ -11,7 +11,7 @@ use std::sync::Arc;
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Trust};
 
-use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId,
     NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Request, Span, Tried, TxnId,
@@ -36,7 +36,7 @@ use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
-use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
+use super::listing::{self, Directing, Directory, Issue, Listed, Parted, Unlisted};
 use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
@@ -51,10 +51,9 @@ use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, 
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
-use crate::committee::{Committee, Endorsement, Passing, Vouchers};
-use crate::order::Order;
+use crate::committee::{Committee, Endorsement, Vouchers};
 use crate::order::callers::Callers;
-use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId};
+use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
@@ -1194,20 +1193,22 @@ impl Ledger {
             .map(|listing| listing.version())
     }
 
-    /// The splits of the shard's span that `listed` proves the registry
-    /// the terms follow records, earliest first, at whatever version.
+    /// The shards that `listed` proves the registry the terms follow records
+    /// splits of this one to have made, or founded beside it, earliest first
+    /// of each, at whatever version.
     ///
     /// # Errors
     ///
     /// Why the proofs prove nothing of the registry.
-    pub fn splits(&self, listed: &Listed) -> Result<Vec<Split>, Unlisted> {
+    pub fn issue_of(&self, listed: &Listed) -> Result<Vec<ShardId>, Unlisted> {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
-        listing::splits(&self.terms, self.state.shard().id(), listed, directory)
+        listing::issue_of(&self.terms, self.state.shard().id(), listed, directory)
     }
 
     /// Takes what `listed` proves the registry the terms follow lists for
     /// the shard, splitting the shard as it records, and returns the
-    /// registry's version and the shards the splits made.
+    /// registry's version, and the shards that the splits made or that are
+    /// founded beside it.
     fn list(&mut self, listed: &Listed) -> Result<(u64, Vec<Parted>), Undone<Unlisted>> {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
         let listing = listing::check(&self.terms, self.state.shard().id(), listed, directory)?;
@@ -1224,13 +1225,16 @@ impl Ledger {
         // which wait the first as much as the rest: none is made, or all
         // are. Each new shard starts on the terms that list its committee
         // and leaves.
-        let version = listing.follow(terms, |split, born| {
-            if !imports.is_empty() {
-                return Err(Unlisted::Importing.into());
-            }
-            part(state, touched, split).map(|made| {
+        let version = listing.follow(terms, |issue, born| match issue {
+            Issue::Split(_) if !imports.is_empty() => Err(Unlisted::Importing.into()),
+            Issue::Split(split) => part(state, touched, split).map(|made| {
                 parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
-            })
+            }),
+            Issue::Founded(shard) => {
+                let shard = Shard::whole(state.shard().namespace(), *shard);
+                parted.push(Parted::founded(shard, born));
+                Ok(())
+            }
         })?;
         Ok((version, parted))
     }

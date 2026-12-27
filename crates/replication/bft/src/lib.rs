@@ -48,11 +48,14 @@ mod wire;
 
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
-    Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
-    InvalidDomain, NextKey, Reshaping, Signatures, Tenure, Unfit, Vouchers,
+    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, NextKey, Signatures,
+    Tenure, Unfit, Vouchers,
 };
 pub use dag::{Attesting, Onward, Presence};
-pub use order::{Docket, Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+pub use order::{
+    Consented, Conveyance, Division, Docket, Forgery, Founding, Ingress, IngressId, Nonce, Order,
+    Reshaping, SignedBatch, SignedIngress,
+};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
     Account, Awaited, Burden, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota,
@@ -247,10 +250,17 @@ mod fixture {
     /// Nodes 1 to 4 as they decide a shard split from theirs, each under a
     /// key of its own there.
     pub(crate) fn heirs() -> Committee {
-        let members = (1..=4)
-            .map(|node| (NodeId::new(node), key_in(2, node).verifying_key()))
-            .collect();
-        Committee::new(members).unwrap()
+        keyed([2; 4])
+    }
+
+    /// Nodes 1 to 4, each under the key it has in the epoch at its place.
+    pub(crate) fn keyed(epochs: [u64; 4]) -> Committee {
+        let members = (1..).zip(epochs);
+        let keys = members.map(|(node, epoch)| {
+            let key = key_in(epoch, node).verifying_key();
+            (NodeId::new(node), key)
+        });
+        Committee::new(keys.collect()).unwrap()
     }
 
     /// [`committee`], signing in [`DOMAIN`].
