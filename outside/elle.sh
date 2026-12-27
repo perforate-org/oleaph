@@ -9,7 +9,14 @@ cd "$(dirname "$0")"
 version=v1.0.1-0.20220414120457-dfd9850dffa3
 sum=h1:NjoDO93exB+/Yjj4Pw02nOgLiQX2vj54vltwnRaI8rU=
 
-got=$(cd / && go mod download -json "github.com/pingcap/tipocket@$version")
+# Go says in what it prints, not on stderr, why a download failed; one that
+# the proxy only stumbled over is there a few seconds later.
+for wait in 5 20 0; do
+  got=$(cd / && go mod download -json "github.com/pingcap/tipocket@$version") && break
+  echo "elle.sh: TiPocket did not come: $got" >&2
+  [ "$wait" -gt 0 ] || exit 1
+  sleep "$wait"
+done
 field() { sed -n "s/^\t\"$1\": \"\(.*\)\",*$/\1/p" <<<"$got"; }
 if [ "$(field Sum)" != "$sum" ]; then
   echo "elle.sh: TiPocket $version is not what it was: $(field Sum)" >&2
