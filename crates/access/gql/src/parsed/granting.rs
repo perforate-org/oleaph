@@ -119,7 +119,7 @@ fn permits(target: &GrantTarget) -> Result<Vec<Permit>, Refused> {
             });
             each.collect()
         }
-        GrantPrivilege::Create | GrantPrivilege::Update | GrantPrivilege::Delete => {
+        GrantPrivilege::Create { .. } | GrantPrivilege::Update { .. } | GrantPrivilege::Delete => {
             refuse("a permit to change the graph")
         }
     };

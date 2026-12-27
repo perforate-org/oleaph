@@ -84,6 +84,16 @@ const ANSWERS: &[(&str, &str, &str)] = &[
         "+ city 10 | oslo | 8 ; - city 10 | oslo | 7",
     ),
     (
+        "WITH i AS (INSERT INTO city (id, name, size) VALUES (20, 'x', 9), (40, 'y', 2) ON CONFLICT (id) DO UPDATE SET size = (SELECT count(*) FROM lives l WHERE l.dst = city.id) + excluded.size RETURNING id, name, size) SELECT * FROM i ORDER BY id",
+        "20 | rome | 11 ; 40 | y | 2",
+        "+ city 20 | rome | 11 ; + city 40 | y | 2 ; - city 20 | rome | NULL",
+    ),
+    (
+        "WITH i AS (INSERT INTO city (id, name, size) VALUES (10, 'x', 9), (30, 'y', 2) ON CONFLICT (id) DO UPDATE SET (name, size) = (SELECT c.name, c.size + excluded.size FROM city c WHERE c.id = 10) WHERE city.size < (SELECT max(c.size) FROM city c) RETURNING id, name, size) SELECT * FROM i ORDER BY id",
+        "30 | oslo | 9",
+        "+ city 30 | oslo | 9 ; - city 30 | bern | 1",
+    ),
+    (
         "WITH d AS (DELETE FROM lives WHERE src = 1 RETURNING *) INSERT INTO lives (src, dst, since) SELECT 3, dst, since + 1 FROM d ON CONFLICT DO NOTHING RETURNING *",
         "3 | 10 | 2002 ; 3 | 20 | 2003",
         "+ lives 3 | 10 | 2002 ; + lives 3 | 20 | 2003 ; - lives 1 | 10 | 2001 ; - lives 1 | 20 | 2002",

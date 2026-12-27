@@ -15,10 +15,10 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 pub use self::score::Score;
-use super::holding::{Holding, Overlay};
-use super::members::{Head, Member, Members, Presence};
-use super::{Left, When, read_when, when_tag};
+use super::{Head, Member, Members, Presence};
 use crate::across::Deadline;
+use crate::command::script::holding::{Holding, Overlay};
+use crate::command::script::{Left, When, read_when, when_tag};
 use crate::error::{Error, Result};
 use crate::outcome::{Answer, Failure};
 
@@ -68,13 +68,13 @@ impl Scores {
 
     /// Where the keys in score order begin.
     #[must_use]
-    pub(super) fn ranks(&self) -> Vec<u8> {
+    pub(in crate::command::script) fn ranks(&self) -> Vec<u8> {
         [self.members.prefix(), &[BY_SCORE]].concat()
     }
 
     /// The first key after every key in score order.
     #[must_use]
-    pub(super) fn ranks_end(&self) -> Vec<u8> {
+    pub(in crate::command::script) fn ranks_end(&self) -> Vec<u8> {
         [self.members.prefix(), &[BY_SCORE.saturating_add(1)]].concat()
     }
 
@@ -146,7 +146,7 @@ impl Scored {
 
     /// The sorted set it is one of.
     #[must_use]
-    pub(super) fn scores(&self) -> Scores {
+    pub(in crate::command::script) fn scores(&self) -> Scores {
         Scores {
             members: self.member.members().clone(),
         }
@@ -159,13 +159,16 @@ impl Scored {
     }
 
     /// Appends the head and the name, length prefixed.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(in crate::command::script) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.members().encode(out)?;
         put_bytes(out, self.name()).map_err(Error::too_large)
     }
 
     /// Reads what [`Scored::encode`] wrote, which must have `key`.
-    pub(super) fn decode(reader: &mut Reader<'_>, key: &[u8]) -> Result<Self, DecodeError> {
+    pub(in crate::command::script) fn decode(
+        reader: &mut Reader<'_>,
+        key: &[u8],
+    ) -> Result<Self, DecodeError> {
         let head = Members::decode(reader)?;
         let scored = Scores { members: head }.scored(reader.bytes()?);
         if scored.key() != key {
@@ -200,7 +203,7 @@ impl Beat {
     }
 }
 
-/// What an [`Op::Score`](super::Op::Score) does to its member.
+/// What an [`Op::Score`](crate::command::script::Op::Score) does to its member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mark {
@@ -245,7 +248,7 @@ const BEAT_LOWER: u8 = 3;
 
 impl Mark {
     /// Appends `get 1 | put 2 score when beat | add 3 by when beat | take 4`.
-    pub(super) fn encode(self, out: &mut Vec<u8>) -> Result<()> {
+    pub(in crate::command::script) fn encode(self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::Get => out.push(MARK_GET),
             Self::Put { score, when, beat } => put_scored(out, MARK_PUT, score, when, beat)?,
@@ -256,7 +259,7 @@ impl Mark {
     }
 
     /// Reads what [`Mark::encode`] wrote.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::command::script) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             MARK_GET => Self::Get,
             MARK_PUT => {
@@ -358,9 +361,9 @@ fn read_scored(reader: &mut Reader<'_>) -> Result<(Score, When, Beat), DecodeErr
     Ok((score, when, beat))
 }
 
-/// Runs `mark` on `scored` at `now`, as [`Op::Score`](super::Op::Score)
+/// Runs `mark` on `scored` at `now`, as [`Op::Score`](crate::command::script::Op::Score)
 /// does.
-pub(super) fn ran<H: Holding + ?Sized>(
+pub(in crate::command::script) fn ran<H: Holding + ?Sized>(
     scored: &Scored,
     mark: Mark,
     keys: &mut Overlay<'_, H>,

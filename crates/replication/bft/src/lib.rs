@@ -255,7 +255,7 @@ mod fixture {
 
     /// [`committee`], signing in [`DOMAIN`].
     pub(crate) fn vouchers() -> Vouchers {
-        Vouchers::new(committee(), DOMAIN)
+        Vouchers::new(Epoch::FIRST, committee(), DOMAIN)
     }
 
     /// Where each of `members` listens: on its own port of the loopback

@@ -791,7 +791,9 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 if let oleaph_client::Call::Await { keys, within } = call {
                     awaited(&replica, keys, within).await
                 } else {
-                    oleaph_client::answer(&replica, call).await
+                    let searching = serving.searching.get();
+                    let index = searching.map(|searching| searching.index(shard));
+                    oleaph_client::answer_indexed(&replica, index.unwrap_or_default(), call).await
                 }
             }
             #[cfg(feature = "bft")]

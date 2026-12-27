@@ -158,7 +158,7 @@ enum Names<'v> {
 
 impl<'v> Names<'v> {
     /// A mark of indexes that nobody knows who goes by these names.
-    const fn unknown(self) -> Mark {
+    fn unknown(self) -> Mark {
         match self {
             Self::Seen(view) => view.catalog.mark(),
             Self::Part(known) => known.mark,

@@ -288,7 +288,7 @@ mod tests {
     use crate::view::{Epoch, Time};
 
     fn member(node: u64) -> Config {
-        Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST)
+        Config::new(NodeId::new(node), key(node), vouchers())
     }
 
     /// The word of `signers` that the first epoch ended with the change to
@@ -355,7 +355,11 @@ mod tests {
         assert_eq!(said.verify(member, &vouchers()), Ok(()));
         assert!(said.verify(NodeId::new(3), &vouchers()).is_err(), "another");
         assert!(said.verify(NodeId::new(9), &vouchers()).is_err(), "no one");
-        let elsewhere = Vouchers::new(vouchers().committee().clone(), Domain::new([9; 32]));
+        let elsewhere = Vouchers::new(
+            Epoch::FIRST,
+            vouchers().committee().clone(),
+            Domain::new([9; 32]),
+        );
         assert!(said.verify(member, &elsewhere).is_err(), "another epoch");
         let later = Presence {
             time: Time::new(5_001),

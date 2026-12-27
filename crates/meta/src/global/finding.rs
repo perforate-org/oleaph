@@ -17,10 +17,10 @@ use std::collections::BTreeMap;
 use oleaph_bft::{Conveyance, Entries};
 use oleaph_codec::DecodeError;
 
-use crate::whole;
+use crate::{alone, whole};
 use oleaph_crypto::Principal;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{Deadline, End, Span};
+use oleaph_storage::{Deadline, Span};
 
 use super::conveying::Turn;
 use super::namespace::Holder;
@@ -73,11 +73,7 @@ impl Between {
     pub fn spans(giver: ShardId, taker: ShardId) -> Vec<Span> {
         [giver, taker]
             .into_iter()
-            .filter_map(|shard| {
-                let key = span_key(shard);
-                let end = End::Before([key.as_slice(), &[0]].concat());
-                Span::new(key, end)
-            })
+            .filter_map(|shard| alone(span_key(shard)))
             .collect()
     }
 
@@ -295,8 +291,7 @@ mod tests {
         let committee = Committee::new(BTreeMap::from([(NodeId::new(id), key.clone())])).unwrap();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         Standing::new(
-            Epoch::FIRST,
-            Vouchers::new(committee, Domain::new([seed; 32])),
+            Vouchers::new(Epoch::FIRST, committee, Domain::new([seed; 32])),
             BTreeMap::from([(NodeId::new(id), peer)]),
         )
     }

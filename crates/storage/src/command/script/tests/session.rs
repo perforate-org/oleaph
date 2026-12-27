@@ -14,6 +14,7 @@ use crate::across::Deadline;
 use crate::command::body::Access;
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::holding::{Held, Holding, Unread};
+use crate::command::script::seek::Searched;
 use crate::command::script::{Bounds, Lives, Op, Session, When};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
@@ -213,7 +214,7 @@ fn left_beside(access: Option<Access>, keys: &[&str]) -> (Result<(), Unread>, Op
         Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into()),
     );
     let session = Session::new(Deadline::from_millis(0), &mut held);
-    let mut session = session.beside(&mut graph, access);
+    let mut session = session.beside(&mut graph, access, &Searched::NONE);
     let writes = keys.iter().map(|key| (key.as_bytes().to_vec(), None));
     let written = session.write_beside(writes);
     let (_batch, _asked, mut beside, stopped) = session.into_parts();
@@ -243,7 +244,7 @@ fn a_session_that_is_stopped_goes_on_with_nothing_of_the_graph() {
     let mut session = Session::new(Deadline::from_millis(0), &mut held);
     let refused = || Abort::Graph(Refusal::Absent);
     assert_eq!(session.stop(refused()), Unread::Ungraphed, "without one");
-    let mut session = session.beside(&mut graph, Some(Access::Write));
+    let mut session = session.beside(&mut graph, Some(Access::Write), &Searched::NONE);
     assert_eq!(session.list_graph(None), Ok(Some(Vec::new())));
     assert_eq!(session.stop(refused()), Unread::Ungraphed);
     assert_eq!(session.stop(Abort::Redrawn), Unread::Ungraphed);
@@ -279,7 +280,7 @@ fn keys_beside_the_graph_are_read_as_the_session_left_them() {
     let mut held = Fallible(["a", "b"].map(lasting).into());
     let mut graph = Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
     let session = Session::new(Deadline::from_millis(0), &mut held);
-    let mut session = session.beside(&mut graph, Some(Access::Write));
+    let mut session = session.beside(&mut graph, Some(Access::Write), &Searched::NONE);
     let keys = ["b", "c", "a"].map(|key| key.as_bytes().to_vec());
     let [a, b] = ["a", "b"].map(|value| Some(value.as_bytes().to_vec()));
     let before = vec![b.clone(), None, a];
@@ -304,7 +305,7 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     let mut held = Fallible(["a", "b", "c", "d"].map(lasting).into());
     let mut graph = Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
     let session = Session::new(Deadline::from_millis(0), &mut held);
-    let mut session = session.beside(&mut graph, Some(Access::Write));
+    let mut session = session.beside(&mut graph, Some(Access::Write), &Searched::NONE);
     let entry = |key: &str| (key.as_bytes().to_vec(), key.as_bytes().to_vec());
     let both = [span("a", "c"), span("d", "f")].map(Window::from);
     let before = vec![vec![entry("a"), entry("b")], vec![entry("d")]];

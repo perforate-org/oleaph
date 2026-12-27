@@ -92,7 +92,13 @@ impl Directory for Itself {
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
         let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
         let committee = committee_of(&FIRST);
-        let vouchers = |shard| Vouchers::new(committee.clone(), Domain::of(shard, &committee));
+        let vouchers = |shard| {
+            Vouchers::new(
+                Epoch::FIRST,
+                committee.clone(),
+                Domain::of(shard, &committee),
+            )
+        };
         let peers = Peers::none()
             .with(here, vouchers(here))
             .with(SPLIT, vouchers(SPLIT));
@@ -176,8 +182,8 @@ fn started(
     })
     .unwrap();
     assert_eq!(keyring.upcoming().unwrap(), vote(id), "the first it draws");
-    let vouchers = Vouchers::new(committee, domain);
-    let config = Config::follower(node, vouchers.clone(), Epoch::FIRST);
+    let vouchers = Vouchers::new(Epoch::FIRST, committee, domain);
+    let config = Config::follower(node, vouchers.clone());
     // The shard follows itself as its registry, so that it splits as
     // its own keys say.
     let terms = Terms::first()

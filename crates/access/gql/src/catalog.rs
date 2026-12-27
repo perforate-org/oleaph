@@ -14,6 +14,7 @@ pub(crate) mod system;
 pub(crate) mod table;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
@@ -60,12 +61,14 @@ use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
     version: u64,
-    node_labels: Numbers,
-    edge_labels: Numbers,
-    properties: Numbers,
-    indexes: Indexes,
-    tables: Tables,
-    layouts: Layouts,
+    // One that comes of another shares what is the same, so that it is told at once
+    // that it is.
+    node_labels: Arc<Numbers>,
+    edge_labels: Arc<Numbers>,
+    properties: Arc<Numbers>,
+    indexes: Arc<Indexes>,
+    tables: Arc<Tables>,
+    layouts: Arc<Layouts>,
 }
 
 /// A label or a property by its name, as a query writes it.
@@ -106,12 +109,12 @@ impl Default for Catalog {
     fn default() -> Self {
         Self {
             version: 0,
-            node_labels: Numbers::new(Kind::NodeLabel),
-            edge_labels: Numbers::new(Kind::EdgeLabel),
-            properties: Numbers::new(Kind::Property),
-            indexes: Indexes::default(),
-            tables: Tables::default(),
-            layouts: Layouts::default(),
+            node_labels: Arc::new(Numbers::new(Kind::NodeLabel)),
+            edge_labels: Arc::new(Numbers::new(Kind::EdgeLabel)),
+            properties: Arc::new(Numbers::new(Kind::Property)),
+            indexes: Arc::default(),
+            tables: Arc::default(),
+            layouts: Arc::default(),
         }
     }
 }
@@ -208,7 +211,7 @@ impl Catalog {
 
     /// The indexes of the graph.
     #[must_use]
-    pub const fn indexes(&self) -> &Indexes {
+    pub fn indexes(&self) -> &Indexes {
         &self.indexes
     }
 
@@ -254,7 +257,7 @@ impl Catalog {
 
     /// The mark of a partition whose vertices are changed by this catalog.
     #[must_use]
-    pub const fn mark(&self) -> Mark {
+    pub fn mark(&self) -> Mark {
         self.indexes.mark()
     }
 
@@ -368,7 +371,7 @@ impl Catalog {
     }
 
     /// What is declared of the graph.
-    pub(crate) const fn tables(&self) -> &Tables {
+    pub(crate) fn tables(&self) -> &Tables {
         &self.tables
     }
 
@@ -556,7 +559,9 @@ impl Catalog {
         // Before, it might have come to nothing, and edges are in the way of
         // giving the number up.
         let layouts = match (rows, next.tables.get(rows)) {
-            (Rows::Edges(label), Some(table)) => next.layouts.with(label, table.layout()?),
+            (Rows::Edges(label), Some(table)) => {
+                Arc::new(next.layouts.with(label, table.layout()?))
+            }
             (Rows::Nodes(_) | Rows::Edges(_), _) => return Ok(next),
         };
         Ok(Self { layouts, ..next })
@@ -746,7 +751,7 @@ impl Catalog {
             && self.layouts.get(label).is_some()
         {
             // It was settled, so no edge has the label.
-            next.edge_labels.retire(label.id());
+            Arc::make_mut(&mut next.edge_labels).retire(label.id());
         }
         Ok(next)
     }
@@ -815,26 +820,26 @@ impl Catalog {
     /// Whoever writes by an older one is to hear of it as of an index. That is
     /// why vertices may have something in a new column at once.
     fn tabled(&self, tables: Tables, indexes: &Indexes) -> Self {
-        if tables == self.tables {
+        if tables == *self.tables {
             return self.clone();
         }
         Self {
             version: self.version.saturating_add(1),
-            indexes: Self::serving(indexes, &tables).renewed(),
-            layouts: self.layouts.with_columns(tables.columns_of_nodes()),
-            tables,
+            indexes: Arc::new(Self::serving(indexes, &tables).renewed()),
+            layouts: Arc::new(self.layouts.with_columns(tables.columns_of_nodes())),
+            tables: Arc::new(tables),
             ..self.clone()
         }
     }
 
     /// The next catalog, with `indexes`: this one, when it has them.
     fn indexed(&self, indexes: Indexes) -> Self {
-        if indexes == self.indexes {
+        if indexes == *self.indexes {
             return self.clone();
         }
         Self {
             version: self.version.saturating_add(1),
-            indexes,
+            indexes: Arc::new(indexes),
             ..self.clone()
         }
     }
@@ -855,17 +860,17 @@ impl Catalog {
     }
 
     /// The numbers of the kind of `named`, and its name.
-    const fn of<'n>(&mut self, named: &'n Named) -> (&mut Numbers, &'n Name) {
+    fn of<'n>(&mut self, named: &'n Named) -> (&mut Numbers, &'n Name) {
         match named {
-            Named::NodeLabel(name) => (&mut self.node_labels, name),
-            Named::EdgeLabel(name) => (&mut self.edge_labels, name),
-            Named::Property(name) => (&mut self.properties, name),
+            Named::NodeLabel(name) => (Arc::make_mut(&mut self.node_labels), name),
+            Named::EdgeLabel(name) => (Arc::make_mut(&mut self.edge_labels), name),
+            Named::Property(name) => (Arc::make_mut(&mut self.properties), name),
         }
     }
 
     /// What `allowed` lets see of the graph, by its numbers.
     pub(crate) fn visible(&self, allowed: &Allowed) -> Visible {
-        let names = [&self.node_labels, &self.edge_labels, &self.properties];
+        let names = [&self.node_labels, &self.edge_labels, &self.properties].map(AsRef::as_ref);
         Visible::new(allowed, names, || self.layouts())
     }
 
@@ -882,19 +887,21 @@ impl Catalog {
         let names = |(_, name): (_, &Name)| name.clone();
         Self {
             version: self.version,
-            node_labels: self
-                .node_labels
-                .only(&nodes.map(|(_, name)| name.clone()).collect()),
-            edge_labels: self
-                .edge_labels
-                .only(&edges.map(|(_, name)| name.clone()).collect()),
-            properties: self.properties.only(&properties.map(names).collect()),
-            indexes: self.indexes.seen(visible),
-            layouts: self.layouts.seen(
+            node_labels: Arc::new(
+                self.node_labels
+                    .only(&nodes.map(|(_, name)| name.clone()).collect()),
+            ),
+            edge_labels: Arc::new(
+                self.edge_labels
+                    .only(&edges.map(|(_, name)| name.clone()).collect()),
+            ),
+            properties: Arc::new(self.properties.only(&properties.map(names).collect())),
+            indexes: Arc::new(self.indexes.seen(visible)),
+            layouts: Arc::new(self.layouts.seen(
                 |label| visible.has_edges(label),
                 |label, property| visible.edge_shows(label, property),
-            ),
-            tables: self.tables.seen(visible),
+            )),
+            tables: Arc::new(self.tables.seen(visible)),
         }
     }
 
@@ -914,7 +921,7 @@ impl Catalog {
         let properties = properties.map(|property| self.property_called(property));
         let names = names.iter().cloned().chain(labels).chain(properties);
         Self {
-            tables,
+            tables: Arc::new(tables),
             ..self.only(&names.collect())
         }
     }
@@ -923,12 +930,12 @@ impl Catalog {
     pub(crate) fn only(&self, names: &BTreeSet<Name>) -> Self {
         Self {
             version: self.version,
-            node_labels: self.node_labels.only(names),
-            edge_labels: self.edge_labels.only(names),
-            properties: self.properties.only(names),
-            indexes: self.indexes.clone(),
-            tables: Tables::default(),
-            layouts: self.layouts.clone(),
+            node_labels: Arc::new(self.node_labels.only(names)),
+            edge_labels: Arc::new(self.edge_labels.only(names)),
+            properties: Arc::new(self.properties.only(names)),
+            indexes: Arc::clone(&self.indexes),
+            tables: Arc::default(),
+            layouts: Arc::clone(&self.layouts),
         }
     }
 
@@ -968,12 +975,12 @@ impl Catalog {
         let mut reader = Reader::new(bytes);
         let catalog = Self {
             version: reader.read()?,
-            node_labels: Numbers::decode(Kind::NodeLabel, &mut reader)?,
-            edge_labels: Numbers::decode(Kind::EdgeLabel, &mut reader)?,
-            properties: Numbers::decode(Kind::Property, &mut reader)?,
-            indexes: Indexes::decode(&mut reader)?,
-            tables: Tables::decode(&mut reader)?,
-            layouts: Layouts::decode(&mut reader)?,
+            node_labels: Arc::new(Numbers::decode(Kind::NodeLabel, &mut reader)?),
+            edge_labels: Arc::new(Numbers::decode(Kind::EdgeLabel, &mut reader)?),
+            properties: Arc::new(Numbers::decode(Kind::Property, &mut reader)?),
+            indexes: Arc::new(Indexes::decode(&mut reader)?),
+            tables: Arc::new(Tables::decode(&mut reader)?),
+            layouts: Arc::new(Layouts::decode(&mut reader)?),
         };
         reader.finish()?;
         Ok(catalog)

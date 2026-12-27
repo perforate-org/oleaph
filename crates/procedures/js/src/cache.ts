@@ -16,8 +16,8 @@
  * });
  * ```
  *
- * A tag is a number among the app's keys, which `invalidate` adds one to,
- * so the number changes in the same commit as the data. A page carries the
+ * A tag is a number among the app's keys, which `invalidate` adds to, so the
+ * number changes in the same commit as the data. A page carries the
  * numbers as they were in the call that drew it, and the node serves it
  * again only while they still are.
  */
@@ -35,8 +35,17 @@ export type Caching = {
   readonly swr?: number;
 };
 
-/** How often what each tag stands for was changed. */
+/** A number for each tag, which grows whenever what it stands for is changed. */
 const numbers = defineMap("oleaph.tags", t.text, t.i64);
+
+/**
+ * The most that `invalidate` adds to a tag's number, by chance. Nodes keep
+ * pages on disk, and a namespace can go back to what it was, as when all its
+ * members crash and it need not outlast that. If one were added each time,
+ * the number would then come to what a page drawn before the crash carries,
+ * though something else was changed.
+ */
+const MOST_STEP = 1 << 20;
 
 /** `bytes` in base64url, unpadded. */
 function base64url(bytes: Uint8Array): string {
@@ -80,6 +89,6 @@ export function cached({ tags = [], maxAge, swr }: Caching): Record<string, stri
  */
 export function invalidate(tags: Iterable<string>): void {
   for (const tag of new Set(tags)) {
-    db.add(numbers, tag, 1n);
+    db.add(numbers, tag, BigInt(1 + Math.floor(Math.random() * MOST_STEP)));
   }
 }
