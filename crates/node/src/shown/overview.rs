@@ -20,11 +20,13 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::Deadline;
 use serde::Serialize;
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
 /// The console a node serves. It stops when dropped.
 #[derive(Debug)]
 pub struct Desk {
-    task: tokio::task::JoinHandle<()>,
+    /// The one that serves it.
+    _task: JoinSet<()>,
     addr: SocketAddr,
 }
 
@@ -39,20 +41,15 @@ impl Desk {
         let addr = listener.local_addr()?;
         let folder = Folder::of(dir);
         folder.listens_at(addr)?;
-        let task = tokio::spawn(oleaph_console::serve(listener, folder, view));
-        Ok(Self { task, addr })
+        let mut task = JoinSet::new();
+        let _started = task.spawn(oleaph_console::serve(listener, folder, view));
+        Ok(Self { _task: task, addr })
     }
 
     /// Where it listens.
     #[must_use]
     pub const fn addr(&self) -> SocketAddr {
         self.addr
-    }
-}
-
-impl Drop for Desk {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 

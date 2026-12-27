@@ -10,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
 
 /// For how long an invitation is good, unless it is used before.
-pub const LASTS: Duration = Duration::from_secs(10 * 60);
+pub const LASTS: Duration = Duration::from_secs(600);
 
 /// A secret of 32 random bytes, written in unpadded base64url. The node
 /// keeps only its hash.
