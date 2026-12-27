@@ -18,7 +18,7 @@ Oleaph DB はそのデータベース本体を指す。
 | **Oleaph Apps** | 呼ばれたときに動くバックエンド。JavaScript か Rust で書き、HTTP と WebSocket で呼ぶ([使い方](#アプリを-http-で呼ぶ)) | 動く |
 | **Oleaph Daemons** | 動き続けるプログラム。書き換えていない Discord・Telegram・Twitch の bot と Slack アプリを動かし、機械が落ちても続ける([使い方](#常駐プログラムを動かす)) | 動く。CFT だけ |
 | **Oleaph Storage** | S3 互換のファイル置き場(`oleaph run --s3`) | 動く。失われた複製の修復は作業中 |
-| **Oleaph Search** | 日本語と英語の全文検索。1 台で起動し、JSON の文書を入れて HTTP で探す([使い方](#検索だけを単独で使う)) | 動く。絞り込みと鍵は作業中。Oleaph DB の表やグラフにつなぐのはこれから |
+| **Oleaph Search** | 日本語と英語の全文検索。1 台で起動し、JSON の文書を入れて HTTP で探す([使い方](docs/search-engine.md)) | 動く。Oleaph DB の表やグラフにつなぐのはこれから |
 | **Oleaph Front** | Web サイトを配る(ISR) | 設計中。動くものはまだない |
 
 だれをどこまで信頼するかを名前空間ごとに選ぶ([名前空間](#名前空間))。Daemons は、今は CFT の
@@ -507,43 +507,9 @@ HTTP(outcall)と publish はまだできない。
 
 ### 検索だけを単独で使う
 
-`oleaph search` は、1 台で動く検索エンジンを起動する。設定は要らず、文書は JSON のまま入れる。
-
-```sh
-cargo run --release -p oleaph-node -- search --dir /tmp/search
-# searching at http://127.0.0.1:7700
-
-# 文書を入れる。索引がなければ作る。答えが返った時には、もう探せる。
-curl http://127.0.0.1:7700/indexes/goods/documents \
-  --data '[{"id": 1, "name": "麻のシャツ", "price": 9800}, {"id": 2, "name": "red cap", "price": 3200}]'
-# {"stored":2}
-
-curl http://127.0.0.1:7700/indexes/goods/search --data '{"q": "シャツ"}'
-# {"hits":[{"id":"1","score":1.0,"text":"麻のシャツ","document":{"id": 1, "name": "麻のシャツ", "price": 9800}}]}
-```
-
-文書には `id`(512 バイトまでの文字列か整数)が要る。同じ `id` の文書は、後から入れたものに置き換わる。
-文書は配列でも、1 行に 1 つずつ並べても(NDJSON)よく、1 回の要求は 32 MiB まで。
-
-| 要求 | すること |
-| --- | --- |
-| `GET /indexes` | 索引の一覧 |
-| `DELETE /indexes/<索引>` | 索引を文書ごと消す |
-| `POST /indexes/<索引>/documents` | 文書を入れる |
-| `GET /indexes/<索引>/documents/<id>` | 文書を 1 つ読む |
-| `DELETE /indexes/<索引>/documents/<id>` | 文書を 1 つ消す |
-| `POST /indexes/<索引>/documents/delete` | `{"ids": [1, 2]}` の文書を消す |
-| `POST /indexes/<索引>/search` | `{"q": "…", "limit": 20}` で探す。`limit` は 100 まで |
-| `GET /health` | 動いているか |
-
-文書を入れた答えが 200 なら、もう探せる。202 なら、文書は残ったが索引に入るのはこれから。
-失敗は [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) の形で返る。
-
-意味でも探すには `--embedder <ダイジェスト>=<モデル>`、見つけたものをモデルに読ませて並べ直すには
-`--reranker <ダイジェスト>=<モデル>` を付ける。どちらもなければ、語だけで探す。
-
-だれが聞いたかはまだ確かめないので、この機械からの要求にだけ答える。`--listen` にほかの機械から届く
-アドレスを書くと起動しない。中身は 1 台だけの Oleaph DB で、索引 1 つが CFT の名前空間 1 つになる。
+`oleaph search --dir <ディレクトリ>` は、1 台で動く検索エンジンを起動する。設定は要らず、JSON の文書を
+HTTP で入れて探す。絞り込み・件数の集計・並べ替え・強調表示と、利用者に渡す鍵、JavaScript と Python の
+クライアントがある。使い方は [docs/search-engine.md](docs/search-engine.md)(英語)に書いた。
 
 ### グラフに GQL と SQL で問い合わせる
 
