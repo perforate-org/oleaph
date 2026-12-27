@@ -544,7 +544,9 @@ impl Held {
         let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
         let viewed = Viewed::new(&view, self);
         let answered = async { query.run(&viewed).await?.answer(view.catalog()).await };
-        named(answered.now_or_never().unwrap()?)
+        let answered = answered.now_or_never().unwrap();
+        viewed.sure()?;
+        named(answered?)
     }
 
     /// As [`Self::seen`], made by two shards.
@@ -558,7 +560,9 @@ impl Held {
         let query = Query::new(&Parsed::of(text)?, view.catalog(), parameters)?;
         let viewed = Viewed::new(&view, self);
         let answered = async { query.spread(&viewed).await?.answer(view.catalog()).await };
-        named(answered.now_or_never().unwrap()?)
+        let answered = answered.now_or_never().unwrap();
+        viewed.sure()?;
+        named(answered?)
     }
 
     /// The answer to `text`, made by two shards.

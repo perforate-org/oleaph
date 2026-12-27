@@ -15,7 +15,7 @@ use super::source::Source;
 use super::{Rows, Undeclared, choice};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
-use crate::catalog::visible::Visible;
+use crate::catalog::permit::visible::Visible;
 
 /// How many numbers are taken of a sequence at once, at most, while they are
 /// used up.

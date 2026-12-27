@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=tenure.qnt
+# Each takes minutes: CI gives it a job of its own (specs/parts.sh).
+own_jobs="simulate"
 
 if runs mutants; then
   step "typecheck"

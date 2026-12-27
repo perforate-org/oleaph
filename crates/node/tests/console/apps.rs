@@ -7,7 +7,8 @@ use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 use oleaph_storage::{Digest, Edition};
 
 use super::{
-    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, key_of, once, principal_of, split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
+    split_ledger,
 };
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
@@ -688,6 +689,71 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     let unrouted = http(addr, "GET", "/default/site/nowhere", "");
     assert!(unrouted.starts_with("HTTP/1.1 404 "), "{unrouted}");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--metrics",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let metrics = super::metrics_at(&console);
+    let addr = calling.strip_prefix("calling apps over HTTP at http://");
+    let addr = addr.unwrap_or_else(|| panic!("calling: {calling:?}"));
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let none = ask_for(&mut console, "errors default site", 1, "ok: ");
+    assert!(none.contains("failed to answer no request here"), "{none}");
+    let hello = (addr, "GET", "/default/site/");
+    drop(http_until(&mut console, hello, "HTTP/1.1 200 "));
+    let failed = http(addr, "GET", "/default/site/panic?of=it", "");
+    assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");
+    assert!(
+        !failed.contains("gave up"),
+        "a visitor is not told why: {failed}"
+    );
+
+    // The request, the panic's three lines, and what became of the call.
+    let told = console.ask("errors default site", 5);
+    assert!(
+        told.contains(" failed once: /panic?of=it, last 0 s ago"),
+        "{told}"
+    );
+    assert!(told.contains("\n    the handler gave up"), "{told}");
+    let pages = console.ask("pages default site", 2);
+    assert!(pages.starts_with("ok: of "), "{pages}");
+    assert!(pages.contains(" other drawn "), "{pages}");
+    let other = console.ask("errors default other", 1);
+    assert!(
+        other.contains("other failed to answer no request here"),
+        "{other}"
+    );
+    let unknown = console.ask("errors nowhere site", 1);
+    assert_eq!(unknown, "error: there is no space nowhere");
+
+    let page = http_get(&metrics, "/metrics");
+    assert!(
+        page.contains("oleaph_app_failures_total{shard=\"1\",app=\"site\"} 1\n"),
+        "{page}"
+    );
+    assert!(page.contains("oleaph_app_views_total{space="), "{page}");
+    drop(console);
 }
 
 /// The handler, with a custom section of `more` bytes after it, which

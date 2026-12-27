@@ -18,6 +18,7 @@
 //! to 0.42.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 
 use concorde_segment::{
@@ -27,6 +28,7 @@ use concorde_segment::{
 use super::part::{STEMS, SURFACES};
 use super::stored::Section;
 use crate::analyze::{Unit, stem, units};
+use crate::words::{Common, Words};
 
 /// What a term that counts whole counts.
 const WHOLE: u32 = 1 << 20;
@@ -61,12 +63,18 @@ const CORRECTED: usize = 16;
 #[derive(Debug, Default)]
 pub(super) struct Asked {
     terms: Vec<Wanted>,
+    /// How many words it asks for.
+    words: usize,
+    /// The words that are a CJK character by itself, by their number.
+    lone: BTreeMap<usize, char>,
 }
 
 /// A term and what it counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Wanted {
     stem: String,
+    /// Which of the words it is asked for, from 1.
+    word: usize,
     /// Out of [`WHOLE`].
     counts: u32,
     /// It weighs as if so many documents had it, if fewer do.
@@ -83,6 +91,7 @@ impl Asked {
         let mut units = units(query).into_iter().peekable();
         let mut corrected = 0;
         while let Some(unit) = units.next() {
+            asked.words = asked.words.saturating_add(1);
             let word = match unit {
                 Unit::Word(word) => word,
                 Unit::Pair(pair) => {
@@ -90,6 +99,7 @@ impl Asked {
                     continue;
                 }
                 Unit::Lone(one) => {
+                    asked.lone.extend(one.chars().map(|one| (asked.words, one)));
                     let starts = Word::Prefix(one.as_bytes());
                     let pairs = terms_matching(views, STEMS, starts, Expansions::default())?;
                     asked.share(
@@ -134,10 +144,41 @@ impl Asked {
             .collect()
     }
 
+    /// The stems asked for each word, any of which stands for it.
+    pub(super) fn words(&self) -> impl Iterator<Item = impl Iterator<Item = &[u8]>> {
+        self.terms
+            .chunk_by(|a, b| a.word == b.word)
+            .map(|word| word.iter().map(|wanted| wanted.stem.as_bytes()))
+    }
+
+    /// The words it asks for, to show in texts, as common as they are in the
+    /// documents of `views`.
+    pub(super) fn told(&self, views: &[View<'_, Section>]) -> Result<Words, CorruptSegment> {
+        let documents = views.iter().map(|view| view.segment().doc_count());
+        let of = documents.map(u64::from).sum();
+        let mut words = Words::default();
+        for (&word, &one) in &self.lone {
+            let mut pairs = self.terms.iter().filter(|wanted| wanted.word == word);
+            let having = pairs.next().map_or(0, |pair| pair.common);
+            words.add_lone(one, word, Common::new(having, of));
+        }
+        // The pairs that a character by itself asks for are more than it.
+        let whole = |wanted: &&Wanted| !self.lone.contains_key(&wanted.word);
+        for wanted in self.terms.iter().filter(whole) {
+            let stem = Word::Exact(wanted.stem.as_bytes());
+            let has = terms_matching(views, STEMS, stem, Expansions::default())?;
+            let df = has.first().map_or(0, Matched::df);
+            let having = df.max(wanted.common);
+            words.add_stem(wanted.stem.clone(), wanted.word, Common::new(having, of));
+        }
+        Ok(words)
+    }
+
     /// Asks for `stem`, whole.
     fn whole(&mut self, stem: String) {
         self.terms.push(Wanted {
             stem,
+            word: self.words,
             counts: WHOLE,
             common: 0,
         });
@@ -153,6 +194,7 @@ impl Asked {
             if asked.iter().all(|wanted| wanted.stem != stem) {
                 asked.push(Wanted {
                     stem,
+                    word: self.words,
                     counts: portion(counts, df, common),
                     common,
                 });

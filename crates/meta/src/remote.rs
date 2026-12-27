@@ -18,6 +18,7 @@
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
 //!        | 13 protect bytes(name) protection | 14 announce announcement
 //!        | 19 deliver bytes(name) consignment
+//!        | 20 part bytes(name) digest[32]
 //!        | 15 install bytes(name) install | 16 spend spending
 //!        | 17 control bytes(name) bytes(controllers)
 //!        | 18 controllers bytes(name)
@@ -27,6 +28,7 @@
 //!        | 9 operating operating | 10 ordered ordered | 11 moves moves
 //!        | 12 advanced advanced | 13 noted noted | 14 protecting protecting
 //!        | 15 installing installing | 16 controlling controlling
+//!        | 17 parted option(bytes(part))
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
@@ -38,7 +40,7 @@
 //!            | 2 unprotected bytes(space) | 3 unknown bytes(name)
 //! protection = 0 checksum | 1 signature
 //! installing = 1 installed bytes(space)
-//!            | 7 lacking count u32 digest[32]*
+//!            | 7 lacking count u32 lacked*
 //!            | 2 uninstalled bytes(space) | 3 unknown bytes(name)
 //!            | 4 unadmitted bytes(space) unadmitted
 //!            | 5 uncontrolled bytes(space) | 6 reserved bytes(space)
@@ -73,7 +75,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_crypto::VerifyingKey;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Digest, Install, Unadmitted};
+use oleaph_storage::{Digest, Install, Lacked, Packed, Unadmitted};
 use oleaph_wal::Protection;
 
 use crate::apps::Installing;
@@ -82,7 +84,7 @@ use crate::apps::bodies::Consignment;
 use crate::apps::controllers::{Controllers, Installer};
 use crate::client::{
     Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
-    controllers, create, deliver, install_as, keep, mix, protect, registry, report, spend,
+    controllers, create, deliver, install_as, keep, mix, part, protect, registry, report, spend,
 };
 #[cfg(doc)]
 use crate::moving::Flushed;
@@ -118,6 +120,7 @@ const SPEND: u8 = 16;
 const CONTROL: u8 = 17;
 const CONTROLLERS: u8 = 18;
 const DELIVER: u8 = 19;
+const PART: u8 = 20;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -135,6 +138,7 @@ const NOTED: u8 = 13;
 const PROTECTING: u8 = 14;
 const INSTALLING: u8 = 15;
 const CONTROLLING: u8 = 16;
+const PARTED: u8 = 17;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -194,6 +198,9 @@ pub enum Call {
     /// Install the version of an app this names in the space so called,
     /// once every part of its body is there.
     Deliver(SpaceName, Consignment),
+    /// Read the part of this digest of the body of an app, for a version of
+    /// one in the space so called.
+    Part(SpaceName, Digest),
     /// Hand the region to the operator the handover names: [`operate`].
     Operate(Handover),
     /// Record a move the operator signed: [`order`].
@@ -475,6 +482,9 @@ pub enum Answer {
     Installing(Installing),
     /// What [`control`] did, or whom [`controllers`] read.
     Controlling(Controlling),
+    /// What [`Call::Part`] read, if the part is recorded and whoever asked
+    /// may install apps there.
+    Parted(Option<Packed>),
 }
 
 impl Call {
@@ -526,6 +536,11 @@ impl Call {
                 out.push(DELIVER);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
                 consignment.encode(&mut out)?;
+            }
+            Self::Part(name, digest) => {
+                out.push(PART);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+                digest.encode(&mut out);
             }
             Self::Operate(handover) => {
                 out.push(OPERATE);
@@ -597,6 +612,10 @@ impl Call {
             DELIVER => Self::Deliver(
                 SpaceName::from_bytes(reader.bytes()?)?,
                 Consignment::decode(&mut reader)?,
+            ),
+            PART => Self::Part(
+                SpaceName::from_bytes(reader.bytes()?)?,
+                Digest::decode(&mut reader)?,
             ),
             OPERATE => Self::Operate(Handover::decode(&mut reader)?),
             ORDER => Self::Order(Order::decode(&mut reader)?),
@@ -689,6 +708,11 @@ impl Answer {
             Self::Protecting(protecting) => put_protecting(&mut out, protecting)?,
             Self::Installing(installing) => put_installing(&mut out, installing)?,
             Self::Controlling(controlling) => put_controlling(&mut out, controlling)?,
+            Self::Parted(None) => out.extend_from_slice(&[PARTED, NONE]),
+            Self::Parted(Some(part)) => {
+                out.extend_from_slice(&[PARTED, SOME]);
+                put_bytes(&mut out, part.bytes())?;
+            }
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -781,6 +805,11 @@ impl Answer {
                 other => return Err(DecodeError::Tag(other)),
             }),
             CONTROLLING => Self::Controlling(read_controlling(&mut reader)?),
+            PARTED => Self::Parted(match reader.read::<u8>()? {
+                NONE => None,
+                SOME => Some(Packed::kept(reader.bytes()?)),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
             MOVED => Self::Moves(Moves::decode(&mut reader)?),
@@ -794,10 +823,10 @@ impl Answer {
 }
 
 /// Reads the parts of an [`Installing::Lacking`].
-fn read_lacking(reader: &mut Reader<'_>) -> std::result::Result<Vec<Digest>, DecodeError> {
+fn read_lacking(reader: &mut Reader<'_>) -> std::result::Result<Vec<Lacked>, DecodeError> {
     let mut parts = Vec::new();
     for _ in 0..reader.read::<u32>()? {
-        parts.push(Digest::decode(reader)?);
+        parts.push(Lacked::decode(reader)?);
     }
     Ok(parts)
 }
@@ -834,6 +863,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Deliver(name, sent) => deliver(meta, name, sent, Installer::Operator)
             .await
             .map(Answer::Installing),
+        Call::Part(name, digest) => part(meta, name, *digest, Installer::Operator)
+            .await
+            .map(Answer::Parted),
         Call::Operate(handover) => operate(meta, handover).await.map(Answer::Operating),
         Call::Order(given) => order(meta, given).await.map(Answer::Ordered),
         Call::Moves => moves(meta).await.map(Answer::Moves),
@@ -866,6 +898,10 @@ pub async fn answer_client(
     if let Call::Deliver(name, sent) = call {
         let installed = deliver(meta, name, sent, Installer::Client(key)).await;
         return Some(settled(installed.map(Answer::Installing)));
+    }
+    if let Call::Part(name, digest) = call {
+        let found = part(meta, name, *digest, Installer::Client(key)).await;
+        return Some(settled(found.map(Answer::Parted)));
     }
     if matches!(call, Call::Controllers(_)) {
         return Some(answer(meta, call).await);
@@ -1179,9 +1215,21 @@ where
             let asked = ask(Call::Deliver(name.clone(), sent));
             async move { asked.await.and_then(installing) }
         };
-        return Consignment::send(version, send).await;
+        let fetch = |digest| {
+            let asked = ask(Call::Part(name.clone(), digest));
+            async move { asked.await.and_then(parted) }
+        };
+        return Consignment::send(version, send, fetch).await;
     }
     ask(Call::Install(name, install)).await.and_then(installing)
+}
+
+/// The part of an app's body that `answer` brings, if there is one.
+fn parted(answer: Answer) -> Result<Option<Packed>> {
+    let Answer::Parted(part) = answer else {
+        return Err(unanswered(answer));
+    };
+    Ok(part)
 }
 
 /// What installing something came to, as `answer` says.
@@ -1305,6 +1353,7 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Keeping(_)
         | Answer::Installing(_)
         | Answer::Controlling(_)
+        | Answer::Parted(_)
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)
@@ -1327,8 +1376,10 @@ mod tests {
     use oleaph_shard::SpaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
-    use oleaph_storage::{AppName, Install, ParcelDigest, Span, Spent, Writers};
+    use oleaph_storage::{AppName, Digest, Install, Packed, ParcelDigest, Span, Spent, Writers};
 
+    use crate::SpaceName;
+    use crate::alone::Alone;
     use crate::apps::{Day, Spending};
 
     use crate::apps::Installing;
@@ -1475,6 +1526,8 @@ mod tests {
             (names(), installs()).prop_map(|(name, install)| Call::Install(name, install)),
             (names(), crate::apps::bodies::tests::consignments())
                 .prop_map(|(name, sent)| Call::Deliver(name, sent)),
+            (names(), any::<[u8; 32]>())
+                .prop_map(|(name, seed)| Call::Part(name, Digest::component(&seed))),
             (names(), controllers()).prop_map(|(name, them)| Call::Control(name, them)),
             names().prop_map(Call::Controllers),
             (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
@@ -1538,8 +1591,11 @@ mod tests {
             spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
             spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
             spaces().prop_map(|space| Answer::Installing(Installing::Unkept(space))),
-            crate::apps::bodies::tests::digests()
+            crate::apps::bodies::tests::lacked()
                 .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
+            Just(Answer::Parted(None)),
+            proptest::collection::vec(any::<u8>(), 0..8)
+                .prop_map(|part| Answer::Parted(Some(Packed::kept(&part)))),
             (spaces(), controllers()).prop_map(|(space, them)| {
                 Answer::Controlling(Controlling::Controlled(space, them))
             }),
@@ -1637,14 +1693,51 @@ mod tests {
     }
 
     #[test]
+    fn a_version_installed_by_calls_goes_over_the_one_before() {
+        let meta = Alone::empty();
+        let name = SpaceName::default_name();
+        let ask = |call: Call| {
+            let meta = &meta;
+            async move { Ok(super::answer(meta, &call).await) }
+        };
+        // It packs badly, so that one over it is worth it.
+        let mut state = 1_u32;
+        let mut body: Vec<u8> = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state.to_be_bytes()[0]
+        })
+        .take(1_000)
+        .collect();
+        let first = Digest::component(&body);
+        for base in [None, Some(first)] {
+            let version = Install::App {
+                app: "shop".parse().unwrap(),
+                body: body.clone(),
+            };
+            let ended = super::install_by(name.clone(), version, ask).now_or_never();
+            assert!(matches!(ended, Some(Ok(Installing::Installed(_)))));
+            let part = Call::Part(name.clone(), Digest::component(&body));
+            let part = ask(part).now_or_never().unwrap().and_then(super::parted);
+            assert_eq!(part.unwrap().unwrap().base(), base);
+            body[0] ^= 1;
+        }
+    }
+
+    #[test]
+    fn a_part_is_there_or_not() {
+        assert_eq!(Answer::decode(&[17, 0]), Ok(Answer::Parted(None)));
+        assert_eq!(Answer::decode(&[17, 2]), Err(DecodeError::Tag(2)));
+    }
+
+    #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[20]), Err(DecodeError::Tag(20)), "call");
+        assert_eq!(Call::decode(&[21]), Err(DecodeError::Tag(21)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[17]), Err(DecodeError::Tag(17)), "answer");
+        assert_eq!(Answer::decode(&[18]), Err(DecodeError::Tag(18)), "answer");
         assert_eq!(
             Answer::decode(&[15, 9]),
             Err(DecodeError::Tag(9)),

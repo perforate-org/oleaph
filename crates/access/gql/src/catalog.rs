@@ -12,7 +12,6 @@ pub(crate) mod numbers;
 pub(crate) mod permit;
 pub(crate) mod system;
 pub(crate) mod table;
-pub(crate) mod visible;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -35,13 +34,13 @@ use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 use self::permit::Allowed;
+use self::permit::visible::Visible;
 use self::table::alteration::Alteration;
 use self::table::condition::Condition;
 use self::table::key::Key;
 use self::table::reference::Reference;
 use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
-use self::visible::Visible;
 
 /// Which number each name of a space's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -216,6 +215,11 @@ impl Catalog {
     #[must_use]
     pub fn indexes(&self) -> &Indexes {
         &self.indexes
+    }
+
+    /// The one of which `stretch` is, if there is one.
+    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<&Index> {
+        self.indexes.of(stretch)
     }
 
     /// Each index of the graph that someone asked for.
@@ -1069,7 +1073,7 @@ impl Catalog {
     /// What `allowed` lets see of the graph, by its numbers.
     pub(crate) fn visible(&self, allowed: &Allowed) -> Visible {
         let names = [&self.node_labels, &self.edge_labels, &self.properties].map(AsRef::as_ref);
-        Visible::new(allowed, names)
+        Visible::new(allowed, names, || self.layouts())
     }
 
     /// What it says of what is `visible`: nothing tells the names of the rest
@@ -1095,16 +1099,12 @@ impl Catalog {
             ),
             properties: Arc::new(self.properties.only(&properties.map(names).collect())),
             indexes: Arc::new(self.indexes.seen(visible)),
-            layouts: Arc::new(self.layouts.seen(visible)),
+            layouts: Arc::new(self.layouts.seen(
+                |label| visible.has_edges(label),
+                |label, property| visible.edge_shows(label, property),
+            )),
             tables: Arc::new(self.tables.seen(visible)),
         }
-    }
-
-    /// Whether all of `stretch` lies among the entries of one of its indexes.
-    pub(crate) fn has_stretch(&self, stretch: &Stretch) -> bool {
-        let indexes = self.indexes.iter();
-        let mut whole = indexes.flat_map(|(id, index)| index.stretches(id));
-        whole.any(|(_, whole)| whole.and(stretch.clone()) == *stretch)
     }
 
     /// What it says of `names` and of the tables they name, those that edges
@@ -1149,8 +1149,8 @@ impl Catalog {
     /// When it has more names than a length can say, or is what someone sees
     /// of another: that is not all there is to keep.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
-        if self.layouts.hide() {
-            return Err(std::io::Error::other("a column of an edge is hidden"));
+        if self.layouts.hide() || self.indexes.hide() {
+            return Err(std::io::Error::other("something in it is hidden"));
         }
         self.encode_seen()
     }
@@ -1393,14 +1393,18 @@ mod tests {
         let age = (person, catalog.property(&name("Age")).unwrap());
         let (catalog, id) = catalog.index(&name("i"), age, Sharing::Many).unwrap();
         let (_, stretch) = catalog.stretches(id).pop().unwrap();
-        assert!(catalog.has_stretch(&stretch));
+        assert!(catalog.indexes().of(&stretch).is_some());
         let nodes = |right| Permit::new(Selected::Nodes(name("Person")), right);
         let see = nodes(Right::See);
         let read = nodes(Right::Read(Extent::All));
         for (permits, is_there) in [(vec![see.clone(), read], true), (vec![see], false)] {
             let allowed: Allowed = permits.into_iter().collect();
             let seen = catalog.seen(&catalog.visible(&allowed));
-            assert_eq!(seen.has_stretch(&stretch), is_there, "{allowed:?}");
+            assert_eq!(
+                seen.indexes().of(&stretch).is_some(),
+                is_there,
+                "{allowed:?}"
+            );
         }
     }
 

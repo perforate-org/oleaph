@@ -78,6 +78,14 @@ it is in no count and no path, and there is no error about permissions.
 GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC
 GRANT READ ON GRAPH CURRENT_GRAPH NODES Person {name} TO PUBLIC
 GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES * TO PRINCIPAL '<principal>'
+
+GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Purchase FOR (o:Purchase)
+  WHERE o.buyer = MSG_CALLER() TO PUBLIC
+GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Doc FOR (d:Doc)
+  WHERE EXISTS { (d)-[:SHARED]->(t:Team)<-[:IN]-(p:Person) WHERE p.principal = MSG_CALLER() } TO PUBLIC
+GRANT TRAVERSE ON GRAPH CURRENT_GRAPH EDGES KNOWS FOR ()-[k:KNOWS]->()
+  WHERE k.open = true TO PUBLIC
+
 REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 ```
 
@@ -85,6 +93,13 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   and has no effect without `MATCH`.
 - A node is seen by anyone who may see one of its labels, and shows only those labels. An edge is
   seen when its label and both of its ends are.
+- `FOR … WHERE` limits a permission to what meets a condition. `MSG_CALLER()` is the principal of
+  whoever asks, and `=` compares it with text or bytes. It equals nothing for someone who did not
+  sign. `AND` joins conditions, and a node may have one `EXISTS` that follows one or two edges.
+  Something is seen if any one permission shows it.
+- A condition looks at the whole graph, whether or not the person may see it. A missing value, or
+  one that cannot be compared, does not meet it. A condition with `=` is faster with an index on
+  that property.
 - Permissions go to `PUBLIC` or to a principal: whoever signed the HTTP request, or the pass of a
   PostgreSQL connection. They add up. `REVOKE` takes back exactly what was granted, and fails if
   there is no such grant.
