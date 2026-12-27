@@ -19,6 +19,7 @@ use crate::charter::restore;
 use crate::client::keeping::archivist::{Archivist, off};
 
 mod archivist;
+pub mod copies;
 mod last;
 
 /// Has a bucket copied to where `assigning` tells, if it does, and says where

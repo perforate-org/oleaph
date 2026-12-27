@@ -100,6 +100,50 @@ impl Consignment {
         Err(MetaError::Contended)
     }
 
+    /// Its bytes, as whoever sends it to a node writes them.
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.encode(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Reads what [`Consignment::to_bytes`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` are not one whole consignment.
+    pub fn from_bytes(bytes: &[u8]) -> std::result::Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let read = Self::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(read)
+    }
+
+    /// The digest of the version's body.
+    #[must_use]
+    pub const fn body(&self) -> Digest {
+        self.manifest.body()
+    }
+
+    /// Whether the app is to run it.
+    pub(crate) const fn debut(&self) -> Debut {
+        self.debut
+    }
+
+    /// Whether it is a version of `app`.
+    pub(crate) fn is_of(&self, app: &AppName) -> bool {
+        self.app == *app
+    }
+
+    /// Whether it is of the body with the hash `body`.
+    pub(crate) fn makes(&self, body: &[u8]) -> bool {
+        self.manifest.body().bytes() == body
+    }
+
     /// What it comes to in `space`, whose sizes are `sizes`, by the
     /// records `txn` reads.
     ///
