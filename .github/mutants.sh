@@ -70,4 +70,17 @@ if [ "$count" -eq 0 ] || [ "$selected" -ne "$count" ]; then
 fi
 
 echo "== the whole workspace's tests, for the $count left"
-cargo mutants "${common[@]}" "${all_timeout[@]}" --iterate --output "$all"
+# A mutant has most of the workspace compiled again, not its own crate alone,
+# and these few are spread over many crates, whose first changes kache would
+# each compile whole: 316 s for one in `oleaph-storage`, not 47.
+export KACHE_PRESERVE_INCREMENTAL=1
+status=0
+cargo mutants "${common[@]}" "${all_timeout[@]}" --iterate --output "$all" || status=$?
+# All of them built in the first pass: one that does not here ran out of disk
+# or the like, and no test saw it.
+if [ -s "$all/mutants.out/unviable.txt" ]; then
+  echo "these mutants did not build again:"
+  cat "$all/mutants.out/unviable.txt"
+  exit 1
+fi
+exit "$status"
