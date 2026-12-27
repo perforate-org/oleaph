@@ -1,0 +1,206 @@
+//! Calls that run before their turn come to what they do in it.
+
+use std::num::NonZeroUsize;
+
+use oleaph_shard::Applied;
+use oleaph_storage::{Call, Command, Interpreted, Outcome, WriteBatch};
+use proptest::prelude::*;
+
+use super::{FEW, turns};
+use crate::fixture::{tick, vouchers};
+use crate::order::Docket;
+use crate::replica::Ledger;
+use crate::replica::rules::calls::HEIGHT_FUEL;
+use crate::replica::rules::fixture::{installed, runs, shop};
+use crate::view::Time;
+use crate::{Annals, Settled};
+
+/// Has the app add to each of the keys `adds`, where it says it touches
+/// `declares`, once it burned `burns`.
+fn adding(declares: &[&str], (burns, adds): (u64, &[&str])) -> Call {
+    let words = |words: &[&str]| words.iter().map(|word| word.as_bytes().to_vec()).collect();
+    let mut args: Vec<Vec<u8>> = words(adds);
+    args.insert(0, burns.to_string().into_bytes());
+    Call::app(shop(), b"adds".to_vec(), words(declares), args)
+}
+
+/// One that says what it touches, as the app counts its runs by `id`.
+fn add(id: &str, keys: &[&str]) -> Command {
+    let all: Vec<&str> = [&[id], keys].concat();
+    Command::Call(adding(&all, (0, &all)))
+}
+
+fn threads(hands: usize) -> Ledger {
+    installed().in_threads(NonZeroUsize::new(hands).unwrap())
+}
+
+/// How many of `commands` run before their turn on `ledger`.
+fn tried(ledger: &Ledger, commands: Vec<Command>) -> usize {
+    let block = tick(1, commands);
+    let dockets: Vec<Docket> = block
+        .commands()
+        .map(|order| Docket::new(order.to_vec()))
+        .collect();
+    let dockets: Vec<&Docket> = dockets.iter().collect();
+    ledger.try_calls(&dockets, Time::new(1)).0.len()
+}
+
+/// What each of `commands` replied in the next height of `ledger`.
+fn replies(ledger: &mut Ledger, nonce: u8, commands: Vec<Command>) -> Vec<Vec<u8>> {
+    let settled = ledger.apply(&tick(nonce, commands), &vouchers());
+    let replies = settled.into_iter().map(|settled| {
+        let Settled::Applied(Applied::Data(Outcome::Called { reply, .. })) = settled else {
+            panic!("{settled:?}");
+        };
+        let Interpreted::Replied(reply) = reply else {
+            panic!("{reply:?}");
+        };
+        reply
+    });
+    replies.collect()
+}
+
+#[test]
+fn calls_wait_for_those_that_declare_what_they_do() {
+    let beside = |declared: &[&[&str]]| {
+        let calls: Vec<Call> = declared.iter().map(|keys| adding(keys, (0, &[]))).collect();
+        turns(calls.iter()).beside()
+    };
+    assert_eq!(beside(&[]), 0);
+    assert_eq!(beside(&[&["a"], &["b"], &["c"]]), 2, "each alone");
+    assert_eq!(beside(&[&["a"], &["a"], &["a"]]), 0, "one after another");
+    assert_eq!(beside(&[&["a", "b"], &["b", "c"], &["c", "d"]]), 0);
+    assert_eq!(beside(&[&["b", "a"], &["c", "d"], &["b", "d"]]), 1);
+    assert_eq!(
+        beside(&[&["a"], &["ab"], &["ac"], &["b"]]),
+        1,
+        "in a prefix"
+    );
+    assert_eq!(beside(&[&["ac"], &["ab"], &["a"], &["b"]]), 1);
+    assert_eq!(beside(&[&["a"], &[], &["b"]]), 0, "every key of the app");
+}
+
+/// The ids `name` numbers, enough of them to wake a thread for.
+fn ids(name: &str) -> Vec<String> {
+    (0..=FEW)
+        .map(|number| format!("{name}-{number:02}"))
+        .collect()
+}
+
+fn adds(ids: &[String]) -> Vec<Command> {
+    ids.iter().map(|id| add(id, &[])).collect()
+}
+
+#[test]
+fn calls_that_meet_nowhere_run_once_before_their_turn() {
+    let ids = ids("once");
+    let ran = || ids.iter().map(|id| runs(id)).collect::<Vec<_>>();
+    assert_eq!(tried(&threads(2), adds(&ids)), ids.len());
+    assert_eq!(ran(), vec![1; ids.len()]);
+    let replied = replies(&mut threads(2), 1, adds(&ids));
+    assert_eq!(replied, vec![b"1 "; ids.len()]);
+    assert_eq!(ran(), vec![2; ids.len()], "none ran again in its turn");
+}
+
+#[test]
+fn calls_that_meet_find_what_those_before_left() {
+    let mut commands = adds(&ids("meet"));
+    let alone = commands.len();
+    commands.extend(["meet-a", "meet-b"].map(|id| add(id, &["meet-03"])));
+    let mut ledger = threads(3);
+    let met = replies(&mut ledger, 1, commands).split_off(alone);
+    assert_eq!(met, [b"1 2 ".as_slice(), b"1 3 "]);
+    assert_eq!(["meet-03", "meet-a", "meet-b"].map(runs), [1; 3]);
+}
+
+#[test]
+fn threads_wake_for_enough_calls_alone() {
+    let calls = adds(&ids("few"));
+    let fewer = calls.iter().skip(1).cloned().collect();
+    assert_eq!(tried(&threads(2), fewer), 0, "one row, and too few");
+    assert_eq!(
+        tried(&threads(1), calls.clone()),
+        0,
+        "no thread but its own"
+    );
+    assert_eq!(tried(&threads(2), calls.clone()), calls.len());
+}
+
+#[test]
+fn only_calls_their_sender_may_make_run_before() {
+    let mut commands = adds(&ids("may"));
+    let own = commands.len();
+    let shard = oleaph_storage::Caller::Shard;
+    commands.push(Command::Call(adding(&["other"], (0, &["other"])).by(shard)));
+    commands.push(Command::Kv(WriteBatch::new().put("k", "v")));
+    let mut ledger = threads(2);
+    assert_eq!(tried(&ledger, commands.clone()), own);
+    let _settled = ledger.apply(&tick(1, commands.clone()), &vouchers());
+    assert_eq!(tried(&ledger, commands), 0, "each is taken once");
+}
+
+#[test]
+fn calls_run_before_as_far_as_a_height_may_burn() {
+    let ids = ids("fuel");
+    let burning = |fuel: u64| {
+        let burn = |id: &String| Command::Call(adding(&[id], (fuel, &[id])));
+        ids.iter().map(burn).collect::<Vec<_>>()
+    };
+    let ledger = threads(2);
+    // Those that start as the first still runs are a thread each.
+    assert!((1..=2).contains(&tried(&ledger, burning(HEIGHT_FUEL))));
+    let fits = HEIGHT_FUEL >> 6;
+    assert_eq!(tried(&ledger, burning(fits)), ids.len());
+}
+
+/// What one ingress asks: which keys to add to, of which it declares the
+/// first or all, or to write beside the app's keys.
+type Ask = (Vec<usize>, u8);
+
+/// Two that begin alike among many.
+const KEYS: [&str; 24] = [
+    "a", "ab", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+    "s", "t", "u", "v", "w",
+];
+
+fn command((keys, how): &Ask) -> Command {
+    let keys: Vec<&str> = keys
+        .iter()
+        .filter_map(|key| KEYS.get(*key).copied())
+        .collect();
+    match how {
+        0..10 => Command::Kv(WriteBatch::new().put("beside", keys.concat())),
+        10..20 => Command::Call(adding(keys.get(..1).unwrap_or(&[]), (0, &keys))),
+        20 => Command::Call(adding(&[], (0, &keys))),
+        21..23 => Command::Call(adding(&keys, (HEIGHT_FUEL >> 2, &keys))),
+        _ => Command::Call(adding(&keys, (7, &keys))),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    #[test]
+    fn threads_come_to_what_one_after_another_does(
+        heights in proptest::collection::vec(
+            proptest::collection::vec(
+                (proptest::collection::vec(0..KEYS.len(), 1..3), 0..200_u8),
+                0..84,
+            ),
+            1..4,
+        ),
+    ) {
+        let [mut one, mut four] = [threads(1), threads(4)];
+        for (nonce, asks) in (1..).step_by(84).zip(&heights) {
+            let block = tick(nonce, asks.iter().map(command).collect());
+            prop_assert_eq!(one.apply(&block, &vouchers()), four.apply(&block, &vouchers()));
+            prop_assert_eq!(one.attested(), four.attested());
+            prop_assert_eq!(one.burned(), four.burned());
+            let annals = Annals::default();
+            let [same, own] = [&one, &four].map(|ledger| {
+                ledger.clone().checkpoint_from(&annals, &[]).unwrap()
+            });
+            prop_assert_eq!(same.milestone(), own.milestone());
+        }
+    }
+}

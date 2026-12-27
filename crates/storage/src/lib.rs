@@ -116,6 +116,7 @@ pub use state::{
     KvStateOn, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged, Merging, Moving,
     Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Past, Record,
     Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Tile, Uncut, Unshown, Versions, View, Written,
+    StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut, Unshown, Versions, View,
+    Written,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

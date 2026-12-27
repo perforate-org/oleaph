@@ -667,6 +667,19 @@ impl<R: Reach, T: Time> Client<R, T> {
         Lodging::new(self).rehouse(name, to).await
     }
 
+    /// Has the shard `to` hold the namespace named `name` alone from now on,
+    /// as this client's signer, a steward of the directory: a shard that
+    /// holds no other. It holds the namespace, with all it held elsewhere,
+    /// once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn reserve(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
+        Lodging::new(self).reserve(name, to).await
+    }
+
     /// Brings `tenant`, which `directory` is moving, to where it goes, with
     /// all it holds, whoever asked for the move. The shard there holds it once
     /// this returns; one that moves nowhere stays.

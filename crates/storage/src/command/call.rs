@@ -762,22 +762,18 @@ impl Call {
         let mut session =
             Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
-        let interpreted = match self.callee {
-            Callee::Web => match self
-                .args
-                .first()
-                .map(|bytes| Incoming::try_from(bytes.as_slice()))
-            {
-                Some(Ok(incoming)) => {
-                    let visited = language.visit(running, self, incoming, &mut session);
-                    replied(visited.map(|response| given_by(response, digest)))
-                }
-                Some(Err(_)) | None => {
-                    Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec())
-                }
-            },
+        let (interpreted, effect) = match self.callee {
+            Callee::Web => {
+                let sent = self.args.first();
+                let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
+                let visited = incoming
+                    .ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())
+                    .and_then(|incoming| language.visit(running, self, incoming, &mut session));
+                replied(visited.map(|response| given_by(response, digest)))
+            }
             Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
-                language.interpret(running, self, &mut session)
+                let interpreted = language.interpret(running, self, &mut session);
+                (interpreted, Effect::Applied)
             }
         };
         let burned = session.burned();
@@ -792,9 +788,9 @@ impl Call {
             .map(KvOp::key)
             .find(|key| !self.declares(key))
             .map(<[u8]>::to_vec);
-        let mut writes = match interpreted {
-            Interpreted::Replied(_) => by_graph.written_with(batch),
-            Interpreted::Failed(_) => {
+        let mut writes = match (&interpreted, effect) {
+            (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
+            (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
                 asked = Asked::default();
                 WriteBatch::new()
             }
@@ -1013,6 +1009,11 @@ impl Ran {
         reads.add(&self.beside);
     }
 
+    /// What it writes, unless it stopped.
+    pub(crate) fn written(&self) -> Option<&WriteBatch> {
+        self.stopped.is_none().then_some(&self.writes)
+    }
+
     /// Whether what it did is done: one that failed changes nothing.
     pub(crate) const fn is_done(&self) -> bool {
         matches!(self.reply, Interpreted::Replied(_))
@@ -1198,6 +1199,8 @@ pub trait Interpret: Send + Sync {
     /// `incoming` on `session`, as [`Interpret::interpret`] runs a
     /// procedure: the response it gives, or why it gave none, which the
     /// call replies as it failed. A language with no handlers gives none.
+    /// Nothing that it wrote or asked for applies unless it gave a
+    /// response, and one that is no server error.
     ///
     /// # Errors
     ///
@@ -1257,15 +1260,40 @@ pub enum Face {
     Handler,
 }
 
+/// What becomes of what a call wrote and asked for once it replied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// All of it applies.
+    Applied,
+    /// None of it does.
+    Dropped,
+}
+
+impl Effect {
+    /// Of a call of an HTTP handler that answered `status`: a server error
+    /// says that it could not do what it was asked, and frameworks answer
+    /// one for an error that nothing caught, halfway through its writes.
+    const fn of(status: u16) -> Self {
+        match status {
+            500..=599 => Self::Dropped,
+            _ => Self::Applied,
+        }
+    }
+}
+
 /// What a call of an HTTP handler replies, as the handler `visited`:
 /// the response it gave, as `Response::try_from` reads it, or why it
-/// gave none.
-fn replied(visited: Result<Response, Vec<u8>>) -> Interpreted {
-    match visited.map(|response| Vec::try_from(&response)) {
-        Ok(Ok(reply)) => Interpreted::Replied(reply),
-        Ok(Err(_)) => Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
-        Err(reason) => Interpreted::Failed(reason),
-    }
+/// gave none; and what becomes of what it did.
+fn replied(visited: Result<Response, Vec<u8>>) -> (Interpreted, Effect) {
+    let (status, headers, body) = match visited {
+        Ok(response) => response.into_parts(),
+        Err(reason) => return (Interpreted::Failed(reason), Effect::Dropped),
+    };
+    let reply = Vec::try_from(&Response::new(status, headers, body)).map_or_else(
+        |_| Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        Interpreted::Replied,
+    );
+    (reply, Effect::of(status))
 }
 
 /// The session a script runs on.
@@ -1608,6 +1636,23 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// What the call may do in the graph, if anything.
+    pub(crate) const fn granted(&self) -> Option<Access> {
+        self.graph
+    }
+
+    /// Whether a call comes to the same with `other`: of a body both hold,
+    /// that is looked at by where it lies, as it may be megabytes.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        let same_body = match (&self.body, &other.body) {
+            (Some(one), Some(another)) => Arc::ptr_eq(one, another),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        let rest = |kept: &Self| (kept.allowance, kept.digest, kept.graph, kept.awaited);
+        same_body && rest(self) == rest(other)
+    }
+
     /// `body`, run within `allowance`.
     #[must_use]
     pub const fn new(body: Option<Arc<[u8]>>, allowance: Allowance) -> Self {

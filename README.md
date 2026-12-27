@@ -881,6 +881,13 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 (`oleaph key <dir>`)を `--client` で渡す。steward が台帳のノードのコンソールで
 `tenant 90 share 91` を打つと、シャード 91 に載せられるようになる。
 
+このとき台帳は、91 の委員会と、その宛先も覚える。91 の委員会が入れ替わると、台帳のノードが
+前の委員会の署名した交代の記録を見つけて、書き足す。だから使う人に配る charter は台帳のものだけで
+よく、クライアントは載せるシャードの委員会を台帳から知る。`tenant 90 shards` は、台帳が載せてよいと
+するシャードと、それぞれのエポックを表示する。違う charter で `share` してしまったら、名前空間を
+載せる前なら `tenant 90 stand 91` でやり直せる。1 つでも載せた後は、steward でも別の委員会には
+替えられない。この仕組みより前に `share` したシャードにも、`stand` を 1 度打つ。
+
 だれでも使えるようにするには、台帳と載せるシャードのノードを `--guests <n>` 付きで起動する。
 `--client` で鍵を渡していない相手も、合わせて `<n>` 本の接続まで「客」として受け入れる。客に
 できるのは、台帳を読むことと、自分の名前空間を開いて読み書きすることだけで、他人の名前空間は
@@ -910,8 +917,8 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 で、書き込み 100 万件が 0.27 ドル、1 GB を 1 か月置くのがおよそ 0.13 ドルになる。
 
 ```sh
-oleaph namespace --dir cashier --charter directory --charter shared pay shop 5000000000000
-oleaph namespace --dir me --charter directory --charter shared balance shop
+oleaph namespace --dir cashier --charter directory pay shop 5000000000000
+oleaph namespace --dir me --charter directory balance shop
 ```
 
 `pay` に書くのは、これまでに払われた合計。同じ合計を何度伝えても二重にはならない。残りが、
@@ -932,17 +939,17 @@ principal だけが名前空間を開ける。ふつうは、支払いを受け�
 払われたかを伝える。開いた側は、書くことも消すこともできない。
 
 ```sh
-oleaph namespace --dir cashier --charter directory --charter shared open-for shop <principal>
-oleaph namespace --dir cashier --charter directory --charter shared pay shop 5000000000000
+oleaph namespace --dir cashier --charter directory open-for shop <principal>
+oleaph namespace --dir cashier --charter directory pay shop 5000000000000
 ```
 
 期限つきの値は、期限が切れるとすぐ読めなくなり、その後シャードのメンバーが見回って消す。消すまでは
 置いている分に数え、消す分は使った分に数えない。
 
 ```sh
-oleaph namespace --dir me --charter directory --charter shared open shop
-oleaph client --dir me --charter directory --charter shared --namespace shop put apple red
-oleaph namespace --dir me --charter directory --charter shared erase shop
+oleaph namespace --dir me --charter directory open shop
+oleaph client --dir me --charter directory --namespace shop put apple red
+oleaph namespace --dir me --charter directory erase shop
 ```
 
 開いた名前空間は `--dir` の鍵の持ち主のもので、書けるのも消せるのもその鍵だけ。クライアントは
@@ -966,7 +973,7 @@ oleaph namespace --dir me --charter directory --charter shared erase shop
 steward は、混んでいなくても、台帳が載せてよいとする別のシャードへ移せる。
 
 ```sh
-oleaph namespace --dir steward --charter directory --charter shared --charter roomy move shop 92
+oleaph namespace --dir steward --charter directory move shop 92
 ```
 
 中身・持ち主・使った量はそのままで、クライアントは設定を変えずに新しい場所を見つける。移る間は
@@ -974,6 +981,20 @@ oleaph namespace --dir steward --charter directory --charter shared --charter ro
 ひとりでに移すときも、台帳のノードのコンソールで `tenant 90 move 3 92` と打ったときも同じ(3 は
 `tenants 90` で見える番号)。移すと決めた台帳のノードが、その場で最後まで運ぶ。途中で止まっても、
 打ち直せば続きから進み、打ち直さなくても、ほかのノードが見回りで終わらせる。
+
+大きくなった名前空間には、1 つのシャードを丸ごと使わせることができる。ほかの名前空間が載っていない
+シャードを選び、steward が予約する。
+
+```sh
+oleaph namespace --dir steward --charter directory reserve shop 93
+```
+
+名前空間は `move` と同じように移り、そのあと 93 には、ほかの名前空間を開くことも移すこともできない。
+混雑や空きを理由に、ひとりでに移すこともない。93 は先に `share` しておかず、
+`tenant 90 stand 93` だけ打っておけばよい。台帳のノードの
+コンソールで `tenant 90 reserve 3 93` と打っても同じ。どれだけ書けて置けるかは、いつもどおり
+93 の charter の `shared` 行で決める。予約をやめるには、名前空間を共有のシャードへ `move` してから、
+`tenant 90 share 93` と打つ。
 
 ### 全体の登録簿(s0)とクライアントの振り分け
 

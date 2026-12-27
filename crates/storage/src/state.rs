@@ -44,6 +44,7 @@ pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
+pub use self::trial::{Trials, Tried};
 pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
 
@@ -56,6 +57,7 @@ mod medium;
 mod parcel;
 mod standing;
 mod transit;
+mod trial;
 mod versions;
 mod view;
 
@@ -485,8 +487,27 @@ impl<M: Keys> KvStateOn<M> {
     /// When the medium fails: see [`KvStateOn`].
     pub fn apply_owing_beside(
         &mut self,
-        (version, moment): (Version, Deadline),
+        stamp: (Version, Deadline),
         command: Command,
+        graph: &mut (dyn Graphing + Send),
+        noted: impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_tried(stamp, (command, None), graph, noted)
+    }
+
+    /// Applies `command` as [`KvState::apply_owing_beside`] does: a call that
+    /// was `tried` does not run again if that still tells what it comes to.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn apply_tried(
+        &mut self,
+        (version, moment): (Version, Deadline),
+        (command, tried): (Command, Option<Tried>),
         graph: &mut (dyn Graphing + Send),
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
@@ -495,7 +516,7 @@ impl<M: Keys> KvStateOn<M> {
     {
         debug_assert!(version > self.version, "versions only grow");
         let stamped = self.clock.stamp(moment);
-        let outcome = self.apply_stamped((version, moment), command, graph, &mut noted)?;
+        let outcome = self.apply_stamped((version, moment), (command, tried), graph, &mut noted)?;
         // The command made `version` already, or wrote nothing.
         if stamped == Stamped::Ahead && self.version != version {
             let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
@@ -508,7 +529,7 @@ impl<M: Keys> KvStateOn<M> {
     fn apply_stamped(
         &mut self,
         (version, moment): (Version, Deadline),
-        command: Command,
+        (command, tried): (Command, Option<Tried>),
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
@@ -550,7 +571,7 @@ impl<M: Keys> KvStateOn<M> {
             }
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
-            Command::Call(call) => return self.call(version, &call, graph, noted),
+            Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
             Command::Install(install) => {
                 if !self.procedures.meets(&install) {

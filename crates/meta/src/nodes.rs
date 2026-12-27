@@ -5,3 +5,5 @@ pub(crate) mod announcement;
 pub mod keepers;
 pub(crate) mod place;
 pub(crate) mod placement;
+#[cfg(feature = "bft")]
+pub(crate) mod standing;
