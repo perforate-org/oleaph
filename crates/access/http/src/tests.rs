@@ -124,6 +124,10 @@ impl Apps for Echo {
         self.hosting.get()
     }
 
+    fn views(&self) -> Option<&super::Views> {
+        None
+    }
+
     fn witness(&self, _space: SpaceId) -> super::Witness {
         *self.witness.get().unwrap_or(&super::Witness::Node)
     }

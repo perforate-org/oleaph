@@ -12,7 +12,7 @@ use crate::args::{Certificate, Held};
 const LOOK_AT_FILES_EVERY: Duration = Duration::from_secs(10);
 
 /// A certificate that is renewed when its files are.
-pub(super) struct Certified {
+pub(in crate::client) struct Certified {
     certificate: Certificate,
     /// What the files held last.
     held: Held,
@@ -24,7 +24,7 @@ pub(super) struct Certified {
 impl Certified {
     /// `certificate`, for the clients of `whose` kind, with whom what is
     /// `spoken` goes over it.
-    pub(super) fn of(
+    pub(in crate::client) fn of(
         certificate: Certificate,
         (whose, spoken): (&'static str, &[Spoken]),
     ) -> io::Result<Self> {
@@ -39,12 +39,12 @@ impl Certified {
     }
 
     /// How to encrypt with it, whichever it is by then.
-    pub(super) const fn tls(&self) -> &Tls {
+    pub(in crate::client) const fn tls(&self) -> &Tls {
         &self.tls
     }
 
     /// Looks at the files every [`LOOK_AT_FILES_EVERY`], for good.
-    pub(super) async fn renew(mut self) {
+    pub(in crate::client) async fn renew(mut self) {
         let mut every = tokio::time::interval(LOOK_AT_FILES_EVERY);
         loop {
             let _at = every.tick().await;

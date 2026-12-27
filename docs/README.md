@@ -22,6 +22,7 @@ Start with the [quick start](../README.md#quick-start), then
 | [Oleaph Apps](apps.md) | backends that run inside the database |
 | [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
 | [Oleaph Storage](storage.md) | files over the S3 protocol |
+| [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |
 
 ## Operate it
 

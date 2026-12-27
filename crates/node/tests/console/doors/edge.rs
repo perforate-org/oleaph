@@ -19,10 +19,10 @@ use super::{Console, ask_for, key_of, once};
 /// The authority of the tests of `oleaph-acme`.
 #[expect(dead_code, reason = "a node has no certificate renewed here")]
 #[cfg(test)]
-#[path = "../../../host/acme/src/tests/authority.rs"]
+#[path = "../../../../host/acme/src/tests/authority.rs"]
 mod authority;
 #[cfg(test)]
-#[path = "../../../host/acme/src/tests/client.rs"]
+#[path = "../../../../host/acme/src/tests/client.rs"]
 mod client;
 
 #[test]

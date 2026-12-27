@@ -11,7 +11,7 @@ use oleaph_http::{Door, Hosting, Keeping};
 use oleaph_meta::SpaceName;
 
 use super::certificate::Shared;
-use super::{Certificate, Identity, Issued, UsageError, addr, read};
+use crate::args::{Certificate, Identity, Issued, UsageError, addr, read};
 
 /// The option that has it answer them as they come.
 const PLAIN: &str = "--http";
@@ -159,7 +159,7 @@ const fn opening(door: Door) -> &'static str {
 
 /// What the options read so far ask, in whatever order they come.
 #[derive(Debug, Default)]
-pub(super) struct Asked {
+pub(in crate::args) struct Asked {
     addr: Option<SocketAddr>,
     secure: Option<SocketAddr>,
     chain: Option<PathBuf>,
@@ -179,7 +179,7 @@ pub(super) struct Asked {
 impl Asked {
     /// Takes `option`, one of those that start with `--http`, or unknown, and
     /// its `value`.
-    pub(super) fn note(
+    pub(in crate::args) fn note(
         &mut self,
         option: &str,
         mut value: impl FnMut(&'static str) -> Result<String, UsageError>,
@@ -264,7 +264,7 @@ impl Asked {
 
     /// All that they ask: nothing without `--http` or `--https`, beside which
     /// alone the others mean something.
-    pub(super) fn settled(mut self) -> Result<Option<Http>, UsageError> {
+    pub(in crate::args) fn settled(mut self) -> Result<Option<Http>, UsageError> {
         let Some(entrances) = self.entrances()? else {
             let given = [
                 (CALLERS, self.callers.is_some()),

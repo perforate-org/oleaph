@@ -5,7 +5,6 @@
 //! or serves one space to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
-mod certified;
 pub mod chunks;
 pub mod copies;
 pub mod daemon;
@@ -14,11 +13,13 @@ mod faces;
 pub(crate) mod gql;
 pub mod keeping;
 mod names;
-mod sealed;
 mod sql;
+pub mod standalone;
 pub mod tending;
+pub mod watch;
 
 pub(crate) use self::doors::Scheme;
+use self::doors::Sealed;
 pub use doors::Doors;
 pub use sql::Sql;
 
@@ -39,7 +40,7 @@ use oleaph_client::{
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_edge::Entrance;
-use oleaph_http::{Channels, Door};
+use oleaph_http::{Channels, Door, Views};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, Outside, SpaceName};
@@ -63,7 +64,6 @@ use tokio::sync::mpsc;
 
 use self::faces::{Faces, Named};
 use self::names::Names;
-use self::sealed::Sealed;
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
@@ -513,13 +513,16 @@ pub struct Serving {
     names: Option<Names>,
     /// The spaces that anyone who reaches it may read, and how.
     open: BTreeSet<(Door, SpaceName)>,
+    /// Where it counts how it answers the requests for the apps' pages.
+    views: Arc<Views>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
-    /// spaces `open` as it says.
+    /// spaces `open` as it says. How it answers the requests for the
+    /// apps' pages it counts in `views`.
     ///
     /// # Errors
     ///
@@ -528,12 +531,14 @@ impl Serving {
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
+        views: Arc<Views>,
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
             hosting,
             names: domains.map(Names::told_by).transpose()?,
             open,
+            views,
         })
     }
 }
@@ -687,6 +692,10 @@ impl oleaph_http::Apps for Apps {
 
     fn hosting(&self) -> Option<&oleaph_http::Hosting> {
         self.serving.hosting.as_ref()
+    }
+
+    fn views(&self) -> Option<&Views> {
+        Some(&self.serving.views)
     }
 
     fn objects(&self, space: SpaceId) -> Self::Objects<'_> {

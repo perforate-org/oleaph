@@ -11,7 +11,7 @@ use oleaph_seal::Keyring;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{End, Limit, Order, Span, Window};
 
-use super::known;
+use crate::client::known;
 
 /// How many records are listed at once.
 const AT_ONCE: u64 = 256;
@@ -19,7 +19,7 @@ const AT_ONCE: u64 = 256;
 /// Records below one key of a space, each sealed for its place: whoever
 /// reads the space learns the names, and whoever writes to it can remove
 /// records, or put older ones back, but neither read nor make them.
-pub(super) struct Sealed {
+pub(in crate::client) struct Sealed {
     client: Arc<Client<Near, Wall>>,
     space: SpaceName,
     /// What their keys begin with.
@@ -30,7 +30,7 @@ pub(super) struct Sealed {
 impl Sealed {
     /// Those in `folder` of `space`, which `client` reaches, sealed by
     /// `ring`.
-    pub(super) fn new(
+    pub(in crate::client) fn new(
         client: Arc<Client<Near, Wall>>,
         (space, folder): (SpaceName, &str),
         ring: Keyring,

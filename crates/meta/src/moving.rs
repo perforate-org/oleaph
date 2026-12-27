@@ -783,6 +783,12 @@ impl Moves {
         })
     }
 
+    /// Whether an operator has claimed the region.
+    #[must_use]
+    pub const fn operated(&self) -> bool {
+        self.operator.is_some()
+    }
+
     /// The handover that follows the recorded one, signed with `by`, the
     /// operator's key, or with none recorded the new one's: to `to`, or
     /// to `by`'s own key. `None` when no serial follows the recorded one.
@@ -1054,10 +1060,12 @@ pub(crate) mod tests {
     fn the_next_handover_and_move_follow_the_recorded_ones() {
         let mut moves = Moves::default();
         assert_eq!(moves.to_string(), "no operator", "none yet");
+        assert!(!moves.operated(), "none yet");
         let claim = moves.hand_over(None, &signer(1)).unwrap();
         assert_eq!(claim.follows(None), Ok(()), "a claim");
         moves.operator = Some(claim);
         moves.next = 7;
+        assert!(moves.operated(), "by its claimant");
         let given = moves.order(
             logs(),
             Span::FULL,

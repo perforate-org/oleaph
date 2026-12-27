@@ -1,6 +1,9 @@
 //! Where the clients of a node's HTTP server come in, and what it shows them
 //! that it is who they mean.
 
+mod certified;
+mod sealed;
+
 use std::fmt;
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
@@ -16,8 +19,10 @@ use oleaph_tls::{Certificates, Tls};
 use tokio::net::TcpListener;
 
 use super::Apps;
-use super::certified::Certified;
 use crate::args::{Entrances, Identity, Issued, Kept};
+
+pub(super) use self::certified::Certified;
+pub(super) use self::sealed::Sealed;
 
 /// Where the clients of a node's HTTP server come in.
 #[derive(Debug)]

@@ -12,8 +12,8 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 use zeroize::Zeroizing;
 
-use super::UsageError;
-use super::archival::key;
+use crate::args::UsageError;
+use crate::args::archival::key;
 
 /// The files of a certificate and its key, which others may replace while
 /// the node runs.
@@ -161,7 +161,7 @@ impl Certificate {
 
     /// The one whose files two options name, each given with what it says:
     /// `None` when neither does.
-    pub(super) fn given(
+    pub(in crate::args) fn given(
         (certificate, chain): (&'static str, Option<PathBuf>),
         (secret, key): (&'static str, Option<PathBuf>),
     ) -> Result<Option<Self>, UsageError> {
