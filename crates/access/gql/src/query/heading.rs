@@ -48,6 +48,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             Step::Scan(..)
             | Step::Census(..)
             | Step::Lookup(..)
+            | Step::Worded(_)
             | Step::Hop(_)
             | Step::Tally(..)
             | Step::Along(..)
@@ -55,6 +56,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Page(..)
             | Step::Leading(_)
             | Step::Filter(_)
+            | Step::Score(_)
             | Step::DistinctEdges(_)
             | Step::Fold { .. }
             | Step::Alike { .. }

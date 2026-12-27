@@ -15,7 +15,8 @@ search default red apples         # the passages that match best
   search matches words alone.
 - Each replica builds its own index from the data. The index is not part of consensus, so a new
   value is found a moment after it was written.
-- Properties of the graph's nodes and edges are not searched.
+- Properties of the graph's nodes and edges are not searched here. Queries search
+  [words in texts](queries.md#words-in-texts) of nodes.
 
 ## Over HTTP
 

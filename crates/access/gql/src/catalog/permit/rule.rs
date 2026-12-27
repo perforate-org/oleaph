@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
@@ -37,7 +38,7 @@ impl RuleId {
 /// Something that is to be true of what is under a property: that it compares so
 /// with one of some values.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Fact {
+pub struct Fact {
     property: PropertyId,
     comparison: Comparison,
     any: Vec<Kept>,
@@ -63,13 +64,20 @@ impl Fact {
     }
 
     /// The property.
-    pub(crate) const fn property(&self) -> PropertyId {
+    #[must_use]
+    pub const fn property(&self) -> PropertyId {
         self.property
     }
 
     /// How what is there is to compare.
-    pub(crate) const fn comparison(&self) -> Comparison {
+    #[must_use]
+    pub const fn comparison(&self) -> Comparison {
         self.comparison
+    }
+
+    /// The values with one of which it is to.
+    pub fn values(&self) -> impl Iterator<Item = Value> {
+        self.any.iter().map(Kept::value)
     }
 
     /// With one of these.
@@ -78,14 +86,14 @@ impl Fact {
     }
 
     /// Appends `property u16 | comparison u8 | count u32 value*`.
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(&self.property.get().to_le_bytes());
         self.comparison.encode(out);
         put_count(out, self.any.len())?;
         self.any.iter().try_for_each(|kept| kept.encode(out))
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let property = PropertyId::new(reader.read()?);
         let comparison = Comparison::decode(reader)?;
         let any = (0..reader.read::<u32>()?).map(|_| Kept::decode(reader));

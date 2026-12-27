@@ -3,6 +3,7 @@
 pub(crate) mod asked;
 mod defined;
 mod edited;
+mod scored;
 mod within;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,9 +19,10 @@ use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
-    Counted, Distance, End, Fault, Fragment, Going, Graph, Listing, Mark, Name, Named, Numbered,
-    Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Seen, Sequence, Sharing, Stretch,
-    Text, Undeclared, Unfit, Unindexed, Unkept, Uuids, Value, View, Viewed,
+    Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name, Named,
+    Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring, Seen,
+    Sequence, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids, Value, View,
+    Viewed,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
@@ -115,6 +117,14 @@ pub(crate) struct Held {
     ends: AtomicUsize,
     /// Why it tells of no edge between two vertices.
     refusal: Option<Refusal>,
+    /// The indexes that do not have all texts yet.
+    unbuilt: BTreeSet<IndexId>,
+    /// How often an index was asked for the best of its texts.
+    best: AtomicUsize,
+    /// How often one was asked of some texts that it was told.
+    these: AtomicUsize,
+    /// How often one was to say by itself which texts there are.
+    told_apart: AtomicUsize,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -143,6 +153,10 @@ impl Held {
             sides: AtomicUsize::new(0),
             ends: AtomicUsize::new(0),
             refusal: None,
+            unbuilt: BTreeSet::new(),
+            best: AtomicUsize::new(0),
+            these: AtomicUsize::new(0),
+            told_apart: AtomicUsize::new(0),
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -198,6 +212,12 @@ impl Held {
         Self { refusal, ..self }
     }
 
+    /// Has the index called `index` lack texts.
+    pub(crate) fn unbuild(&mut self, index: &str) {
+        let (id, _) = self.catalog.index_named(&name(index)).unwrap();
+        let _new = self.unbuilt.insert(id);
+    }
+
     /// The graph on shards that take no row on.
     pub(crate) fn idle(self) -> Self {
         Self { turns: 0, ..self }
@@ -221,6 +241,29 @@ impl Held {
     /// How often all vertices were looked at.
     pub(crate) fn scans(&self) -> usize {
         self.scans.load(Ordering::Relaxed)
+    }
+
+    /// How often an index was to say by itself which texts there are.
+    pub(crate) fn told_apart(&self) -> usize {
+        self.told_apart.load(Ordering::Relaxed)
+    }
+
+    /// How often an index was asked for the best of its texts.
+    pub(crate) fn best(&self) -> usize {
+        self.best.load(Ordering::Relaxed)
+    }
+
+    /// How often an index was asked of some texts that it was told.
+    pub(crate) fn these(&self) -> usize {
+        self.these.load(Ordering::Relaxed)
+    }
+
+    /// This, with indexes that heard of what is only in `newer`.
+    pub(crate) fn with_indexes_of(self, newer: &Self) -> Self {
+        Self {
+            entries: newer.entries.clone(),
+            ..self
+        }
     }
 
     /// How often edges of a vertex were looked at, whatever they lead to.
@@ -346,11 +389,16 @@ impl Held {
 
     /// How many nodes carry `label`.
     fn nodes_of(&self, label: NodeLabel) -> usize {
+        self.with_label(label).len()
+    }
+
+    /// The nodes that carry `label`.
+    fn with_label(&self, label: NodeLabel) -> Vec<GlobalVertexId> {
         let carries = |vertex: &&GlobalVertexId| {
             let labels = self.partitions.read(&NodeLabels::new(**vertex).read());
             NodeLabels::found(labels.unwrap()).unwrap().contains(&label)
         };
-        self.nodes.iter().filter(carries).count()
+        self.nodes.iter().filter(carries).copied().collect()
     }
 
     /// Carries out the edit `text`, and says what it answers and what it
@@ -686,6 +734,10 @@ impl Graph for Half<'_> {
         Err(Apart::Everywhere)
     }
 
+    async fn scored(&self, _scorings: &[Scoring]) -> Result<Vec<Scored>, Apart<Infallible>> {
+        Err(Apart::Everywhere)
+    }
+
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Apart<Infallible>> {
         self.holds(pages.iter().map(|page| page.partition))?;
         let Ok(found) = self.held.paged(pages).await;
@@ -759,6 +811,10 @@ impl Graph for Held {
             mark: self.mark,
             entries,
         })
+    }
+
+    async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Infallible> {
+        Ok(scored::scored(self, scorings))
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {

@@ -150,6 +150,7 @@ impl Shards for Two {
             | Call::Fate(_)
             | Call::Locked(_)
             | Call::Search(_)
+            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)
@@ -715,6 +716,7 @@ impl Shards for Spaces {
             | Call::Fate(_)
             | Call::Locked(_)
             | Call::Search(_)
+            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)

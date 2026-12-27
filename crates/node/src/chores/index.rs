@@ -11,7 +11,9 @@
 //! no longer searchable drops its index.
 //!
 //! The graph is not indexed: its records are values too, but a search does
-//! not know who may see what of them.
+//! not know who may see what of them. The indexes that a graph's own catalog
+//! has of the words of its texts are kept apart ([`Words`]), and answer its
+//! queries, in the same rounds.
 //!
 //! Each round leaves a part in the index, whose passages are found by their
 //! words. Embedding them, for searches to find them by meaning, and merging
@@ -36,9 +38,10 @@ use oleaph_client::{Depth, Hit};
 use oleaph_consensus::Replicated as _;
 use oleaph_index::{Embedded, Encoder, Index, IndexError, Reader};
 use oleaph_net::{Replica, Unsearched};
-use oleaph_raft::Followed;
+use oleaph_raft::{Followed, Following};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AnyMedium, Keys, Searchable, Searched, Version, group};
+use oleaph_words::Words;
 use tokio::task::{JoinHandle, spawn_blocking};
 
 /// How often this node brings its indexes up to its replicas.
@@ -57,6 +60,8 @@ pub struct Indexes {
     /// Where each index is saved, by space and shard.
     dir: PathBuf,
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
+    /// Those of the words of the texts that nodes of graphs have.
+    words: Words,
     /// By shard, what is held while its index takes what its replica
     /// changed: the changes come once each, and in order.
     turns: Arc<Mutex<BTreeMap<ShardId, Arc<Mutex<()>>>>>,
@@ -75,14 +80,16 @@ struct Held {
 type Taken = (Version, Vec<(Vec<u8>, Option<Vec<u8>>)>, Followed);
 
 impl Indexes {
-    /// No index yet; each embeds with `encoder` and is saved under `dir`.
+    /// No index yet; each embeds with `encoder` and is saved under `dir`. They
+    /// keep up with the replicas beside `words`.
     #[must_use]
-    pub fn new(encoder: Encoder, dir: PathBuf) -> Self {
+    pub fn new(encoder: Encoder, dir: PathBuf, words: Words) -> Self {
         Self {
             encoder,
             reader: None,
             dir,
             held: Arc::default(),
+            words,
             turns: Arc::default(),
         }
     }
@@ -108,6 +115,7 @@ impl Indexes {
         let mut indexed = 0_usize;
         let here: BTreeSet<ShardId> = replicas.iter().map(|replica| replica.shard_id()).collect();
         self.drop_others(&here);
+        self.words.keep_up(&replicas);
         let replicas = replicas
             .into_iter()
             // One that holds no state yet is not searchable, so its index
@@ -147,7 +155,7 @@ impl Indexes {
             return Ok(());
         }
         self.keep_one(replica)
-            .inspect_err(|_| replica.unfollow_changes())
+            .inspect_err(|_| replica.unfollow_changes(Following::Keys))
     }
 
     /// Merges the parts that rounds left in the indexes. Slow on a large
@@ -157,12 +165,14 @@ impl Indexes {
     /// searches as before; a damaged one is dropped, to be made again.
     pub fn tidy(&self) {
         let _tidied = self.each(Index::tidy);
+        self.words.tidy();
     }
 
     /// Saves the indexes. Off the node's event loop too. One that could not
     /// be is as it was last saved, and is tried again the next time.
     pub fn save(&self) {
         let _saved = self.each(Index::save);
+        self.words.save();
     }
 
     /// Embeds some passages of each index that has any left to embed. Off
@@ -264,7 +274,8 @@ impl Indexes {
     fn keep_one(&self, replica: &Replica) -> Result<(), Unkept> {
         let shard = replica.shard_id();
         let space = replica.shard().space();
-        let Some((version, changes, followed)) = replica.follow_changes(take) else {
+        let Some((version, changes, followed)) = replica.follow_changes(Following::Keys, take)
+        else {
             return Err(Unkept);
         };
         if followed == Followed::Everything {
@@ -309,7 +320,7 @@ impl Indexes {
         let shard = replica.shard_id();
         let held = self.lock().remove(&shard);
         if let Some(held) = held {
-            replica.unfollow_changes();
+            replica.unfollow_changes(Following::Keys);
             drop(held.index.remove());
         }
         let dir = self.dir_of(replica.shard().space(), shard);
@@ -576,6 +587,8 @@ mod tests {
         AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch, group,
     };
 
+    use oleaph_words::Words;
+
     use super::{Indexes, Round, SAVE_EVERY, remove_saved, take};
 
     /// A shard of the keys before `m`, whose state keeps `a` and, on its way
@@ -631,7 +644,7 @@ mod tests {
     /// The indexes saved under `dir`, and the one of the first shard, with a
     /// document at each of `versions`, a part apiece.
     fn indexes(encoder: Encoder, dir: &Path, versions: u64) -> (Indexes, Arc<Index>) {
-        let indexes = Indexes::new(encoder, dir.to_owned());
+        let indexes = Indexes::new(encoder, dir.to_owned(), Words::new(dir.join("words")));
         let index = indexes.begin(ShardId::FIRST, SpaceId::DEFAULT);
         for at in 1..=versions {
             let document = (format!("doc{at}").into_bytes(), Some(b"tea".to_vec()));
@@ -674,7 +687,7 @@ mod tests {
         let (before, _index) = indexes(Encoder::Lexical, dir.path(), 1);
         before.save();
         let at = before.dir_of(SpaceId::DEFAULT, ShardId::FIRST);
-        let after = Indexes::new(Encoder::Lexical, dir.path().to_owned());
+        let (after, _none) = indexes(Encoder::Lexical, dir.path(), 0);
         after.drop_others(&BTreeSet::from([ShardId::FIRST]));
         assert!(at.exists(), "here");
         after.drop_others(&BTreeSet::new());

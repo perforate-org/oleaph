@@ -714,7 +714,7 @@ fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
 
 /// What a follower of `replica`'s changes is handed now.
 fn followed(replica: &Replica<Test>) -> crate::Followed {
-    replica.follow_changes(|_, followed| followed)
+    replica.follow_changes(crate::Following::Keys, |_, followed| followed)
 }
 
 #[test]
@@ -735,7 +735,7 @@ fn a_follower_hears_of_each_key_written_until_it_stops() {
             crate::Followed::Keys(Vec::new()),
             "nothing since"
         );
-        leader.unfollow_changes();
+        leader.unfollow_changes(crate::Following::Keys);
         let _unheard = leader.replicate(put("b")).await.unwrap();
         assert_eq!(
             followed(&leader),

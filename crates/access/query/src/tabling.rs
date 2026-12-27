@@ -245,7 +245,7 @@ impl<L: Site> Tabling<L> {
             // Someone else changed the table meanwhile.
             let change = IndexChange::Drop {
                 name: key.name().clone(),
-                sharing: Some(Sharing::One),
+                finds: Some(Sharing::One.into()),
                 otherwise: Otherwise::Holds,
             };
             self.indexing.change(&change).await?;

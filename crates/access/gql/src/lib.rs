@@ -32,7 +32,7 @@ pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::columns::Laying;
 pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
-    Building, Carriers, End, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+    Building, Carriers, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
@@ -40,6 +40,8 @@ pub use catalog::name::{BadName, Name};
 pub use catalog::permit::condition::{
     Comparison, Heading, Leg, Proviso, Test, Tip, Trail, Unconditional,
 };
+pub use catalog::permit::criterion::Criterion;
+pub use catalog::permit::rule::Fact;
 pub use catalog::permit::writable::Act;
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
@@ -89,7 +91,9 @@ pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Sett
 pub use run::change::within::Whereabouts;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
-pub use run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
+pub use run::graph::{
+    Among, Counted, Distance, Graph, Listing, Page, Paged, Population, RecordOf, Scored, Scoring,
+};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::fragment::{Carried, Fragment, Going, Stage};

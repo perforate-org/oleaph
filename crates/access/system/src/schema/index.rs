@@ -1,7 +1,8 @@
 //! The indexes of a table.
 
-use oleaph_gql::{Direction, Index as Made, Nulls, Phase, Sharing, Value};
+use oleaph_gql::{Direction, Finds, Index as Made, Nulls, Phase, Sharing, Value};
 
+use super::Method;
 use super::class;
 use super::column::Column;
 use crate::cell::Cell as _;
@@ -14,6 +15,8 @@ pub(crate) struct Index {
     /// The table, by its name in SQL too.
     of: (Oid, String),
     columns: Vec<Along>,
+    /// What it keeps besides.
+    beside: Vec<Column>,
     role: Role,
     made: Made,
 }
@@ -39,16 +42,17 @@ pub(crate) enum Naming {
 }
 
 impl Index {
-    /// One of `columns` of the table that is `of`.
-    pub(crate) const fn new(
+    /// One of `columns` of the table that is `of`, with those `beside`.
+    pub(crate) fn new(
         of: (Oid, String),
-        columns: Vec<Along>,
+        (columns, beside): (Vec<Along>, Vec<Column>),
         role: Role,
         made: Made,
     ) -> Self {
         Self {
             of,
             columns,
+            beside,
             role,
             made,
         }
@@ -59,10 +63,23 @@ impl Index {
         self.of.0
     }
 
+    /// How it is kept.
+    pub(super) const fn method(&self) -> Method {
+        match self.made.finds() {
+            Finds::Values(_) => Method::Btree,
+            Finds::Words => Method::Words,
+        }
+    }
+
     /// The `nth` of the columns that it is of, as a statement has it.
     pub(crate) fn column(&self, nth: usize) -> Option<String> {
-        let (column, ..) = self.columns.get(nth)?;
-        Some(quoted(column.name()))
+        self.each().nth(nth).map(|column| quoted(column.name()))
+    }
+
+    /// The columns that it goes by, and those besides.
+    fn each(&self) -> impl Iterator<Item = &Column> {
+        let along = self.columns.iter().map(|(column, ..)| column);
+        along.chain(&self.beside)
     }
 
     /// The statement that makes it, where it is called `name`.
@@ -76,23 +93,31 @@ impl Index {
             Naming::Short => "",
         };
         let columns: Vec<_> = self.columns.iter().map(said).collect();
+        let beside: Vec<_> = self.beside.iter().map(|one| quoted(one.name())).collect();
+        let beside = if beside.is_empty() {
+            String::new()
+        } else {
+            format!(" INCLUDE ({})", beside.join(", "))
+        };
         format!(
-            "CREATE {unique}INDEX {} ON {home}{} USING btree ({})",
+            "CREATE {unique}INDEX {} ON {home}{} USING {} ({}){beside}",
             quoted(name),
             quoted(&self.of.1),
+            self.method().name(),
             columns.join(", ")
         )
     }
 
     /// Its row of `pg_index`, where it is known by `id`.
     pub(crate) fn row(&self, id: Oid) -> [(&'static str, Value); 19] {
-        let columns = i16::try_from(self.columns.len()).unwrap_or(i16::MAX);
+        let count = |all: usize| i16::try_from(all).unwrap_or(i16::MAX).cell();
+        let numbers = self.each().map(|column| column.number().cell());
         let each = |of: fn(&Along) -> Value| Value::List(self.columns.iter().map(of).collect());
         [
             ("indexrelid", id.cell()),
             ("indrelid", self.of.0.cell()),
-            ("indnatts", columns.cell()),
-            ("indnkeyatts", columns.cell()),
+            ("indnatts", count(self.each().count())),
+            ("indnkeyatts", count(self.columns.len())),
             ("indisunique", (self.made.sharing() == Sharing::One).cell()),
             ("indnullsnotdistinct", false.cell()),
             ("indisprimary", (self.role == Role::Primary).cell()),
@@ -104,7 +129,7 @@ impl Index {
             ("indisready", true.cell()),
             ("indislive", true.cell()),
             ("indisreplident", false.cell()),
-            ("indkey", each(|(column, ..)| column.number().cell())),
+            ("indkey", Value::List(numbers.collect())),
             ("indcollation", each(|(column, ..)| column.collation().1)),
             (
                 "indclass",

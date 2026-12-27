@@ -14,9 +14,10 @@ use oleaph_codec::{Order as Way, Reader};
 use oleaph_graph::GlobalVertexId;
 
 use super::near::{held, page};
+use super::worded::Rest;
 use super::{Entries, compared, sought};
 use crate::catalog::index::entry::{Shelf, Stretch, against};
-use crate::plan::expr::{Expr, Order};
+use crate::plan::expr::{Expr, Order, is_down};
 use crate::plan::{Hop, Lookup, Paging, Slot};
 use crate::row::Row;
 use crate::row::element::Edge;
@@ -114,12 +115,9 @@ enum Nulls {
 /// Which way round an index has values in `order`, and when those come that
 /// are none.
 fn direction(order: Order) -> (Way, Nulls) {
-    let is = |ordering, one, other| order.compare(&one, &other) == Ok(ordering);
-    let [less, more] = [Value::Int64(0), Value::Int64(1)];
-    let is_first = is(Ordering::Less, Value::Null, less.clone());
-    let is_down = is(Ordering::Greater, less, more);
+    let is_first = order.compare(&Value::Null, &Value::Int64(0)) == Ok(Ordering::Less);
     (
-        if is_down {
+        if is_down(order) {
             Way::Descending
         } else {
             Way::Ascending
@@ -288,10 +286,36 @@ async fn nulls<'t, G: Graph>(
     Ok(nulls.collect())
 }
 
-/// Rows of a [`Step::Page`](crate::plan::Step::Page) that others may come
-/// after.
+/// Where rows ended that others may come after.
 #[derive(Debug)]
-pub(in crate::run) struct Ahead(Vec<(Cursor, Row)>);
+enum Ended {
+    /// Among the entries of an index.
+    Entries(Cursor),
+    /// Among texts, the best first.
+    Texts(Rest),
+}
+
+impl Ended {
+    /// What a row keeps of it as `value`, if that is one.
+    fn of(value: &Value) -> Option<Self> {
+        let rest = || Rest::of(value).map(Self::Texts);
+        Cursor::of(value).map(Self::Entries).or_else(rest)
+    }
+
+    /// Whether a row that comes after it may be before one of which `held` are
+    /// the values that `by` orders rows by.
+    fn may_be_before(&self, by: &[(Expr, Order)], held: &[Value]) -> bool {
+        match self {
+            Self::Entries(cursor) => cursor.may_be_before(by, held),
+            Self::Texts(rest) => rest.may_be_before(by, held),
+        }
+    }
+}
+
+/// Rows of a [`Step::Page`](crate::plan::Step::Page), or of a
+/// [`Step::Worded`](crate::plan::Step::Worded), that others may come after.
+#[derive(Debug)]
+pub(in crate::run) struct Ahead(Vec<(Ended, Row)>);
 
 impl Ahead {
     /// Those of `rows`, which keep where that is in `rest` and are to go on
@@ -299,8 +323,8 @@ impl Ahead {
     pub(in crate::run) fn of(rest: Slot, rows: &mut [Row]) -> Self {
         let mut ahead = Vec::new();
         for row in rows {
-            if let Some(cursor) = Cursor::of(&row.held(rest).value()) {
-                ahead.push((cursor, row.clone()));
+            if let Some(ended) = Ended::of(&row.held(rest).value()) {
+                ahead.push((ended, row.clone()));
                 row.put(rest, Value::Null);
             }
         }
@@ -310,9 +334,9 @@ impl Ahead {
     /// Those of which one that comes after may be before a row that has `last`
     /// for what `by` orders rows by; all when it has not come yet.
     pub(in crate::run) fn before(self, by: &[(Expr, Order)], last: Option<&[Value]>) -> Vec<Row> {
-        let is_open = |cursor: &Cursor| last.is_none_or(|last| cursor.may_be_before(by, last));
+        let is_open = |ended: &Ended| last.is_none_or(|last| ended.may_be_before(by, last));
         let rows = self.0.into_iter();
-        rows.filter(|(cursor, _)| is_open(cursor))
+        rows.filter(|(ended, _)| is_open(ended))
             .map(|(_, row)| row)
             .collect()
     }

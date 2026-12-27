@@ -20,7 +20,7 @@ use oleaph_cft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Spans, Version};
+use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Span, Spans, Version, group};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -32,8 +32,8 @@ use crate::snapshot::staging::Staging;
 use crate::snapshot::{Drafted, Pieces, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
-use self::feed::Feed;
-pub use self::feed::Followed;
+use self::feed::Feeds;
+pub use self::feed::{Followed, Following, Looked};
 pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
@@ -73,6 +73,10 @@ pub(crate) struct Held {
 
 const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
+
+/// How many keys and slots one look for [`Following::Words`] goes through:
+/// no command applies meanwhile.
+const AT_ONCE: usize = 1024;
 
 impl Held {
     /// The first state of a shard whose log starts after `index`, with the
@@ -172,7 +176,7 @@ struct Inner {
     /// taken and stored outside the state's lock, so this has its own.
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
-    feed: Feed,
+    feeds: Feeds,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -275,7 +279,7 @@ impl ShardMachine {
             home,
             nursery,
             snapshots,
-            feed: Feed::default(),
+            feeds: Feeds::default(),
             announcing: Announcing::through(heralds),
             entering: None,
         }))))
@@ -298,24 +302,33 @@ impl ShardMachine {
     }
 
     /// Runs `follow` against the state as this replica has applied it,
-    /// with the keys it changed since `follow` last ran (see [`Followed`]).
-    /// The state does not change while `follow` runs.
+    /// with the keys of `following` it changed since who follows those last
+    /// did (see [`Followed`]). The state does not change while `follow` runs.
     pub(crate) fn follow<R>(
         &self,
+        following: Following,
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
         let mut inner = self.0.write();
-        let Inner { state, feed, .. } = &mut *inner;
-        let followed = feed.take(|handed| keys_in(state, handed).ok());
+        let Inner { state, feeds, .. } = &mut *inner;
+        let followed = feeds
+            .of(following)
+            .take(|handed| keys_in(state, handed, following).ok());
         let took = follow(state, followed);
         drop(inner);
         took
     }
 
-    /// Stops keeping the keys it changes, until something follows them
-    /// again.
-    pub(crate) fn unfollow(&self) {
-        self.0.write().feed.stop();
+    /// Some of the keys of [`Following::Words`] in `span` that the state has as
+    /// this replica applied it.
+    pub(crate) fn words_in(&self, span: &Span) -> Result<Looked> {
+        words_in(&self.0.read().state, span, AT_ONCE)
+    }
+
+    /// Stops keeping the keys of `following` it changes, until something
+    /// follows them again.
+    pub(crate) fn unfollow(&self, following: Following) {
+        self.0.write().feeds.of(following).stop();
     }
 
     /// Runs `read` against the state as this replica has applied it, and
@@ -399,19 +412,49 @@ impl ShardMachine {
     }
 }
 
-/// The keys of `spans` with a value in `state`, whether or not its shard
-/// holds them.
-fn keys_in(state: &ShardStateOn<AnyMedium>, spans: &Spans) -> Result<Vec<Vec<u8>>> {
+/// The keys of `following` in `spans` with a value in `state`, whether or not
+/// its shard holds them.
+fn keys_in(
+    state: &ShardStateOn<AnyMedium>,
+    spans: &Spans,
+    following: Following,
+) -> Result<Vec<Vec<u8>>> {
     let mut keys = Vec::new();
     for span in spans.iter() {
-        for entry in state
-            .kv()
-            .range(Bound::Included(span.start()), span.end().bound())
-        {
-            keys.push(entry.map_err(Error::Medium)?.0.into_owned());
+        match following {
+            Following::Words => keys.extend(words_in(state, &span, usize::MAX)?.keys),
+            Following::Keys => {
+                let (start, end) = (Bound::Included(span.start()), span.end().bound());
+                for entry in state.kv().range(start, end) {
+                    keys.push(entry.map_err(Error::Medium)?.0.into_owned());
+                }
+            }
         }
     }
     Ok(keys)
+}
+
+/// The keys of [`Following::Words`] in `span` with a value in `state`, as far
+/// as it gets with a look at `most` slots and keys, or a few more.
+fn words_in(state: &ShardStateOn<AnyMedium>, span: &Span, most: usize) -> Result<Looked> {
+    let mut keys = Vec::new();
+    let mut looked = 0_usize;
+    let mut next = group::toward_words(span.start());
+    while let Some(from) = next.take_if(|from| looked < most && span.end().is_after(from)) {
+        let range = state.kv().range(Bound::Included(&from), span.end().bound());
+        for entry in range {
+            let key = entry.map_err(Error::Medium)?.0.into_owned();
+            if looked >= most || !group::tells_words(&key) {
+                looked = looked.saturating_add(1);
+                next = group::toward_words(&key);
+                break;
+            }
+            looked = looked.saturating_add(1);
+            keys.push(key);
+        }
+    }
+    let next = next.filter(|from| span.end().is_after(from));
+    Ok(Looked { keys, next })
 }
 
 /// Whether a checkpoint is as new as a stored image: always, as a
@@ -451,10 +494,10 @@ impl Inner {
         let applied = match order {
             Logged::Command(moment, command) => {
                 let moment = self.held.pledge.applies_at(moment);
-                let (feed, announcing) = (&mut self.feed, &mut self.announcing);
+                let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
                 self.state
                     .apply_noting(Version::new(index.get()), moment, command, |noted| {
-                        feed.noted(noted);
+                        feeds.noted(noted);
                         announcing.noted(noted);
                     })
                     .map_err(Error::Medium)?
@@ -478,7 +521,7 @@ impl Inner {
     /// too, for its replica to take as it is.
     fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
-        self.feed.lose();
+        self.feeds.lose();
         let seed =
             Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
         let layout = self.home.layout().clone();
@@ -516,7 +559,7 @@ impl Inner {
             return Err(Error::from(io::Error::other("pages staged elsewhere")));
         }
         let shard = self.state.shard().id();
-        self.feed.lose();
+        self.feeds.lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
         let (opened, state, _) = ShardStateOn::open(
@@ -538,7 +581,7 @@ impl Inner {
     /// Takes `state` in place of the applied one, on the medium the
     /// applied one is kept on.
     fn install(&mut self, state: ShardState) -> Result<()> {
-        self.feed.lose();
+        self.feeds.lose();
         drop(mem::take(&mut self.state));
         let (_, installed, _) = ShardStateOn::open(
             keys_at(&self.home)?,

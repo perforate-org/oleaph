@@ -3,16 +3,21 @@
 //!
 //! `MATCH (u)-[e:WROTE]->(p) … ORDER BY e.at DESC LIMIT 10` reads ten edges of
 //! a vertex and no more, however many it has, and the next ones only if
-//! conditions leave some of these out.
+//! conditions leave some of these out. The vertices whose texts go best with some
+//! words are taken so of the index of the words, and only where these are too few,
+//! the others.
 
 use std::collections::BTreeSet;
 
+use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 
-use super::access::{beside, property_of};
-use super::early::mentions;
-use super::expr::{Expr, Order};
-use super::{Along, Hop, Leading, Lookup, Paging, Repeats, Slot, Step};
+use super::access::{beside, labeled, property_of};
+use super::early::{mentions, reads};
+use super::expr::{Expr, Order, is_down};
+use super::{
+    Along, Best, Hop, Leading, Listed, Lookup, Paging, Repeats, Score, Slot, Step, Worded,
+};
 use crate::catalog::Catalog;
 use crate::catalog::index::readable::Readable;
 
@@ -73,6 +78,27 @@ struct Ranked {
     most: usize,
 }
 
+/// Vertices that indexes have in the order of a sort by how well their texts go
+/// with some words.
+struct Fitting {
+    /// The place of what finds them among the steps, and that of the sort.
+    at: usize,
+    sort: usize,
+    worded: Worded,
+    /// The label that these are to have.
+    label: Option<NodeLabel>,
+    most: usize,
+}
+
+/// What finds the vertices whose texts go with some words.
+struct Found {
+    /// Its place among the steps.
+    at: usize,
+    worded: Worded,
+    /// Those that it lists though they have none of the words, if it does.
+    others: Option<Listed>,
+}
+
 /// The look into `index` that finds as much as `lookup`, if there is one, and
 /// all of it in the order of the values under `key`; `None` where another index
 /// is the better help, for it leaves edges out that this does not.
@@ -106,6 +132,8 @@ impl Ranks<'_> {
         for sort in (0..steps.len()).rev() {
             if let Some(ranked) = self.found(&steps, sort) {
                 steps = self.led(steps, ranked);
+            } else if let Some(fitting) = self.fitting(&steps, sort) {
+                steps = fitting.led(steps);
             }
         }
         steps
@@ -141,6 +169,54 @@ impl Ranks<'_> {
             key = came_from(key, step)?;
         }
         None
+    }
+
+    /// The vertices that the step at `sort` puts in order first by how well their
+    /// texts go with some words, the best first.
+    fn fitting(&mut self, steps: &[Step], sort: usize) -> Option<Fitting> {
+        let (before, rest) = steps.split_at_checked(sort)?;
+        let (Step::Sort(keys), after) = rest.split_first()? else {
+            return None;
+        };
+        let most = first_of(after).filter(|most| (1..=MOST).contains(most))?;
+        let (key, order) = keys.first()?;
+        if !is_down(*order) {
+            return None;
+        }
+        let mut key = key.clone();
+        for (at, step) in before.iter().enumerate().rev() {
+            if !step.is_by_row() || matches!(step, Step::Alike { .. }) {
+                return None;
+            }
+            if let Some(found) = found(before, at, &key) {
+                let is_scan = |earlier: &Step| matches!(earlier, Step::Scan(..));
+                let is_wide = before.iter().take(found.at).any(is_scan);
+                return (!is_wide).then(|| self.taken(found, sort, most));
+            }
+            key = came_from(key, step)?;
+        }
+        None
+    }
+
+    /// `found`, the first `most` of which the step at `sort` keeps.
+    fn taken(&mut self, found: Found, sort: usize, most: usize) -> Fitting {
+        let Found {
+            at,
+            mut worded,
+            others,
+        } = found;
+        worded.best = Some(Best {
+            first: u32::try_from(most).unwrap_or(u32::MAX),
+            rest: self.fresh(),
+            others,
+        });
+        Fitting {
+            at,
+            sort,
+            label: others.and_then(Listed::label),
+            worded,
+            most,
+        }
     }
 
     /// The look into an index that has the edges `step` takes in the order of
@@ -235,6 +311,81 @@ impl Ranks<'_> {
         self.next = slot.next();
         slot
     }
+}
+
+impl Fitting {
+    /// `steps`, with those vertices taken a few at a time.
+    fn led(self, mut steps: Vec<Step>) -> Vec<Step> {
+        let after = steps.split_off(self.sort);
+        let mut inner = steps.split_off(self.at.saturating_add(1));
+        let (Some(Step::Sort(by)), Some(best)) = (after.first(), &self.worded.best) else {
+            return steps;
+        };
+        let given = self.worded.score.slot;
+        inner.retain(|step| !step.gives(given));
+        if let Some(label) = self.label {
+            inner.insert(0, labeled(self.worded.vertex, label));
+        }
+        let leading = Leading {
+            more: vec![Step::Worded(Box::new(self.worded.clone()))],
+            rest: best.rest,
+            steps: inner,
+            by: by.clone(),
+            most: self.most,
+        };
+        let _scan = steps.pop();
+        steps.push(Step::Worded(Box::new(self.worded)));
+        steps.push(Step::Leading(Box::new(leading)));
+        steps.extend(after);
+        steps
+    }
+}
+
+/// What gives rows the score `key` at the step at `at` of `steps`, if that does
+/// or the vertices are listed before.
+fn found(steps: &[Step], at: usize, key: &Expr) -> Option<Found> {
+    let (before, rest) = steps.split_at_checked(at)?;
+    let step = rest.first()?;
+    if let Step::Worded(worded) = step {
+        let is_it = *key == Expr::Bound(worded.score.slot);
+        return is_it.then(|| Found {
+            at,
+            worded: (**worded).clone(),
+            others: None,
+        });
+    }
+    if let Step::Score(score) = step {
+        let is_it = *key == Expr::Bound(score.slot);
+        return is_it.then(|| scanned(before, score)).flatten();
+    }
+    None
+}
+
+/// Where `steps` list the vertices that `score` is of, if the words are known by
+/// then.
+fn scanned(steps: &[Step], score: &Score) -> Option<Found> {
+    let mut read = BTreeSet::new();
+    reads(&mut score.words.clone(), &mut read);
+    for (at, step) in steps.iter().enumerate().rev() {
+        if step.places().iter().any(|filled| read.contains(filled)) {
+            return None;
+        }
+        if let Step::Scan(vertex, listed) = step
+            && score.of == Expr::Bound(*vertex)
+        {
+            let worded = Worded {
+                vertex: *vertex,
+                score: score.among(listed.label().into_iter()),
+                best: None,
+            };
+            return (*listed != Listed::None).then_some(Found {
+                at,
+                worded,
+                others: Some(*listed),
+            });
+        }
+    }
+    None
 }
 
 /// What `key`, a place or a property of what is in one, was before `step`;

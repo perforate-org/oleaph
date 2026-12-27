@@ -3,14 +3,14 @@
 
 use leaph_gql::ast::NullOrder;
 use leaph_sql::schema::{
-    Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, Rule, Uniqueness,
+    Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, Method, Rule, Uniqueness,
 };
 
-use super::column::has_documents;
+use super::column::{has_documents, is_text};
 use super::{name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Direction, Nulls, Sorted};
-use crate::catalog::index::{End, Index, Sharing};
+use crate::catalog::index::{End, Finds, Index, Sharing};
 use crate::catalog::name::Name;
 use crate::catalog::table::key::{Key, Rank};
 use crate::catalog::table::{Column, Rows, Undeclared};
@@ -147,19 +147,16 @@ pub(super) fn free(parts: &[&str], is_taken: impl Fn(&Name) -> bool) -> Result<N
 }
 
 /// How the index that `create` declares of the table of `rows` comes to be.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "leaph may come to say more than this knows"
-)]
 pub(super) fn index(
     create: &CreateIndex,
     (rows, columns): (Rows, &[Column]),
     catalog: &Catalog,
 ) -> Result<Result<IndexChange, Undeclared>, Refused> {
     let table = catalog.called(rows);
-    let sharing = match create.uniqueness() {
-        Uniqueness::Unique => Sharing::One,
-        _ => Sharing::Many,
+    let finds = match (create.method(), create.uniqueness()) {
+        (Method::Words, _) => Finds::Words,
+        (_, Uniqueness::Unique) => Finds::Values(Sharing::One),
+        _ => Finds::Values(Sharing::Many),
     };
     let (of, own) = labeled(rows, &table, create.columns())?;
     if own.is_empty() {
@@ -167,7 +164,10 @@ pub(super) fn index(
             "an index of the ends of edges, which are found by them as it is",
         ));
     }
-    if matches!(of, Labeled::EdgesAt(..)) && sharing == Sharing::One {
+    if finds == Finds::Words && !matches!(of, Labeled::Nodes(_)) {
+        return Err(refused("an index of the words of edges"));
+    }
+    if matches!(of, Labeled::EdgesAt(..)) && finds == Finds::Values(Sharing::One) {
         return Err(refused("a unique index of the edges of each node"));
     }
     let mut by = Vec::new();
@@ -177,6 +177,9 @@ pub(super) fn index(
             None => return Ok(Err(Undeclared::NoColumn(property))),
             Some(column) if has_documents(column.kind()) => {
                 return Err(refused("an index of a column of this type"));
+            }
+            Some(column) if finds == Finds::Words && !is_text(column.kind()) => {
+                return Err(refused("an index of the words of a column of no texts"));
             }
             Some(_) => {}
         }
@@ -190,14 +193,33 @@ pub(super) fn index(
             nulls,
         });
     }
+    let mut beside = Vec::new();
+    for written in create.included() {
+        let property = name(written)?;
+        match column(columns, &property, catalog) {
+            None => return Ok(Err(Undeclared::NoColumn(property))),
+            Some(column) if has_documents(column.kind()) => {
+                return Err(refused("an index that includes a column of this type"));
+            }
+            Some(_) => {}
+        }
+        let mut by = by.iter().map(|by| &by.property).chain(&beside);
+        if by.any(|other| *other == property) {
+            return Err(refused("an index that includes a column twice"));
+        }
+        beside.push(property);
+    }
     let called = if let Some(called) = create.name() {
         name(called)?
     } else {
-        let named: Vec<_> = create.columns().iter().map(IndexColumn::name).collect();
+        let named = create.columns().iter().map(IndexColumn::name);
+        let named: Vec<_> = named
+            .chain(create.included().iter().map(String::as_str))
+            .collect();
         let among = |index: &Index| {
             let properties = index.by().properties().map(Some);
             of.carriers(catalog) == Some(index.carriers())
-                && index.sharing() == sharing
+                && index.finds() == finds
                 && properties.eq(by.iter().map(|by| catalog.property(&by.property)))
         };
         let is_taken = |name: &Name| {
@@ -210,7 +232,8 @@ pub(super) fn index(
         name: called,
         of,
         by,
-        sharing,
+        beside,
+        finds,
         otherwise: super::existing(create.existing()),
     }))
 }

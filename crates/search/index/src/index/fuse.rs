@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use concorde_rank::SCORE_SCALE;
+
 /// The share of a fused score that BM25 gives; the embedding gives the
 /// rest. With bekko-embedding-v1-a8m, over 50,000 documents each of MIRACL's
 /// English and Japanese articles and ESCI's American and Japanese products,
@@ -32,6 +34,13 @@ const DOUBT: f64 = 3.0;
 
 /// What a score of 1 is worth in a [`fixed`] score.
 const UNIT: f64 = 16_777_216.0;
+
+/// The score by words that BM25 has for a document that has some of them, which
+/// it tells of as a whole number: greater than zero, though a word that all of
+/// very many documents have counts so little that it is nothing.
+pub(super) fn unscaled(score: f64) -> f64 {
+    score.max(1.0) / f64::from(SCORE_SCALE)
+}
 
 /// A passage and its score in one ranking: higher is better. Ties go by the
 /// passages' order.

@@ -27,7 +27,7 @@ use self::columns::Cell;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{
-    Building, Carriers, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+    Building, Carriers, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 use self::layout::{Layouts, packed};
 use self::mark::Mark;
@@ -218,6 +218,11 @@ impl Catalog {
         &self.indexes
     }
 
+    /// The one of this `id`, if there is one.
+    pub(crate) fn index_of(&self, id: IndexId) -> Option<&Index> {
+        self.indexes.get(id)
+    }
+
     /// The one of which `stretch` is, if there is one.
     pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<&Index> {
         self.indexes.of(stretch)
@@ -258,18 +263,27 @@ impl Catalog {
         self.indexes.readable(carriers.into())
     }
 
+    /// The indexes of the words that vertices have under `property`, each with the
+    /// label of those that it is of, if queries read them.
+    pub(crate) fn worded(
+        &self,
+        property: PropertyId,
+    ) -> impl Iterator<Item = (NodeLabel, IndexId)> {
+        self.indexes.worded(property)
+    }
+
     /// The mark of a partition whose vertices are changed by this catalog.
     #[must_use]
     pub fn mark(&self) -> Mark {
         self.indexes.mark()
     }
 
-    /// The number of the index called `name`, if it is of that `sharing`, or
-    /// whichever without one.
+    /// The number of the index called `name`, if it `finds` things so, or
+    /// however without that.
     #[must_use]
-    pub fn index_called(&self, name: &Name, sharing: Option<Sharing>) -> Option<IndexId> {
+    pub fn index_called(&self, name: &Name, finds: Option<Finds>) -> Option<IndexId> {
         let (id, index) = self.indexes.named(name)?;
-        let is_so = sharing.is_none_or(|sharing| index.sharing() == sharing);
+        let is_so = finds.is_none_or(|finds| index.finds() == finds);
         is_so.then_some(id)
     }
 
@@ -289,19 +303,20 @@ impl Catalog {
     /// # Errors
     ///
     /// [`Unindexed::Foreign`] for a label that a program numbered,
-    /// [`Unindexed::Named`], [`Unindexed::Alike`] and [`Unindexed::Full`].
+    /// [`Unindexed::Named`], [`Unindexed::Alike`], [`Unindexed::Wordless`] and
+    /// [`Unindexed::Full`].
     pub fn index(
         &self,
         name: &Name,
         (of, by): (impl Into<Carriers>, impl Into<By>),
-        sharing: Sharing,
+        finds: impl Into<Finds>,
     ) -> Result<(Self, IndexId), Unindexed> {
         let of = of.into();
         if !is_given(of.number()) {
             return Err(Unindexed::Foreign(of.number()));
         }
         let named = (name, Purpose::Asked);
-        let (indexes, id) = self.indexes.with(named, (of, by.into()), sharing)?;
+        let (indexes, id) = self.indexes.with(named, (of, by.into()), finds)?;
         Ok((self.indexed(indexes), id))
     }
 
@@ -860,7 +875,8 @@ impl Catalog {
                 && index.by().leads(reference.by())
                 && !others.any(|(_, other)| other.phase() == Phase::Ready)
         };
-        let is_plain = index.sharing() == Sharing::Many && index.phase() == Phase::Ready;
+        let is_plain =
+            index.finds() == Finds::Values(Sharing::Many) && index.phase() == Phase::Ready;
         let needing = self.tables.references().find(serves);
         if let Some((_, reference)) = needing.filter(|_| is_plain) {
             let given = self.indexes.given(id, reference.name(), Purpose::Referring);
@@ -1247,7 +1263,8 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::index::{Phase, Sharing, Unindexed};
+    use super::by::By;
+    use super::index::{Finds, Phase, Sharing, Unindexed};
     use super::permit::{Allowed, Extent, Permit, Right, Selected};
     use super::table::Rows;
     use super::table::tests::{begun, done, indexed};
@@ -1458,6 +1475,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_index_of_words_shows_only_what_may_be_read() {
+        let names = ["says", "owner", "rank"].map(|property| Named::Property(name(property)));
+        let catalog = Catalog::default().learn(&names).unwrap();
+        let catalog = catalog.learn([&Named::NodeLabel(name("note"))]).unwrap();
+        let note = catalog.node_label(&name("note")).unwrap();
+        let [says, owner, rank] =
+            ["says", "owner", "rank"].map(|property| catalog.property(&name(property)).unwrap());
+        let by = By::from(says).keeping([owner, rank]).unwrap();
+        let indexed = catalog.index(&name("i"), (note, by), Finds::Words);
+        let (made, id) = indexed.unwrap();
+        let nodes = |right| Permit::new(Selected::Nodes(name("note")), right);
+        let read = |property| nodes(Right::Read(Extent::Property(name(property))));
+        let see = || nodes(Right::See);
+        for (permits, beside) in [
+            (
+                vec![see(), nodes(Right::Read(Extent::All))],
+                Some(vec![owner, rank]),
+            ),
+            (vec![see(), read("says"), read("rank")], Some(vec![rank])),
+            (vec![see(), read("rank")], None),
+            (vec![read("says")], None),
+        ] {
+            let allowed: Allowed = permits.into_iter().collect();
+            let seen = made.seen(&made.visible(&allowed), None);
+            let index = seen.indexes().get(id);
+            let shown = index.map(|index| index.by().beside().to_vec());
+            assert_eq!(shown, beside, "{allowed:?}");
+        }
+    }
+
     /// A catalog with the tables `a` and `b`, and what they are.
     fn two_tables() -> (Catalog, [Rows; 2]) {
         let (one, a) = done(&Catalog::default(), "CREATE TABLE a (x INTEGER, y INTEGER)");
@@ -1515,9 +1563,9 @@ mod tests {
         let named = Err(Unindexed::Named(i.clone()));
         assert_eq!(begun.index(&i, size, Sharing::Many), named);
         assert_eq!(begun.index(&i, age, Sharing::One), named);
-        assert_eq!(begun.index_called(&i, Some(Sharing::Many)), Some(id));
+        assert_eq!(begun.index_called(&i, Some(Sharing::Many.into())), Some(id));
         assert_eq!(begun.index_called(&i, None), Some(id));
-        assert_eq!(begun.index_called(&i, Some(Sharing::One)), None);
+        assert_eq!(begun.index_called(&i, Some(Sharing::One.into())), None);
         assert_eq!(begun.index_called(&name("j"), None), None);
 
         let ready = begun.advance(id, Phase::Ready).unwrap();

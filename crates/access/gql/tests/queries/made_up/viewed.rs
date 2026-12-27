@@ -17,6 +17,7 @@ use crate::made_up::{
 };
 
 mod provided;
+mod worded;
 mod written;
 
 fn nodes(label: &str) -> Selected {

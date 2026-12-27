@@ -268,6 +268,50 @@ fn the_edges_of_a_node_have_an_index_of_their_own() {
     asked.sql_fails("CREATE UNIQUE INDEX ON likes (src, at)", "of each node");
 }
 
+#[test]
+fn a_column_of_texts_may_have_an_index_of_its_words() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE p (id INTEGER PRIMARY KEY, says TEXT NOT NULL, name VARCHAR(9))");
+    asked.does("CREATE EDGE TABLE likes (FROM p TO p, why TEXT)");
+    asked.does("CREATE INDEX ON p (says)");
+    asked.does("CREATE INDEX words ON p USING bm25 (says)");
+    asked.does("CREATE INDEX ON p USING bm25 (name)");
+    assert_eq!(
+        named(&asked),
+        ["p_pkey", "p_says_idx", "words", "p_name_idx"]
+    );
+    asked.changes("INSERT INTO p VALUES (1, 'a b', 'c'), (2, 'd', NULL)");
+    let found = "SELECT id FROM p WHERE says = 'd'";
+    assert_eq!(numbers(&asked.sql(found)), [2]);
+    asked.sql_fails("CREATE INDEX ON p USING bm25 (id)", "of no texts");
+    asked.sql_fails(
+        "CREATE INDEX ON likes USING bm25 (why)",
+        "the words of edges",
+    );
+    asked.sql_fails("CREATE INDEX other ON p USING bm25 (says)", "words");
+    asked.does("DROP INDEX words");
+    asked.does("ALTER TABLE p DROP COLUMN name");
+    assert_eq!(named(&asked), ["p_pkey", "p_says_idx"]);
+}
+
+#[test]
+fn an_index_of_words_includes_what_tells_texts_apart() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE p (id INTEGER PRIMARY KEY, says TEXT, by TEXT, more JSONB)");
+    for (included, why) in [
+        ("more", "includes a column of this type"),
+        ("by, more", "includes a column of this type"),
+        ("says", "includes a column twice"),
+        ("by, by", "includes a column twice"),
+        ("nobody", "nobody"),
+    ] {
+        let text = format!("CREATE INDEX ON p USING bm25 (says) INCLUDE ({included})");
+        asked.sql_fails(&text, why);
+    }
+    asked.does("CREATE INDEX ON p USING bm25 (says) INCLUDE (by, id)");
+    assert_eq!(named(&asked), ["p_pkey", "p_says_by_id_idx"]);
+}
+
 const VALUES: [&str; 5] = ["NULL", "0", "1", "2", "3"];
 
 /// What a query wants of `a`, `b` and `c`, and in what order.

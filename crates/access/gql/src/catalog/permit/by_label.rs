@@ -8,6 +8,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
+use super::criterion::Criterion;
 use super::rule::{Names, Rule, RuleId, Rules};
 use super::{Allowed, Extent, Permit, Right, Selected};
 use crate::catalog::layout::Layouts;
@@ -161,6 +162,13 @@ impl Shown {
         }
     }
 
+    /// What has to be so of one for it to be seen, of which `rule` says when one
+    /// of the rules holds; `None` when it does not say.
+    fn seen_when(&self, rule: impl Fn(RuleId) -> Option<Criterion>) -> Option<Criterion> {
+        let by = |rules: &BTreeSet<RuleId>| any(rules.iter().copied().map(rule));
+        self.seen_by().map_or_else(|| Some(always()), by)
+    }
+
     /// Adds that `read` may be read of those of which `when` says so.
     fn add(&mut self, read: &Readable, when: When) {
         let more = |held: &mut Readable| *held = std::mem::take(held).or(read);
@@ -187,6 +195,14 @@ impl Shown {
         let mut more = self.more.iter();
         self.read == Readable::All
             || more.any(|(rule, read)| held.contains(rule) && *read == Readable::All)
+    }
+
+    /// The rules by which one that is seen shows what is under `property`;
+    /// `None` when all do.
+    fn read_by(&self, property: PropertyId) -> Option<impl Iterator<Item = RuleId>> {
+        let more = self.more.iter();
+        let by = more.filter_map(move |(rule, read)| read.has(property).then_some(*rule));
+        (!self.read.has(property)).then_some(by)
     }
 
     /// Whether all of them that are seen do.
@@ -277,6 +293,16 @@ impl<'r> Share<'r> {
             Self::Nothing | Self::There => None,
         }
     }
+}
+
+/// What is so of everything.
+const fn always() -> Criterion {
+    Criterion::All(Vec::new())
+}
+
+/// That one of `some` is so; `None` when one of them cannot be told.
+fn any(some: impl Iterator<Item = Option<Criterion>>) -> Option<Criterion> {
+    some.collect::<Option<_>>().map(Criterion::Any)
 }
 
 /// What permits are being made of: the names that they go by, and the rules so
@@ -466,6 +492,36 @@ impl<L: Ord + Copy> ByLabel<L> {
     pub(super) fn always_reads(&self, label: L, property: PropertyId) -> bool {
         let shown = self.labels.get(&label);
         self.all_read(property) || shown.is_some_and(|shown| shown.always_reads(property))
+    }
+
+    /// What has to be so of something that carries `label` for it to be seen for
+    /// that and show what it has under `property`, of which `rule` says when one
+    /// of the rules holds, and `carries` when it carries another label; `None`
+    /// when one of them does not say, or nothing is said of `label` itself.
+    pub(super) fn reads_when(
+        &self,
+        (label, property): (L, PropertyId),
+        rule: impl Fn(RuleId) -> Option<Criterion>,
+        carries: impl Fn(L) -> Option<Criterion>,
+    ) -> Option<Criterion> {
+        let seen = self.labels.get(&label)?.seen_when(&rule)?;
+        if self.always_reads(label, property) {
+            return Some(seen);
+        }
+        let reads = self.labels.iter();
+        let reads = reads.filter(|(_, shown)| shown.may_read(property));
+        let reads = any(reads.map(|(own, shown)| {
+            let read = match shown.read_by(property) {
+                None => always(),
+                Some(rules) => any(rules.map(&rule))?,
+            };
+            if *own == label {
+                return Some(read);
+            }
+            let seen_by_it = shown.seen_when(&rule)?;
+            Some(Criterion::All(vec![carries(*own)?, seen_by_it, read]))
+        }))?;
+        Some(Criterion::All(vec![seen, reads]))
     }
 
     /// Whether it may be of some of it.

@@ -361,7 +361,7 @@ fn settling_takes_any_number_of_documents() {
     assert_eq!(index.len(), 1200, "the rest are gone");
     assert!(index.search("w1200", 1).unwrap().is_empty(), "of those");
     assert_eq!(index.search("w1199", 1).unwrap().len(), 1);
-    index.settle(Version::new(3), []).unwrap();
+    index.settle::<Vec<u8>>(Version::new(3), []).unwrap();
     assert!(index.is_empty(), "nothing is left");
 }
 

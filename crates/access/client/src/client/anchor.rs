@@ -429,6 +429,7 @@ mod tests {
                 | Call::Fate(_)
                 | Call::Locked(_)
                 | Call::Search(_)
+                | Call::Words(_)
                 | Call::Route(_)
                 | Call::Procedures
                 | Call::Query(_)

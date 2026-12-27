@@ -264,7 +264,9 @@ impl<'q> Lower<'q> {
                 steps.push(self.combine(*how, right, (scope, began.clone()))?);
             } else {
                 let rest = ops.get(at..).unwrap_or_default();
+                let from = steps.len();
                 self.step(op, rest, scope, &mut steps)?;
+                scope.pay(from, &mut steps)?;
             }
         }
         scope.close(&mut steps);

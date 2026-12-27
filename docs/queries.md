@@ -73,6 +73,36 @@ DROP CONSTRAINT names
 
 Create the indexes for an app's queries when you install the app.
 
+### Words in texts
+
+`text_score(n.says, 'some words')` tells how well a text goes with some words, for which there must
+be an index of the words of that property. GQL and SQL each have a statement that makes one:
+
+```text
+CREATE TEXT INDEX said FOR (n:note) ON (n.says)
+CREATE INDEX said ON note USING bm25 (says)
+```
+
+```text
+MATCH (n:note) RETURN n.id ORDER BY text_score(n.says, 'red boat') DESC LIMIT 10
+MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, p.name
+```
+
+- The score is a number, 0 for a text with none of the words. A text with any of them has more,
+  and the more so the rarer they are among all texts. If the node or the words are `NULL`, so is
+  the score.
+- Ask for `> 0` to keep only the texts with some of the words. Such a query, and one that takes the
+  first few in the order of the score, looks at the index and not at all nodes.
+- The index follows the graph a moment later. What a transaction writes has the score 0 to itself.
+- A property without an index of its words, or one that is not complete yet, is an error.
+- To someone who does not see every text, the score is as if there were none but those they see: it
+  tells nothing of the others. Where a [permission](#permissions) has a condition, have the index keep
+  the columns of the condition: `CREATE INDEX said ON note USING bm25 (says) INCLUDE (owner)`. It
+  then tells by itself which texts someone sees, where the condition compares these columns with
+  `=`, or numbers in any way but `<>`. Without that each search first looks up all the nodes they see.
+- An app and a BFT space have no such index to ask.
+- Only nodes have scores, not edges. The score cannot be used inside `SET`.
+
 ## Permissions
 
 `GRANT` decides what each person sees. What someone may not see is answered as if it did not exist:

@@ -3,7 +3,8 @@
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Apart, Distance, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Stage, Stretch,
+    Apart, Distance, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Scored, Scoring,
+    Stage, Stretch,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use oleaph_storage::Keys;
@@ -59,6 +60,10 @@ impl<M: Keys> Graph for Part<'_, M> {
     }
 
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Self::Error> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn scored(&self, _scorings: &[Scoring]) -> Result<Vec<Scored>, Self::Error> {
         Err(Apart::Everywhere)
     }
 

@@ -12,7 +12,7 @@ use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use super::{ANSWER_TIMEOUT, Console};
+use super::{ANSWER_TIMEOUT, Console, ask_for};
 
 /// How a client begins, and what it asks.
 #[derive(Clone, Copy)]
@@ -118,6 +118,43 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
     drop(console.quit());
 }
 
+#[test]
+fn a_node_says_how_well_the_texts_of_a_table_go_with_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = answering(dir.path(), &["--postgres-anyone"]);
+    let asked = |sql| {
+        let asks = Asks {
+            user: "me",
+            pass: None,
+            database: "default",
+            sql,
+        };
+        asks.of(&addr)
+    };
+    until(&mut console, "CREATE TABLE\0", || {
+        asked("CREATE TABLE pet (name TEXT, says TEXT)")
+    });
+    let added = asked("INSERT INTO pet VALUES ('Rex', 'woof'), ('Tom', 'meow meow')");
+    assert!(added.contains("INSERT 0 2\0"), "{added}");
+    // Of texts that are there already, and of those that come later.
+    let indexed = asked("CREATE INDEX said ON pet USING bm25 (says)");
+    assert!(indexed.contains("CREATE INDEX\0"), "{indexed}");
+    let meowing = "SELECT name FROM pet WHERE text_score(says, 'meow') > 0 \
+                   ORDER BY text_score(says, 'meow') DESC LIMIT 5";
+    until(&mut console, "Tom", || asked(meowing));
+    let found = asked(meowing);
+    assert!(found.contains("SELECT 1\0"), "{found}");
+    let changed = asked("UPDATE pet SET says = 'meow?' WHERE name = 'Rex'");
+    assert!(changed.contains("UPDATE 1\0"), "{changed}");
+    let both = asked(meowing);
+    assert!(both.contains("Rex") && both.contains("Tom"), "{both}");
+    let gone = asked("DELETE FROM pet WHERE name = 'Tom'");
+    assert!(gone.contains("DELETE 1\0"), "{gone}");
+    let left = asked(meowing);
+    assert!(left.contains("Rex") && !left.contains("Tom"), "{left}");
+    drop(console.quit());
+}
+
 /// Writes a new certificate and its key where a node looks for them, and is
 /// a client that trusts it alone.
 pub(super) fn certified(dir: &Path) -> ClientConfig {
@@ -161,6 +198,84 @@ fn told(line: &str, dir: &Path) -> String {
     let output = oleaph.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn who_sees_some_of_a_table_is_told_of_its_words_as_if_it_had_no_more() {
+    // Such an index says by itself which rows are seen.
+    let told = ["", " INCLUDE (home)"].map(words_of_some);
+    assert_eq!(told[0], told[1]);
+}
+
+/// What the words of a table come to for someone who sees some of it, where their
+/// index is as `including` says.
+fn words_of_some(including: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = dir.path().join("writer");
+    fs::create_dir_all(&writer).unwrap();
+    let user = told("key DIR --caller", &writer);
+    let options = [["--postgres-writer", &user], ["--postgres-open", "default"]];
+    let (mut console, addr) = answering(&dir.path().join("node"), options.as_flattened());
+    let pass = told("pass DIR default --for 10m", &writer);
+    let change = |sql| {
+        let asks = Asks {
+            user: &user,
+            pass: Some(&pass),
+            database: "default",
+            sql,
+        };
+        asks.of(&addr)
+    };
+    until(&mut console, "CREATE TABLE\0", || {
+        change("CREATE TABLE pet (name TEXT, says TEXT, home TEXT)")
+    });
+    let index = format!("CREATE INDEX said ON pet USING bm25 (says){including}");
+    for (sql, done) in [
+        (index.as_str(), "CREATE INDEX"),
+        (
+            "INSERT INTO pet VALUES ('Rex', 'woof', 'here'), ('Tom', 'meow', 'here'), \
+             ('Kit', 'meow meow', 'there'), ('Sue', 'meow meow meow', 'there')",
+            "INSERT 0 4",
+        ),
+    ] {
+        let told = change(sql);
+        assert!(told.contains(done), "{told}");
+    }
+    let reads = |sql| {
+        let asks = Asks {
+            user: "public",
+            pass: None,
+            database: "default",
+            sql,
+        };
+        asks.of(&addr)
+    };
+    let own = "FOR (p:pet) WHERE p.home = 'here'";
+    for permit in [
+        format!("MATCH ON GRAPH CURRENT_GRAPH NODES pet {own}"),
+        "READ ON GRAPH CURRENT_GRAPH NODES pet".to_owned(),
+    ] {
+        let grant = format!("gql default GRANT {permit} TO PUBLIC");
+        drop(ask_for(&mut console, &grant, 1, "ok"));
+    }
+    let score = "SELECT name, text_score(says, 'meow') AS fit FROM pet \
+                 WHERE text_score(says, 'meow') > 0 ORDER BY fit DESC";
+    until(&mut console, "Tom", || reads(score));
+    // The rest is of the connection.
+    let answer = || {
+        let told = reads(score);
+        let from = told.find("Tom").unwrap_or_default();
+        told.get(from..).unwrap_or_default().to_owned()
+    };
+    let before = answer();
+    assert!(before.contains("SELECT 1\0"), "{before}");
+    assert!(change(score).contains("SELECT 3\0"), "they are there");
+    // Nothing of the answer changes with what is hidden.
+    let gone = change("DELETE FROM pet WHERE home = 'there'");
+    assert!(gone.contains("DELETE 2\0"), "{gone}");
+    assert_eq!(answer(), before, "with what is hidden gone");
+    drop(console.quit());
+    before
 }
 
 #[test]

@@ -41,6 +41,18 @@ pub enum Fault {
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]
     NoLabels,
+    /// A score of what is no node.
+    #[error("TEXT_SCORE is of a property of a node")]
+    NoText,
+    /// Words that are no text.
+    #[error("TEXT_SCORE wants a text of the words to look for")]
+    NoWords,
+    /// Scores by an index that is still to be built where a vertex is.
+    #[error("the index of these words is still being built: ask again in a moment")]
+    Unscored,
+    /// Scores where nobody keeps the words of texts.
+    #[error("TEXT_SCORE is neither for an app nor for a BFT space")]
+    Unscorable,
     /// Entries of what is no list.
     #[error("only a list has entries")]
     NotAList,
