@@ -81,6 +81,9 @@ says. A row keeps the text of its label, which is what GQL reads.
   the label anew, and is refused while a condition or a view says the label, or a foreign key names
   the column.
 - A type that a condition or a view names keeps its name.
+- PostgreSQL takes no label away. Make another type, and have the column read it by its text, as
+  Prisma's and Drizzle's migrations do: `ALTER TABLE person ALTER COLUMN mood TYPE mood_new USING
+  mood::text::mood_new`. A row with a label that the other lacks has it refused.
 - A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the
   columns.
 - An index finds one label at once. `<`, `>` and `ORDER BY` go through the rows, as the index has

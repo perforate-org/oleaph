@@ -126,6 +126,64 @@ fn a_type_is_made_within_a_transaction() {
 }
 
 #[test]
+fn a_type_is_made_anew_within_a_transaction() {
+    // As Prisma has it.
+    const RENAMED: [&str; 7] = [
+        "CREATE TYPE \"mood_new\" AS ENUM ('happy', 'sad')",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" DROP DEFAULT",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" TYPE \"mood_new\" \
+         USING (\"m\"::text::\"mood_new\")",
+        "ALTER TYPE \"mood\" RENAME TO \"mood_old\"",
+        "ALTER TYPE \"mood_new\" RENAME TO \"mood\"",
+        "DROP TYPE \"public\".\"mood_old\"",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" SET DEFAULT 'happy'",
+    ];
+    // As Drizzle has it.
+    const DROPPED: [&str; 6] = [
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" SET DATA TYPE text",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" SET DEFAULT 'sad'::text",
+        "DROP TYPE \"public\".\"mood\"",
+        "CREATE TYPE \"public\".\"mood\" AS ENUM('sad', 'glad', 'happy')",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" SET DEFAULT 'sad'::\"public\".\"mood\"",
+        "ALTER TABLE \"person\" ALTER COLUMN \"m\" SET DATA TYPE \"public\".\"mood\" \
+         USING \"m\"::\"public\".\"mood\"",
+    ];
+    over(745, async |cluster| {
+        let asked = Asked(cluster);
+        let person = "CREATE TABLE person (id INT PRIMARY KEY, m mood DEFAULT 'ok')";
+        for statement in [MOOD, person, PEOPLE] {
+            asked.does(statement).await;
+        }
+        let queries = Queries::new(cluster);
+        for (steps, moods, added) in [
+            (
+                &RENAMED[..],
+                ["happy", "sad", "-"],
+                "INSERT INTO person VALUES (4)",
+            ),
+            (
+                &DROPPED[..],
+                ["sad", "happy", "happy"],
+                "INSERT INTO person VALUES (5, 'glad')",
+            ),
+        ] {
+            let mut within = Within::new(&queries);
+            within.does(steps).await;
+            within.commit().await;
+            assert_eq!(told(&asked, &format!("{MOODS} LIMIT 3")).await, moods);
+            asked.does(added).await;
+        }
+        asked
+            .sql_fails("UPDATE person SET m = 'ok'", "none of the labels")
+            .await;
+        assert_eq!(
+            told(&asked, MOODS).await,
+            ["sad", "glad", "happy", "happy", "-"]
+        );
+    });
+}
+
+#[test]
 fn the_system_tells_of_labels() {
     over(743, async |cluster| {
         let asked = Asked(cluster);
