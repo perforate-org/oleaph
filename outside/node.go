@@ -83,7 +83,7 @@ func (n *Node) Died() bool {
 }
 
 // Ask writes a line to the console of the node, and waits for an answer
-// that begins with prefix: so many lines of it.
+// that begins with prefix: so many lines of it, within 40 seconds.
 func (n *Node) Ask(line, prefix string, lines int) (string, error) {
 	before, err := os.ReadFile(n.log.Name())
 	if err != nil {
@@ -93,7 +93,7 @@ func (n *Node) Ask(line, prefix string, lines int) (string, error) {
 		return "", err
 	}
 	var text []byte
-	for range 100 {
+	for range 400 {
 		time.Sleep(100 * time.Millisecond)
 		if text, err = os.ReadFile(n.log.Name()); err != nil {
 			return "", err

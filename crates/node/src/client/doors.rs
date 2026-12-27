@@ -1,8 +1,9 @@
-//! Where the clients of a node's HTTP server come in, and what it shows them
-//! that it is who they mean.
+//! Where the clients of a node's servers for HTTP and `PostgreSQL` come in,
+//! and what it shows them that it is who they mean.
 
 mod certified;
 mod sealed;
+mod sql;
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -21,8 +22,9 @@ use tokio::net::TcpListener;
 use super::Apps;
 use crate::args::{Entrances, Identity, Issued, Kept};
 
-pub(super) use self::certified::Certified;
+use self::certified::Certified;
 pub(super) use self::sealed::Sealed;
+pub use self::sql::Sql;
 
 /// Where the clients of a node's HTTP server come in.
 #[derive(Debug)]
