@@ -15,6 +15,7 @@ of where it leads may be felt where it leaves:
     (trait method)-[:MAY_RUN]->(method) an implementation a call may come to
     (type)-[:MAY_RUN]->(method)         one of a trait from elsewhere, which runs
                                         without its name: `Drop`, `From`, `Iterator`
+    (item)-[:MAY_RUN]->(main)           of a program that a test starts
 
 so what a change may affect is all that leads to it, any number of edges back.
 """
@@ -57,6 +58,9 @@ TEST = re.compile(r"#\[(?:\w+::)*test\b|#\[test_case")
 PART = r"\[(`(?:[^`]|``)*`|[^\]]*)\]"
 IMPLEMENTED = re.compile(rf"impl#{PART}{PART}(\w+)\(\)\.$")
 DECLARED = re.compile(r"(\w+)#(\w+)\(\)\.$")
+# A test that starts a program names the file cargo built, not the code in it.
+STARTED = re.compile(r"CARGO_BIN_EXE_([\w-]+)")
+PROGRAM = re.compile(r"\bbin/([^/]+)/main\(\)\.$")
 
 
 def plain(trait):
@@ -117,6 +121,7 @@ def main(index, root):
     documents = list(scip.documents(index))
     kinds = collections.ChainMap(*[document.kinds for document in documents])
     items = {}
+    started = []
     for document in documents:
         text = (root / document.path).read_text().split("\n")
         for found, (first, _), (last, _) in bodies_of(document):
@@ -132,6 +137,7 @@ def main(index, root):
             ):
                 labels.append("Test")
             body = "\n".join(text[above : last + 1])
+            started += [(found.symbol, name) for name in STARTED.findall(body)]
             items.setdefault(
                 found.symbol,
                 {
@@ -186,6 +192,11 @@ def main(index, root):
             callers = declared[plain(found[2]), found[3]]
             callers = callers or nearest(symbol, types[item["crate"], plain(found[1])])
             edges.update((caller, "MAY_RUN", symbol) for caller in callers)
+
+    mains = {found[1]: symbol for symbol in items if (found := PROGRAM.search(symbol))}
+    edges.update(
+        (symbol, "MAY_RUN", mains[name]) for symbol, name in started if name in mains
+    )
 
     numbers = {symbol: number for number, symbol in enumerate(items)}
     commit = subprocess.run(

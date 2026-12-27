@@ -4,6 +4,9 @@
     codegraph.py sync < graph.jsonl          make the graph what extract.py wrote
     codegraph.py affects <name> [--file <part of its path>] [--deep <edges>]
     codegraph.py changed <repository> [--until <commit>] [--deep <edges>]
+    codegraph.py tests <repository> [--until <commit>] [--took <log>] [--seconds <n>]
+                                             the arguments for `cargo nextest run` to
+                                             run what a change calls for, one a line
     codegraph.py find <words...>             items by words, with what is next to them
     codegraph.py serve <repository>          the same as tools for an AI, over MCP
 
@@ -17,6 +20,8 @@ import sys
 import time
 
 import graph
+import likely
+import nextest
 import oleaph
 
 
@@ -46,6 +51,16 @@ def options():
     changed = doing.add_parser("changed")
     changed.add_argument("repository")
     changed.add_argument("--until")
+    tests = doing.add_parser("tests")
+    tests.add_argument("repository")
+    tests.add_argument("--until")
+    tests.add_argument(
+        "--took", type=argparse.FileType(errors="replace"), help="what nextest printed"
+    )
+    tests.add_argument(
+        "--seconds", type=float, default=120, help="how long they may take on one core"
+    )
+    tests.add_argument("--deep", type=int, default=DEEP)
     for asking in (affects, changed):
         asking.add_argument("--deep", type=int, default=DEEP)
         asking.add_argument("--most", type=int, default=40)
@@ -84,7 +99,7 @@ async def affects(db, name, file, deep, most):
     items = await graph.named(db, name, file)
     if not items:
         return f"no item is called {name}"
-    rows = await graph.affected(db, [row["id"] for row in items], deep)
+    rows = await likely.affected(db, items, deep)
     return f"{len(items)} items are called {name}:\n{places(items, most)}\n{told(rows, most)}"
 
 
@@ -92,9 +107,19 @@ async def changes(db, repository, until, deep, most):
     items = await graph.changed(db, repository, until)
     if not items:
         return "no item that the graph knows has changed"
-    rows = await graph.affected(db, [row["id"] for row in items], deep)
-    # A test that itself changed is to run as well.
+    rows = await likely.affected(db, items, deep)
     return f"{len(items)} items changed:\n{places(items, most)}\n{told(rows, most)}"
+
+
+async def tests(db, given):
+    items = await graph.changed(db, given.repository, given.until)
+    rows = await likely.affected(db, items, given.deep) if items else []
+    some = nextest.fitting(
+        [row for row in rows if row["is_test"]],
+        nextest.taken(given.took or ()),
+        given.seconds,
+    )
+    return "\n".join(nextest.arguments(some)) if some else ""
 
 
 async def finds(db, http, namespace, words, most):
@@ -154,6 +179,9 @@ async def main():
                         db, given.repository, given.until, given.deep, given.most
                     )
                 )
+            case "tests":
+                if asked := await tests(db, given):
+                    print(asked)
             case "find":
                 print(
                     await finds(

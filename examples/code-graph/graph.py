@@ -248,9 +248,9 @@ async def named(db, name, file=""):
     """The items called `name`, or whose path it is, in files whose path has `file` in it."""
     found = await db.gql(
         "MATCH (x:Item) WHERE x.name = $name RETURN element_id(x) AS id, x.path AS path, "
-        "x.file AS file, x.line AS line "
+        "x.file AS file, x.line AS line, x IS LABELED Test AS is_test "
         "UNION MATCH (x:Item) WHERE x.path = $name RETURN element_id(x) AS id, x.path AS path, "
-        "x.file AS file, x.line AS line",
+        "x.file AS file, x.line AS line, x IS LABELED Test AS is_test",
         name=name,
     )
     return sorted(
@@ -305,7 +305,8 @@ async def changed(db, repository, until=None):
             )
     found = await db.gql(
         "FOR f IN $files MATCH (x:Item) WHERE x.file = f RETURN element_id(x) AS id, x.path AS path, "
-        "x.file AS file, x.line AS line, x.first AS first, x.last AS last",
+        "x.file AS file, x.line AS line, x.first AS first, x.last AS last, "
+        "x IS LABELED Test AS is_test",
         files=list(hunks),
     )
     touched = {}
