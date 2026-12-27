@@ -10,9 +10,9 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::row::element::{Edge, Element, Owner, Walk};
 use crate::run::eval::Sight;
+use crate::run::facts::Facts;
 use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
-use crate::run::known::looks;
 
 /// Shows what rows hold of the graph, by the names in a catalog.
 pub(crate) struct Shown<'a> {
@@ -110,10 +110,21 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// What is to be known of the graph to show `value` of it.
-pub(crate) fn shows(value: &Value) -> BTreeSet<Want> {
-    let catalog = Catalog::default();
-    looks(|sight| Shown::new(sight, &catalog).value(value))
+/// Tells what is to be known of the graph to show values, of which nothing is
+/// known.
+#[derive(Debug, Default)]
+pub(crate) struct Shows {
+    nothing: Facts,
+    catalog: Catalog,
+}
+
+impl Shows {
+    /// What is to be known to show `value`.
+    pub(crate) fn wants(&self, value: &Value) -> BTreeSet<Want> {
+        let sight = Sight::new(&self.nothing);
+        let _of_nothing = Shown::new(&sight, &self.catalog).value(value);
+        sight.into_missing()
+    }
 }
 
 /// The record of `fields`.
