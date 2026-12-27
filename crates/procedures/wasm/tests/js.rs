@@ -224,25 +224,34 @@ fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
     };
     let item = b"oleaph.tags\x00\x01item:1\x00\x01".as_slice();
     let list = b"oleaph.tags\x00\x01\xe4\xb8\x80\xe8\xa6\xa7\x00\x01".as_slice();
-    let [item_said, list_said, twice] =
-        [item, list, b"2"].map(|bytes| BASE64_URL_SAFE_NO_PAD.encode(bytes));
+    let encoded = |bytes: &[u8]| BASE64_URL_SAFE_NO_PAD.encode(bytes);
+    let [item_said, list_said] = [item, list].map(encoded);
     let both = "?tag=item:1&tag=%E4%B8%80%E8%A6%A7&tag=item:1";
     assert_eq!(
         says(&mut state, 2, both),
         [Some(format!("{item_said}, {list_said}")), None],
         "each tag once, and none was changed"
     );
-    for version in [3, 4] {
-        let change = (Method::Post, "/kept?tag=item:1&tag=item:1", "");
-        let changed = visit(&mut state, (version, 1_000), change);
+    let mut change = |version, now, tags: &str| {
+        let change = (Method::Post, &*format!("/kept?{tags}"), "");
+        let changed = visit(&mut state, (version, now), change);
         assert_eq!(changed, (200, "changed".to_owned()));
-    }
-    let held = state.get(&[b"app/js/", item].concat()).unwrap();
-    assert_eq!(held.as_deref(), Some(b"2".as_slice()), "once each call");
+        let held = state.get(&[b"app/js/", item].concat()).unwrap().unwrap();
+        str::from_utf8(&held).unwrap().parse::<i64>().unwrap()
+    };
+    let first = change(3, 1_000, "tag=item:1&tag=item:1");
+    let second = change(4, 1_001, "tag=item:1&tag=item:1");
+    let steps = [first, second - first];
+    assert!(
+        steps.iter().all(|step| (1..=1 << 20).contains(step)),
+        "once each call: {steps:?}"
+    );
+    assert_ne!(first, second - first, "each time by another number");
+    let number = encoded(second.to_string().as_bytes());
     assert_eq!(
         says(&mut state, 5, &format!("{both}&maxAge=60")),
         [
-            Some(format!("{item_said}={twice}, {list_said}")),
+            Some(format!("{item_said}={number}, {list_said}")),
             Some("max-age=60".to_owned())
         ]
     );
