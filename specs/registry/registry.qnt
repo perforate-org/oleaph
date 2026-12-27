@@ -5,7 +5,8 @@
 /// each one takes the coordinator's word for, changed only by typed
 /// mutations that every replica checks alike, each one version further.
 /// Other shards follow the registry by its versions, as s0's state
-/// certificates prove them.
+/// certificates prove them. s0's committee changes too, and each follower
+/// goes from the one it believes to the next on the word of the first.
 ///
 /// The model is at the level of the protocol, not of the bytes:
 ///
@@ -233,6 +234,9 @@ module registry {
   /// registry there.
   var followed: int -> int
   var believed: int -> Registry
+  /// The epoch of the committee of s0's whose certificates each other shard
+  /// takes.
+  var trusted: int -> int
   /// The span each shard's replica holds, once it has one.
   var held: int -> Held
 
@@ -499,6 +503,7 @@ module registry {
     consented' = Set(),
     followed' = Followers.mapBy(_ => 0),
     believed' = Followers.mapBy(_ => Genesis),
+    trusted' = Followers.mapBy(_ => 0),
     held' = Map(),
   }
 
@@ -507,7 +512,7 @@ module registry {
     ps.forall(p => not(faulty(p))),
     consented' = consented.union(ps.map(p => (p, m))),
     log' = log, history' = history, followed' = followed, believed' = believed,
-    held' = held,
+    trusted' = trusted, held' = held,
   }
 
   /// Someone submits `m` signed by `signers`, and s0 records it if its
@@ -523,7 +528,7 @@ module registry {
       history' = history.put(version + 1, apply(now, m)),
     },
     consented' = consented, followed' = followed, believed' = believed,
-    held' = held,
+    trusted' = trusted, held' = held,
   }
 
   /// Shard `s` follows version `v`, which an s0 certificate proves: in
@@ -540,20 +545,58 @@ module registry {
   /// holds on (`Ledger::list`), and the new shard's replica starts from
   /// what each hands on, on the terms the split left: following the same
   /// version (`Parted::new`), so that it follows only later ones.
+  ///
+  /// The certificate is of the committee the shard believes of s0. What
+  /// the registry says there of s0's own committee does not change whom it
+  /// believes (`Terms::follow`): that may be the one before.
   action follow(s: int, v: int): bool = all {
     v <= version,
     v > followed.get(s),
+    certifies(trusted.get(s), v),
     val r = history.get(v)
     val whole = { start: 0, end: End, gen: 0 }
     val after = parted(r, s, if (held.keys().contains(s)) held else held.put(s, whole))
     val moved = after.keys().exclude(held.keys()).union(Set(s))
     all {
-      held.keys().contains(s) or (r.spaces.keys().contains(s) and r.starts.get(s) == 0),
+      hasReplica(r, s),
       held' = after,
       followed' = followed.keys().mapBy(t => if (moved.contains(t)) v else followed.get(t)),
       believed' = believed.keys().mapBy(t => if (moved.contains(t)) r else believed.get(t)),
+      trusted' = trusted.keys().mapBy(t => if (moved.contains(t)) trusted.get(s) else trusted.get(t)),
     },
     log' = log, history' = history, consented' = consented,
+  }
+
+  /// Whether a replica of shard `s` keeps it by now, or a charter that `r`
+  /// records has one start.
+  def hasReplica(r: Registry, s: int): bool =
+    held.keys().contains(s) or (r.spaces.keys().contains(s) and r.starts.get(s) == 0)
+
+  /// Whether s0's committee of epoch `e` certifies version `v`: it decided
+  /// s0 when the registry stood there. A committee that takes over finds
+  /// the registry as the one before left it, and records only then that it
+  /// took over.
+  def certifies(e: int, v: int): bool =
+    val recorded = history.get(v).epochs.get(0)
+    e == recorded or and {
+      e == recorded + 1,
+      v < version,
+      history.get(v + 1).epochs.get(0) == e,
+    }
+
+  /// Shard `s` believes the committee that the one of s0's it believes
+  /// handed s0 on to: in the code, its ledger takes an `Order::Succeed` of
+  /// the closings of a quorum of that one (`Terms::succeed`), which its
+  /// members bring from s0's (`chores::follow`). Only the next committee is
+  /// ever named by them (`specs/tenure/tenure.qnt`), so this one is what
+  /// the registry records.
+  action succeed(s: int): bool = all {
+    trusted.get(s) < now.epochs.get(0),
+    hasReplica(now, s),
+    trusted' = trusted.set(s, trusted.get(s) + 1),
+    held' = if (held.keys().contains(s)) held else held.put(s, { start: 0, end: End, gen: 0 }),
+    log' = log, history' = history, consented' = consented,
+    followed' = followed, believed' = believed,
   }
 
   /// What the replicas hold once shard `s`'s makes each split `r` records
@@ -580,7 +623,8 @@ module registry {
     | _ => false
   }))
 
-  /// A step that consents to one of `mutations`, records one, or follows.
+  /// A step that consents to one of `mutations`, records one, follows, or
+  /// has a follower believe s0's next committee.
   action among(mutations: Set[Mutation]): bool = any {
     nondet ps = Correct.powerset().oneOf()
     nondet m = mutations.oneOf()
@@ -595,6 +639,8 @@ module registry {
     nondet s = Followers.oneOf()
     nondet v = Versions.oneOf()
     follow(s, v),
+    nondet s = Followers.oneOf()
+    succeed(s),
   }
 
   // ------------------------------------------------------------------
@@ -847,6 +893,14 @@ module registry {
   val followers: bool = Followers.forall(s =>
     followed.get(s) <= version and believed.get(s) == history.get(followed.get(s)))
 
+  /// A shard believes a committee that s0 had, which certified the version
+  /// it follows.
+  val trusting: bool = Followers.forall(s => and {
+    trusted.get(s) <= now.epochs.get(0),
+    followed.get(s) > 0 implies
+      history.get(followed.get(s)).epochs.get(0) <= trusted.get(s),
+  })
+
   /// A replica that followed holds the span the registry records of its
   /// shard at the version it follows, whatever versions it skipped.
   val inStep: bool = held.keys().forall(s =>
@@ -864,7 +918,7 @@ module registry {
       (o.namespace == e.namespace and o.operator == e.operator) implies o == e)))
 
   val safety: bool =
-    versioned and freshIds and advancing and chained and required and consentedTo and followers and tiled
+    versioned and freshIds and advancing and chained and required and consentedTo and followers and trusting and tiled
       and inStep and fedByOperator and oneFeed and anchored and seatedOnce
 }
 
@@ -1392,6 +1446,47 @@ module n4f1 {
       .then(all { assert(safety), consent(Set("a2", "b1", "c1"), together) })
       .then(record(together, Set("a2", "b1", "c1", "d1", "d")))
       .fail()
+
+  /// s0's committee hands s0 on. A follower takes nothing more until it
+  /// believes the next one, which may certify the version it found.
+  val handing = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1"), anew: Set() })
+  run handedTest =
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), handing))
+      .then(record(handing, Set("a1", "b1", "c1")))
+      .then(succeed(1))
+      .then(all { assert(trusted.get(1) == 1), assert(safety), follow(1, 2) })
+      .then(all {
+        assert(believed.get(1).committees.get(0) == Set("a2", "b1", "c1", "d1")),
+        assert(safety),
+        consent(Set("a1"), charter),
+      })
+
+  /// The committee before certifies no version of the next one's.
+  run unhandedTest =
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), handing))
+      .then(record(handing, Set("a1", "b1", "c1")))
+      .then(follow(1, 2))
+      .fail()
+
+  /// The next one certifies the version it found, which says that the one
+  /// before decides: the follower goes on believing the next one.
+  run foundTest =
+    val mix = Mix({ shard: 1, namespace: "logs" })
+    charterTest
+      .then(consent(ledger.union(Set("b")), mix))
+      .then(record(mix, ledger.union(Set("b"))))
+      .then(consent(Set("a1", "b1", "c1"), handing))
+      .then(record(handing, Set("a1", "b1", "c1")))
+      .then(succeed(1))
+      .then(follow(1, 2))
+      .then(all { assert(trusted.get(1) == 1), assert(safety), follow(1, 3) })
+      .then(all { assert(followed.get(1) == 3), assert(safety), consent(Set("a1"), charter) })
+
+  /// None believes a committee s0 was not handed to.
+  run succeedAheadTest =
+    charterTest.then(succeed(1)).fail()
 
   /// No shard follows a version s0 did not reach.
   run followAheadTest =

@@ -3,11 +3,11 @@
 use std::io::{self, Cursor};
 use std::num::NonZeroUsize;
 
+use oleaph_tls::{Spoken, Tls};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::frame::{self, First, Malformed, Message};
 use crate::reply::Replies;
-use crate::tls::{self, Tls};
 
 /// How much a connection reads at once, at least.
 const READ_SIZE: usize = 16_384;
@@ -95,7 +95,7 @@ impl Line {
         let (reads, writes) = tokio::io::split(self.stream);
         let stream = tokio::io::join(Cursor::new(arrived).chain(reads), writes);
         let stream = tls.over(Box::new(stream)).await?;
-        if !tls::is_agreed(&stream) {
+        if !oleaph_tls::is_agreed(&stream, Spoken::Postgres) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Self::new(stream))

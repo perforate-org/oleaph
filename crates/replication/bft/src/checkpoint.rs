@@ -30,7 +30,7 @@ use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::{Digest, Path};
 use oleaph_shard::FieldedShard;
 
-use crate::committee::{Change, Committee, Domain, Signatures, Vouchers};
+use crate::committee::{Change, Domain, Signatures, Vouchers};
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 pub use crate::view::Height;
@@ -239,60 +239,50 @@ impl Succession {
         peers.map(|(node, peer)| (*node, peer.clone()))
     }
 
-    /// Checks that a quorum of `committee`, which decided `epoch` in
-    /// `domain`, closed it with the change, and that the change starts
-    /// the epoch after.
+    /// Checks that a quorum of the committee of `before` closed its epoch
+    /// with the change, and that the change starts the epoch after.
     ///
     /// # Errors
     ///
     /// When it starts another epoch, a signer is not a member, a closing
     /// is not its signer's, or they are fewer than a quorum.
-    pub fn verify(
-        &self,
-        committee: &Committee,
-        domain: Domain,
-        epoch: Epoch,
-    ) -> Result<(), Rejection> {
-        if epoch.next() != Some(self.epoch()) {
-            return Err(Rejection::OtherEpoch(self.epoch(), epoch));
+    pub fn verify(&self, before: &Vouchers) -> Result<(), Rejection> {
+        if before.epoch().next() != Some(self.epoch()) {
+            return Err(Rejection::OtherEpoch(self.epoch(), before.epoch()));
         }
-        self.closings
-            .verify(committee, &closed(&self.change, self.state, domain))
+        let statement = closed(&self.change, self.state, before.domain());
+        self.closings.verify(before.committee(), &statement)
     }
 
     /// Who decides the epoch it starts, on the word of `before`, who
-    /// decided `epoch`.
+    /// decided the one before.
     ///
     /// # Errors
     ///
     /// As [`Succession::verify`].
-    pub fn follow(&self, before: &Vouchers, epoch: Epoch) -> Result<Vouchers, Rejection> {
-        self.verify(before.committee(), before.domain(), epoch)?;
+    pub fn follow(&self, before: &Vouchers) -> Result<Vouchers, Rejection> {
+        self.verify(before)?;
         Ok(before.after(&self.change))
     }
 
-    /// Who decides after `successions`, and the epoch they decide, from
-    /// `vouchers`, who decide `epoch`: each succession past `epoch`
-    /// checked, in order, against the committee before it. Those not past
-    /// `epoch` are passed over.
+    /// Who decides after `successions`, from `vouchers`: each succession past
+    /// their epoch checked, in order, against the committee before it. Those
+    /// not past it are passed over.
     ///
     /// # Errors
     ///
     /// When one does not follow from the committee before it.
     pub fn chain<'a>(
         vouchers: &Vouchers,
-        epoch: Epoch,
         successions: impl IntoIterator<Item = &'a Self>,
-    ) -> Result<(Epoch, Vouchers), Rejection> {
-        let (mut at, mut deciding) = (epoch, vouchers.clone());
+    ) -> Result<Vouchers, Rejection> {
+        let mut deciding = vouchers.clone();
         for succession in successions {
-            if succession.epoch() <= at {
-                continue;
+            if succession.epoch() > deciding.epoch() {
+                deciding = succession.follow(&deciding)?;
             }
-            deciding = succession.follow(&deciding, at)?;
-            at = succession.epoch();
         }
-        Ok((at, deciding))
+        Ok(deciding)
     }
 
     /// Writes the change, then the state, then the closings.
@@ -602,18 +592,18 @@ mod tests {
     fn a_succession_is_the_word_of_a_quorum_of_the_committee_it_ends() {
         let succession = closed_to(1, &[1, 2, 3, 4]);
         assert_eq!(
-            succession.verify(&committee(), DOMAIN, Epoch::FIRST),
+            succession.verify(&vouchers()),
             Ok(()),
             "three of the four closed their epoch"
         );
         assert_eq!(
-            Succession::chain(&vouchers(), Epoch::FIRST, [&succession]),
-            Ok((Epoch::new(1), vouchers().after(&succession.change))),
+            Succession::chain(&vouchers(), [&succession]),
+            Ok(vouchers().after(&succession.change)),
             "it leads on"
         );
         let verified = |signers: &[u64]| {
             let closed = closed_in(DOMAIN, 1, &[1, 2, 3, 4], signers);
-            closed.verify(&committee(), DOMAIN, Epoch::FIRST)
+            closed.verify(&vouchers())
         };
         assert_eq!(
             verified(&[2, 3]),
@@ -627,7 +617,7 @@ mod tests {
         );
         let elsewhere = closed_in(Domain::new([3; 32]), 1, &[1, 2, 3, 4], &[1, 2, 3]);
         assert_eq!(
-            elsewhere.verify(&committee(), DOMAIN, Epoch::FIRST),
+            elsewhere.verify(&vouchers()),
             Err(Rejection::Forged(NodeId::new(1))),
             "closings in another domain"
         );
@@ -640,7 +630,7 @@ mod tests {
         let consents = Signatures::new(consents);
         let consented = Succession::new(change, Milestone::NONE, consents);
         assert_eq!(
-            consented.verify(&committee(), DOMAIN, Epoch::FIRST),
+            consented.verify(&vouchers()),
             Err(Rejection::Forged(NodeId::new(1))),
             "consent alone"
         );
@@ -677,30 +667,26 @@ mod tests {
         let first = succession_in(DOMAIN, 1, &[1, 2, 3]);
         let one = vouchers().after(&first.change);
         let second = succession_in(one.domain(), 2, &[1, 2, 3, 4]);
-        let now = (Epoch::new(2), one.after(&second.change));
+        let now = one.after(&second.change);
         assert_eq!(
-            Succession::chain(&vouchers(), Epoch::FIRST, [&first, &second]),
+            Succession::chain(&vouchers(), [&first, &second]),
             Ok(now.clone()),
             "each from the one before"
         );
         assert_eq!(
-            Succession::chain(&one, Epoch::new(1), [&first, &second]),
+            Succession::chain(&one, [&first, &second]),
             Ok(now),
             "those it knows are passed over"
         );
+        assert_eq!(Succession::chain(&vouchers(), []), Ok(vouchers()), "none");
         assert_eq!(
-            Succession::chain(&vouchers(), Epoch::FIRST, []),
-            Ok((Epoch::FIRST, vouchers())),
-            "none"
-        );
-        assert_eq!(
-            Succession::chain(&vouchers(), Epoch::FIRST, [&second]),
+            Succession::chain(&vouchers(), [&second]),
             Err(Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST)),
             "one missed"
         );
-        let stranger = Vouchers::new(committee(), Domain::new([2; 32]));
+        let stranger = Vouchers::new(Epoch::FIRST, committee(), Domain::new([2; 32]));
         assert_eq!(
-            Succession::chain(&stranger, Epoch::FIRST, [&first]),
+            Succession::chain(&stranger, [&first]),
             Err(Rejection::Forged(NodeId::new(1))),
             "another committee's"
         );

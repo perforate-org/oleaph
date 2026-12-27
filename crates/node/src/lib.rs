@@ -268,7 +268,7 @@ async fn announce(
             .await?;
     }
     if let Some(web) = &serving.http {
-        out.write_all(format!("calling apps over HTTP at http://{}\n", web.addr()).as_bytes())
+        out.write_all(format!("calling apps over HTTP at {}\n", web.origin()).as_bytes())
             .await?;
     }
     if let Some(sql) = &serving.postgres {
@@ -601,7 +601,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = looks.tick(), if !shared.is_empty() => {
-                movers.look(&replicas.all(), shared.keys());
+                let kept = replicas.all();
+                movers.look(&kept, shared.keys());
+                follow::follow_awaiting((&store, &quic, &anchors), &kept, shared.keys()).await;
                 continue;
             }
             _ = indexings.tick() => {
@@ -943,10 +945,10 @@ async fn http(
     let Some(http) = settings.http() else {
         return Ok(None);
     };
-    let listener = TcpListener::bind(http.addr()).await?;
+    let doors = client::Doors::at(http.entrances()).await?;
     let client = inside(settings, me, server, anchors)?;
     Ok(Some(client::Web::start(
-        listener,
+        doors,
         client,
         (
             client::Serving::new(

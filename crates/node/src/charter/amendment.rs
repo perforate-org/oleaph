@@ -6,7 +6,7 @@
 //! # a comment
 //! shard <id>
 //! serial <n>
-//! prove | mix <namespace id> | peer <shard id> <namespace id> <domain>
+//! prove | mix <namespace id> | peer <shard id> <namespace id> <epoch> <domain>
 //!   | follow <registry id>
 //!   | feed <operator> <namespace id> <start>..[<end>]
 //!   | unfeed <operator> <namespace id>
@@ -24,9 +24,10 @@
 //!   decided in that namespace, a crash fault tolerant one that `mix` on
 //!   the console let the shard's namespace share transactions with. Its
 //!   shards prove nothing, so the shard is only as safe as they are there.
-//! - `peer <shard id> <namespace id> <domain>`: believe the proofs of that
-//!   shard, which holds keys of that namespace, signed in that domain by the
-//!   committee the `voter` lines name, in place of any it believed of it.
+//! - `peer <shard id> <namespace id> <epoch> <domain>`: believe the proofs
+//!   of that shard, which holds keys of that namespace, signed in that domain
+//!   by the committee the `voter` lines name, which decides that epoch, in
+//!   place of any it believed of it.
 //!   `vouchers` on a console of one of its members prints these lines; take
 //!   a new peer line when its committee changes.
 //! - `follow <registry id>`: from now on, believe and take the word of
@@ -52,7 +53,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Committee, Domain, Feed, Setting, Unfit, Vouchers,
+    Amendment, AmendmentCertificate, Committee, Domain, Epoch, Feed, Setting, Unfit, Vouchers,
 };
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_net::BftReplica;
@@ -105,7 +106,7 @@ pub enum AmendmentError {
 enum Named {
     Prove,
     Mix(NamespaceId),
-    Peer(ShardId, NamespaceId, Domain),
+    Peer(ShardId, NamespaceId, Epoch, Domain),
     Follow(ShardId),
     Feed(Feed),
     Control(Principal),
@@ -139,13 +140,15 @@ impl Draft {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Mix(NamespaceId::new(id)))
             }
-            ["peer", id, namespace, domain] => {
+            ["peer", id, namespace, epoch, domain] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let namespace = namespace.parse().map_err(|_| Problem::Unreadable)?;
+                let epoch = epoch.parse().map_err(|_| Problem::Unreadable)?;
                 let domain = Domain::parse(domain).map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Peer(
                     ShardId::new(id),
                     NamespaceId::new(namespace),
+                    Epoch::new(epoch),
                     domain,
                 ))
             }
@@ -204,10 +207,10 @@ impl Draft {
         let shard = self.shard.ok_or(AmendmentError::NoShard)?;
         let serial = self.serial.ok_or(AmendmentError::NoSerial)?;
         let setting = match self.setting.ok_or(AmendmentError::NoSetting)? {
-            Named::Peer(peer, namespace, domain) => Setting::Peer(
+            Named::Peer(peer, namespace, epoch, domain) => Setting::Peer(
                 peer,
                 namespace,
-                Vouchers::new(Committee::new(self.voters)?, domain),
+                Vouchers::new(epoch, Committee::new(self.voters)?, domain),
             ),
             Named::Prove
             | Named::Mix(_)
@@ -285,9 +288,10 @@ pub fn peer_lines((shard, namespace): (ShardId, NamespaceId), vouchers: &Voucher
             .map(|public| format!("\nvoter {} {public}", node.get()))
     });
     let peer = format!(
-        "peer {} {} {}",
+        "peer {} {} {} {}",
         shard.get(),
         namespace.get(),
+        vouchers.epoch().get(),
         vouchers.domain()
     );
     std::iter::once(peer).chain(voters).collect()
@@ -298,7 +302,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use oleaph_bft::{
-        Amendment, AmendmentCertificate, Committee, Domain, Feed, Setting, Unfit, Vouchers,
+        Amendment, AmendmentCertificate, Committee, Domain, Epoch, Feed, Setting, Unfit, Vouchers,
     };
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_raft::NodeId;
@@ -321,7 +325,7 @@ mod tests {
             )
         });
         let committee = Committee::new(BTreeMap::from(voters)).unwrap();
-        Vouchers::new(committee, Domain::new([9; 32]))
+        Vouchers::new(Epoch::FIRST, committee, Domain::new([9; 32]))
     }
 
     #[test]
@@ -420,8 +424,12 @@ mod tests {
             ),
             ("prove\nmix 0".to_owned(), line(2, Problem::SecondSetting)),
             ("mix x".to_owned(), line(1, Problem::Unreadable)),
-            (format!("peer x 8 {domain}"), line(1, Problem::Unreadable)),
-            ("peer 41 8 ab".to_owned(), line(1, Problem::Unreadable)),
+            (format!("peer x 8 0 {domain}"), line(1, Problem::Unreadable)),
+            ("peer 41 8 0 ab".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("peer 41 8 x {domain}"),
+                line(1, Problem::Unreadable),
+            ),
             ("voter 1 x".to_owned(), line(1, Problem::Unreadable)),
             (
                 format!("{voter}\n{voter}"),
@@ -473,7 +481,7 @@ mod tests {
                 Err(AmendmentError::Voters),
             ),
             (
-                format!("shard 40\nserial 1\npeer 41 8 {domain}"),
+                format!("shard 40\nserial 1\npeer 41 8 0 {domain}"),
                 Err(AmendmentError::Committee(Unfit::Empty)),
             ),
         ];

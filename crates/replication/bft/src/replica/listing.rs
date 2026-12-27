@@ -28,10 +28,11 @@ use super::rules::Disallowed;
 use super::rules::apps::Apps;
 use super::rules::grounds::Grounds;
 use super::terms::{Granted, Peers, Terms};
-use crate::checkpoint::Framed;
+use crate::checkpoint::{Framed, Succession};
 use crate::committee::{Vouchers, Weight};
 use crate::order::Order;
 use crate::rejection::{Rejection, Undone};
+use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
 /// Keys of a shard and their values, in key order.
@@ -80,8 +81,8 @@ struct Parting {
 impl Listing {
     /// At the registry's `version`: the shards whose proofs to believe,
     /// `peers`, and the namespaces whose word to take and who feeds the
-    /// shard, `granted`. Without the registry among the peers, a shard
-    /// goes on believing the committee it believed of it.
+    /// shard, `granted`. Whatever it says of the registry's own committee, a
+    /// shard goes on believing the one it believed, which certified it.
     #[must_use]
     pub const fn new(version: u64, peers: Peers, granted: Granted) -> Self {
         Self {
@@ -186,10 +187,7 @@ fn recorded(
     listed: &Listed,
     directory: &dyn Directory,
 ) -> Result<Listing, Unlisted> {
-    let (registry, _held) = terms.following().ok_or(Unlisted::Unfollowed)?;
-    let vouchers = terms
-        .believes(registry)
-        .ok_or(Unlisted::Unknown(registry))?;
+    let (registry, vouchers) = registry(terms)?;
     listed.read(here, registry, vouchers, directory)
 }
 
@@ -308,6 +306,29 @@ impl Listed {
     }
 }
 
+/// The registry `terms` follow, and what they believe of it.
+fn registry(terms: &Terms) -> Result<(ShardId, &Vouchers), Unlisted> {
+    let (registry, _held) = terms.following().ok_or(Unlisted::Unfollowed)?;
+    let vouchers = terms.believes(registry);
+    Ok((registry, vouchers.ok_or(Unlisted::Unknown(registry))?))
+}
+
+/// Has `terms` believe the committee that `succession` hands the registry
+/// they follow to, and returns the epoch that decides there.
+///
+/// # Errors
+///
+/// When they follow no registry, or the committee they believe of it did not
+/// end its epoch so.
+pub(crate) fn succeed(terms: &mut Terms, succession: &Succession) -> Result<Epoch, Unlisted> {
+    let (_, vouchers) = registry(terms)?;
+    let next = succession.follow(vouchers);
+    let next = next.map_err(Unlisted::Uncertified)?;
+    let epoch = next.epoch();
+    terms.succeed(next);
+    Ok(epoch)
+}
+
 /// Why a shard does not take a [`Listed`] order.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -321,8 +342,9 @@ pub enum Unlisted {
     /// A proof from another shard than the registry.
     #[error("a proof from {0}, which is not the registry")]
     Stranger(ShardId),
-    /// A proof the registry's committee did not certify.
-    #[error("a proof the registry's committee did not certify: {0}")]
+    /// A proof the registry's committee did not certify, or the word of
+    /// another that its epoch ended.
+    #[error("the committee believed of the registry did not say so: {0}")]
     Uncertified(Rejection),
     /// A proof that does not show what it claims.
     #[error("a proof does not show the registry's keys: {0}")]
@@ -499,17 +521,21 @@ mod tests {
     };
 
     use super::{Directory, Listed, Listing, Unlisted};
+    use crate::checkpoint::Succession;
     use crate::committee::Domain;
     use crate::fixture::Tick;
-    use crate::fixture::{DOMAIN, certificate, ingress, order, vouchers};
+    use crate::fixture::{
+        DOMAIN, certificate, change_to, closed_in, closed_to, ingress, order, vouchers,
+    };
     use crate::order::Order;
+    use crate::rejection::Rejection;
     use crate::replica::Parted;
     use crate::replica::certified::Certified;
     use crate::replica::feeds::Feeds;
     use crate::replica::rules::Disallowed;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Ledger, Settled};
-    use crate::view::Time;
+    use crate::view::{Epoch as Term, Time};
 
     /// A registry whose keys under `dir/` list, at a version as many as
     /// they are, the namespaces `dir/mix/<n>` name, with `dir/peer`,
@@ -999,6 +1025,66 @@ mod tests {
             "proofs that do not decode"
         );
         assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 1)));
+    }
+
+    #[test]
+    fn a_follower_believes_whom_the_registry_s_committee_handed_it_to() {
+        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        let heed = |on: &mut Ledger, bytes: Vec<u8>| {
+            let block = Tick::untimed(vec![Order::Succeed(bytes).encode()]);
+            on.apply(&block, &vouchers()).remove(0)
+        };
+        let bytes = |succession: &Succession| {
+            let mut written = Vec::new();
+            succession.encode(&mut written).unwrap();
+            written
+        };
+        let believed = |of: &Ledger| of.terms().believes(ShardId::new(1)).cloned();
+        let next = [1, 2, 3, 5];
+        let few = closed_in(DOMAIN, 1, &next, &[1, 2]);
+        let short = Rejection::Short { have: 2, need: 3 };
+        assert_eq!(
+            heed(&mut ledger, bytes(&few)),
+            Settled::Unlisted(Unlisted::Uncertified(short)),
+            "fewer than a quorum"
+        );
+        let whole = bytes(&closed_to(1, &next));
+        let longer = [whole.as_slice(), &[0]].concat();
+        assert_eq!(heed(&mut ledger, longer), Settled::Garbled, "and more");
+        assert_eq!(believed(&ledger), Some(vouchers()), "as before");
+
+        let first = Term::new(1);
+        assert_eq!(
+            heed(&mut ledger, whole.clone()),
+            Settled::Succeeded(first),
+            "the word of a quorum"
+        );
+        let change = change_to(1, &next).change().clone();
+        assert_eq!(believed(&ledger), Some(vouchers().after(&change)));
+        let again = Rejection::OtherEpoch(first, first);
+        assert_eq!(
+            heed(&mut ledger, whole.clone()),
+            Settled::Unlisted(Unlisted::Uncertified(again)),
+            "once"
+        );
+        let old = listed(&registry(&["dir/mix/3"]), [1, 2, 3], DOMAIN);
+        assert!(
+            matches!(
+                take(&mut ledger, &old),
+                Settled::Unlisted(Unlisted::Uncertified(_))
+            ),
+            "the committee before lists nothing any more"
+        );
+
+        let heeds = |terms: Terms| heed(&mut follower(terms), whole.clone());
+        assert_eq!(
+            heeds(believing()),
+            Settled::Unlisted(Unlisted::Unfollowed),
+            "it follows none"
+        );
+        let blind = Terms::first().with(Setting::Follow(ShardId::new(1)));
+        let unknown = Unlisted::Unknown(ShardId::new(1));
+        assert_eq!(heeds(blind), Settled::Unlisted(unknown), "nor believes it");
     }
 
     #[test]

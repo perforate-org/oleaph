@@ -9,21 +9,46 @@ use oleaph_crypto::{Callers, Trust};
 use oleaph_http::{Door, Hosting, Keeping};
 use oleaph_meta::NamespaceName;
 
-use super::{UsageError, addr, read};
+use super::{Certificate, UsageError, addr, read};
 
-/// The option that names the Internet Computer to trust.
-const ROOT_KEY: &str = "--http-ic-root-key";
-/// The option that says which algorithms callers' keys may be of.
+/// The option that has it answer them as they come.
+const PLAIN: &str = "--http";
+/// The one that says of which algorithms callers' keys may be.
 const CALLERS: &str = "--http-callers";
-/// The option that gives the origin under which each app has its own.
+/// The one that names the Internet Computer to trust.
+const ROOT_KEY: &str = "--http-ic-root-key";
+/// The one that gives each app an origin of its own.
 const APPS: &str = "--http-apps";
-/// The option that names the name server that tells which app a domain is of.
+/// The one that names who says which app a domain is of.
 const DOMAINS: &str = "--http-domains";
-/// The option that says how much it keeps of the pages its apps draw.
+/// The one that says how much it keeps of the pages its apps draw.
 const PAGES: &str = "--http-pages";
-/// The options that let anyone query a namespace, and search it.
-const GQL: &str = "--http-gql";
-const SEARCH: &str = "--http-search";
+/// Those that open a namespace.
+const QUERIES: &str = "--http-gql";
+const SEARCHES: &str = "--http-search";
+
+/// Those that have it end what is encrypted itself.
+const SECURE: &str = "--https";
+const CERTIFICATE: &str = "--https-cert";
+const KEY: &str = "--https-key";
+
+/// Where a node answers HTTP requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Entrances {
+    /// As they come: something in front ends what is encrypted, or they
+    /// come from the machine itself.
+    Plain(SocketAddr),
+    /// Over TLS, as the edge browsers reach.
+    Edge {
+        /// Where.
+        addr: SocketAddr,
+        /// What it encrypts with.
+        certificate: Certificate,
+        /// Where it sends those who come without to `addr`, if it does.
+        plain: Option<SocketAddr>,
+    },
+}
 
 /// How much a node keeps of the pages its apps draw, in MiB: what
 /// `--http-pages` gives.
@@ -69,7 +94,7 @@ impl Default for Pages {
 /// How a node answers HTTP requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Http {
-    addr: SocketAddr,
+    entrances: Entrances,
     trust: Trust,
     apps: Option<Hosting>,
     domains: Option<SocketAddr>,
@@ -80,8 +105,8 @@ pub struct Http {
 impl Http {
     /// Where it answers them.
     #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
-        self.addr
+    pub const fn entrances(&self) -> &Entrances {
+        &self.entrances
     }
 
     /// What it checks the chains of the callers that sign them with.
@@ -119,8 +144,8 @@ impl Http {
 /// The option that opens a namespace through a `door`.
 const fn opening(door: Door) -> &'static str {
     match door {
-        Door::Queries => GQL,
-        Door::Searches => SEARCH,
+        Door::Queries => QUERIES,
+        Door::Searches => SEARCHES,
     }
 }
 
@@ -128,6 +153,9 @@ const fn opening(door: Door) -> &'static str {
 #[derive(Debug, Default)]
 pub(super) struct Asked {
     addr: Option<SocketAddr>,
+    secure: Option<SocketAddr>,
+    chain: Option<PathBuf>,
+    key: Option<PathBuf>,
     callers: Option<Callers>,
     root_key: Option<RootKey>,
     apps: Option<Hosting>,
@@ -137,29 +165,33 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    /// Takes `option`, and its `value`. It is one of those that start with
-    /// `--http`, or unknown.
+    /// Takes `option`, one of those that start with `--http`, or unknown, and
+    /// its `value`.
     pub(super) fn note(
         &mut self,
         option: &str,
         mut value: impl FnMut(&'static str) -> Result<String, UsageError>,
     ) -> Result<(), UsageError> {
         match option {
-            "--http" => self.addr = Some(read("--http", &value("--http")?, addr)?),
+            PLAIN => self.addr = Some(read(PLAIN, &value(PLAIN)?, addr)?),
+            SECURE => self.secure = Some(read(SECURE, &value(SECURE)?, addr)?),
+            CERTIFICATE => self.chain = Some(value(CERTIFICATE)?.into()),
+            KEY => self.key = Some(value(KEY)?.into()),
+            // `classical` lets callers' keys be of any algorithm.
             CALLERS => {
-                // `classical` lets callers' keys be of any algorithm.
                 let classical =
                     |named: &str| (named == "classical").then_some(Callers::AnyAlgorithm);
                 self.callers = Some(read(CALLERS, &value(CALLERS)?, classical)?);
             }
+            // `mainnet`, or a key's DER in hex.
             ROOT_KEY => {
                 self.root_key = Some(read(ROOT_KEY, &value(ROOT_KEY)?, |text| text.parse().ok())?);
             }
             APPS => self.apps = Some(read(APPS, &value(APPS)?, |text| text.parse().ok())?),
             DOMAINS => self.domains = Some(read(DOMAINS, &value(DOMAINS)?, addr)?),
             PAGES => self.pages = Some(read(PAGES, &value(PAGES)?, Pages::read)?),
-            GQL => self.open(Door::Queries, &value(GQL)?)?,
-            SEARCH => self.open(Door::Searches, &value(SEARCH)?)?,
+            QUERIES => self.open(Door::Queries, &value(QUERIES)?)?,
+            SEARCHES => self.open(Door::Searches, &value(SEARCHES)?)?,
             _ => return Err(UsageError::Option(option.to_owned())),
         }
         Ok(())
@@ -172,10 +204,26 @@ impl Asked {
         Ok(())
     }
 
-    /// All that they ask: nothing without `--http`, beside which alone the
-    /// others mean something.
-    pub(super) fn settled(self) -> Result<Option<Http>, UsageError> {
-        let Some(addr) = self.addr else {
+    /// Where it answers: nowhere without `--http` or `--https`.
+    fn entrances(&mut self) -> Result<Option<Entrances>, UsageError> {
+        let certificate =
+            Certificate::given((CERTIFICATE, self.chain.take()), (KEY, self.key.take()))?;
+        match (self.secure, certificate) {
+            (Some(addr), Some(certificate)) => Ok(Some(Entrances::Edge {
+                addr,
+                certificate,
+                plain: self.addr,
+            })),
+            (Some(_), None) => Err(UsageError::Without(SECURE, CERTIFICATE)),
+            (None, Some(_)) => Err(UsageError::Without(CERTIFICATE, SECURE)),
+            (None, None) => Ok(self.addr.map(Entrances::Plain)),
+        }
+    }
+
+    /// All that they ask: nothing without `--http` or `--https`, beside which
+    /// alone the others mean something.
+    pub(super) fn settled(mut self) -> Result<Option<Http>, UsageError> {
+        let Some(entrances) = self.entrances()? else {
             let given = [
                 (CALLERS, self.callers.is_some()),
                 (ROOT_KEY, self.root_key.is_some()),
@@ -186,11 +234,16 @@ impl Asked {
             let given = given.into_iter().filter(|(_, is_given)| *is_given);
             let opened = self.open.iter().map(|(door, _)| opening(*door));
             let first = given.map(|(flag, _)| flag).chain(opened).next();
-            return first.map_or(Ok(None), |flag| Err(UsageError::Without(flag, "--http")));
+            return first.map_or(Ok(None), |flag| Err(UsageError::Without(flag, PLAIN)));
         };
         // A domain stands for the origin of its app.
         if self.domains.is_some() && self.apps.is_none() {
             return Err(UsageError::Without(DOMAINS, APPS));
+        }
+        // Browsers would ask for what is not there.
+        let insecure = self.apps.as_ref().is_some_and(|apps| !apps.is_secure());
+        if insecure && matches!(entrances, Entrances::Edge { .. }) {
+            return Err(UsageError::Both(SECURE, "--http-apps http://"));
         }
         let trust = match (self.callers.unwrap_or_default(), self.root_key) {
             (Callers::AnyAlgorithm, Some(root)) => Trust::internet_computer(root),
@@ -200,7 +253,7 @@ impl Asked {
             (callers, None) => Trust::keys_only().with(callers),
         };
         Ok(Some(Http {
-            addr,
+            entrances,
             trust,
             apps: self.apps,
             domains: self.domains,
@@ -216,7 +269,7 @@ mod tests {
     use oleaph_crypto::{Callers, Trust};
     use oleaph_http::Keeping;
 
-    use super::Http;
+    use super::{Certificate, Entrances, Http};
     use crate::args::{Invocation, UsageError, parse};
 
     /// What a node told `options` does with HTTP.
@@ -239,7 +292,10 @@ mod tests {
     #[test]
     fn a_node_answers_http_requests_that_call_apps() {
         let plain = answered("");
-        assert_eq!(plain.addr(), "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(
+            plain.entrances(),
+            &Entrances::Plain("127.0.0.1:8080".parse().unwrap())
+        );
         assert_eq!(plain.trust(), &Trust::keys_only());
         assert_eq!(http(""), Ok(None), "none unless asked");
         let classical = answered("--http-callers classical");
@@ -257,6 +313,50 @@ mod tests {
                 "{unread}"
             );
         }
+    }
+
+    #[test]
+    fn a_node_is_the_edge_itself_where_it_has_a_certificate() {
+        let edge = "--https [::]:443 --https-cert c.pem --https-key k.pem";
+        let told = |plain: Option<&str>| Entrances::Edge {
+            addr: "[::]:443".parse().unwrap(),
+            certificate: Certificate::new("c.pem".into(), "k.pem".into()),
+            plain: plain.map(|plain| plain.parse().unwrap()),
+        };
+        let entrances = |options: &str| http(options).unwrap().unwrap().entrances().clone();
+        assert_eq!(entrances(edge), told(None));
+        let both = format!("{edge} --http [::]:80 --http-apps https://apps.example");
+        assert_eq!(entrances(&both), told(Some("[::]:80")));
+        for (options, lost, other) in [
+            ("--https [::]:443", "--https", "--https-cert"),
+            (
+                "--https [::]:443 --https-cert c",
+                "--https-cert",
+                "--https-key",
+            ),
+            (
+                "--https [::]:443 --https-key k",
+                "--https-key",
+                "--https-cert",
+            ),
+            (
+                "--http [::]:80 --https-cert c --https-key k",
+                "--https-cert",
+                "--https",
+            ),
+        ] {
+            assert_eq!(
+                http(options),
+                Err(UsageError::Without(lost, other)),
+                "{options}"
+            );
+        }
+        assert_eq!(
+            http(&format!("{edge} --http-apps http://apps.example")),
+            Err(UsageError::Both("--https", "--http-apps http://"))
+        );
+        let unknown = http(&format!("{edge} --https-port 443"));
+        assert_eq!(unknown, Err(UsageError::Option("--https-port".to_owned())));
     }
 
     #[test]
